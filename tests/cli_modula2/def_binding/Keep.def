@@ -1,0 +1,3 @@
+DEFINITION MODULE Keep;
+VAR shared: INTEGER;
+END Keep.

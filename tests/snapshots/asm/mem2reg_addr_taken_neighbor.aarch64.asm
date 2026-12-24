@@ -15,8 +15,7 @@ Disassembly of section .text:
 
 <g>:
                	lsl	x0, x0, #1
-               	mov	x1, x0
-               	add	x1, x1, x0
+               	add	x1, x0, x0
                	add	x0, x1, x0
                	ret
 

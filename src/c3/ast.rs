@@ -67,13 +67,12 @@ pub enum TopDecl {
         default: Vec<TopDecl>,
         span: Span,
     },
+    /// `$assert cond : msg, args;`, or `$error msg, args;` without a
+    /// condition.
     CtAssert {
-        cond: Expr,
+        cond: Option<Expr>,
         msg: Option<Expr>,
-        span: Span,
-    },
-    CtError {
-        msg: Expr,
+        args: Vec<Expr>,
         span: Span,
     },
     CtEcho {
@@ -85,6 +84,16 @@ pub enum TopDecl {
         span: Span,
     },
     AttrDef(AttrDefDecl),
+    FeatDef(FeatDefDecl),
+}
+
+/// `$featdef NAME;` declares a feature `-D` may set; `$featdef NAME = expr;`
+/// derives one from other features.
+#[derive(Debug, Clone)]
+pub struct FeatDefDecl {
+    pub name: String,
+    pub derived: Option<Expr>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -206,6 +215,8 @@ pub struct MacroParam {
     pub is_kw_only: bool,
     pub is_optional_ellipsis: bool,
     pub default: Option<Expr>,
+    /// The source text of `default`.
+    pub default_text: String,
     pub span: Span,
 }
 
@@ -224,6 +235,7 @@ pub struct Param {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
+    pub name_span: Span,
     pub is_union: bool,
     pub generic_params: Vec<GenericParam>,
     pub interfaces: Vec<TypeExpr>,
@@ -274,6 +286,7 @@ pub struct EnumDecl {
 #[derive(Debug, Clone)]
 pub struct EnumVariant {
     pub name: String,
+    pub attrs: Vec<Attribute>,
     pub value: Option<Expr>,
     pub assoc_values: Vec<Expr>,
     pub span: Span,
@@ -282,6 +295,7 @@ pub struct EnumVariant {
 #[derive(Debug, Clone)]
 pub struct BitstructDecl {
     pub name: String,
+    pub name_span: Span,
     pub interfaces: Vec<TypeExpr>,
     pub backing: TypeExpr,
     pub attrs: Vec<Attribute>,
@@ -359,6 +373,7 @@ pub struct InterfaceDecl {
 pub struct ConstDecl {
     pub ty: Option<TypeExpr>,
     pub name: String,
+    pub name_span: Span,
     pub generic_params: Vec<GenericParam>,
     pub value: Expr,
     pub attrs: Vec<Attribute>,
@@ -419,6 +434,39 @@ pub struct TypeExpr {
     pub span: Span,
 }
 
+impl TypeExpr {
+    /// Calls `f` with the path of each named type this type is built from,
+    /// generic arguments included.
+    pub fn for_each_named(&self, f: &mut impl FnMut(&[String])) {
+        match &self.kind {
+            TypeExprKind::Named { path, generic_args } => {
+                f(path);
+                for ga in generic_args {
+                    if let GenericArg::Type(t) = ga {
+                        t.for_each_named(f);
+                    }
+                }
+            }
+            TypeExprKind::Ptr(i)
+            | TypeExprKind::Array(i, _)
+            | TypeExprKind::InferredArray(i)
+            | TypeExprKind::Slice(i)
+            | TypeExprKind::Vector(i, _)
+            | TypeExprKind::InferredVector(i)
+            | TypeExprKind::Optional(i)
+            | TypeExprKind::Simd(i)
+            | TypeExprKind::TypeAssoc { ty: i, .. } => i.for_each_named(f),
+            TypeExprKind::FnPtr { ret, params, .. } => {
+                ret.for_each_named(f);
+                for p in params {
+                    p.for_each_named(f);
+                }
+            }
+            TypeExprKind::Prim(_) | TypeExprKind::Typeof(_) | TypeExprKind::CtTypefrom(_) => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypeExprKind {
     Prim(PrimType),
@@ -441,7 +489,6 @@ pub enum TypeExprKind {
         variadic: bool,
     },
     Typeof(Box<Expr>),
-    EvalType(Box<Expr>),
     CtTypefrom(Box<Expr>),
     TypeAssoc {
         ty: Box<TypeExpr>,
@@ -542,11 +589,13 @@ pub enum StmtKind {
         cases: Vec<(Vec<CasePattern>, Vec<Stmt>)>,
         default: Vec<Stmt>,
     },
+    /// `$assert cond : msg, args;`, or `$error msg, args;` without a
+    /// condition.
     CtAssert {
-        cond: Expr,
+        cond: Option<Expr>,
         msg: Option<Expr>,
+        args: Vec<Expr>,
     },
-    CtError(Expr),
     CtEcho(Expr),
     InlineAsm {
         template: Vec<u8>,
@@ -680,6 +729,9 @@ pub struct CallArg {
     pub value: Expr,
     pub is_splat: bool,
     pub span: Span,
+    /// The source text of `value`, which `$stringify` of a `#` parameter
+    /// bound to it returns; empty for an argument the analyzer builds.
+    pub text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -699,11 +751,15 @@ pub enum Designator {
     Nested(Vec<Designator>),
 }
 
+/// The range of `...$vaarg[range]`: `start..end` with `end` included, or
+/// `start:len`; `^n` counts a bound from the end.
 #[derive(Debug, Clone)]
 pub struct VasplatRange {
-    pub lo: Option<Box<Expr>>,
-    pub hi: Option<Box<Expr>>,
-    pub single: bool,
+    pub start: Option<Box<Expr>>,
+    pub start_from_end: bool,
+    pub end: Option<Box<Expr>>,
+    pub end_from_end: bool,
+    pub is_len: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -722,6 +778,11 @@ pub enum ExprKind {
     BytesLit(Vec<u8>),
     Null,
     Ident(String),
+    /// An attribute macro's own constant, bound before argument substitution.
+    AttrConst {
+        module: String,
+        name: String,
+    },
     Path {
         segments: Vec<String>,
         generic_args: Vec<GenericArg>,
@@ -808,9 +869,15 @@ pub enum ExprKind {
         body: Box<FnBody>,
     },
     Lengthof(Box<Expr>),
+    /// `Type::prop`: a type property.
     TypeProp {
         ty: TypeExpr,
         prop: String,
+    },
+    /// `Type.name`: an enum constant, a member, or a method of the type.
+    TypeAccess {
+        ty: TypeExpr,
+        name: String,
     },
     TypePropEval {
         ty: TypeExpr,
@@ -820,12 +887,10 @@ pub enum ExprKind {
         name: String,
         args: Vec<Expr>,
     },
-    CtSizeof(Box<Expr>),
-    CtAlignof(Box<Expr>),
     CtDefined(Vec<Expr>),
+    /// `$stringify(#param)`; the parser turns any other operand into its
+    /// source text.
     CtStringify(Box<Expr>),
-    CtNameof(Box<Expr>),
-    CtExtNameof(Box<Expr>),
     CtEval(Box<Expr>),
     CtFeature(Box<Expr>),
     CtEmbed(Box<Expr>),

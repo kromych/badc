@@ -21,7 +21,7 @@ fn the_intrinsics_emit_their_instruction() {
     let program = crate::Compiler::with_target(src.to_string(), Target::LinuxAarch64)
         .compile()
         .expect("<arm_neon.h> must compile for an AArch64 target");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::new().with_optimize(),
@@ -77,7 +77,7 @@ fn the_permutes_emit_their_instruction() {
     let program = crate::Compiler::with_target(src.to_string(), Target::LinuxAarch64)
         .compile()
         .expect("<arm_neon.h> must compile for an AArch64 target");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::new().with_optimize(),
@@ -217,7 +217,7 @@ fn the_vector_operators_take_the_rows() {
         v4 neg(v4 a) { return -a; }\n\
         int main(void) { return 0; }";
     let program = super::compile_str_bare_for(src, Target::LinuxAarch64);
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::new().with_optimize(),
@@ -1492,7 +1492,7 @@ fn an_8_byte_vector_lane_stays_in_its_register() {
         v4h setl(v4h a, v4h b, short x) { v4h v = a + b; v[2] = x; return v; }\n\
         int main(void) { return 0; }";
     let program = super::compile_str_bare_for(src, Target::LinuxAarch64);
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::new().with_optimize(),
@@ -2961,7 +2961,7 @@ fn a_spilled_zero_vector_keeps_its_width() {
         Target::LinuxAarch64
     };
     for (gpr, fpr) in [(1, 1), (1, 2), (usize::MAX, usize::MAX)] {
-        let code = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(gpr, fpr, || {
+        let code = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(gpr, fpr, || {
             let program = Compiler::with_options(src.into(), host, CompileOptions::default())
                 .compile()
                 .expect("compile");

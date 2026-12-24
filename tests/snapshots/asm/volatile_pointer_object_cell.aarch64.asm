@@ -19,19 +19,19 @@ Disassembly of section .text:
                	sub	sp, sp, #0x20
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x18]
-               	ldur	x0, [x29, #-0x18]
+               	str	x0, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
                	ldr	x1, [x0]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x18]
-               	ldur	x2, [x29, #-0x18]
+               	str	x0, [sp, #0x8]
+               	ldr	x2, [sp, #0x8]
                	ldr	x2, [x2]
                	add	x1, x1, x2
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
-               	stur	x2, [x29, #-0x18]
-               	ldur	x2, [x29, #-0x18]
+               	str	x2, [sp, #0x8]
+               	ldr	x2, [sp, #0x8]
                	ldr	x2, [x2]
                	add	x1, x1, x2
                	cmp	x1, #0x3c
@@ -40,13 +40,13 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	stur	x0, [x29, #-0x10]
-               	ldur	x0, [x29, #-0x10]
+               	str	x0, [sp, #0x10]
+               	ldr	x0, [sp, #0x10]
                	ldr	x0, [x0]
-               	ldur	x1, [x29, #-0x10]
+               	ldr	x1, [sp, #0x10]
                	ldr	x1, [x1]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x10]
+               	ldr	x1, [sp, #0x10]
                	ldr	x1, [x1]
                	add	x0, x0, x1
                	cmp	x0, #0x3c
@@ -59,13 +59,13 @@ Disassembly of section .text:
                	add	x1, x1, <lo12>
                	mov	x0, #0x3                // =3
                	str	x0, [x1]
-               	stur	x1, [x29, #-0x8]
-               	ldur	x1, [x29, #-0x8]
+               	str	x1, [sp, #0x18]
+               	ldr	x1, [sp, #0x18]
                	ldr	x1, [x1]
-               	ldur	x2, [x29, #-0x8]
+               	ldr	x2, [sp, #0x18]
                	mov	x3, #0x5                // =5
                	str	x3, [x2]
-               	ldur	x2, [x29, #-0x8]
+               	ldr	x2, [sp, #0x18]
                	ldr	x2, [x2]
                	add	x1, x1, x2
                	cmp	x1, #0x8

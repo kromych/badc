@@ -2,13 +2,12 @@
 //! 6.5.16.2p3), through the access its layout ([`atomic_layout`]) gives.
 
 use super::access::{load_kind_for, store_kind_for};
-use super::atomic::{int_load_kind, int_store_kind};
 use super::types::{is_bool_scalar, is_floating_scalar, type_size_bytes};
 use super::*;
-use crate::c5::ast::expr_ty;
-use crate::c5::compiler::types::{
+use crate::badc_codegen::types::{
     ATOMIC_LIBCALLS, AtomicAccess, AtomicLayout, atomic_layout, is_atomic_object_ty, non_atomic_ty,
 };
+use crate::c5::ast::expr_ty;
 
 const SEQ_CST: MemOrder = MemOrder::SeqCst;
 
@@ -164,13 +163,33 @@ impl<'a> Walker<'a> {
         let sym = sym as u32;
         let target_pc = live_fun_val(self.symbols, sym, 0);
         let n = args.len();
-        let conv = crate::c5::codegen::CallConv::Target;
-        let mask = crate::c5::ir::FpMask::EMPTY;
-        Ok(if target_pc == 0 {
+        let conv = crate::badc_codegen::target::CallConv::Target;
+        let mask = crate::badc_codegen::ir::FpMask::EMPTY;
+        let call = if target_pc == 0 {
             b.call_extern(sym, args, n, false, mask, conv)
         } else {
             b.call(target_pc as usize, args, n, false, mask, conv)
-        })
+        };
+        let pw = self.target.ptr_width_bytes() as u32;
+        let mut widths = crate::badc_codegen::ir::ArgWidths::default();
+        widths.set(0, pw);
+        widths.set(1, pw);
+        widths.set(2, pw);
+        if name == "__atomic_compare_exchange" {
+            widths.set(3, pw);
+            widths.set(4, 4);
+            widths.set(5, 4);
+            b.set_call_ret_type_tag(call, Some(crate::badc_codegen::types::Ty::Bool as i64));
+        } else if name == "__atomic_exchange" {
+            widths.set(3, pw);
+            widths.set(4, 4);
+            b.set_call_ret_type_tag(call, Some(crate::badc_codegen::types::void_ty()));
+        } else {
+            widths.set(3, 4);
+            b.set_call_ret_type_tag(call, Some(crate::badc_codegen::types::void_ty()));
+        }
+        b.set_call_arg_widths(call, widths);
+        Ok(call)
     }
 
     /// Exchange 1 in until the prior value is 0.
@@ -189,9 +208,10 @@ impl<'a> Walker<'a> {
         b.atomic_store(lock, zero, 4, MemOrder::Release);
     }
 
-    /// A structure's or a 128-bit integer's value is its address.
+    /// A structure's, a 128-bit integer's or a wide `long double`'s value
+    /// is its address.
     fn value_at(&self, b: &mut SsaBuilder, at: ValueId, ty: i64) -> ValueId {
-        if is_struct_value_ty(ty) {
+        if is_struct_value_ty(ty) || self.wide_ld(ty) {
             at
         } else {
             b.load(at, load_kind_for(ty, self.target))
@@ -199,7 +219,7 @@ impl<'a> Walker<'a> {
     }
 
     fn value_in_memory(&self, b: &mut SsaBuilder, value: ValueId, ty: i64, size: usize) -> ValueId {
-        if is_struct_value_ty(ty) {
+        if is_struct_value_ty(ty) || self.wide_ld(ty) {
             return value;
         }
         let at = self.atomic_temp(b, size, size);
@@ -233,7 +253,7 @@ impl<'a> Walker<'a> {
                     return Ok(self.atomic_value_from_bits(b, bits, value_ty));
                 }
                 let at = self.atomic_temp(b, layout.size, layout.align);
-                b.store(at, bits, int_store_kind(width));
+                b.store(at, bits, StoreKind::int_of_width(width));
                 Ok(at)
             }
             AtomicAccess::LockWord(lock_off) => {
@@ -272,13 +292,13 @@ impl<'a> Walker<'a> {
                 let bits = if !is_struct_value_ty(value_ty) {
                     self.atomic_bits_of(b, value, value_ty)
                 } else if size == width as usize {
-                    b.load(value, int_load_kind(width))
+                    b.load(value, LoadKind::int_of_width(width))
                 } else {
                     let at = self.atomic_temp(b, width as usize, width as usize);
                     let zero = b.imm(0);
-                    b.store(at, zero, int_store_kind(width));
+                    b.store(at, zero, StoreKind::int_of_width(width));
                     b.mcpy(at, value, size as i64, align as u32);
-                    b.load(at, int_load_kind(width))
+                    b.load(at, LoadKind::int_of_width(width))
                 };
                 b.atomic_store(addr, bits, width, SEQ_CST);
             }
@@ -323,7 +343,7 @@ impl<'a> Walker<'a> {
                 let old = self.value_at(b, prior, value_ty);
                 let new = next(self, b, old)?;
                 b.mcpy(desired, prior, 16, 16);
-                if is_struct_value_ty(value_ty) {
+                if is_struct_value_ty(value_ty) || self.wide_ld(value_ty) {
                     b.mcpy(desired, new, 16, 16);
                 } else {
                     b.store(desired, new, store_kind_for(value_ty, self.target));
@@ -492,7 +512,7 @@ impl<'a> Walker<'a> {
                 let bits = self.widened_bits(b, src, size, align, width);
                 let old = b.atomic_rmw(AtomicRmwOp::Xchg, addr, bits, width, SEQ_CST);
                 let at = self.atomic_temp(b, layout.size, layout.align);
-                b.store(at, old, int_store_kind(width));
+                b.store(at, old, StoreKind::int_of_width(width));
                 Ok(self.value_at(b, at, value_ty))
             }
             AtomicAccess::LockWord(lock_off) => {
@@ -539,7 +559,7 @@ impl<'a> Walker<'a> {
                 b.branch_zero(ok, write_back, done);
                 b.switch_to(write_back);
                 let at = self.atomic_temp(b, layout.size, layout.align);
-                b.store(at, prior, int_store_kind(width));
+                b.store(at, prior, StoreKind::int_of_width(width));
                 b.mcpy(expected, at, size as i64, align as u32);
                 b.jmp(done);
                 b.switch_to(done);
@@ -580,13 +600,13 @@ impl<'a> Walker<'a> {
         width: u8,
     ) -> ValueId {
         if size == width as usize {
-            return b.load(src, int_load_kind(width));
+            return b.load(src, LoadKind::int_of_width(width));
         }
         let at = self.atomic_temp(b, width as usize, width as usize);
         let zero = b.imm(0);
-        b.store(at, zero, int_store_kind(width));
+        b.store(at, zero, StoreKind::int_of_width(width));
         b.mcpy(at, src, size as i64, align as u32);
-        b.load(at, int_load_kind(width))
+        b.load(at, LoadKind::int_of_width(width))
     }
 
     fn bytes_differ(
@@ -607,7 +627,7 @@ impl<'a> Walker<'a> {
             };
             let at = |b: &mut SsaBuilder, base: ValueId| {
                 let p = b.binop_imm(BinOp::Add, base, off as i64);
-                b.load(p, int_load_kind(width))
+                b.load(p, LoadKind::int_of_width(width))
             };
             let x = at(b, a);
             let y = at(b, b_addr);
@@ -666,13 +686,16 @@ impl<'a> Walker<'a> {
         let rhs_ty = expr_ty(self.ast.expr(rhs)).unwrap_or(op_ty);
         let width = self.divmod_operand_width(op, value_ty, lhs, rhs);
         let mask = self.operand_mask(op, value_ty, lhs, rhs);
-        let rv = self.walk_expr_rvalue(b, rhs)?;
+        let rv = self.walk_copy_operand(b, rhs)?;
         let fetch = self.fetch_op(op, value_ty, op_ty).map(|f| (f, rv));
         let (_, new) = self.atomic_object_rmw(b, addr, ty, fetch, &mut |this, b, old| {
             if is_floating_scalar(op_ty) {
                 let lv = this.convert_scalar_value(b, old, value_ty, op_ty);
                 let rv = this.convert_scalar_value(b, rv, rhs_ty, op_ty);
-                let res = this.walk_fp_binop(b, op, lv, rv);
+                let res = match this.wide_ld(op_ty) {
+                    true => this.ld_binop(b, op, lv, rv),
+                    false => this.walk_fp_binop(b, op, lv, rv),
+                };
                 return Ok(this.convert_scalar_value(b, res, op_ty, value_ty));
             }
             let res = Self::int_binop_values(b, op, old, rv, width, mask);
@@ -703,6 +726,9 @@ impl<'a> Walker<'a> {
             let fetch = self.fetch_op(BinOp::Add, value_ty, value_ty);
             let fetch = fetch.map(|f| (f, b.imm(by)));
             self.atomic_object_rmw(b, addr, ty, fetch, &mut |this, b, old| {
+                if this.wide_ld(value_ty) {
+                    return Ok(this.ld_step(b, old, by));
+                }
                 let stepped = this.increment_value(b, old, by, value_ty);
                 Ok(if is_floating_scalar(value_ty) {
                     stepped

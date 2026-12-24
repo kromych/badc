@@ -26,30 +26,24 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	sfence
                	lfence
                	mfence
                	pause
                	rdtsc
-               	movq	%rdx, %rcx
-               	movl	%eax, %eax
-               	shlq	$0x20, %rcx
-               	orq	%rax, %rcx
-               	rdtsc
-               	movl	%eax, %eax
                	shlq	$0x20, %rdx
-               	orq	%rax, %rdx
+               	orq	%rdx, %rax
+               	movq	%rax, %rcx
+               	rdtsc
+               	shlq	$0x20, %rdx
+               	orq	%rdx, %rax
                	testq	%rcx, %rcx
                	jne	<addr>
-               	testq	%rdx, %rdx
+               	testq	%rax, %rax
                	jne	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
-               	leave
                	retq
                	movl	$0x1, %eax
                	xorl	%ecx, %ecx
@@ -59,13 +53,12 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	xgetbv
                	shlq	$0x20, %rdx
-               	orq	%rax, %rdx
-               	andq	$0x3, %rdx
+               	orl	%eax, %edx
+               	andl	$0x3, %edx
                	cmpl	$0x3, %edx
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
-               	leave
                	retq
                	pushfq
                	popq	%rax
@@ -77,9 +70,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%rbx
-               	leave
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
-               	leave
                	retq

@@ -104,9 +104,9 @@ Disassembly of section .text:
                	mov	x1, #0xf0               // =240
                	fmov	d1, x0
                	mov	v1.b[15], w1
-               	stur	q0, [x29, #-0x30]
+               	str	q0, [sp]
                	str	q1, [sp, #0x10]
-               	sub	x16, x29, #0x30
+               	mov	x16, sp
                	str	x16, [sp, #0x20]
                	ldr	q1, [sp, #0x10]
                	ldr	x16, [sp, #0x20]

@@ -1,6 +1,4 @@
-// expression, so an array bound of the shape
-// `__builtin_constant_p(n) ? const : nonconst`, or of the `||` / `&&`
-// short-circuit forms, is a constant, not a C99 6.7.6.2 VLA.//! End-to-end tests: load a C source from `tests/fixtures/c/`, compile, run, and
+//! End-to-end tests: load a C source from `tests/fixtures/c/`, compile, run, and
 //! check the exit code. These exercise the whole pipeline.
 
 use super::compile_str;
@@ -415,11 +413,38 @@ fn int128_arithmetic() {
 
 #[test]
 fn divq_udiv_qrnnd() {
-    // The x86-64 `divq` inline-asm shape (a common `udiv_qrnnd` 128/64
-    // divide) as Intrinsic::Divq128: unsigned 128/64 division. Run under
-    // the VM, which computes it in 128-bit host arithmetic (the native
-    // x86-64 backend emits `div r/m64`; other native targets gate it out).
-    assert_eq!(run_fixture("divq_udiv_qrnnd.c"), 0);
+    // x86 `div` and `idiv` under the interpreter, from any host.
+    assert_eq!(
+        run_fixture_for("divq_udiv_qrnnd.c", crate::Target::LinuxX64),
+        0
+    );
+}
+
+/// A descriptor-table instruction is refused under the interpreter, and a
+/// `div` whose quotient does not fit stops the program with a divide error.
+#[test]
+fn the_interpreter_refuses_descriptor_tables_and_stops_at_a_divide_error() {
+    for (body, err) in [
+        (
+            "struct { unsigned short l; unsigned long b; } __attribute__((packed)) g; \
+             __asm__ volatile(\"sgdt %0\" : \"=m\"(g)); return 0;",
+            "inline asm: `sgdt` is not supported under --interp",
+        ),
+        (
+            "unsigned long q, r; \
+             __asm__(\"divq %4\" : \"=a\"(q), \"=d\"(r) : \"0\"(0UL), \"1\"(1UL), \"r\"(1UL)); \
+             return (int)q;",
+            "inline asm: `div` raises a divide error",
+        ),
+    ] {
+        let src = format!("int main(void) {{ {body} }}");
+        let program =
+            crate::Compiler::with_options(src.clone(), crate::Target::LinuxX64, Default::default())
+                .compile()
+                .expect(&src);
+        let got = super::Vm::new(program).run().expect_err(&src).to_string();
+        assert!(got.contains(err), "{src}: {got}");
+    }
 }
 
 #[test]
@@ -517,17 +542,25 @@ fn the_interpreter_runs_inline_asm_in_the_targets_syntax() {
     }
 }
 
+/// The interpreter runs an AArch64 template's flags, its branches to its own
+/// labels and its exclusive accesses as the native build does.
+#[test]
+fn the_interpreter_runs_aarch64_flags_branches_and_exclusive_accesses() {
+    let target = crate::Target::LinuxAarch64;
+    assert_eq!(
+        run_fixture_for("inline_asm_a64_flags_branches.c", target),
+        0
+    );
+}
+
 /// An AArch64 template the interpreter does not model is refused with a
 /// diagnostic naming what it met, never evaluated as another architecture's.
 #[test]
 fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
     use crate::{Compiler, Target};
     for (template, what) in [
-        (
-            "cmp %1, #0\n\tcset %w0, eq",
-            "`cmp`, which uses the condition flags,",
-        ),
-        ("ldxr %0, [%1]", "`ldxr`"),
+        ("ldaddal %0, %0, [%1]", "`ldaddal`"),
+        ("dc zva, %1\n\tmov %0, %1", "this `dc` operation"),
         ("mrs %0, midr_el1", "`mrs`"),
         ("mov %0, sp", "the stack pointer"),
         ("dup v0.16b, %w1\n\tmov %0, %1", "`dup`"),
@@ -545,7 +578,18 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
             ".word 0x8b010000\n\tmov %0, %1",
             "an instruction word other than a hint or a barrier",
         ),
-        ("b 1f\n1:\tmov %0, %1", "`b`"),
+        (
+            "b abort\n\tmov %0, %1",
+            "`b` to a target outside the template",
+        ),
+        (
+            "bl abort\n\tmov %0, %1",
+            "`bl` to a target outside the template",
+        ),
+        (
+            "b .+16\n\tmov %0, %1",
+            "`b` to a target outside the template",
+        ),
         ("fmov v0.4s, #1.0\n\tmov %0, %1", "this `fmov` form"),
     ] {
         let src = format!(
@@ -586,10 +630,13 @@ fn the_interpreter_refuses_an_aarch64_template_as_the_native_lowering_does() {
             .compile()
             .expect(&src);
         let opts = NativeOptions::default();
-        let native =
-            crate::c5::object::emit_native_single_tu_for_test(&program, Target::LinuxAarch64, opts)
-                .expect_err(&src)
-                .to_string();
+        let native = crate::badc_backend::object::emit_native_single_tu_for_test(
+            &program,
+            Target::LinuxAarch64,
+            opts,
+        )
+        .expect_err(&src)
+        .to_string();
         let err = super::Vm::new(program).run().expect_err(&src).to_string();
         let why = &err[err.find("inline asm:").expect(&err)..];
         assert!(
@@ -617,6 +664,27 @@ fn the_interpreter_copies_a_signaling_nan_float_unchanged() {
             .expect("compile");
         let rc = super::Vm::new(program).run().expect("run");
         assert_eq!(rc, 0, "{target:?}: check {rc}");
+    }
+}
+
+/// The interpreter quiets a signaling NaN that `floor`, `ceil`, or `trunc`
+/// rounds, as ROUNDSD and FRINTM, FRINTP, and FRINTZ do.
+#[test]
+#[cfg(feature = "headers")]
+fn the_interpreter_quiets_a_signaling_nan_rounded_to_an_integral_value() {
+    use crate::{Compiler, Target};
+    let src = super::load_fixture("rounding_to_an_integral_value_quiets_a_signaling_nan.c");
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let program = Compiler::with_options(src.clone(), target, Default::default())
+            .compile()
+            .expect("compile");
+        let rc = super::Vm::new(program).run().expect("run");
+        assert_eq!(rc, 0, "{target:?}: failing functions {rc:#x}");
     }
 }
 
@@ -706,22 +774,24 @@ fn the_interpreter_refuses_floating_point_inline_asm() {
 
 #[test]
 fn cacheflush_asm() {
-    // AArch64 `mrs ctr_el0` / `dc cvau` / `ic ivau` / `dsb ish` / `isb`
-    // (a common cache-flush sequence) as fixed-encoding intrinsics. Run
-    // under the VM (native aarch64 emits the real instructions, which
-    // need EL0 cache-op permission; x86-64 gates them out).
-    assert_eq!(run_fixture("cacheflush_asm.c"), 0);
+    // The AArch64 cache-flush sequence under the VM's asm model.
+    assert_eq!(
+        run_fixture_for("cacheflush_asm.c", crate::Target::LinuxAarch64),
+        0
+    );
 }
 
 #[test]
 fn atomic128_ldaxp_stlxp() {
     // AArch64 128-bit atomic RMW via the ldaxp/stlxp exclusive pair: the
     // compare-exchange (match + mismatch), exchange, fetch-and and fetch-or
-    // shapes. Under the VM the sequence runs as an ordinary load / modify /
-    // store; native aarch64 emits the exclusive-pair loop (x86-64 gates the
-    // shape out). The fixture returns 0 only when every prior value and
+    // shapes, run by the VM's asm model, whose store-exclusive always
+    // succeeds. The fixture returns 0 only when every prior value and
     // stored result is correct.
-    assert_eq!(run_fixture("atomic128_ldaxp_stlxp.c"), 0);
+    assert_eq!(
+        run_fixture_for("atomic128_ldaxp_stlxp.c", crate::Target::LinuxAarch64),
+        0
+    );
 }
 
 #[test]
@@ -729,10 +799,12 @@ fn atomic128_ldst() {
     // AArch64 128-bit atomic load / store via the ldp/stp and ldxp/stxp
     // idioms: the plain and exclusive forms, cross-checked so a value stored
     // by one form reads back through the other, plus a plain load from a
-    // read-only object. Under the VM each runs as an ordinary load / store;
-    // native aarch64 emits the real sequence (x86-64 gates the shape out).
-    // The fixture returns 0 only when every round-trip is correct.
-    assert_eq!(run_fixture("atomic128_ldst.c"), 0);
+    // read-only object, run by the VM's asm model. The fixture returns 0
+    // only when every round-trip is correct.
+    assert_eq!(
+        run_fixture_for("atomic128_ldst.c", crate::Target::LinuxAarch64),
+        0
+    );
 }
 
 #[test]
@@ -1151,7 +1223,7 @@ fn post_inline_dead_data_repack() {
 /// section alignment and the padding ahead of the page with it.
 #[test]
 fn a_narrower_live_set_never_grows_the_packed_image() {
-    use crate::c5::codegen::ssa::shadow::{
+    use crate::badc_codegen::ssa::shadow::{
         LiveSets, ReachGraph, apply_data_liveness, compute_live_sets, produce_ssa_funcs,
     };
     let src = "_Alignas(4096) long page[512] = {1}; \
@@ -1168,7 +1240,7 @@ fn a_narrower_live_set_never_grows_the_packed_image() {
     let funcs = produce_ssa_funcs(&program, crate::Target::LinuxX64, false, true).expect("ssa");
     let graph = ReachGraph::new(&program, crate::Target::LinuxX64);
     let sets = compute_live_sets(&funcs, &Default::default(), &graph, false, None);
-    let addr = |out: &crate::c5::program::Program, name: &str| {
+    let addr = |out: &crate::badc_codegen::program::Program, name: &str| {
         out.symbols
             .iter()
             .find(|s| s.name == name)
@@ -1186,8 +1258,9 @@ fn a_narrower_live_set_never_grows_the_packed_image() {
             program.clone(),
             sets,
             &sets.func_pcs,
-            crate::c5::codegen::ssa::shadow::ZeroFill::All,
+            crate::badc_codegen::ssa::shadow::ZeroFill::All,
             false,
+            1,
             None,
         );
         (out, bss)
@@ -1201,7 +1274,8 @@ fn a_narrower_live_set_never_grows_the_packed_image() {
     let (narrow_out, narrow_bss) = pack(&sets);
     let page_interval = interval(addr(&program, "page"));
     let (no_page_out, no_page_bss) = pack(&with_live(&|i| sets.data_live[i] && i != page_interval));
-    let size = |out: &crate::c5::program::Program, bss: i64| out.data.len() + bss as usize;
+    let size =
+        |out: &crate::badc_codegen::program::Program, bss: i64| out.data.len() + bss as usize;
     assert!(
         size(&narrow_out, narrow_bss) <= size(&wide_out, wide_bss)
             && size(&no_page_out, no_page_bss) <= size(&narrow_out, narrow_bss),
@@ -1868,7 +1942,7 @@ fn a_parameter_named_like_its_function_keeps_the_function_type() {
 /// `-Wno-varargs` silences each.
 #[test]
 fn va_start_and_va_arg_operands_draw_varargs() {
-    use crate::c5::diag::{Code, Config, Level};
+    use crate::badc_codegen::diag::{Code, Config, Level};
     use crate::{CompileOptions, Target};
     let lines = |src: &str, t: Target, varargs: Level| -> Vec<u32> {
         let mut diag = Config::new();
@@ -1971,7 +2045,7 @@ fn msvc_scalar_intrinsics_give_the_documented_values() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn msvc_instruction_intrinsics_encode_their_instructions() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
         let fixture = super::load_fixture("msvc_intrinsics_instructions.c");
         let traps = "#include <intrin.h>\nvoid brk(void) { __debugbreak(); }\n\
@@ -2088,7 +2162,7 @@ fn msvc_interlocked_intrinsics_encode_atomic_instructions() {
         ("", "long", 4),
         ("64", "long long", 8),
     ];
-    // Whether `lock`, then 0x66 / REX prefixes saying the width, then the
+    // Whether `lock` and 0x66 / REX prefixes saying the width, then the
     // opcode (0x0f-escaped but for xchg) occur in `code`.
     let x64_has = |code: &[u8], lock: bool, width: u32, op: u8| {
         let opcode: &[u8] = if op & 0xfe == 0x86 {
@@ -2098,22 +2172,20 @@ fn msvc_interlocked_intrinsics_encode_atomic_instructions() {
         };
         (0..code.len()).any(|i| {
             let mut at = i;
-            if lock {
-                if code[at] != 0xf0 {
-                    return false;
-                }
-                at += 1;
-            }
-            let (mut opsize, mut rex_w) = (false, false);
+            let (mut locked, mut opsize, mut rex_w) = (false, false, false);
             while let Some(&b) = code.get(at) {
                 match b {
+                    0xf0 => locked = true,
                     0x66 => opsize = true,
                     0x40..=0x4f => rex_w |= b & 8 != 0,
                     _ => break,
                 }
                 at += 1;
             }
-            code[at..].starts_with(opcode) && opsize == (width == 2) && rex_w == (width == 8)
+            code[at..].starts_with(opcode)
+                && locked == lock
+                && opsize == (width == 2)
+                && rex_w == (width == 8)
         })
     };
     for (family, operands, op_byte, op_wide, lock, arm64_op) in families {
@@ -2971,7 +3043,7 @@ fn clearenv_is_declared_on_linux() {
 fn in6_address_predicates_are_defined_on_every_target() {
     use crate::{Compiler, Target};
     let src = super::load_fixture("in6_address_predicates.c");
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let result = Compiler::with_options(src.clone(), target, Default::default()).compile();
         assert!(result.is_ok(), "{target:?}: {:?}", result.err());
     }
@@ -3905,6 +3977,26 @@ fn array_typedef_derivations() {
 }
 
 #[test]
+fn array_typedef_param_declarators() {
+    // C17 6.7.6.3p7 adjusts an array typedef parameter whose declarator has
+    // no derivation or outermost bounds; a pointer, leading or grouped,
+    // declares a pointer to the array, named or abstract.
+    assert_eq!(run_fixture("array_typedef_param_declarators.c"), 0);
+}
+
+#[test]
+fn grouped_pointer_to_array_typedef_param() {
+    // `A (*r)[2]` is a pointer to an array of two `A`, not an array
+    // parameter (C17 6.7.6.3p7): the call matches and `*r` spans both.
+    let src = r#"
+        typedef int row3[3];
+        int f(row3 (*r)[2]) { return (int)sizeof(*r); }
+        int main(void) { row3 a[2]; return f(&a); }
+    "#;
+    assert_eq!(run_str(src), 24);
+}
+
+#[test]
 fn struct_array_member_brace_elision() {
     // C99 6.7.8p20: an aggregate element of an array member takes its
     // members from the enclosing list when its braces are elided.
@@ -4470,7 +4562,10 @@ fn inline_asm_x64_align_padding_opaque() {
 fn inline_asm_x64_port_dx_parses() {
     // The `(%dx)` port spelling parses to the same operand as bare `%dx`;
     // the guarded port accesses stay unexecuted.
-    assert_eq!(run_fixture("inline_asm_x64_port_dx.c"), 42);
+    assert_eq!(
+        run_fixture_for("inline_asm_x64_port_dx.c", crate::Target::LinuxX64),
+        42
+    );
 }
 
 #[test]
@@ -7774,6 +7869,16 @@ fn rotate_inline_const_count_matches_interpreter() {
 }
 
 #[test]
+fn a_rotate_count_read_by_a_return_keeps_its_value() {
+    assert_eq!(run_fixture("rotate_count_read_by_a_return.c"), 0);
+}
+
+#[test]
+fn a_select_on_the_low_word_of_a_wide_mask_tests_that_word() {
+    assert_eq!(run_fixture("a_select_on_the_low_word_of_a_wide_mask.c"), 0);
+}
+
+#[test]
 fn phi_group_dead_phi_interference_terminates() {
     // A dead phi shared the loop counter's register because the
     // interference sweep sequenced the block's phi definitions, so the
@@ -7921,7 +8026,12 @@ fn syscall_numbers_on_every_target() {
                 &[None, Some("<asm/unistd.h>"), Some("<linux/unistd.h>")]
             }
             crate::Target::MacOSAarch64 => &[None],
-            crate::Target::WindowsX64 | crate::Target::WindowsAarch64 => &[],
+            crate::Target::WindowsX64
+            | crate::Target::WindowsAarch64
+            | crate::Target::Wasm32
+            | crate::Target::Wasm32Wasi
+            | crate::Target::Wasm64
+            | crate::Target::Wasm64Wasi => &[],
         };
         for &header in headers {
             let defines = header.map(|h| ("UNISTD_HEADER".to_string(), h.to_string()));
@@ -8513,7 +8623,6 @@ fn unused_binding_diagnostics_follow_declaration_order() {
 /// A file-scope brace list of `n` compound-literal elements shaped like a
 /// schema table: nested dict literals with string members. The shape that
 /// exercises the initializer checkpoint/restore machinery per element.
-#[cfg(not(debug_assertions))]
 fn nested_literal_unit(n: usize) -> String {
     let mut s = String::from(
         "typedef struct E E; typedef struct O O;\n\
@@ -8535,7 +8644,7 @@ fn nested_literal_unit(n: usize) -> String {
 }
 
 #[test]
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn initializer_cost_is_linear_in_element_count() {
     // A brace list of compound-literal elements must cost per element:
     // a roll-back pops only what its parse staged, a conditional parse
@@ -8574,7 +8683,7 @@ fn initializer_cost_is_linear_in_element_count() {
 /// own bytes, by slot. It swept every relocation staged so far, the
 /// square of the row count over the table.
 #[test]
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn a_braced_member_of_each_row_asks_only_of_its_own_slots() {
     let once = |rows: usize| {
         let mut src =
@@ -8597,7 +8706,6 @@ fn a_braced_member_of_each_row_asks_only_of_its_own_slots() {
 /// One block declaring `n` `__label__` names, each defined and reached
 /// by a `goto`. The shape that exercises the declaration bookkeeping
 /// and the reference resolution together.
-#[cfg(not(debug_assertions))]
 fn local_label_unit(n: usize) -> String {
     let mut s = String::from("int main(void) {\n__label__ L0");
     for i in 1..n {
@@ -8611,9 +8719,69 @@ fn local_label_unit(n: usize) -> String {
     s
 }
 
+/// A declaration's asm label names the symbol the interpreter binds, as a
+/// native link resolves it: the C library's `strlen` on ELF, and on Mach-O
+/// the raw symbol `strlen`, which is not the library's `_strlen`.
+#[test]
+fn an_asm_label_names_the_symbol_the_interpreter_binds() {
+    let src = "unsigned long my_len(const char *) __asm__(\"strlen\");\n\
+               int main(void) { return (int)my_len(\"hello\"); }\n";
+    let run = |target| {
+        let program = crate::Compiler::with_options(src.to_string(), target, Default::default())
+            .compile()
+            .expect("compiles");
+        crate::Vm::new(program).run()
+    };
+    assert_eq!(run(crate::Target::LinuxX64).expect("runs"), 5);
+    let err = run(crate::Target::MacOSAarch64).expect_err("no raw `strlen`");
+    assert_eq!(
+        err.to_string(),
+        "error: runtime: undefined reference to `strlen`"
+    );
+}
+
+/// An asm label naming another symbol than a header's binding is the
+/// function's symbol (GCC's "Asm Labels"): the calls reach the unit's
+/// `my_strlen` whether the label or the header comes first, and a label
+/// naming the bound symbol keeps the binding.
+#[test]
+fn an_asm_label_replaces_a_header_binding() {
+    let label = "size_t strlen(const char *) __asm__(\"my_strlen\");\n";
+    let rest = "size_t my_len(const char *s) __asm__(\"my_strlen\");\n\
+                size_t my_len(const char *s) { (void)s; return 42; }\n\
+                static const char *volatile text = \"abc\";\n\
+                int main(void) { return (int)strlen(text); }\n";
+    let header = "#include <stddef.h>\n#include <string.h>\n";
+    let run = |src: String, target| {
+        let program = crate::Compiler::with_options(src, target, Default::default())
+            .compile()
+            .expect("compiles");
+        crate::Vm::new(program).run().expect("runs")
+    };
+    use crate::Target::{LinuxX64, MacOSAarch64, WindowsX64};
+    for target in [LinuxX64, WindowsX64, MacOSAarch64] {
+        assert_eq!(
+            run(format!("{header}{label}{rest}"), target),
+            42,
+            "{target:?}"
+        );
+        assert_eq!(
+            run(
+                format!("#include <stddef.h>\n{label}{header}{rest}"),
+                target
+            ),
+            42,
+            "{target:?}"
+        );
+    }
+    let kept = "size_t strlen(const char *) __asm__(\"strlen\");\n\
+                static const char *volatile text = \"abc\";\n\
+                int main(void) { return (int)strlen(text); }\n";
+    assert_eq!(run(format!("{header}{kept}"), LinuxX64), 3);
+}
+
 /// The tests that time a pass against a larger input; the test runner
 /// runs them apart from the rest, one at a time.
-#[cfg(not(debug_assertions))]
 mod scaling {
     use super::*;
 
@@ -8621,7 +8789,7 @@ mod scaling {
     /// ordered registry for their allocation: four times the blocks take
     /// under ten times the thread CPU time, where a walk took fifteen.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn pointer_tracking_finds_an_allocation_without_a_walk() {
         let unit = |n: usize| {
             format!(
@@ -8656,7 +8824,7 @@ mod scaling {
     }
 
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn local_label_parse_cost_is_linear_in_declaration_count() {
         // End-to-end cover for the lookup-count test's property, free of its
         // instrumentation: `__label__` parse costs per name, not per name pair
@@ -9653,6 +9821,144 @@ fn a_read_of_zero_bytes_returns_at_once_under_the_interpreter() {
     assert_eq!(rc, 0);
 }
 
+/// A host whose environment holds `A=1` and `B=two`.
+struct FixedEnv;
+
+impl crate::Host for FixedEnv {
+    fn open(&mut self, _: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn read(&mut self, _: i64, _: &mut [u8]) -> i64 {
+        -1
+    }
+    fn write(&mut self, _: i64, buf: &[u8]) -> i64 {
+        buf.len() as i64
+    }
+    fn getenv(&mut self, name: &str) -> Option<alloc::string::String> {
+        let v = match name {
+            "A" => "1",
+            "B" => "two",
+            _ => return None,
+        };
+        Some(v.into())
+    }
+    fn setenv(&mut self, _: &str, _: &str, _: crate::Overwrite) {}
+    fn environment(&mut self) -> Vec<alloc::string::String> {
+        vec!["A=1".into(), "B=two".into()]
+    }
+    fn dlopen(&mut self, _: Option<&str>, _: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _: i64, _: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+/// A host whose standard output takes 4 bytes, and then fails each write with `EFBIG`.
+#[derive(Default)]
+struct FullOutput {
+    taken: usize,
+}
+
+impl crate::Host for FullOutput {
+    fn open(&mut self, _: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn read(&mut self, _: i64, _: &mut [u8]) -> i64 {
+        -1
+    }
+    fn write(&mut self, _: i64, buf: &[u8]) -> i64 {
+        let n = buf.len().min(4 - self.taken);
+        self.taken += n;
+        if n == 0 { -27 } else { n as i64 }
+    }
+    fn getenv(&mut self, _: &str) -> Option<alloc::string::String> {
+        None
+    }
+    fn setenv(&mut self, _: &str, _: &str, _: crate::Overwrite) {}
+    fn dlopen(&mut self, _: Option<&str>, _: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _: i64, _: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+/// A write error sets the error indicator and `errno`; the output function returns EOF, a
+/// short count, or a negative value (C17 7.21.7.3, 7.21.7.4, 7.21.7.9, 7.21.8.2, 7.21.6.1p14),
+/// and the next fflush, fclose, fseek, or rewind sets `errno` for it once more, where
+/// fflush, fclose, and fseek other than msvcrt's fail. write(2) returns -1, and a stream
+/// opened for input takes no output (EBADF).
+#[test]
+fn a_write_error_is_reported_under_the_interpreter() {
+    let src = "#include <errno.h>\n#include <stdio.h>\n#include <unistd.h>\n\
+               #ifdef _WIN32\n#define SEEK_ERRNO ESPIPE\n#else\n#define SEEK_ERRNO EFBIG\n#endif\n\
+               int main(void) {\n\
+               \x20   if (fputs(\"ab\", stdout) == EOF || ferror(stdout)) return 1;\n\
+               \x20   if (fwrite(\"cdef\", 1, 4, stdout) != 2 || !ferror(stdout)) return 2;\n\
+               \x20   if (errno != EFBIG) return 3;\n\
+               \x20   errno = 0;\n\
+               \x20   if (fflush(stdout) != EOF || errno != EFBIG || fflush(NULL)) return 4;\n\
+               \x20   clearerr(stdout);\n\
+               \x20   if (putchar('x') != EOF || !ferror(stdout)) return 5;\n\
+               \x20   if (printf(\"%d\", 1) >= 0 || fputc('y', stdout) != EOF) return 6;\n\
+               \x20   if (fputs(\"z\", stdout) != EOF || puts(\"w\") != EOF) return 7;\n\
+               \x20   errno = 0;\n\
+               \x20   if (fseek(stdout, 0, SEEK_SET) != -1 || errno != SEEK_ERRNO) return 10;\n\
+               \x20   errno = 0;\n\
+               \x20   if (write(1, \"v\", 1) != -1 || errno != EFBIG) return 8;\n\
+               \x20   FILE *in = fdopen(0, \"r\");\n\
+               \x20   if (fputs(\"u\", in) != EOF || errno != EBADF || fclose(in)) return 11;\n\
+               \x20   if (fputc('t', stdout) != EOF) return 12;\n\
+               \x20   errno = 0;\n\
+               \x20   rewind(stdout);\n\
+               \x20   if (errno != SEEK_ERRNO || ferror(stdout)) return 13;\n\
+               \x20   if (fputc('s', stdout) != EOF) return 14;\n\
+               \x20   return fclose(stdout) == EOF ? 0 : 9;\n\
+               }\n";
+    let vm = super::Vm::with_host(super::compile_str(src), FullOutput::default());
+    assert_eq!(vm.run().expect("run"), 0);
+}
+
+/// C17 J.5.1: `main`'s third parameter is the null-terminated array of the
+/// environment's strings, and `argv[argc]` is a null pointer (5.1.2.2.1).
+#[test]
+fn main_receives_the_environment_under_the_interpreter() {
+    let src = "#include <string.h>\n\
+               int main(int argc, char **argv, char **envp) {\n\
+               \x20   int r = 0;\n\
+               \x20   if (argc != 2 || strcmp(argv[1], \"x\") || argv[2]) r |= 1;\n\
+               \x20   if (strcmp(envp[0], \"A=1\") || strcmp(envp[1], \"B=two\")) r |= 2;\n\
+               \x20   if (envp[2]) r |= 4;\n\
+               \x20   return r;\n\
+               }\n";
+    let vm = super::Vm::with_host(super::compile_str(src), FixedEnv);
+    assert_eq!(vm.with_args(["prog", "x"]).run().expect("run"), 0);
+    let src = "int main(int argc, char **argv, char **envp) {\n\
+               \x20   return argc != 0 || argv[0] || !envp[0] || envp[2];\n\
+               }\n";
+    let vm = super::Vm::with_host(super::compile_str(src), FixedEnv);
+    assert_eq!(vm.run().expect("run"), 0);
+}
+
 /// The interpreter runs the Microsoft C runtime's `_write`, `_read` and
 /// `_fileno`, the names a Windows program calls `write`, `read` and `fileno`
 /// by.
@@ -9701,7 +10007,30 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
             return 0;
         }
     "#;
-    for target in crate::Target::ALL {
+    for target in crate::Target::NATIVE {
+        let options = crate::CompileOptions::default();
+        let program = crate::Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
+    }
+}
+
+/// C17 7.12p8 under the interpreter on every target: ilogb and ilogbf return
+/// the target library's FP_ILOGB0 for a zero and FP_ILOGBNAN for a NaN, as
+/// <math.h> defines them. TODO(#2755): ilogbl of a binary128 or x87 value.
+#[test]
+fn ilogb_returns_the_targets_fp_ilogb_values_under_the_interpreter() {
+    let src = r#"
+        #include <math.h>
+        int main(void) {
+            volatile double z = 0.0, n = NAN;
+            volatile float zf = 0.0f, nf = NAN;
+            return (ilogb(z) != FP_ILOGB0) | (ilogb(n) != FP_ILOGBNAN) << 1 |
+                   (ilogbf(zf) != FP_ILOGB0) << 2 | (ilogbf(nf) != FP_ILOGBNAN) << 3;
+        }
+    "#;
+    for target in crate::Target::NATIVE {
         let options = crate::CompileOptions::default();
         let program = crate::Compiler::with_options(src.to_string(), target, options)
             .compile()
@@ -9744,12 +10073,12 @@ fn math_functions_run_under_the_interpreter_for_every_target() {
             return ldexp(-m, 10) == 1024.0 ? 0 : 10;
         }}
     "#,
-        sin = libm::sin(0.5).to_bits(),
-        pow = libm::pow(0.5, 3.5).to_bits(),
-        atan2 = libm::atan2(0.5, -1.0).to_bits(),
-        expf = libm::expf(0.5).to_bits(),
+        sin = crate::math::sin(0.5).to_bits(),
+        pow = crate::math::pow(0.5, 3.5).to_bits(),
+        atan2 = crate::math::atan2(0.5, -1.0).to_bits(),
+        expf = crate::math::expf(0.5).to_bits(),
     );
-    for target in crate::Target::ALL {
+    for target in crate::Target::NATIVE {
         let options = crate::CompileOptions::default();
         let program = crate::Compiler::with_options(src.clone(), target, options)
             .compile()
@@ -9820,7 +10149,7 @@ fn an_allocation_past_the_memory_limit_returns_null() {
 /// low bits; on a 64-bit host the conversion is the plain one.
 #[test]
 fn a_guest_value_past_the_host_width_stays_out_of_range() {
-    use crate::c5::vm::{host_index, host_index_u64};
+    use crate::badc_backend::vm::{host_index, host_index_u64};
     assert_eq!(host_index(0x10), 0x10);
     assert_eq!(host_index(-1), usize::MAX);
     let wide = 0x1_0000_0010_u64;

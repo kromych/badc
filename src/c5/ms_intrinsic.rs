@@ -6,9 +6,9 @@
 
 use alloc::vec::Vec;
 
+use crate::badc_codegen::ir::MemOrder;
+use crate::badc_codegen::target::Target;
 use crate::c5::ast::AtomicKind;
-use crate::c5::codegen::Target;
-use crate::c5::ir::MemOrder;
 
 /// A scalar at its LLP64 width: `__int8` is `char`, `__int64` `long long`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 
 use super::access::{load_kind_for, load_kind_for_width, store_kind_for};
 use super::*;
-use crate::c5::compiler::types::pointee_ty;
-use crate::c5::ir::{AsmBlock, AsmConstraint, AsmOperand, BitCountOp};
+use crate::badc_codegen::ir::{AsmBlock, AsmConstraint, AsmOperand, BitCountOp};
+use crate::badc_codegen::types::pointee_ty;
 use crate::c5::ms_intrinsic::{BitModify, Op};
 
 fn asm_operand(constraint: AsmConstraint, is_output: bool, width: u8) -> AsmOperand {
@@ -25,7 +25,7 @@ fn asm_operand(constraint: AsmConstraint, is_output: bool, width: u8) -> AsmOper
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_limit: 0,
+        fp_regs: 0,
     }
 }
 
@@ -53,6 +53,7 @@ fn emit_asm(
         clobber_fp_regs: 0,
         clobber_memory: memory,
         basic: false,
+        volatile: true,
     };
     b.inline_asm(Box::new(block), args);
 }
@@ -362,7 +363,7 @@ impl<'a> Walker<'a> {
                 emit_asm(b, "cpuid", operands, 0, true);
                 b.imm(0)
             }
-            Op::Rdtsc => edx_eax(b, "rdtsc", Vec::new()),
+            Op::Rdtsc => b.intrinsic(Intrinsic::CycleCounter as i64, Vec::new()),
             Op::Rdtscp => {
                 let aux = asm_operand(AsmConstraint::Fixed(1), true, 4);
                 edx_eax(b, "rdtscp", alloc::vec![(aux, v[0])])

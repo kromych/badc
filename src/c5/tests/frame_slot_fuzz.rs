@@ -43,11 +43,11 @@
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use crate::c5::codegen::abi_classify::{
+use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate,
 };
-use crate::c5::codegen::ssa::reg_alloc::with_pool_size_override;
-use crate::c5::ir::AggDesc;
+use crate::badc_codegen::ir::AggDesc;
+use crate::badc_codegen::ssa::reg_alloc::with_pool_size_override;
 use crate::{Compiler, NativeOptions, jit_run_with_options};
 
 // ---------------------------------------------------------------- prng
@@ -229,20 +229,20 @@ impl AggTy {
                 size: l.sc.size(),
                 kind: l.sc.abi_kind(),
                 align: l.sc.size().clamp(1, 16),
-                single_fp_vector: false,
+                no_class: false,
             })
             .collect()
     }
 
     /// The walker's descriptor of the type: with no unions or attributes,
     /// leaves of one floating-point type filling it form the AAPCS64 HFA.
-    fn desc(&self, abi: crate::c5::codegen::Abi) -> AggDesc {
+    fn desc(&self, abi: crate::badc_codegen::Abi) -> AggDesc {
         let n = self.leaves.len() as u32;
         let first = self.leaves.first().map(|l| l.sc);
         let homogeneous = first
             .filter(|&sc| self.leaves.iter().all(|l| l.sc == sc) && self.size == n * sc.size())
             .and_then(|sc| HomogeneousAggregate::new(sc.abi_kind(), sc.size(), n))
-            .filter(|_| abi.arch == crate::c5::codegen::Arch::Aarch64);
+            .filter(|_| abi.arch == crate::badc_codegen::target::Arch::Aarch64);
         AggDesc {
             size: self.size,
             align: self.align,

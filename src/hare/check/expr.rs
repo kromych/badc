@@ -6,9 +6,11 @@ use alloc::vec::Vec;
 
 use super::super::ast::{self, AllocKind, BinOp, CastKind, ExprKind, UnOp, Variadism};
 use super::super::error::{ErrorKind, HareError, HareResult, Loc};
-use super::super::hir::{ConstVal, FixedAbort, HirExpr, HirExprKind, HirMatchCase, SymKind};
+use super::super::hir::{
+    ConstVal, FixedAbort, HirExpr, HirExprKind, HirMatchCase, ScopeId, SymKind,
+};
 use super::super::token::NumSuffix;
-use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId};
+use super::super::types::{ArrayKind, SIZE_UNDEFINED, TagConv, TyKind, TypeId};
 use super::{Checker, ScopeItem};
 
 impl Checker {
@@ -49,8 +51,8 @@ impl Checker {
                 ty: hint.unwrap_or(TypeId::UNDEFINED),
                 kind: HirExprKind::Const(ConstVal::Undefined),
             }),
-            ExprKind::Int { val, suffix } => self.check_int_lit(loc, *val, *suffix, hint),
-            ExprKind::Float { val, suffix } => self.check_float_lit(loc, *val, *suffix, hint),
+            ExprKind::Int { val, suffix } => self.check_int_lit(loc, *val, *suffix),
+            ExprKind::Float { val, suffix } => self.check_float_lit(loc, *val, *suffix),
             ExprKind::Rune(ch) => {
                 let ty = match hint {
                     Some(h) if self.types.dealias(h) == TypeId::RUNE => h,
@@ -223,36 +225,15 @@ impl Checker {
         }
     }
 
-    fn check_int_lit(
-        &mut self,
-        loc: Loc,
-        val: u64,
-        suffix: NumSuffix,
-        hint: Option<TypeId>,
-    ) -> HareResult<HirExpr> {
+    fn check_int_lit(&mut self, loc: Loc, val: u64, suffix: NumSuffix) -> HareResult<HirExpr> {
         let ty = match suffix {
+            // A flexible integer of the literal's value, up to u64::MAX (6.6.10.3).
             NumSuffix::None => {
-                if val > i64::MAX as u64 {
-                    TypeId::U64
-                } else {
-                    let v = val as i128;
-                    if let Some(h) = hint {
-                        let hd = self.types.dealias(h);
-                        if self.types.is_integer(hd)
-                            && !self.types.is_flexible(hd)
-                            && self
-                                .types
-                                .int_bounds(hd)
-                                .is_some_and(|(lo, hi)| v >= lo && v <= hi)
-                        {
-                            h
-                        } else {
-                            self.types.mk_iconst(v, v)
-                        }
-                    } else {
-                        self.types.mk_iconst(v, v)
-                    }
-                }
+                return Ok(HirExpr {
+                    loc,
+                    ty: self.types.mk_iconst(val.into(), val.into()),
+                    kind: HirExprKind::Const(ConstVal::Int(val.into())),
+                });
             }
             NumSuffix::I => TypeId::INT,
             NumSuffix::U => TypeId::UINT,
@@ -276,8 +257,6 @@ impl Checker {
                 _ => (val as i64) as i128,
             };
             ConstVal::Int(sv)
-        } else if matches!(self.types.get(ty).kind, TyKind::IconConst { .. }) {
-            ConstVal::Int(val as i128)
         } else {
             let sz = self.types.size_of(ty);
             let uv = match sz {
@@ -295,20 +274,12 @@ impl Checker {
         })
     }
 
-    fn check_float_lit(
-        &mut self,
-        loc: Loc,
-        val: f64,
-        suffix: NumSuffix,
-        hint: Option<TypeId>,
-    ) -> HareResult<HirExpr> {
+    fn check_float_lit(&mut self, loc: Loc, val: f64, suffix: NumSuffix) -> HareResult<HirExpr> {
+        // Without a suffix the literal is a flexible float whatever the hint (6.7.6).
         let ty = match suffix {
             NumSuffix::F32 => TypeId::F32,
             NumSuffix::F64 => TypeId::F64,
-            NumSuffix::None => match hint {
-                Some(h) if matches!(self.types.dealias(h), TypeId::F32 | TypeId::F64) => h,
-                _ => self.types.mk_fconst(),
-            },
+            NumSuffix::None => self.types.mk_fconst(),
             _ => unreachable!(),
         };
         let v = if self.types.dealias(ty) == TypeId::F32 {
@@ -851,6 +822,7 @@ impl Checker {
                 ),
             );
         };
+        let packed = self.member_packed(&hobj, auto_deref, container_ty, offset, fty);
         Ok(HirExpr {
             loc,
             ty: fty,
@@ -858,8 +830,28 @@ impl Checker {
                 obj: Box::new(hobj),
                 offset,
                 auto_deref,
+                packed,
             },
         })
+    }
+
+    /// Whether a member of type `ty` at `offset` in `container` may be misaligned: the
+    /// container is packed or less aligned than `ty`, the offset is not a multiple of
+    /// its alignment, or the container is such a member itself.
+    fn member_packed(
+        &self,
+        obj: &HirExpr,
+        auto_deref: bool,
+        container: TypeId,
+        offset: u64,
+        ty: TypeId,
+    ) -> bool {
+        let c = self.types.dealias(container);
+        let al = self.types.align_of(ty).max(1);
+        matches!(self.types.get(c).kind, TyKind::Struct { packed: true, .. })
+            || !offset.is_multiple_of(al)
+            || self.types.align_of(c).max(1) < al
+            || (!auto_deref && obj.is_packed())
     }
 
     fn check_tuple_index(&mut self, loc: Loc, obj: &ast::Expr, index: u64) -> HareResult<HirExpr> {
@@ -879,6 +871,7 @@ impl Checker {
         let Some(elem) = elems.get(index as usize) else {
             return self.err(loc, format!("tuple index {index} out of bounds"));
         };
+        let packed = self.member_packed(&hobj, auto_deref, container_ty, elem.offset, elem.ty);
         Ok(HirExpr {
             loc,
             ty: elem.ty,
@@ -886,6 +879,7 @@ impl Checker {
                 obj: Box::new(hobj),
                 offset: elem.offset,
                 auto_deref,
+                packed,
             },
         })
     }
@@ -920,6 +914,11 @@ impl Checker {
         {
             return self.err(index.loc, "array index out of bounds");
         }
+        let in_array = matches!(
+            self.types.get(self.types.dealias(hobj.ty)).kind,
+            TyKind::Array { .. }
+        );
+        let packed = in_array && hobj.is_packed();
         Ok(HirExpr {
             loc,
             ty: elem_ty,
@@ -927,6 +926,7 @@ impl Checker {
                 obj: Box::new(hobj),
                 index: Box::new(hidx),
                 bounds_checked,
+                packed,
             },
         })
     }
@@ -1112,66 +1112,34 @@ impl Checker {
                 })
             }
             UnOp::Neg => {
-                // Handle `-128i8`, `-9223372036854775808i64`, `-42` directly on constant literals.
-                if let ExprKind::Int { val, suffix } = operand.kind {
-                    if suffix == NumSuffix::None && val <= (i64::MAX as u64) + 1 {
-                        let neg = -(val as i128);
-                        let ty = match hint {
-                            Some(h)
-                                if self.types.is_integer(self.types.dealias(h))
-                                    && !self.types.is_flexible(self.types.dealias(h))
-                                    && self
-                                        .types
-                                        .int_bounds(h)
-                                        .is_some_and(|(lo, hi)| neg >= lo && neg <= hi) =>
-                            {
-                                h
-                            }
-                            _ => self.types.mk_iconst(neg, neg),
-                        };
-                        return Ok(HirExpr {
-                            loc,
-                            ty,
-                            kind: HirExprKind::Const(ConstVal::Int(neg)),
-                        });
-                    }
-                    let signed_ty = match suffix {
-                        NumSuffix::I => Some(TypeId::INT),
-                        NumSuffix::I8 => Some(TypeId::I8),
-                        NumSuffix::I16 => Some(TypeId::I16),
-                        NumSuffix::I32 => Some(TypeId::I32),
-                        NumSuffix::I64 => Some(TypeId::I64),
-                        _ => None,
-                    };
-                    if let Some(ty) = signed_ty {
-                        let neg = -(val as i128);
-                        let sz = self.types.size_of(ty);
-                        let sv = match sz {
-                            1 => (neg as i8) as i128,
-                            2 => (neg as i16) as i128,
-                            4 => (neg as i32) as i128,
-                            _ => (neg as i64) as i128,
-                        };
-                        return Ok(HirExpr {
-                            loc,
-                            ty,
-                            kind: HirExprKind::Const(ConstVal::Int(sv)),
-                        });
-                    }
-                }
                 let hop = self.check_expr(operand, hint)?;
                 let d = self.types.dealias(hop.ty);
                 if !self.types.is_numeric(d) {
                     return self.err(loc, "unary '-' requires numeric operand");
                 }
-                let res_ty = if let TyKind::IconConst { min, max } = self.types.get(d).kind {
-                    let (Some(nmin), Some(nmax)) = (max.checked_neg(), min.checked_neg()) else {
+                // A flexible integer negates its range (6.7.35.3); a constant folds.
+                if let TyKind::IconConst { min, max } = self.types.get(d).kind {
+                    if -max < i128::from(i64::MIN) {
                         return self.err(loc, "integer negation overflow");
-                    };
-                    self.types.mk_iconst(nmin, nmax)
-                } else {
-                    hop.ty
-                };
+                    }
+                    let ty = self.types.mk_iconst(-max, -min);
+                    if let HirExprKind::Const(ConstVal::Int(v)) = hop.kind {
+                        return Ok(HirExpr {
+                            loc,
+                            ty,
+                            kind: HirExprKind::Const(ConstVal::Int(-v)),
+                        });
+                    }
+                    return Ok(HirExpr {
+                        loc,
+                        ty,
+                        kind: HirExprKind::Unary {
+                            op: UnOp::Neg,
+                            operand: Box::new(hop),
+                        },
+                    });
+                }
+                let res_ty = hop.ty;
                 Ok(HirExpr {
                     loc,
                     ty: res_ty,
@@ -1348,6 +1316,8 @@ impl Checker {
             });
         }
 
+        // Shift operands promote as well, rather than the result taking the first
+        // operand's type (6.7.39.1): the reference compiler's typing, which code relies on.
         let Some(mut common) = self.types.promote_numeric(hl.ty, hr.ty) else {
             return self.err(
                 loc,
@@ -1359,19 +1329,15 @@ impl Checker {
             );
         };
         let cd = self.types.dealias(common);
-        let is_int_op = matches!(
-            op,
-            BinOp::Mod | BinOp::Band | BinOp::Bor | BinOp::Bxor | BinOp::Shl | BinOp::Shr
-        );
-        let c_ok = if is_int_op {
-            self.types.is_integer(cd)
-        } else {
+        let c_ok = if is_cmp {
             self.types.is_numeric(cd)
                 || (matches!(op, BinOp::Eq | BinOp::Ne)
                     && matches!(
                         self.types.get(cd).kind,
                         TyKind::Prim(ast::PrimType::Rune) | TyKind::Rconst(_)
                     ))
+        } else {
+            self.types.arith_applies(op, cd)
         };
         if !c_ok {
             return self.err(
@@ -1410,8 +1376,7 @@ impl Checker {
         if self.types.is_flexible(expr.ty) || self.types.is_assignable(target, expr.ty) {
             return self.coerce_in_place(expr, target);
         }
-        Self::wrap_cast_in_place(expr, target);
-        Ok(())
+        self.wrap_cast_in_place(expr, target)
     }
 
     fn check_cast(
@@ -1422,16 +1387,30 @@ impl Checker {
         ty_ast: &ast::TypeExpr,
     ) -> HareResult<HirExpr> {
         let target = self.resolve_type(ty_ast)?;
-        let hint = if kind == CastKind::Cast {
-            Some(target)
-        } else {
-            None
-        };
-        let mut hval = self.check_expr(value, hint)?;
+        // Each form gives its type as the hint (6.7.36.2).
+        let mut hval = self.check_expr(value, Some(target))?;
         if self.types.is_flexible(hval.ty) {
             if kind == CastKind::Cast && self.types.flexible_fits(target, hval.ty) {
                 self.coerce_in_place(&mut hval, target)?;
                 return Ok(hval);
+            }
+            // A flexible value casts as its promotion (6.7.36.7); to a float, rune,
+            // or tagged union, and a flexible float to an integer, by its default type.
+            let td = self.types.dealias(target);
+            let via_default = match self.types.get(hval.ty).kind {
+                TyKind::IconConst { .. } => self.types.is_float(td) || td == TypeId::RUNE,
+                TyKind::Fconst => self.types.is_integer(td),
+                _ => false,
+            } || matches!(self.types.get(td).kind, TyKind::Tagged(_));
+            if kind == CastKind::Cast && !via_default {
+                return self.err(
+                    loc,
+                    format!(
+                        "cannot cast '{}' to '{}'",
+                        self.types.format_type(hval.ty),
+                        self.types.format_type(target)
+                    ),
+                );
             }
             self.lower_flexible_expr(&mut hval);
         }
@@ -1447,6 +1426,20 @@ impl Checker {
                         ),
                     );
                 }
+                if let Some(TagConv::OutOf(m)) = self.types.tagged_cast(target, hval.ty)
+                    && m != target
+                {
+                    self.wrap_cast_in_place(&mut hval, m)?;
+                }
+                if matches!(
+                    self.types.get(self.types.dealias(target)).kind,
+                    TyKind::Tagged(_)
+                ) {
+                    self.store_as_member(&mut hval, target)?;
+                    hval.loc = loc;
+                    return Ok(hval);
+                }
+                let conv = self.cast_conv(loc, hval.ty, target)?;
                 Ok(HirExpr {
                     loc,
                     ty: target,
@@ -1454,11 +1447,24 @@ impl Checker {
                         kind: CastKind::Cast,
                         value: Box::new(hval),
                         target,
+                        tag: None,
+                        conv,
                     },
                 })
             }
             CastKind::Assert | CastKind::Test => {
-                if !self.is_valid_type_test(hval.ty, target) {
+                // A nullable pointer may also name its own type, which selects a
+                // value that is not null (6.7.36.14).
+                let nullable_ref = |t: TypeId| match &self.types.get(self.types.dealias(t)).kind {
+                    TyKind::Pointer {
+                        nullable: true,
+                        referent,
+                    } => Some(self.types.dealias(*referent)),
+                    _ => None,
+                };
+                let own_type =
+                    nullable_ref(hval.ty).is_some_and(|r| nullable_ref(target) == Some(r));
+                if !own_type && !self.is_valid_type_test(hval.ty, target) {
                     return self.err(
                         loc,
                         format!(
@@ -1478,6 +1484,7 @@ impl Checker {
                 } else {
                     target
                 };
+                let tag = self.types.test_path(hval.ty, target);
                 Ok(HirExpr {
                     loc,
                     ty: res_ty,
@@ -1485,6 +1492,8 @@ impl Checker {
                         kind,
                         value: Box::new(hval),
                         target,
+                        tag,
+                        conv: None,
                     },
                 })
             }
@@ -1585,6 +1594,7 @@ impl Checker {
                 cases.push(HirMatchCase {
                     local: Some(lid),
                     ty: Some(e),
+                    tag: self.types.tag_path(hval.ty, e),
                     body: HirExpr {
                         loc,
                         ty: TypeId::NEVER,
@@ -1598,6 +1608,7 @@ impl Checker {
             cases.push(HirMatchCase {
                 local: None,
                 ty: Some(e),
+                tag: self.types.tag_path(hval.ty, e),
                 body,
             });
         }
@@ -1612,6 +1623,7 @@ impl Checker {
             cases.push(HirMatchCase {
                 local: Some(lid),
                 ty: Some(ok),
+                tag: self.types.tag_path(hval.ty, ok),
                 body: val,
             });
         }
@@ -1993,7 +2005,7 @@ impl Checker {
         ) {
             return self.err(loc, "free() requires a pointer, slice, or string");
         }
-        if let Some(sref) = Self::slice_ref_of(&h)
+        if let Some(sref) = Self::iter_subject_of(&h)
             && self.active_iter_slices.contains(&sref)
         {
             return self.err(loc, "cannot free slice while iterating over it");
@@ -2080,7 +2092,7 @@ impl Checker {
         if self.opts.strict_const && self.is_const_lvalue(&hobj) {
             return self.err(loc, "cannot modify const slice with append/insert");
         }
-        if let Some(sref) = Self::slice_ref_of(&hobj)
+        if let Some(sref) = Self::iter_subject_of(&hobj)
             && self.active_iter_slices.contains(&sref)
         {
             return self.err(loc, "cannot modify slice while iterating over it");
@@ -2183,7 +2195,7 @@ impl Checker {
         if self.opts.strict_const && self.is_const_lvalue(slice_obj) {
             return self.err(loc, "cannot delete from const slice");
         }
-        if let Some(sref) = Self::slice_ref_of(slice_obj)
+        if let Some(sref) = Self::iter_subject_of(slice_obj)
             && self.active_iter_slices.contains(&sref)
         {
             return self.err(loc, "cannot delete from slice while iterating over it");
@@ -2262,6 +2274,106 @@ impl Checker {
         expr.ty
     }
 
+    /// Lowers each expression of `e` still of a flexible type to its default
+    /// type (6.6.10.5).
+    pub(crate) fn default_flexible(&mut self, e: &mut HirExpr) {
+        self.lower_flexible_expr(e);
+        e.for_each_child_mut(&mut |c| self.default_flexible(c));
+    }
+
+    /// Converts the values yielded to or breaking `scope` to `target`, each
+    /// first promoted to `hint`; a bare one gives void.
+    pub(crate) fn coerce_yields(
+        &mut self,
+        e: &mut HirExpr,
+        scope: ScopeId,
+        target: TypeId,
+        hint: Option<TypeId>,
+    ) -> HareResult<()> {
+        if let HirExprKind::Yield { target: t, value } | HirExprKind::Break { target: t, value } =
+            &mut e.kind
+            && *t == scope
+        {
+            match value {
+                Some(v) => self.coerce_branch(v, target, hint)?,
+                None if self.types.dealias(target) != TypeId::VOID => {
+                    *value = Some(Box::new(self.void_as(e.loc, target)?));
+                }
+                None => {}
+            }
+        }
+        let mut res = Ok(());
+        e.for_each_child_mut(&mut |c| {
+            if res.is_ok() {
+                res = self.coerce_yields(c, scope, target, hint);
+            }
+        });
+        res
+    }
+
+    /// The type of a branch of type `t` tested for assignability to `hint`:
+    /// the test promotes a flexible branch (6.7.47.10, 6.11).
+    pub(crate) fn hinted_type(&mut self, t: TypeId, hint: Option<TypeId>) -> TypeId {
+        match hint {
+            Some(h) if self.types.is_flexible(t) => self.types.promote_flexible(h, t).unwrap_or(t),
+            _ => t,
+        }
+    }
+
+    /// Converts a branch to its construct's result type `target`, the type
+    /// the branch took from `hint` first.
+    pub(crate) fn coerce_branch(
+        &mut self,
+        v: &mut HirExpr,
+        target: TypeId,
+        hint: Option<TypeId>,
+    ) -> HareResult<()> {
+        let t = self.hinted_type(v.ty, hint);
+        if t != v.ty {
+            self.coerce_in_place(v, t)?;
+        }
+        self.coerce_result(v, target)
+    }
+
+    /// Converts a value a construct produces to its result type `target`. A tagged
+    /// value whose members the result type reduction (6.10) took into `target`
+    /// converts member by member.
+    pub(crate) fn coerce_result(&mut self, v: &mut HirExpr, target: TypeId) -> HareResult<()> {
+        if self.types.is_tagged(v.ty) && !self.types.is_assignable(target, v.ty) {
+            let td = self.types.dealias(target);
+            let reduced = self.types.reduce_result(&[v.ty, td]);
+            if reduced.is_some_and(|r| self.types.dealias(r) == td) {
+                return self.remap_in_place(v, target);
+            }
+        }
+        self.coerce_in_place(v, target)
+    }
+
+    /// Wraps the tagged value `v` in its conversion to `target` member by member.
+    fn remap_in_place(&mut self, v: &mut HirExpr, target: TypeId) -> HareResult<()> {
+        let mut pairs = Vec::new();
+        for (m, t) in self.types.reduced_members(v.ty, target) {
+            let Some(t) = t else {
+                let (m, t) = (self.types.format_type(m), self.types.format_type(target));
+                return self.internal_err(v.loc, format!("member '{m}' has no image in '{t}'"));
+            };
+            pairs.push((m, t));
+        }
+        Self::wrap_cast(v, target, Some(TagConv::Remap(pairs)));
+        Ok(())
+    }
+
+    /// The value void, converted to `ty`.
+    pub(crate) fn void_as(&mut self, loc: Loc, ty: TypeId) -> HareResult<HirExpr> {
+        let mut v = HirExpr {
+            loc,
+            ty: TypeId::VOID,
+            kind: HirExprKind::Const(ConstVal::Void),
+        };
+        self.coerce_in_place(&mut v, ty)?;
+        Ok(v)
+    }
+
     fn retype_flexible(&mut self, expr: &mut HirExpr, target: TypeId) -> HareResult<()> {
         if !self.types.is_flexible(expr.ty) {
             return Ok(());
@@ -2271,15 +2383,14 @@ impl Checker {
         // retypes them in one walk, not one walk per operator of a chain.
         let iconst = |ty| matches!(self.types.get(ty).kind, TyKind::IconConst { .. });
         let only_widens = iconst(expr.ty) && iconst(target);
+        let from = expr.ty;
         expr.ty = target;
         if only_widens {
             return Ok(());
         }
         match &mut expr.kind {
             HirExprKind::Const(cv) => {
-                if let Ok(new_cv) = self.cast_const_val(cv.clone(), expr.ty, target, expr.loc) {
-                    *cv = new_cv;
-                }
+                *cv = self.cast_const_val(cv.clone(), from, target, expr.loc)?;
             }
             HirExprKind::Unary { operand, .. } => {
                 self.retype_flexible(operand, target)?;
@@ -2293,12 +2404,70 @@ impl Checker {
                 self.retype_flexible(lhs, target)?;
                 self.retype_flexible(rhs, target)?;
             }
-            _ => {}
+            // A scope of a flexible type yields it; an if branch, a switch or
+            // match case, and a for loop's else branch have it.
+            HirExprKind::Compound { scope, .. } => {
+                let scope = *scope;
+                self.coerce_yields(expr, scope, target, None)?;
+            }
+            HirExprKind::For { scope, else_br, .. } => {
+                let scope = *scope;
+                if let Some(e) = else_br {
+                    self.retype_flexible(e, target)?;
+                }
+                self.coerce_yields(expr, scope, target, None)?;
+            }
+            HirExprKind::Switch { scope, cases, .. } => {
+                let scope = *scope;
+                for c in cases {
+                    self.retype_flexible(&mut c.body, target)?;
+                }
+                self.coerce_yields(expr, scope, target, None)?;
+            }
+            HirExprKind::Match { scope, cases, .. } => {
+                let scope = *scope;
+                for c in cases {
+                    self.retype_flexible(&mut c.body, target)?;
+                }
+                self.coerce_yields(expr, scope, target, None)?;
+            }
+            HirExprKind::If {
+                then_br, else_br, ..
+            }
+            | HirExprKind::IfLet {
+                then_br, else_br, ..
+            } => {
+                self.retype_flexible(then_br, target)?;
+                if let Some(e) = else_br {
+                    self.retype_flexible(e, target)?;
+                }
+            }
+            _ => {
+                let t = self.types.format_type(from);
+                return self.internal_err(expr.loc, format!("'{t}' retyped through no operand"));
+            }
         }
         Ok(())
     }
 
-    fn wrap_cast_in_place(expr: &mut HirExpr, target: TypeId) {
+    /// The conversion a validated cast takes into, out of, or between tagged unions.
+    fn cast_conv(&self, loc: Loc, from: TypeId, to: TypeId) -> HareResult<Option<TagConv>> {
+        let conv = self.types.tagged_cast(to, from);
+        let tagged = self.types.is_tagged(from) || self.types.is_tagged(to);
+        if conv.is_none() && tagged && self.types.dealias(from) != self.types.dealias(to) {
+            let (f, t) = (self.types.format_type(from), self.types.format_type(to));
+            return self.internal_err(loc, format!("cast from '{f}' to '{t}' selects no member"));
+        }
+        Ok(conv)
+    }
+
+    fn wrap_cast_in_place(&self, expr: &mut HirExpr, target: TypeId) -> HareResult<()> {
+        let conv = self.cast_conv(expr.loc, expr.ty, target)?;
+        Self::wrap_cast(expr, target, conv);
+        Ok(())
+    }
+
+    fn wrap_cast(expr: &mut HirExpr, target: TypeId, conv: Option<TagConv>) {
         let loc = expr.loc;
         let inner = core::mem::replace(
             expr,
@@ -2315,6 +2484,8 @@ impl Checker {
                 kind: CastKind::Cast,
                 value: Box::new(inner),
                 target,
+                tag: None,
+                conv,
             },
         };
     }
@@ -2329,21 +2500,17 @@ impl Checker {
             }
             return Ok(());
         }
+        if self.types.is_flexible(target) && !self.types.is_flexible(expr.ty) {
+            let from = self.types.format_type(expr.ty);
+            return self.internal_err(expr.loc, format!("'{from}' converted to a flexible type"));
+        }
+        let to_tagged = matches!(
+            self.types.get(self.types.dealias(target)).kind,
+            TyKind::Tagged(_)
+        );
         if self.types.is_flexible(expr.ty) {
-            let td = self.types.dealias(target);
-            if matches!(self.types.get(td).kind, TyKind::Tagged(_))
-                && let Some(sub) = self.types.tagged_select_subtype(target, expr.ty, true)
-            {
-                if matches!(
-                    self.types.get(self.types.dealias(sub)).kind,
-                    TyKind::Tagged(_)
-                ) {
-                    self.coerce_in_place(expr, sub)?;
-                } else {
-                    self.retype_flexible(expr, sub)?;
-                }
-                Self::wrap_cast_in_place(expr, target);
-                return Ok(());
+            if to_tagged && self.types.tagged_select_subtype(target, expr.ty).is_some() {
+                return self.store_as_member(expr, target);
             }
             if self.types.flexible_fits(target, expr.ty) {
                 self.retype_flexible(expr, target)?;
@@ -2373,16 +2540,37 @@ impl Checker {
             expr.ty = target;
             return Ok(());
         }
-        if self.types.dealias(expr.ty) != self.types.dealias(target)
-            || matches!(
-                self.types.get(self.types.dealias(target)).kind,
-                TyKind::Tagged(_)
-            )
-        {
-            Self::wrap_cast_in_place(expr, target);
+        if to_tagged {
+            return self.store_as_member(expr, target);
+        }
+        if self.types.dealias(expr.ty) != self.types.dealias(target) {
+            self.wrap_cast_in_place(expr, target)?;
         } else {
             expr.ty = target;
         }
         Ok(())
+    }
+
+    /// Converts `expr` into the tagged union `tagged` through the member it
+    /// selects (specification 6.7.47.9), so that a cast into a tagged union
+    /// holds a value of exactly one of its members, or of a tagged union of
+    /// its members, and constant evaluation and lowering select nothing.
+    fn store_as_member(&mut self, expr: &mut HirExpr, tagged: TypeId) -> HareResult<()> {
+        if let Some(m) = self.types.tagged_select_subtype(tagged, expr.ty)
+            && m != expr.ty
+        {
+            let m_tagged = matches!(
+                self.types.get(self.types.dealias(m)).kind,
+                TyKind::Tagged(_)
+            );
+            if self.types.is_flexible(expr.ty) && !m_tagged {
+                self.retype_flexible(expr, m)?;
+            } else if self.types.is_assignable(m, expr.ty) {
+                self.coerce_in_place(expr, m)?;
+            } else {
+                self.wrap_cast_in_place(expr, m)?;
+            }
+        }
+        self.wrap_cast_in_place(expr, tagged)
     }
 }

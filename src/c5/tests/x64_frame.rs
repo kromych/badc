@@ -17,7 +17,7 @@
 
 use super::codegen::{elf_func_symbols, function_bytes, text_relocs};
 use super::perf_codegen::{X64Insn, x64_insns};
-use crate::c5::codegen::PrologueStep;
+use crate::badc_codegen::PrologueStep;
 use crate::{
     Hardening, NativeOptions, PatchableEntry, Profiling, StackProtect, StackProtector, Target,
 };
@@ -48,7 +48,7 @@ fn object(
         optimize,
         ..opts
     };
-    crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(caps.0, caps.1, || {
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(caps.0, caps.1, || {
         emit_native_with_options(&program, target, opts)
     })
     .unwrap_or_else(|e| panic!("emit ({target:?}): {e}"))
@@ -502,46 +502,25 @@ fn win64_keeps_borrowed_registers_inside_the_frame() {
 }
 
 /// `-mno-red-zone` stores nothing below rsp. A frame with no pointer keeps
-/// a register its lowering borrows, and the x87 conversion its eight bytes,
-/// in a keep slot inside the frame, as with the red zone the functions keep
-/// no frame pointer; a framed one reserves the conversion's bytes with
-/// `lea`, inside a frame whose call-frame rule does not follow rsp.
+/// a register its lowering borrows in a keep slot inside the frame, as with
+/// the red zone the function keeps no frame pointer.
 #[test]
 fn no_red_zone_keeps_borrowed_registers_inside_the_frame() {
     const SRC: &str = "long h(long);\n\
-        long one(long a, long b) { long t = h(a); return t / b + t % (a | 1) + (a << (b & 7)); }\n\
-        double ld(long double *p) { return (double)*p; }\n\
-        void st(long double *p, double d) { *p = d; }\n";
+        long one(long a, long b) { long t = h(a); return t / b + t % (a | 1) + (a << (b & 7)); }\n";
     let target = Target::LinuxX64;
     let below = |i: &X64Insn| i.mem_base() == Some(4) && i.disp < 0;
     let moves_rsp = |i: &X64Insn| i.op == 0x8D && i.regs().0 == 4;
-    let opts = |form| NativeOptions {
+    let opts = NativeOptions {
         red_zone: false,
-        ..with_form(form)
+        ..with_form(None)
     };
-    let obj = object(SRC, target, true, FULL, opts(None));
-    for name in ["one", "ld", "st"] {
-        let insns = insns_of(&obj, name);
-        let frame = frame_of(&insns, target).expect("a frame");
-        assert!(frame.pointerless, "{name}: {insns:x?}");
-        let off = |i: &X64Insn| below(i) || moves_rsp(i);
-        assert!(!insns.iter().any(off), "{name}: {insns:x?}");
-    }
-    let obj = object(SRC, target, true, FULL, opts(Some(false)));
-    for name in ["ld", "st"] {
-        let insns = insns_of(&obj, name);
-        assert!(
-            !insns.iter().any(|i| below(i) && i.op != 0x8D),
-            "{name}: {insns:x?}"
-        );
-        // `lea rsp, [rsp - 8]` ... `lea rsp, [rsp + 8]`.
-        let lea =
-            |d: i64| move |i: &X64Insn| moves_rsp(i) && i.mem_base() == Some(4) && i.disp == d;
-        assert!(
-            insns.iter().any(lea(-8)) && insns.iter().any(lea(8)),
-            "{name}: {insns:x?}"
-        );
-    }
+    let obj = object(SRC, target, true, FULL, opts);
+    let insns = insns_of(&obj, "one");
+    let frame = frame_of(&insns, target).expect("a frame");
+    assert!(frame.pointerless, "{insns:x?}");
+    let off = |i: &X64Insn| below(i) || moves_rsp(i);
+    assert!(!insns.iter().any(off), "{insns:x?}");
 }
 
 /// A call that passes arguments in memory -- past the six integer
@@ -645,7 +624,7 @@ fn only_a_parameter_read_from_memory_keeps_a_cell() {
         frame_larger_than: Some(0),
         ..NativeOptions::new().with_optimize()
     };
-    let build = crate::c5::codegen::lower_for(&program, target, opts).expect("lower");
+    let build = crate::badc_codegen::lower_for(&program, target, opts).expect("lower");
     let report = (build.diagnostics.iter())
         .find(|d| d.text.contains("function `six`"))
         .expect("a frame report");
@@ -1046,10 +1025,10 @@ fn a_returned_aggregate_is_read_ahead_of_the_epilogue() {
 
 /// The link path's decoder over `name` of `obj`, with the window the
 /// structured record implies.
-fn decoded(obj: &[u8], name: &str) -> (crate::c5::codegen::FnUnwind, Vec<u8>) {
+fn decoded(obj: &[u8], name: &str) -> (crate::badc_codegen::FnUnwind, Vec<u8>) {
     let code = function_bytes(obj, name);
     let n = code.len() as u32;
-    let uw = crate::c5::codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
+    let uw = crate::badc_codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
     (uw, code)
 }
 

@@ -1,9 +1,9 @@
-use std::io::IsTerminal;
-
-use badc::{Compiler, NativeOptions, OnDemandSources, Vm, jit_run_with_sources};
+use badc::{Compiler, NativeOptions, OnDemandSources, Vm};
 
 use super::args::Cli;
-use super::diag::{colorize_diagnostic, eprint_diagnostic, eprint_error, rendered};
+use super::diag::{
+    color_diagnostics, colorize_diagnostic, eprint_diagnostic, eprint_error, rendered,
+};
 use super::inputs::{Inputs, StdinSource};
 use super::options::Mode;
 
@@ -21,8 +21,9 @@ fn with_run_macro(cli: &Cli, opts: badc::CompileOptions) -> badc::CompileOptions
 
 /// `--jit` / `--interp` run one translation unit in-process: the first
 /// `.c` is the unit and must define `main`; both join the on-demand
-/// sources to it. Either exits with the program's status.
-pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) -> ! {
+/// sources to it. `--interp` exits with the program's status; `--jit`
+/// returns the program for the initial thread to run.
+pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) -> super::Exec {
     let Inputs {
         sources,
         objects,
@@ -51,7 +52,11 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
         }
     };
     let copts = with_run_macro(cli, cli.front.compile_options(&src_path))
-        .with_track_includes(cli.front.show_includes);
+        .with_track_includes(cli.front.show_includes)
+        .with_wasm_simd128(cli.codegen.wasm_simd128)
+        .with_wasm_tail_call(cli.codegen.wasm_tail_call)
+        .with_wasm_exceptions(cli.codegen.wasm_exceptions)
+        .with_wasm_atomics(cli.codegen.wasm_atomics);
     let compiler = Compiler::with_options(contents, cli.target, copts);
     if cli.front.show_includes {
         for line in compiler.include_trace() {
@@ -65,7 +70,7 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
             std::process::exit(1);
         }
     };
-    let stderr_is_tty = std::io::stderr().is_terminal();
+    let stderr_is_tty = color_diagnostics();
     for line in &program.notes {
         eprintln!("{}", colorize_diagnostic(line, stderr_is_tty));
     }
@@ -95,6 +100,7 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
             .with_diag(cli.front.diag.clone());
         jit_opts.fixed_regs = cli.codegen.fixed_regs;
         jit_opts.frame_larger_than = cli.codegen.frame_larger_than;
+        jit_opts.dump_ssa = cli.codegen.dump_ssa;
         if cli.front.optimize {
             jit_opts = jit_opts.with_optimize();
         }
@@ -107,13 +113,7 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
         );
         let sources = OnDemandSources::new(badc::Target::host(), front)
             .with_required(cli.link.required.clone());
-        match jit_run_with_sources(&program, &c_args, jit_opts, &sources, &mut report) {
-            Ok(code) => std::process::exit(code),
-            Err(e) => {
-                eprint_diagnostic(e);
-                std::process::exit(1);
-            }
-        }
+        return super::jit_exec(&program, &c_args, jit_opts, &sources, &mut report);
     }
     let front = with_run_macro(
         cli,
@@ -127,6 +127,9 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
     }
     if cli.trace {
         vm = vm.with_trace();
+    }
+    if cli.codegen.dump_ssa {
+        eprint!("{}", vm.ssa_dump());
     }
     match vm.run() {
         Ok(res) => {

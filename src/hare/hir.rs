@@ -2,9 +2,9 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::ast::{AllocKind, BinOp, CastKind, ForKind, FuncFlags, Ident, UnOp};
+use super::ast::{AllocKind, BinOp, CastKind, ForKind, FuncFlags, Ident, PrimType, UnOp};
 use super::error::Loc;
-use super::types::{TypeId, TypeStore};
+use super::types::{TagConv, TagPath, TyKind, TypeId, TypeStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SymId(pub u32);
@@ -85,6 +85,56 @@ pub enum ConstVal {
 /// A constant array of `len` elements: `elems`, then the last of them
 /// repeated, as `[a, b...]` writes one. An expansion or a default of a
 /// large array stores one element rather than all of them.
+impl ConstVal {
+    /// The little-endian representation of a scalar constant of type `ty`
+    /// and its size, or None when `ty` is no scalar of this constant's kind.
+    pub fn scalar_bytes(&self, ts: &TypeStore, ty: TypeId) -> Option<([u8; 8], usize)> {
+        let d = ts.enum_storage(ty);
+        let size = usize::try_from(ts.size_of(d))
+            .ok()
+            .filter(|s| (1..=8).contains(s))?;
+        let int_like = ts.is_integer(d) || d == TypeId::RUNE;
+        let ptr_like = matches!(ts.get(d).kind, TyKind::Pointer { .. }) || d == TypeId::UINTPTR;
+        let bits = match (&ts.get(d).kind, self) {
+            (TyKind::Prim(PrimType::Bool), ConstVal::Bool(b)) => u64::from(*b),
+            (_, ConstVal::Int(n)) if int_like => *n as u64,
+            (_, ConstVal::Uint(n)) if int_like || ptr_like => *n,
+            (_, ConstVal::Rune(r)) if int_like => u64::from(*r),
+            (TyKind::Prim(PrimType::F32), ConstVal::Float(f)) => u64::from((*f as f32).to_bits()),
+            (TyKind::Prim(PrimType::F64), ConstVal::Float(f)) => f.to_bits(),
+            (_, ConstVal::Null) if ptr_like => 0,
+            _ => return None,
+        };
+        Some((bits.to_le_bytes(), size))
+    }
+
+    /// The scalar constant of type `ty` whose representation is `bytes`.
+    pub fn from_scalar_bytes(ts: &TypeStore, ty: TypeId, bytes: &[u8]) -> Option<ConstVal> {
+        let d = ts.enum_storage(ty);
+        let size = bytes.len();
+        if ts.size_of(d) != size as u64 || !(1..=8).contains(&size) {
+            return None;
+        }
+        let mut buf = [0u8; 8];
+        buf[..size].copy_from_slice(bytes);
+        let bits = u64::from_le_bytes(buf);
+        Some(match ts.get(d).kind {
+            TyKind::Prim(PrimType::Bool) => ConstVal::Bool(bits != 0),
+            TyKind::Prim(PrimType::F32) => ConstVal::Float(f64::from(f32::from_bits(bits as u32))),
+            TyKind::Prim(PrimType::F64) => ConstVal::Float(f64::from_bits(bits)),
+            TyKind::Prim(PrimType::Rune) => ConstVal::Rune(bits as u32),
+            TyKind::Pointer { .. } if bits == 0 => ConstVal::Null,
+            TyKind::Pointer { .. } => ConstVal::Uint(bits),
+            _ if ts.is_signed(d) => {
+                let shift = 64 - 8 * size as u32;
+                ConstVal::Int(i128::from(((bits << shift) as i64) >> shift))
+            }
+            _ if ts.is_integer(d) => ConstVal::Uint(bits),
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConstArray {
     pub elems: Vec<ConstVal>,
@@ -263,6 +313,194 @@ pub struct HirExpr {
     pub kind: HirExprKind,
 }
 
+impl HirExpr {
+    /// Whether the object this expression designates may be misaligned for its type.
+    pub fn is_packed(&self) -> bool {
+        match self.kind {
+            HirExprKind::Field { packed, .. }
+            | HirExprKind::TupleIndex { packed, .. }
+            | HirExprKind::Index { packed, .. } => packed,
+            _ => false,
+        }
+    }
+
+    /// Whether evaluating the expression cannot modify an object: names,
+    /// constants, and the reads, operators, casts, and literals built from them,
+    /// a literal writing only the new object it makes. A bounds check, division,
+    /// or type assertion among them that fails aborts and does not return. Any
+    /// other form, including one added later, counts as one that may.
+    pub fn cannot_modify(&self) -> bool {
+        use HirExprKind as K;
+        match &self.kind {
+            K::Const(_) | K::GlobalRef(_) | K::FuncRef(_) | K::LocalRef(_) => true,
+            K::Field { obj: e, .. }
+            | K::TupleIndex { obj: e, .. }
+            | K::Unary { operand: e, .. }
+            | K::Cast { value: e, .. }
+            | K::Len(e) => e.cannot_modify(),
+            K::Index { obj, index, .. } => obj.cannot_modify() && index.cannot_modify(),
+            K::Slice {
+                obj, start, end, ..
+            } => {
+                obj.cannot_modify()
+                    && start.as_ref().is_none_or(|e| e.cannot_modify())
+                    && end.as_ref().is_none_or(|e| e.cannot_modify())
+            }
+            K::Binary { lhs, rhs, .. } => lhs.cannot_modify() && rhs.cannot_modify(),
+            K::ArrayLit { elems, .. } => elems.iter().all(HirExpr::cannot_modify),
+            K::TupleLit(members)
+            | K::StructLit {
+                fields: members, ..
+            } => members.iter().all(|(_, e)| e.cannot_modify()),
+            _ => false,
+        }
+    }
+
+    /// Whether the value is a new object no other expression designates.
+    pub fn is_new_object(&self) -> bool {
+        use HirExprKind as K;
+        matches!(
+            self.kind,
+            K::Const(_)
+                | K::Call { .. }
+                | K::ArrayLit { .. }
+                | K::TupleLit(_)
+                | K::StructLit { .. }
+        )
+    }
+
+    /// Calls `f` on each expression `self` holds directly.
+    pub(crate) fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut HirExpr)) {
+        fn opt(e: &mut Option<Box<HirExpr>>, f: &mut dyn FnMut(&mut HirExpr)) {
+            if let Some(e) = e {
+                f(e);
+            }
+        }
+        use HirExprKind as K;
+        match &mut self.kind {
+            K::Const(_)
+            | K::GlobalRef(_)
+            | K::FuncRef(_)
+            | K::LocalRef(_)
+            | K::Continue { .. }
+            | K::VaStart => {}
+            K::Field { obj: e, .. }
+            | K::TupleIndex { obj: e, .. }
+            | K::Unary { operand: e, .. }
+            | K::Cast { value: e, .. }
+            | K::Defer(e)
+            | K::Free(e)
+            | K::Len(e)
+            | K::VaEnd(e)
+            | K::VaArg { ap: e }
+            | K::Delete { expr: e, .. } => f(e),
+            K::Index { obj, index, .. } => {
+                f(obj);
+                f(index);
+            }
+            K::Slice {
+                obj, start, end, ..
+            } => {
+                f(obj);
+                opt(start, f);
+                opt(end, f);
+            }
+            K::Binary { lhs, rhs, .. } => {
+                f(lhs);
+                f(rhs);
+            }
+            K::Assign { target, value, .. } => {
+                opt(target, f);
+                f(value);
+            }
+            K::Call { callee, args } => {
+                f(callee);
+                args.iter_mut().for_each(f);
+            }
+            K::ArrayLit { elems: es, .. } | K::Compound { stmts: es, .. } => {
+                es.iter_mut().for_each(f);
+            }
+            K::TupleLit(fields) | K::StructLit { fields, .. } => {
+                fields.iter_mut().for_each(|(_, e)| f(e));
+            }
+            K::Binding(bindings) => bindings.iter_mut().for_each(|b| f(&mut b.init)),
+            K::If {
+                cond: c,
+                then_br,
+                else_br,
+            }
+            | K::IfLet {
+                init: c,
+                then_br,
+                else_br,
+                ..
+            } => {
+                f(c);
+                f(then_br);
+                opt(else_br, f);
+            }
+            K::For {
+                bindings,
+                cond,
+                afterthought,
+                body,
+                else_br,
+                iter_target,
+                ..
+            } => {
+                opt(bindings, f);
+                if let Some(t) = iter_target {
+                    f(&mut t.source);
+                    opt(&mut t.bind, f);
+                }
+                opt(cond, f);
+                opt(afterthought, f);
+                f(body);
+                opt(else_br, f);
+            }
+            K::Switch { value, cases, .. } => {
+                f(value);
+                cases.iter_mut().for_each(|c| f(&mut c.body));
+            }
+            K::Match { value, cases, .. } => {
+                f(value);
+                cases.iter_mut().for_each(|c| f(&mut c.body));
+            }
+            K::Break { value, .. } | K::Yield { value, .. } | K::Return { value } => opt(value, f),
+            K::Assert { cond, message, .. } => {
+                opt(cond, f);
+                opt(message, f);
+            }
+            K::Alloc { init, cap, .. } => {
+                f(init);
+                opt(cap, f);
+            }
+            K::Append {
+                object,
+                value,
+                length,
+                ..
+            } => {
+                f(object);
+                f(value);
+                opt(length, f);
+            }
+            K::Insert {
+                object,
+                index,
+                value,
+                length,
+                ..
+            } => {
+                f(object);
+                f(index);
+                f(value);
+                opt(length, f);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum HirExprKind {
     Const(ConstVal),
@@ -275,16 +513,20 @@ pub enum HirExprKind {
         offset: u64,
         /// True when `obj` is a pointer that auto-dereferences.
         auto_deref: bool,
+        /// True when the member may be misaligned for its type.
+        packed: bool,
     },
     TupleIndex {
         obj: Box<HirExpr>,
         offset: u64,
         auto_deref: bool,
+        packed: bool,
     },
     Index {
         obj: Box<HirExpr>,
         index: Box<HirExpr>,
         bounds_checked: bool,
+        packed: bool,
     },
     Slice {
         obj: Box<HirExpr>,
@@ -306,6 +548,10 @@ pub enum HirExprKind {
         kind: CastKind,
         value: Box<HirExpr>,
         target: TypeId,
+        /// What a type test or assertion reaches in a tagged union (`TypeStore::test_path`).
+        tag: Option<TagPath>,
+        /// How a cast converts into, out of, or between tagged unions.
+        conv: Option<TagConv>,
     },
     Assign {
         op: Option<BinOp>,
@@ -340,6 +586,7 @@ pub enum HirExprKind {
     IfLet {
         local: Option<LocalId>,
         expected_ty: TypeId,
+        tag: Option<TagPath>,
         init: Box<HirExpr>,
         then_br: Box<HirExpr>,
         else_br: Option<Box<HirExpr>>,
@@ -439,6 +686,11 @@ pub struct HirIterTarget {
     pub dest: HirBindDest,
     pub elem_ty: TypeId,
     pub source: Box<HirExpr>,
+    /// The pattern's binding from `dest`, converted to a declared type not the element's.
+    pub bind: Option<Box<HirExpr>>,
+    /// For an iterator, the paths to its `done` member and to its element.
+    pub done_tag: Option<TagPath>,
+    pub elem_tag: Option<TagPath>,
 }
 
 #[derive(Debug, Clone)]
@@ -452,6 +704,7 @@ pub struct HirMatchCase {
     pub local: Option<LocalId>,
     /// `None` for default case.
     pub ty: Option<TypeId>,
+    pub tag: Option<TagPath>,
     pub body: HirExpr,
 }
 

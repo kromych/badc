@@ -18,9 +18,9 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::cond::Operand;
 use super::text::{MAX_LITERAL_PREFIX, literal_prefix_len, pp_number_len, skip_literal};
 use super::{FnMacro, Preprocessor, SavedMacro};
-use crate::c5::codegen::Target;
 use crate::c5::ident::{self, Dollar, key};
 
 // Hide-set elements merged on this thread, for a test of what a chain of
@@ -213,6 +213,8 @@ pub(super) struct ExpScratch {
     pool: Vec<Vec<Tok>>,
     /// [`Exp::note_origins`]'s record for the line.
     origins: Vec<u32>,
+    /// The macro whose replacement list each buffer holds, by arena id.
+    body_names: Vec<(u32, String)>,
     /// The line's expansion passed [`MAX_EXPANSION_TOKENS`] and stopped.
     too_large: bool,
 }
@@ -258,6 +260,9 @@ pub(super) type Place = (u32, u32, bool);
 pub(super) struct Placing<'a> {
     pub places: &'a mut Vec<Place>,
     pub runs: bool,
+    /// Where to note the number and character constants a replacement
+    /// list gave, by output offset, with the macro's name.
+    pub literals: Option<&'a mut Vec<(u32, String)>>,
 }
 
 /// Arena id of the line [`Exp`] substitutes, the first buffer it adds.
@@ -298,6 +303,7 @@ impl<'a> Exp<'a> {
         ar.hs_pool.clear();
         ar.too_large = false;
         ar.origins.clear();
+        ar.body_names.clear();
         Exp {
             pp,
             filename,
@@ -522,9 +528,13 @@ impl<'a> Exp<'a> {
         relex_safe: bool,
         placing: Option<Placing<'_>>,
     ) {
-        let (mut places, runs) = match placing {
-            Some(Placing { places, runs }) => (Some(places), runs),
-            None => (None, false),
+        let (mut places, runs, mut literals) = match placing {
+            Some(Placing {
+                places,
+                runs,
+                literals,
+            }) => (Some(places), runs, literals),
+            None => (None, false, None),
         };
         let mut last: Option<Place> = None;
         let mut cap = toks.len();
@@ -563,6 +573,12 @@ impl<'a> Exp<'a> {
                     p.push(place);
                 }
                 last = Some(place);
+            }
+            if let Some(l) = literals.as_deref_mut()
+                && matches!(t.kind, TokKind::Number | TokKind::Char)
+                && let Some((_, name)) = self.ar.body_names.iter().find(|b| b.0 == t.buf)
+            {
+                l.push((out.len() as u32, name.clone()));
             }
             out.push_str(text);
             prev_kind = t.kind;
@@ -753,6 +769,9 @@ impl<'a> Exp<'a> {
     fn body_toks(&mut self, name: &str, body: &str) -> (Vec<Tok>, bool) {
         let (bbuf, toks, has_paste) = self.pp.cached_body(name, body);
         let bid = self.buf_id(&bbuf);
+        if self.pp.macro_log.is_some() && !self.ar.body_names.iter().any(|b| b.0 == bid) {
+            self.ar.body_names.push((bid, name.to_string()));
+        }
         let mut out = self.take_vec();
         out.reserve(toks.len());
         out.extend(toks.iter().map(|t| Tok { buf: bid, ..*t }));
@@ -786,8 +805,8 @@ impl<'a> Exp<'a> {
             if self.ar.too_large || out.len() + rest.len() > most {
                 if !self.ar.too_large {
                     self.ar.too_large = true;
-                    pp.record_pp_error(crate::c5::error::C5Error::at(
-                        crate::c5::diag::Code::LIMIT,
+                    pp.record_pp_error(crate::badc_codegen::error::C5Error::at(
+                        crate::badc_codegen::diag::Code::LIMIT,
                         self.filename,
                         self.src_line(),
                         format!("a macro expands to more than {most} tokens"),
@@ -1129,28 +1148,62 @@ impl<'a> Exp<'a> {
     /// followed by that shape is left alone for the caller to pass through.
     /// The verdict is the one the conditional path reports.
     fn has_operator(&mut self, tok: Tok, rest: &mut Vec<Tok>, out: &mut Vec<Tok>) -> bool {
-        let known: fn(&str, Target) -> bool = match self.text(tok) {
-            "__has_builtin" => super::builtins::has_builtin,
-            "__has_attribute" => super::cond::has_attribute,
-            _ => return false,
+        let Some(form) = self.pp.check_operator(self.text(tok)) else {
+            return false;
         };
-        let n = rest.len();
-        if n < 3 {
+        let Some((operand, taken)) = self.check_operand(rest, form) else {
             return false;
-        }
-        let (open, arg, close) = (rest[n - 1], rest[n - 2], rest[n - 3]);
-        if self.text(open) != "(" || arg.kind != TokKind::Ident || self.text(close) != ")" {
-            return false;
-        }
-        let verdict = known(self.text(arg), self.pp.target);
-        rest.truncate(n - 3);
-        let t = self.synth(
-            (if verdict { "1" } else { "0" }).to_string(),
-            TokKind::Number,
-            tok.space,
-        );
+        };
+        let value = self.pp.check_value(self.text(tok), &operand);
+        rest.truncate(rest.len() - taken);
+        let t = self.synth(value.to_string(), TokKind::Number, tok.space);
         out.push(t);
         true
+    }
+
+    /// The operand of the form `form` in the `( ... )` at the tail of the
+    /// reversed stream `rest`, as `cond::check_operand` spells it, and the
+    /// count of tokens it spans.
+    fn check_operand(&self, rest: &[Tok], form: Operand) -> Option<(String, usize)> {
+        let mut toks = rest.iter().rev().copied();
+        if self.text(toks.next()?) != "(" {
+            return None;
+        }
+        let mut args = Vec::new();
+        for t in toks.by_ref().take(5) {
+            if self.text(t) == ")" {
+                break;
+            }
+            args.push(t);
+        }
+        let taken = args.len() + 2;
+        if taken > rest.len() || self.text(rest[rest.len() - taken]) != ")" {
+            return None;
+        }
+        let text = |t: &Tok| self.text(*t);
+        let ident = |t: &Tok| t.kind == TokKind::Ident;
+        let operand = match (form, args.as_slice()) {
+            (Operand::Name | Operand::Attribute, [a]) if ident(a) => text(a).to_string(),
+            (Operand::Attribute, [v, c, a]) if ident(v) && text(c) == "::" && ident(a) => {
+                format!("{}::{}", text(v), text(a))
+            }
+            (Operand::Attribute, [v, c, d, a])
+                if ident(v) && text(c) == ":" && text(d) == ":" && ident(a) =>
+            {
+                format!("{}::{}", text(v), text(a))
+            }
+            (Operand::Warning, strs) if !strs.is_empty() => {
+                let mut joined = String::new();
+                for t in strs {
+                    let inner = text(t).strip_prefix('"').and_then(|x| x.strip_suffix('"'));
+                    joined.push_str(inner.filter(|_| t.kind == TokKind::Str)?);
+                }
+                joined
+            }
+            (Operand::Token, [a]) => text(a).to_string(),
+            _ => return None,
+        };
+        Some((operand, taken))
     }
 
     /// Whether the body token at `at` sits in a plain parameter
@@ -1613,7 +1666,7 @@ impl Preprocessor {
                     && (line.contains("push_macro") || line.contains("pop_macro"));
                 if is_dynamic_predefine(&name)
                     || state_operator
-                    || matches!(&*name, "__has_builtin" | "__has_attribute")
+                    || self.check_operator(&name).is_some()
                     || self.macros.contains_key(&*name)
                     || self.fn_macros.contains_key(&*name)
                 {
@@ -1658,8 +1711,8 @@ impl Preprocessor {
                 plural(want)
             )
         };
-        self.record_pp_error(crate::c5::error::C5Error::at(
-            crate::c5::diag::Code::MACRO,
+        self.record_pp_error(crate::badc_codegen::error::C5Error::at(
+            crate::badc_codegen::diag::Code::MACRO,
             filename,
             line_no,
             &msg,
@@ -1693,8 +1746,8 @@ impl Preprocessor {
             return;
         }
         let msg = format!("`##` cannot appear at either end of the replacement list of `{name}`");
-        self.record_pp_error(crate::c5::error::C5Error::at(
-            crate::c5::diag::Code::MACRO,
+        self.record_pp_error(crate::badc_codegen::error::C5Error::at(
+            crate::badc_codegen::diag::Code::MACRO,
             filename,
             line_no,
             &msg,

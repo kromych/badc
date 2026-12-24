@@ -33,7 +33,7 @@ Disassembly of section .text:
                	je	<addr>
                	movq	$-0x1, %rax
                	retq
-               	incq	%rax
+               	incl	%eax
                	jmp	<addr>
                	cmpl	$0x1, %edi
                	jne	<addr>

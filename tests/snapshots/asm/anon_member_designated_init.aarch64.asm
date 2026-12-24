@@ -17,8 +17,8 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	stur	x0, [x29, #-0x8]
-               	ldur	x0, [x29, #-0x8]
+               	str	x0, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -28,22 +28,21 @@ Disassembly of section .text:
                	str	x22, [sp, #0x10]
                	stp	x29, x30, [sp, #0xb0]
                	add	x29, sp, #0xb0
-               	stur	wzr, [x29, #-0x88]
+               	str	wzr, [sp, #0x28]
                	mov	x0, #0x7                // =7
-               	stur	w0, [x29, #-0x30]
+               	str	w0, [sp, #0x80]
                	mov	x0, #0x10               // =16
-               	stur	x0, [x29, #-0x28]
-               	sub	x0, x29, #0x88
-               	stur	x0, [x29, #-0x20]
-               	ldursw	x20, [x29, #-0x30]
-               	ldur	x21, [x29, #-0x20]
-               	ldur	x22, [x29, #-0x28]
-               	sub	x0, x29, #0x18
+               	str	x0, [sp, #0x88]
+               	add	x0, sp, #0x28
+               	str	x0, [sp, #0x90]
+               	ldrsw	x20, [sp, #0x80]
+               	ldr	x21, [sp, #0x90]
+               	ldr	x22, [sp, #0x88]
+               	add	x0, sp, #0x98
                	stp	xzr, xzr, [x0]
                	str	xzr, [x0, #0x10]
-               	stur	w20, [x29, #-0x18]
-               	stur	x21, [x29, #-0x10]
-               	stur	x22, [x29, #-0x8]
+               	str	w20, [sp, #0x98]
+               	stp	x21, x22, [sp, #0xa0]
                	bl	<addr>
                	ldrsw	x1, [x0]
                	cmp	w1, w20
@@ -54,21 +53,20 @@ Disassembly of section .text:
                	ldr	x0, [x0, #0x10]
                	cmp	x0, x22
                	b.ne	<addr>
-               	sub	x0, x29, #0x80
+               	add	x0, sp, #0x30
                	stp	xzr, xzr, [x0]
                	str	xzr, [x0, #0x10]
                	mov	x1, #0x3                // =3
-               	stur	w1, [x29, #-0x80]
-               	sub	x1, x29, #0x88
-               	stur	x1, [x29, #-0x78]
-               	mov	x1, #0x8                // =8
-               	stur	x1, [x29, #-0x70]
+               	str	w1, [sp, #0x30]
+               	add	x1, sp, #0x28
+               	mov	x2, #0x8                // =8
+               	stp	x1, x2, [sp, #0x38]
                	bl	<addr>
                	ldrsw	x1, [x0]
                	cmp	w1, #0x3
                	b.ne	<addr>
                	ldr	x2, [x0, #0x8]
-               	sub	x1, x29, #0x88
+               	add	x1, sp, #0x28
                	cmp	x2, x1
                	b.ne	<addr>
                	ldr	x0, [x0, #0x10]
@@ -79,22 +77,22 @@ Disassembly of section .text:
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0xc0
                	ret
-               	sub	x0, x29, #0x50
+               	add	x0, sp, #0x60
                	stp	xzr, xzr, [x0]
                	stp	xzr, xzr, [x0, #0x10]
                	mov	x2, #0x5                // =5
-               	stur	w2, [x29, #-0x50]
-               	stur	x1, [x29, #-0x48]
+               	str	w2, [sp, #0x60]
+               	str	x1, [sp, #0x68]
                	mov	x1, #0x4                // =4
-               	stur	x1, [x29, #-0x40]
+               	str	x1, [sp, #0x70]
                	mov	x1, #0x9                // =9
-               	stur	w1, [x29, #-0x38]
+               	str	w1, [sp, #0x78]
                	bl	<addr>
                	ldrsw	x1, [x0]
                	cmp	w1, #0x5
                	b.ne	<addr>
                	ldr	x1, [x0, #0x8]
-               	sub	x2, x29, #0x88
+               	add	x2, sp, #0x28
                	cmp	x1, x2
                	b.ne	<addr>
                	ldr	x1, [x0, #0x10]
@@ -108,7 +106,7 @@ Disassembly of section .text:
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0xc0
                	ret
-               	sub	x0, x29, #0x68
+               	add	x0, sp, #0x48
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]

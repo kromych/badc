@@ -3,9 +3,9 @@
 //! `__imp_<name>`, the PE import convention. A function definition marked
 //! dllimport is an error (MSVC C2491).
 
-use super::super::diag::Code;
 use super::Compiler;
-use crate::c5::codegen::BinaryFormat;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::target::BinaryFormat;
 use alloc::format;
 
 /// The declaration of a function or object that may carry `dllimport`.
@@ -52,7 +52,7 @@ impl Compiler {
         &mut self,
         id_idx: usize,
         d: DllImportDecl,
-    ) -> Result<(), crate::c5::C5Error> {
+    ) -> Result<(), crate::badc_codegen::C5Error> {
         let marked = self.dllimport_requested();
         let name = self.symbols[id_idx].name.clone();
         let is_object = self.symbols[id_idx].class == crate::c5::token::Token::Glo as i64;

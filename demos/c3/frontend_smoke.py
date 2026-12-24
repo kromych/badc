@@ -20,11 +20,19 @@ badc's C3 frontend over the same pinned c3c source tree:
   3. `lib/std`: every hosted module (not `_nolibc`) is imported by a stub
      `main` and built and linked.
 
-Each count has a floor for the host in `FLOORS`; the script exits nonzero
-when a count falls below its floor or a file crashes badc. It exits 0 with
-a skip line when the c3c archive cannot be fetched or badc was built
-without the `c3` feature. Override the badc binary via `$BADC` (default:
+Each file, directory, test and module has a verdict, compared with the keys
+`expected/<host>.txt` lists (`demos/_expected.py`): `suite <file>` (accepted
+or refused as expected), `suite-lines <file>` (refused at every expected
+line), `unit <directory>` (built, and its runner exits 0), `unit-test
+<directory> <test>` and `std <module>`. A listed key that does not pass, or a
+file that crashes badc, fails the run; an unlisted key that passes is
+reported as newly passing, and a host kind with no list fails the run.
+`--record` writes the host's list from the run. The script also fails when
+the c3c archive cannot be fetched or badc was built without the `c3`
+feature. Override the badc binary via `$BADC` (default:
 `target/release/badc[.exe]`).
+
+    python3 demos/c3/frontend_smoke.py [--record]
 """
 
 from __future__ import annotations
@@ -42,24 +50,14 @@ C3_DEMO = Path(__file__).resolve().parent
 sys.path.insert(0, str(C3_DEMO))
 import smoke  # noqa: E402
 
+sys.path.insert(0, str(C3_DEMO.parent))
+import _expected  # noqa: E402
+
 SRC = smoke.SRC
 EXE = smoke.EXE
-
-_SUITE = {"suite_accept": 1032, "suite_refuse": 720, "suite_refuse_lines": 598}
-# TODO: on Windows a C3 program that imports lib/std does not link: the
-# driver neither honors `@link` nor adds the system libraries c3c links by
-# default (dbghelp, ws2_32, the UCRT), so no unit test or module builds yet.
-_NO_WINDOWS_LINK = {"unit_dirs": 0, "unit_tests": 0, "std_modules": 0}
-
-# The counts measured on each host kind at the pinned c3c commit. A host
-# kind without an entry takes the lowest floor of each count.
-FLOORS: dict[str, dict[str, int]] = {
-    "macos-aarch64": {**_SUITE, "unit_dirs": 21, "unit_tests": 2169, "std_modules": 159},
-    "linux-x64": {**_SUITE, "unit_dirs": 21, "unit_tests": 2157, "std_modules": 159},
-    "linux-aarch64": {**_SUITE, "unit_dirs": 21, "unit_tests": 2157, "std_modules": 159},
-    "windows-x64": {**_SUITE, **_NO_WINDOWS_LINK},
-    "windows-arm64": {**_SUITE, **_NO_WINDOWS_LINK},
-}
+SUITE_TIMEOUT = 300
+UNIT_BUILD_TIMEOUT = 600
+UNIT_RUN_TIMEOUT = 300
 
 
 def log(msg: str) -> None:
@@ -75,7 +73,7 @@ def has_c3_frontend(badc: Path) -> bool:
 def run(cmd: list[str], cwd: Path | None = None, timeout: int = 300) -> tuple[int | None, str]:
     try:
         p = subprocess.run(
-            cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout
+            cmd, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout
         )
         return p.returncode, p.stdout + p.stderr
     except subprocess.TimeoutExpired:
@@ -87,7 +85,7 @@ def split_test(path: Path) -> tuple[list[dict], dict]:
     default_name = path.stem + ".c3"
     cur = {"name": default_name, "lines": [], "errors": [], "output": False}
     files = [cur]
-    opts = {"target": None, "safe": None, "skip": False}
+    opts = {"target": None, "safe": None, "skip": False, "opt": []}
     for raw in path.read_text(encoding="utf-8", errors="replace").split("\n"):
         line = raw.rstrip("\r")
         if line.startswith("// #") or line.startswith("/* #"):
@@ -104,6 +102,8 @@ def split_test(path: Path) -> tuple[list[dict], dict]:
                 opts["target"] = val
             elif key == "safe":
                 opts["safe"] = val == "yes"
+            elif key == "opt":
+                opts["opt"].append(val)
             elif key in ("file", "expect"):
                 cur = {"name": val, "lines": [], "errors": [], "output": key == "expect"}
                 files.append(cur)
@@ -138,12 +138,23 @@ def badc_target(t: str | None) -> str | None:
     return direct.get(t) or ("linux-aarch64" if "aarch64" in t else "linux-x64")
 
 
-def suite_one(badc: Path, std: str, path: Path) -> str:
+def feature_opts(opt: list[str]) -> list[str]:
+    """The `-D NAME` and `-U NAME` pairs of a test's `#opt` lines, which set
+    and remove features; badc's driver has no counterpart for the rest."""
+    out = []
+    for flag, name in zip(opt, opt[1:]):
+        if flag in ("-D", "-U"):
+            out.append(flag + name)
+    return out
+
+
+def suite_one(badc: Path, std: str, path: Path) -> tuple[str, bool, float]:
+    """The file's verdict, whether it expects errors, and the check's time."""
     inputs, opts = split_test(path)
     target = badc_target(opts["target"])
-    if opts["skip"] or target == "":
-        return "skip"
     expected = sum(len(f["errors"]) for f in inputs)
+    if opts["skip"] or target == "":
+        return "skip", bool(expected), 0.0
     with tempfile.TemporaryDirectory(prefix="c3fs-") as d:
         names = []
         for f in inputs:
@@ -158,30 +169,55 @@ def suite_one(badc: Path, std: str, path: Path) -> str:
             cmd.append("--target=" + target)
         if opts["safe"] is False:
             cmd.append("--c3-no-checks")
-        rc, out = run(cmd + names, cwd=Path(d))
+        cmd += feature_opts(opts["opt"])
+        start = time.monotonic()
+        rc, out = run(cmd + names, cwd=Path(d), timeout=SUITE_TIMEOUT)
+        took = time.monotonic() - start
     if rc is None or rc < 0 or rc > 1:
-        return "crash"
+        return "crash", bool(expected), took
     if not expected:
-        return "accept" if rc == 0 else "accept-fail"
+        return ("accept" if rc == 0 else "accept-fail"), False, took
     if rc == 0:
-        return "refuse-fail"
+        return "refuse-fail", True, took
     at_lines = all(
         re.search(r"%s:%d:" % (re.escape(f["name"]), ln), out)
         for f in inputs
         for ln in f["errors"]
     )
-    return "refuse-line" if at_lines else "refuse"
+    return ("refuse-line" if at_lines else "refuse"), True, took
 
 
-def unit_dir(badc: Path, std: str, files: list[Path], tmp: Path) -> tuple[str, int, int]:
+class UnitDir:
+    """A `test/unit` directory's build and run: its verdict, the runner's
+    `PASS` and `FAIL` lines by test, and the two steps' times."""
+
+    def __init__(self) -> None:
+        self.verdict = "build-fail"
+        self.tests: dict[str, bool] = {}
+        self.failed = 0
+        self.times = (0.0, 0.0)
+
+
+def unit_dir(badc: Path, std: str, files: list[Path], tmp: Path) -> UnitDir:
+    u = UnitDir()
     exe = tmp / ("u_" + "_".join(files[0].parent.parts[-2:]) + EXE)
-    rc, out = run([str(badc), "--c3-test", "--c3-stdlib", std, *map(str, files), "-o", str(exe)], timeout=600)
+    start = time.monotonic()
+    rc, out = run([str(badc), "--c3-test", "--c3-stdlib", std, *map(str, files), "-o", str(exe)],
+                  timeout=UNIT_BUILD_TIMEOUT)
+    built = time.monotonic()
+    u.times = (built - start, 0.0)
     if rc != 0:
-        return "build-fail", 0, 0
-    rc, out = run([str(exe)], cwd=files[0].parent, timeout=300)
+        return u
+    rc, out = run([str(exe)], cwd=files[0].parent, timeout=UNIT_RUN_TIMEOUT)
+    u.times = (built - start, time.monotonic() - built)
+    # A test that prints without a newline leaves its text before the line.
+    for status, name in re.findall(r"(?m)(PASS|FAIL) (\S+)\r?$", out):
+        n = sum(1 for t in u.tests if t == name or t.startswith(name + " #"))
+        u.tests[name if n == 0 else f"{name} #{n + 1}"] = status == "PASS"
     m = re.search(r"c3 test: (\d+) passed, (\d+) failed", out)
-    passed, failed = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
-    return ("pass" if rc == 0 else "run-fail"), passed, failed
+    u.failed = int(m.group(2)) if m else 0
+    u.verdict = "pass" if rc == 0 else "run-fail"
+    return u
 
 
 def std_modules(std: Path) -> list[str]:
@@ -198,80 +234,91 @@ def std_modules(std: Path) -> list[str]:
     return sorted(mods)
 
 
-def std_one(badc: Path, std: str, mod: str, tmp: Path) -> bool:
+def std_one(badc: Path, std: str, mod: str, tmp: Path) -> tuple[bool, float]:
     src = tmp / ("m_" + mod.replace("::", "_") + ".c3")
     with open(src, "w", encoding="utf-8", newline="\n") as out:
         out.write(f"import {mod};\nfn int main() => 0;\n")
-    rc, _ = run([str(badc), "--c3-stdlib", std, str(src), "-o", str(src.with_suffix(EXE))])
-    return rc == 0
-
-
-def floors_for(host: str) -> dict[str, int]:
-    if FLOORS.get(host):
-        return FLOORS[host]
-    keys = {k for f in FLOORS.values() for k in f}
-    return {k: min(f[k] for f in FLOORS.values() if k in f) for k in keys}
+    start = time.monotonic()
+    rc, _ = run([str(badc), "--c3-stdlib", std, str(src), "-o", str(src.with_suffix(EXE))],
+                timeout=SUITE_TIMEOUT)
+    return rc == 0, time.monotonic() - start
 
 
 def main() -> int:
+    record = sys.argv[1:] == ["--record"]
+    if sys.argv[1:] and not record:
+        print(__doc__, file=sys.stderr)
+        return 2
     badc = smoke.resolve_badc()
     if not has_c3_frontend(badc):
-        log(f"skipped: {badc} has no `c3` feature (cargo build --release --features \"full c3\")")
-        return 0
-    try:
-        smoke.ensure_source()
-    except (subprocess.CalledProcessError, OSError) as e:
-        log(f"skipped: the pinned c3c archive is not available ({e})")
-        return 0
+        missing = f"{badc} has no `c3` feature (cargo build --release --features \"full c3\")"
+    else:
+        try:
+            smoke.ensure_source()
+            missing = ""
+        except (subprocess.CalledProcessError, OSError) as e:
+            missing = f"the pinned c3c archive is not available ({e})"
+    if missing:
+        print(f"c3 frontend smoke FAIL: {missing}", file=sys.stderr, flush=True)
+        return 1
     host = smoke.host_target()
     std = str(SRC / "lib" / "std")
     jobs = os.cpu_count() or 4
-    counts: dict[str, int] = {}
+    verdicts = _expected.Verdicts()
     start = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex, tempfile.TemporaryDirectory(
         prefix="badc-c3-frontend-"
     ) as tmp_dir:
         tmp = Path(tmp_dir)
-        files = sorted(
-            p for p in (SRC / "test" / "test_suite").rglob("*") if p.suffix in (".c3", ".c3t")
-        )
-        kinds = list(ex.map(lambda p: suite_one(badc, std, p), files))
+        suite = SRC / "test" / "test_suite"
+        files = sorted(p for p in suite.rglob("*") if p.suffix in (".c3", ".c3t"))
+        results = list(ex.map(lambda p: suite_one(badc, std, p), files))
+        for p, (kind, errors, took) in zip(files, results):
+            if kind == "skip":
+                continue
+            rel = p.relative_to(suite).as_posix()
+            verdicts.add(f"suite {rel}", kind in ("accept", "refuse", "refuse-line"),
+                         took, SUITE_TIMEOUT, kind)
+            if errors:
+                verdicts.add(f"suite-lines {rel}", kind == "refuse-line", note=kind)
+        kinds = [r[0] for r in results]
         tally = {k: kinds.count(k) for k in set(kinds)}
-        counts["suite_accept"] = tally.get("accept", 0)
-        counts["suite_refuse"] = tally.get("refuse", 0) + tally.get("refuse-line", 0)
-        counts["suite_refuse_lines"] = tally.get("refuse-line", 0)
-        crashes = tally.get("crash", 0)
-        accept_total = counts["suite_accept"] + tally.get("accept-fail", 0)
-        refuse_total = counts["suite_refuse"] + tally.get("refuse-fail", 0)
+        crashes = [p.relative_to(suite).as_posix() for p, r in zip(files, results) if r[0] == "crash"]
+        accepted, refused = tally.get("accept", 0), tally.get("refuse", 0) + tally.get("refuse-line", 0)
         log(
             f"test_suite: {len(files)} files, {tally.get('skip', 0)} skipped; "
-            f"accepted {counts['suite_accept']}/{accept_total}, refused "
-            f"{counts['suite_refuse']}/{refuse_total} ({counts['suite_refuse_lines']} at "
-            f"every expected line), {crashes} crashes"
+            f"accepted {accepted}/{accepted + tally.get('accept-fail', 0)}, refused "
+            f"{refused}/{refused + tally.get('refuse-fail', 0)} ({tally.get('refuse-line', 0)} at "
+            f"every expected line), {len(crashes)} crashes"
         )
+        unit = SRC / "test" / "unit"
         groups: dict[Path, list[Path]] = {}
         for sub in ("regression", "stdlib"):
-            for p in sorted((SRC / "test" / "unit" / sub).rglob("*.c3")):
-                if "net" not in p.relative_to(SRC / "test" / "unit").parts:
+            for p in sorted((unit / sub).rglob("*.c3")):
+                if "net" not in p.relative_to(unit).parts:
                     groups.setdefault(p.parent, []).append(p)
-        results = list(ex.map(lambda g: unit_dir(badc, std, g, tmp), groups.values()))
-        counts["unit_dirs"] = sum(1 for r in results if r[0] == "pass")
-        counts["unit_tests"] = sum(r[1] for r in results)
+        units = list(ex.map(lambda g: unit_dir(badc, std, g, tmp), groups.values()))
+        for d, u in zip(groups, units):
+            rel = d.relative_to(unit).as_posix()
+            verdicts.add(f"unit {rel}", u.verdict == "pass", note=u.verdict)
+            verdicts.timed(f"unit {rel} build", u.times[0], UNIT_BUILD_TIMEOUT)
+            verdicts.timed(f"unit {rel} run", u.times[1], UNIT_RUN_TIMEOUT)
+            for name, ok in u.tests.items():
+                verdicts.add(f"unit-test {rel} {name}", ok)
         log(
-            f"test/unit: {counts['unit_dirs']}/{len(groups)} directories build and pass, "
-            f"{counts['unit_tests']} tests passed, {sum(r[2] for r in results)} failed"
+            f"test/unit: {verdicts.count('unit ')[0]}/{len(groups)} directories build and pass, "
+            f"{verdicts.count('unit-test ')[0]} tests passed, {sum(u.failed for u in units)} failed"
         )
         mods = std_modules(Path(std))
-        built = list(ex.map(lambda m: std_one(badc, std, m, tmp), mods))
-        counts["std_modules"] = sum(built)
-        log(f"lib/std: {counts['std_modules']}/{len(mods)} modules import, build and link")
+        for mod, (ok, took) in zip(mods, ex.map(lambda m: std_one(badc, std, m, tmp), mods)):
+            verdicts.add(f"std {mod}", ok, took, SUITE_TIMEOUT)
+        log(f"lib/std: {verdicts.count('std ')[0]}/{len(mods)} modules import, build and link")
     log(f"{host}: {time.monotonic() - start:.0f}s")
-    floors = floors_for(host)
-    low = [f"{k} {counts[k]} < {v}" for k, v in sorted(floors.items()) if counts.get(k, 0) < v]
-    if crashes:
-        low.append(f"{crashes} test_suite files crashed badc")
-    if low:
-        print("c3 frontend smoke FAIL: " + "; ".join(low), file=sys.stderr, flush=True)
+    ok = _expected.judge("c3 frontend smoke", C3_DEMO, verdicts, record, target=host)
+    for rel in crashes:
+        print(f"c3 frontend smoke FAIL: {rel} crashed badc", file=sys.stderr, flush=True)
+    if not ok or crashes:
+        print("c3 frontend smoke FAIL", file=sys.stderr, flush=True)
         return 1
     log("PASS")
     return 0

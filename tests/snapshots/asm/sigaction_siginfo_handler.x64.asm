@@ -29,11 +29,10 @@ Disassembly of section .text:
                	movslq	%edi, %rdi
                	movq	0xa0(%rdx), %rcx
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	movq	$-0x1, %rax
-               	movl	(%rsi), %edx
-               	cmpl	%edi, %edx
+               	cmpl	%edi, (%rsi)
                	cmoveq	%rdi, %rax
                	movl	%eax, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
@@ -112,8 +111,7 @@ Disassembly of section .text:
                	leaq	-<rip>, %rcx # <addr>
                	cmpq	%rcx, %rax
                	jne	<addr>
-               	movl	0x120(%rsp), %eax
-               	testb	$0x4, %al
+               	testb	$0x4, 0x120(%rsp)
                	jne	<addr>
                	movl	$0x4, %eax
                	addq	$0x138, %rsp            # imm = 0x138

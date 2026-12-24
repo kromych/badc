@@ -13,9 +13,9 @@
 #include <locale.h>
 #include <math.h>
 #include <stdlib.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
-_locale_t _wcreate_locale(int category, const wchar_t *locale) {
+_locale_t __c5__wcreate_locale(int category, const wchar_t *locale) {
     if (!locale)
         return _create_locale(category, NULL);
     int n = WideCharToMultiByte(CP_ACP, 0, locale, -1, NULL, 0, NULL, NULL);
@@ -37,12 +37,21 @@ static float narrowed(double v) {
     return (float)v;
 }
 
-float _strtof_l(const char *nptr, char **endptr, _locale_t locale) {
+float __c5__strtof_l(const char *nptr, char **endptr, _locale_t locale) {
     return narrowed(_strtod_l(nptr, endptr, locale));
 }
 
-float _wcstof_l(const wchar_t *nptr, wchar_t **endptr, _locale_t locale) {
+float __c5__wcstof_l(const wchar_t *nptr, wchar_t **endptr, _locale_t locale) {
     return narrowed(_wcstod_l(nptr, endptr, locale));
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5__strtof_l) __c5_weak__strtof_l __asm__("_strtof_l")
+    __attribute__((weak, alias("__c5__strtof_l")));
+__typeof__(__c5__wcreate_locale) __c5_weak__wcreate_locale __asm__("_wcreate_locale")
+    __attribute__((weak, alias("__c5__wcreate_locale")));
+__typeof__(__c5__wcstof_l) __c5_weak__wcstof_l __asm__("_wcstof_l")
+    __attribute__((weak, alias("__c5__wcstof_l")));
 
 #endif

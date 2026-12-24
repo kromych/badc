@@ -26,6 +26,16 @@ unit.c:3: warning: unused variable `x` [B2001] [-Wunused-variable]
 unit.c:8: error: bad expression: got `;` (in f) [B2020] [syntax]
 ```
 
+Where the front end knows the column, as the Zig, Fortran, and C3 front ends
+do, it follows the line, and a caret and tildes mark the span under the
+echoed source line. The playground module's JSON carries it as `column`.
+
+```console
+e.zig:2:19: error: undeclared identifier `nope` [B2021] [invalid-declaration]
+    const q: u8 = nope;
+                  ^~~~
+```
+
 A code and a name stay with the diagnostic they were given, and a code is
 never reused. Options and pragmas select a diagnostic by either one. The
 [catalog](#catalog) at the end of this page lists every diagnostic.

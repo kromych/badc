@@ -1,15 +1,30 @@
 name: Release
 
-# Trigger on a `v*` tag (e.g. `v0.2.0`). Each runner builds a binary
-# for one target and uploads it to the GitHub Release the first job
-# creates. Use `workflow_dispatch` to dry-run without cutting a tag.
+# Trigger on a `v*` tag (e.g. `v0.2.0`). Each runner builds and tests the
+# binaries for one target; macOS binaries are signed and notarized on their
+# runner, Windows binaries are signed on one x64 runner, and the package job
+# archives them, attests their build provenance, and attaches them to the
+# GitHub Release. Use `workflow_dispatch` to dry-run without cutting a tag.
+#
+# Signing runs only where its credentials are configured; without them the
+# binaries ship unsigned, with provenance attestations.
+#   macOS (secrets): MACOS_CERTIFICATE_P12 (base64 Developer ID Application
+#     .p12), MACOS_CERTIFICATE_PASSWORD, MACOS_SIGNING_IDENTITY
+#     ("Developer ID Application: <name> (<team>)"), NOTARY_API_KEY_P8
+#     (base64 App Store Connect API key), NOTARY_API_KEY_ID,
+#     NOTARY_API_ISSUER_ID.
+#   Windows (Azure Artifact Signing over OIDC): secrets AZURE_CLIENT_ID,
+#     AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID; variables
+#     ARTIFACT_SIGNING_ENDPOINT, ARTIFACT_SIGNING_ACCOUNT,
+#     ARTIFACT_SIGNING_PROFILE.
+# Verify a download with `gh attestation verify <file> --repo kromych/badc`.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,20 +41,17 @@ jobs:
           # GitHub-hosted (free for public repos) and target-native.
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            archive: tar.gz
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
-            archive: tar.gz
           - target: aarch64-apple-darwin
             os: macos-latest
-            archive: tar.gz
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-            archive: zip
           - target: aarch64-pc-windows-msvc
             os: windows-11-arm
-            archive: zip
     runs-on: ${{ matrix.os }}
+    env:
+      SIGN_MACOS: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -64,12 +76,24 @@ jobs:
       - name: cargo test
         run: python scripts/cargo_test.py --locked --features full --verbose
 
-      # The Modula-2, Hare and C3 frontends `badc-x` adds, tested as the
-      # gate's frontends step tests them.
+      # The Modula-2, Hare, C3, Zig and Fortran frontends `badc-x` adds,
+      # tested as the gate's frontends step tests them.
       - name: cargo test (frontends)
         run: |
-          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3" --lib -- m2:: hare:: c3::
-          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3" --test cli_modula2 --test cli_hare_smoke --test cli_c3
+          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_
+          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
+
+      # The runtime and the on-demand C library compiled ahead for every
+      # target and level by the test build of each dist build's features,
+      # so each binary embeds the units its pool holds.
+      - name: Runtime sets
+        shell: bash
+        run: |
+          set -euo pipefail
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          "target/debug/badc$ext" --emit-runtime-sets "$RUNNER_TEMP/runtime-sets"
+          "target/x/debug/badc$ext" --emit-runtime-sets "$RUNNER_TEMP/runtime-sets-x"
 
       # `--features full` is required: the `badc` binary declares
       # `required-features = ["std", "full"]`, so without it the bin
@@ -79,60 +103,206 @@ jobs:
       # cross-TU linker); the test-only `codegen_test` pressure knobs
       # stay out of the released binary.
       - name: cargo build --profile dist
+        env:
+          BADC_RUNTIME_SETS: ${{ runner.temp }}/runtime-sets
         run: cargo build --locked --profile dist --features full --target ${{ matrix.target }} --verbose
 
-      # `badc-x`: the same compiler with the optional Modula-2, Hare and C3
-      # frontends. Features are crate-wide, so it is a second build of the
+      # `badc-x`: the same compiler with the optional Modula-2, Hare, C3, Zig
+      # and Fortran frontends. Features are crate-wide, so it is a second build of the
       # `badc` binary, into its own target directory, shipped renamed.
       - name: cargo build --profile dist (badc-x)
-        run: cargo build --locked --profile dist --features "full modula2 hare c3" --target ${{ matrix.target }} --target-dir target/x --verbose
+        env:
+          BADC_RUNTIME_SETS: ${{ runner.temp }}/runtime-sets-x
+        run: cargo build --locked --profile dist --features "full modula2 hare c3 zig fortran" --target ${{ matrix.target }} --target-dir target/x --verbose
 
-      # Stage the binary + README + LICENSE under a target-named dir so
-      # the archive unpacks cleanly into one folder.
-      - name: Stage artifacts (unix)
-        if: runner.os != 'Windows'
+      - name: Collect binaries
         shell: bash
         run: |
           set -euo pipefail
-          stage="badc-${{ github.ref_name }}-${{ matrix.target }}"
-          stage_x="badc-x-${{ github.ref_name }}-${{ matrix.target }}"
-          mkdir -p "$stage" "$stage_x"
-          cp "target/${{ matrix.target }}/dist/badc" "$stage/"
-          cp "target/x/${{ matrix.target }}/dist/badc" "$stage_x/badc-x"
-          for d in "$stage" "$stage_x"; do
-            cp README.md "$d/" 2>/dev/null || true
-            cp LICENSE* "$d/" 2>/dev/null || true
-            tar czf "$d.tar.gz" "$d"
-          done
-          echo "ASSET=$stage.tar.gz" >> "$GITHUB_ENV"
-          echo "ASSET_X=$stage_x.tar.gz" >> "$GITHUB_ENV"
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          mkdir -p out
+          cp "target/${{ matrix.target }}/dist/badc$ext" "out/badc$ext"
+          cp "target/x/${{ matrix.target }}/dist/badc$ext" "out/badc-x$ext"
+          # Each binary compiles the sets again and checks they match the
+          # ones it embeds.
+          for bin in badc badc-x; do "out/$bin$ext" --verify-runtime-sets; done
 
-      - name: Stage artifacts (windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      # Developer ID signature with the hardened runtime, then notarization.
+      # The entitlements keep `--jit` working under the hardened runtime,
+      # which the step checks after signing. A bare executable takes no
+      # stapled ticket; Gatekeeper looks the notarization up online.
+      - name: Sign and notarize (macOS)
+        if: runner.os == 'macOS' && env.SIGN_MACOS == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          NOTARY_API_KEY_P8: ${{ secrets.NOTARY_API_KEY_P8 }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        shell: bash
         run: |
-          $stage = "badc-${{ github.ref_name }}-${{ matrix.target }}"
-          $stageX = "badc-x-${{ github.ref_name }}-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path $stage, $stageX | Out-Null
-          Copy-Item "target/${{ matrix.target }}/dist/badc.exe" $stage/
-          Copy-Item "target/x/${{ matrix.target }}/dist/badc.exe" "$stageX/badc-x.exe"
-          foreach ($d in @($stage, $stageX)) {
-            if (Test-Path README.md) { Copy-Item README.md $d/ }
-            Get-ChildItem -Filter LICENSE* -ErrorAction SilentlyContinue |
-              ForEach-Object { Copy-Item $_.FullName $d/ }
-            Compress-Archive -Path $d -DestinationPath "$d.zip"
-          }
-          "ASSET=$stage.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "ASSET_X=$stageX.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          for bin in out/badc out/badc-x; do
+            codesign --force --options runtime --timestamp \
+              --entitlements .github/macos-entitlements.plist \
+              --keychain "$keychain" --sign "$MACOS_SIGNING_IDENTITY" "$bin"
+            codesign --verify --strict --verbose=2 "$bin"
+            printf 'int main(void) { return 42; }\n' > "$RUNNER_TEMP/jit.c"
+            status=0
+            "$bin" --jit "$RUNNER_TEMP/jit.c" || status=$?
+            if [ "$status" -ne 42 ]; then
+              echo "$bin --jit exited $status under the hardened runtime, expected 42"
+              exit 1
+            fi
+          done
+          printf '%s' "$NOTARY_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          ditto -c -k --keepParent out "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_API_KEY_ID" \
+            --issuer "$NOTARY_API_ISSUER_ID" --wait
 
-      # Upload as a workflow artifact too -- useful for `workflow_dispatch`
-      # dry runs that don't have a tag to attach to.
+      - name: Remove signing material (macOS)
+        if: always() && runner.os == 'macOS' && env.SIGN_MACOS == 'true'
+        shell: bash
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"
+
+      # Windows binaries go to the signing job; the rest are final here.
       - uses: actions/upload-artifact@v4
         with:
-          name: badc-${{ matrix.target }}
+          name: ${{ runner.os == 'Windows' && 'unsigned' || 'final' }}-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+
+  # Authenticode for both Windows targets on one x64 runner: Azure Artifact
+  # Signing's action does not run on Windows arm64 runners, and a signature
+  # does not depend on the architecture of the image it signs.
+  sign-windows:
+    needs: build
+    runs-on: windows-2025
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SIGN_WINDOWS: ${{ vars.ARTIFACT_SIGNING_ACCOUNT != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unsigned-*
+          path: win
+
+      - uses: azure/login@v3
+        if: env.SIGN_WINDOWS == 'true'
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: azure/artifact-signing-action@v2
+        if: env.SIGN_WINDOWS == 'true'
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: win
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-x86_64-pc-windows-msvc
+          path: win/unsigned-x86_64-pc-windows-msvc/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-aarch64-pc-windows-msvc
+          path: win/unsigned-aarch64-pc-windows-msvc/
+          if-no-files-found: error
+
+  # One archive per binary and target with README.md and LICENSE, a
+  # SHA256SUMS over the archives, and a SLSA build-provenance attestation
+  # for every archive and binary.
+  package:
+    needs: [build, sign-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: final-*
+          path: final
+
+      - name: Stage archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="${GITHUB_REF_NAME//\//-}"
+          mkdir -p dist/stage
+          for dir in final/final-*/; do
+            target="${dir#final/final-}"
+            target="${target%/}"
+            case "$target" in *windows*) ext=.exe ;; *) ext="" ;; esac
+            for name in badc badc-x; do
+              stage="$name-$ref-$target"
+              mkdir -p "dist/stage/$stage"
+              cp "$dir$name$ext" "dist/stage/$stage/"
+              chmod +x "dist/stage/$stage/$name$ext"
+              cp README.md LICENSE* "dist/stage/$stage/"
+              if [ -n "$ext" ]; then
+                (cd dist/stage && zip -qr "../$stage.zip" "$stage")
+              else
+                tar czf "dist/$stage.tar.gz" -C dist/stage "$stage"
+              fi
+            done
+          done
+          (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+            dist/stage/*/badc*
+
+      # Workflow artifacts too, for `workflow_dispatch` dry runs that
+      # don't have a tag to attach to.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
           path: |
-            ${{ env.ASSET }}
-            ${{ env.ASSET_X }}
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
           if-no-files-found: error
 
       # Attach to the Release tied to the tag. Skipped on
@@ -142,8 +312,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            ${{ env.ASSET }}
-            ${{ env.ASSET_X }}
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
           fail_on_unmatched_files: true
           # Auto-generate notes from commits since the previous tag.
           # Override by editing the release after the run finishes.

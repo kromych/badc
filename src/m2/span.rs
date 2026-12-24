@@ -43,6 +43,13 @@ impl Span {
         self.start >= self.end
     }
 
+    /// The text the span covers in `source`, empty when those bytes are not UTF-8.
+    pub fn text(self, source: &[u8]) -> &str {
+        let s = (self.start as usize).min(source.len());
+        let e = (self.end as usize).min(source.len()).max(s);
+        core::str::from_utf8(&source[s..e]).unwrap_or("")
+    }
+
     pub fn slice(self, source: &str) -> &str {
         let mut s = (self.start as usize).min(source.len());
         while s > 0 && !source.is_char_boundary(s) {
@@ -68,10 +75,10 @@ pub struct LineMap {
 }
 
 impl LineMap {
-    pub fn new(source: &str) -> Self {
+    pub fn new(source: &(impl AsRef<[u8]> + ?Sized)) -> Self {
         let mut line_starts = Vec::new();
         line_starts.push(0);
-        for (i, &b) in source.as_bytes().iter().enumerate() {
+        for (i, &b) in source.as_ref().iter().enumerate() {
             if b == b'\n' && i < u32::MAX as usize {
                 line_starts.push((i + 1) as u32);
             }

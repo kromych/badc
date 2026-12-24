@@ -2,12 +2,12 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::ast::{BinOp, CastKind, Ident, UnOp};
+use super::super::ast::{BinOp, CastKind, Ident, PrimType, UnOp};
 use super::super::error::HareResult;
 use super::super::hir::{
     ConstArray, ConstVal, HirExpr, HirExprKind, SliceBase, SymId, SymKind, Symbol,
 };
-use super::super::types::{ArrayKind, TyKind, TypeId};
+use super::super::types::{ArrayKind, CaseMember, TagConv, TagPath, TyKind, TypeId};
 use super::Checker;
 
 const MAX_CONST_ARRAY_ELEMS: u64 = 1_048_576;
@@ -30,17 +30,21 @@ impl Checker {
                 kind: CastKind::Cast,
                 value,
                 target,
-            } => self.eval_cast(expr, value, *target),
+                conv,
+                ..
+            } => self.eval_cast(expr, value, *target, conv.as_ref()),
             HirExprKind::Cast {
                 kind: CastKind::Test,
                 value,
-                target,
-            } => self.eval_type_test(expr, value, *target),
+                tag,
+                ..
+            } => self.eval_type_test(expr, value, tag.as_ref()),
             HirExprKind::Cast {
                 kind: CastKind::Assert,
                 value,
-                target,
-            } => self.eval_type_assert(expr, value, *target),
+                tag,
+                ..
+            } => self.eval_type_assert(expr, value, tag.as_ref()),
             HirExprKind::ArrayLit { elems, expand } => {
                 let mut vals = Vec::with_capacity(elems.len());
                 for e in elems {
@@ -71,14 +75,16 @@ impl Checker {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             }
             | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             } => {
                 let v = self.eval_const(obj)?;
-                self.extract_const_field(&v, *offset, expr.ty, expr.loc)
+                self.extract_const_field(&v, obj.ty, *offset, expr.ty, expr.loc)
             }
             HirExprKind::Index { obj, index, .. } => {
                 let arr = self.eval_const(obj)?;
@@ -166,11 +172,13 @@ impl Checker {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             }
             | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             } => match self.eval_addr_of(obj)? {
                 ConstVal::Addr { sym, offset: base } => {
                     let Some(delta) = i64::try_from(*offset).ok() else {
@@ -397,16 +405,16 @@ impl Checker {
             BinOp::Band => Ok(self.wrap_int(a & b, expr.ty)),
             BinOp::Bor => Ok(self.wrap_int(a | b, expr.ty)),
             BinOp::Bxor => Ok(self.wrap_int(a ^ b, expr.ty)),
-            BinOp::Shl => {
-                let sh = (b as u32) & 63;
-                Ok(self.wrap_int(a.wrapping_shl(sh), expr.ty))
-            }
-            BinOp::Shr => {
-                let sh = (b as u32) & 63;
-                let res = if signed {
-                    (a as i64).wrapping_shr(sh) as i128
+            BinOp::Shl | BinOp::Shr => {
+                // `e << N` with N negative and signed is `e >> -N` (6.7.39.2).
+                let reverse = b < 0 && self.types.is_signed(rhs.ty);
+                let sh = (b.unsigned_abs() as u32) & self.types.shift_mask(lhs.ty);
+                let res = if (op == BinOp::Shl) != reverse {
+                    a.wrapping_shl(sh)
+                } else if signed {
+                    (a as i64 >> sh) as i128
                 } else {
-                    ((a as u64).wrapping_shr(sh)) as i128
+                    (a as u64 >> sh) as i128
                 };
                 Ok(self.wrap_int(res, expr.ty))
             }
@@ -419,46 +427,32 @@ impl Checker {
         expr: &HirExpr,
         value: &HirExpr,
         target: TypeId,
+        conv: Option<&TagConv>,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
-        let td = self.types.dealias(target);
-        if matches!(self.types.get(td).kind, TyKind::Tagged(_)) {
-            if let ConstVal::Tagged { .. } = &v {
-                if let Some(tag) = self.types.tagged_direct_member(target, value.ty) {
-                    return Ok(ConstVal::Tagged {
-                        tag,
-                        val: Box::new(v),
-                    });
-                }
-                if self.types.tagged_subset_compat(target, value.ty) {
-                    return Ok(v);
-                }
-                return self.err(
-                    expr.loc,
-                    "cannot narrow tagged union with ':' at compile time",
-                );
-            }
-            let tag = self
-                .types
-                .tagged_select_subtype(target, value.ty, true)
-                .unwrap_or(value.ty);
-            let inner = if tag != value.ty {
-                self.cast_const_val(v, value.ty, tag, expr.loc)?
-            } else {
-                v
-            };
-            return Ok(ConstVal::Tagged {
-                tag,
-                val: Box::new(inner),
-            });
+        if matches!(v, ConstVal::Undefined) {
+            return Ok(v);
         }
-        if let ConstVal::Tagged { .. } = v {
-            return self.err(
+        let tagged = matches!(v, ConstVal::Tagged { .. });
+        match conv {
+            None if !tagged => self.cast_const_val(v, value.ty, target, expr.loc),
+            Some(TagConv::Into(m)) if *m == value.ty => Ok(ConstVal::Tagged {
+                tag: *m,
+                val: Box::new(v),
+            }),
+            Some(TagConv::Widen) if tagged => Ok(v),
+            Some(TagConv::Narrow) => self.err(
+                expr.loc,
+                "cannot narrow tagged union with ':' at compile time",
+            ),
+            Some(TagConv::OutOf(_)) => self.err(
                 expr.loc,
                 "cannot cast from tagged union at compile time; use 'as'",
-            );
+            ),
+            // A construct whose branch converts by Remap is outside the subset (6.9.1).
+            Some(TagConv::Remap(_)) => self.internal_err(expr.loc, "TagConv::Remap in a constant"),
+            _ => self.internal_err(expr.loc, "tagged union constant without its member"),
         }
-        self.cast_const_val(v, value.ty, target, expr.loc)
     }
 
     pub(crate) fn cast_const_val(
@@ -534,10 +528,15 @@ impl Checker {
             }
         }
         if matches!(self.types.get(td).kind, TyKind::Pointer { .. }) {
+            let mask = if self.types.ptr_size() == 4 {
+                u64::from(u32::MAX)
+            } else {
+                u64::MAX
+            };
             return match v {
                 ConstVal::Null | ConstVal::Addr { .. } => Ok(v),
-                ConstVal::Int(n) => Ok(ConstVal::Uint(n as u64)),
-                ConstVal::Uint(n) => Ok(ConstVal::Uint(n)),
+                ConstVal::Int(n) => Ok(ConstVal::Uint((n as u64) & mask)),
+                ConstVal::Uint(n) => Ok(ConstVal::Uint(n & mask)),
                 _ => self.err(loc, "cannot cast constant to pointer"),
             };
         }
@@ -575,10 +574,12 @@ impl Checker {
         if self.types.is_integer(td) {
             let n = match v {
                 ConstVal::Float(f) => {
-                    if self.types.is_signed(td) {
-                        (f as i64) as i128
+                    let signed = self.types.is_signed(td);
+                    let n = crate::badc_codegen::ir::fp_to_int_sat(f, signed);
+                    if signed {
+                        i128::from(n)
                     } else {
-                        (f as u64) as i128
+                        i128::from(n as u64)
                     }
                 }
                 ConstVal::Null => 0,
@@ -592,56 +593,65 @@ impl Checker {
             };
             return Ok(self.wrap_int(n, to_ty));
         }
-        Ok(v)
+        // A flexible type's constant converts again when the type settles.
+        if self.types.is_flexible(td) || self.types.dealias(from_ty) == td {
+            return Ok(v);
+        }
+        let (f, t) = (
+            self.types.format_type(from_ty),
+            self.types.format_type(to_ty),
+        );
+        self.internal_err(loc, format!("constant cast from '{f}' to '{t}'"))
     }
 
-    fn const_tag_matches(&self, tag: TypeId, target: TypeId) -> bool {
-        if tag == target {
-            return true;
+    /// The value the constant `v` holds where `path` reaches; `None` for another member.
+    fn const_tag_select(
+        &self,
+        v: &ConstVal,
+        path: Option<&TagPath>,
+        loc: super::super::error::Loc,
+    ) -> HareResult<Option<ConstVal>> {
+        let ConstVal::Tagged { tag, val } = v else {
+            return self.internal_err(loc, "tagged constant without a tag");
+        };
+        match path {
+            None => self.internal_err(loc, "type test without its recorded member"),
+            Some(TagPath::Member(m)) => Ok((tag == m).then(|| (**val).clone())),
+            Some(TagPath::Within(m, inner)) if tag == m => {
+                self.const_tag_select(val, Some(inner), loc)
+            }
+            Some(TagPath::Within(..)) => Ok(None),
+            Some(TagPath::Any(members)) => Ok(const_holding(v, members).cloned()),
         }
-        if matches!(
-            self.types.get(self.types.dealias(target)).kind,
-            TyKind::Tagged(_)
-        ) {
-            return self.types.tagged_matches_target(target, tag);
-        }
-        false
     }
 
     fn eval_type_test(
         &mut self,
         expr: &HirExpr,
         value: &HirExpr,
-        target: TypeId,
+        path: Option<&TagPath>,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
-        match v {
-            ConstVal::Tagged { tag, .. } => Ok(ConstVal::Bool(self.const_tag_matches(tag, target))),
-            _ => self.err(expr.loc, "cannot evaluate 'is' at compile time"),
+        if !matches!(v, ConstVal::Tagged { .. }) {
+            return self.err(expr.loc, "cannot evaluate 'is' at compile time");
         }
+        let held = self.const_tag_select(&v, path, expr.loc)?;
+        Ok(ConstVal::Bool(held.is_some()))
     }
 
     fn eval_type_assert(
         &mut self,
         expr: &HirExpr,
         value: &HirExpr,
-        target: TypeId,
+        path: Option<&TagPath>,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
-        let td = self.types.dealias(target);
-        match v {
-            ConstVal::Tagged { tag, val } => {
-                if self.const_tag_matches(tag, target) {
-                    if matches!(self.types.get(td).kind, TyKind::Tagged(_)) {
-                        Ok(ConstVal::Tagged { tag, val })
-                    } else {
-                        Ok(*val)
-                    }
-                } else {
-                    self.err(expr.loc, "constant type assertion failed")
-                }
-            }
-            _ => self.err(expr.loc, "cannot evaluate 'as' at compile time"),
+        if !matches!(v, ConstVal::Tagged { .. }) {
+            return self.err(expr.loc, "cannot evaluate 'as' at compile time");
+        }
+        match self.const_tag_select(&v, path, expr.loc)? {
+            Some(held) => Ok(held),
+            None => self.err(expr.loc, "constant type assertion failed"),
         }
     }
 
@@ -669,6 +679,7 @@ impl Checker {
     fn extract_const_field(
         &self,
         val: &ConstVal,
+        obj_ty: TypeId,
         offset: u64,
         field_ty: TypeId,
         loc: super::super::error::Loc,
@@ -679,7 +690,111 @@ impl Checker {
         if let Some(found) = self.find_const_field(val, offset, field_ty) {
             return Ok(found);
         }
-        self.default_const_val(field_ty, loc)
+        // A field the constant does not hold, a union member other than the
+        // one initialized or one `...` left zero, reads the stored bytes.
+        let size = self.types.size_of(field_ty);
+        if size <= MAX_CONST_ARRAY_ELEMS {
+            let mut img = alloc::vec![0u8; size as usize];
+            if self.const_image(obj_ty, val, 0, offset, &mut img)
+                && let Some(v) = self.const_from_image(field_ty, &img)
+            {
+                return Ok(v);
+            }
+        }
+        let t = self.types.format_type(field_ty);
+        self.err(loc, format!("cannot reinterpret constant bytes as '{t}'"))
+    }
+
+    /// Writes the bytes of `cv`, a constant of type `ty` at `off`, that fall
+    /// in `img`, the window at `lo`. False when such a byte belongs to an
+    /// address, which is known only once linked.
+    fn const_image(&self, ty: TypeId, cv: &ConstVal, off: u64, lo: u64, img: &mut [u8]) -> bool {
+        let size = self.types.size_of(ty);
+        let hi = lo + img.len() as u64;
+        if size == super::super::types::SIZE_UNDEFINED || off >= hi || off + size <= lo {
+            return true;
+        }
+        let mut put = |at: u64, bytes: &[u8]| {
+            for (i, b) in bytes.iter().enumerate() {
+                if let Some(slot) = (at + i as u64)
+                    .checked_sub(lo)
+                    .and_then(|k| img.get_mut(k as usize))
+                {
+                    *slot = *b;
+                }
+            }
+        };
+        if let Some((bytes, n)) = cv.scalar_bytes(&self.types, ty) {
+            put(off, &bytes[..n]);
+            return true;
+        }
+        match (&self.types.get(self.types.dealias(ty)).kind, cv) {
+            (_, ConstVal::Struct(fields) | ConstVal::Tuple(fields)) => fields
+                .iter()
+                .all(|(foff, fty, fv)| self.const_image(*fty, fv, off + foff, lo, img)),
+            (TyKind::Array { elem, .. }, ConstVal::Array(arr)) => {
+                let esz = self.types.size_of(*elem).max(1);
+                let first = lo.saturating_sub(off) / esz;
+                let end = (hi - off).div_ceil(esz).min(arr.len);
+                (first..end).all(|i| {
+                    arr.get(i)
+                        .is_none_or(|el| self.const_image(*elem, el, off + i * esz, lo, img))
+                })
+            }
+            (_, ConstVal::Tagged { tag, val }) => {
+                put(off, &self.types.hash_of(*tag).to_le_bytes());
+                let poff = self.types.tagged_payload_offset(*tag);
+                self.const_image(*tag, val, off + poff, lo, img)
+            }
+            (_, ConstVal::Str(b)) => b.is_empty(),
+            (_, ConstVal::Void | ConstVal::Done | ConstVal::Nomem | ConstVal::Undefined) => true,
+            _ => false,
+        }
+    }
+
+    /// The constant of type `ty` whose representation is `img`.
+    fn const_from_image(&self, ty: TypeId, img: &[u8]) -> Option<ConstVal> {
+        if let Some(v) = ConstVal::from_scalar_bytes(&self.types, ty, img) {
+            return Some(v);
+        }
+        let part = |off: u64, fty: TypeId| {
+            let end = off.checked_add(self.types.size_of(fty))?;
+            self.const_from_image(fty, img.get(off as usize..end as usize)?)
+        };
+        match &self.types.get(self.types.dealias(ty)).kind {
+            TyKind::Array {
+                elem,
+                kind: ArrayKind::Bounded(n),
+            } => {
+                let esz = self.types.size_of(*elem);
+                let elems = (0..*n)
+                    .map(|i| part(i * esz, *elem))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ConstVal::Array(ConstArray::new(elems)))
+            }
+            TyKind::Struct { fields, .. } => Some(ConstVal::Struct(
+                fields
+                    .iter()
+                    .map(|f| Some((f.offset, f.ty, part(f.offset, f.ty)?)))
+                    .collect::<Option<Vec<_>>>()?,
+            )),
+            TyKind::Tuple(elems) => Some(ConstVal::Tuple(
+                elems
+                    .iter()
+                    .map(|e| Some((e.offset, e.ty, part(e.offset, e.ty)?)))
+                    .collect::<Option<Vec<_>>>()?,
+            )),
+            _ if img.iter().any(|b| *b != 0) => None,
+            TyKind::Prim(PrimType::Str) => Some(ConstVal::Str(Vec::new())),
+            TyKind::Slice(_) => Some(ConstVal::Slice {
+                base: SliceBase::Inline(Vec::new()),
+                start: 0,
+                len: 0,
+                cap: 0,
+            }),
+            TyKind::Union { .. } => Some(ConstVal::Struct(Vec::new())),
+            _ => None,
+        }
     }
 
     fn find_const_field(&self, val: &ConstVal, offset: u64, field_ty: TypeId) -> Option<ConstVal> {
@@ -702,53 +817,6 @@ impl Checker {
             }
         }
         None
-    }
-
-    fn default_const_val(&self, ty: TypeId, loc: super::super::error::Loc) -> HareResult<ConstVal> {
-        let d = self.types.dealias(ty);
-        match &self.types.get(d).kind {
-            TyKind::Prim(p) => Ok(match p {
-                super::super::ast::PrimType::Bool => ConstVal::Bool(false),
-                super::super::ast::PrimType::F32 | super::super::ast::PrimType::F64 => {
-                    ConstVal::Float(0.0)
-                }
-                super::super::ast::PrimType::Rune => ConstVal::Rune(0),
-                super::super::ast::PrimType::Str => ConstVal::Str(Vec::new()),
-                super::super::ast::PrimType::Void => ConstVal::Void,
-                super::super::ast::PrimType::Done => ConstVal::Done,
-                super::super::ast::PrimType::Nomem => ConstVal::Nomem,
-                super::super::ast::PrimType::Null => ConstVal::Null,
-                _ if self.types.is_signed(d) => ConstVal::Int(0),
-                _ => ConstVal::Uint(0),
-            }),
-            TyKind::Enum { storage, .. } => self.default_const_val(*storage, loc),
-            TyKind::Pointer { .. } => Ok(ConstVal::Null),
-            TyKind::Slice(_) => Ok(ConstVal::Slice {
-                base: SliceBase::Inline(Vec::new()),
-                start: 0,
-                len: 0,
-                cap: 0,
-            }),
-            TyKind::Array {
-                elem,
-                kind: ArrayKind::Bounded(n),
-            } => {
-                if *n > MAX_CONST_ARRAY_ELEMS {
-                    return self.err(loc, "constant array exceeds maximum size");
-                }
-                let def_el = self.default_const_val(*elem, loc)?;
-                Ok(ConstVal::Array(ConstArray::filled(alloc::vec![def_el], *n)))
-            }
-            TyKind::Tuple(elems) => {
-                let mut out = Vec::with_capacity(elems.len());
-                for e in elems {
-                    out.push((e.offset, e.ty, self.default_const_val(e.ty, loc)?));
-                }
-                Ok(ConstVal::Tuple(out))
-            }
-            TyKind::Struct { .. } | TyKind::Union { .. } => Ok(ConstVal::Struct(Vec::new())),
-            _ => Ok(ConstVal::Int(0)),
-        }
     }
 
     fn eval_const_slice_end(
@@ -857,11 +925,13 @@ impl Checker {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             }
             | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             } => {
                 let (sym, base) = self.try_eval_static_lvalue_addr(obj)?;
                 Some((sym, base.checked_add(*offset)?))
@@ -925,4 +995,18 @@ impl Checker {
             ConstVal::Uint(masked)
         }
     }
+}
+
+/// The level of the tagged constant `v` whose tag is one of `wanted`, at any
+/// depth, as `for_each_case_member` finds it at run time.
+/// The tagged constant, `v` or one within it, whose member is one `members` reach.
+fn const_holding<'v>(v: &'v ConstVal, members: &[CaseMember]) -> Option<&'v ConstVal> {
+    let ConstVal::Tagged { tag, val } = v else {
+        return None;
+    };
+    members.iter().find_map(|c| match c {
+        CaseMember::Is(m) if m == tag => Some(v),
+        CaseMember::Holds(m, inner) if m == tag => const_holding(val, inner),
+        _ => None,
+    })
 }

@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
+use crate::badc_codegen::target::Target;
 
 /// Index into [`TypeTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -66,11 +66,49 @@ pub enum ConstVal {
     Fault(u32),
     Typeid(u64),
     List(Vec<ConstVal>),
-    GlobalAddr { gid: u32, offset: i64 },
-    GlobalSlice { gid: u32, len: u64 },
-    GlobalValue(u32),
+    GlobalAddr {
+        gid: u32,
+        offset: i64,
+    },
+    GlobalSlice {
+        gid: u32,
+        len: u64,
+    },
+    /// The value of type `ty` at byte `offset` of the object of constant
+    /// global `gid`: the whole object at offset 0, or a member or element.
+    GlobalValue {
+        gid: u32,
+        offset: u64,
+        ty: TypeId,
+    },
     Fn(u32),
-    Member { owner_ty: TypeId, field_idx: u32 },
+    Member {
+        owner_ty: TypeId,
+        field_idx: u32,
+    },
+}
+
+impl ConstVal {
+    /// The name of the variant, for internal errors.
+    pub fn form_name(&self) -> &'static str {
+        match self {
+            ConstVal::Int(_) => "Int",
+            ConstVal::Uint(_) => "Uint",
+            ConstVal::Float(_) => "Float",
+            ConstVal::Bool(_) => "Bool",
+            ConstVal::String(_) => "String",
+            ConstVal::Bytes(_) => "Bytes",
+            ConstVal::Null => "Null",
+            ConstVal::Fault(_) => "Fault",
+            ConstVal::Typeid(_) => "Typeid",
+            ConstVal::List(_) => "List",
+            ConstVal::GlobalAddr { .. } => "GlobalAddr",
+            ConstVal::GlobalSlice { .. } => "GlobalSlice",
+            ConstVal::GlobalValue { .. } => "GlobalValue",
+            ConstVal::Fn(_) => "Fn",
+            ConstVal::Member { .. } => "Member",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +229,9 @@ pub struct TypeEntry {
     pub align: u64,
 }
 
+/// The size a struct, union, or bitstruct has before its layout is computed.
+const NO_LAYOUT: u64 = u64::MAX;
+
 /// Arena of resolved C3 types for a compilation.
 #[derive(Debug, Clone)]
 pub struct TypeTable {
@@ -300,37 +341,39 @@ impl TypeTable {
             16,
             16,
         ); // 11 UINT128
+        let ptr_sz = target.ptr_width_bytes() as u64;
+        let ptr_bits = (ptr_sz * 8) as u8;
         t.push_raw(
             TypeKind::Int {
-                bits: 64,
+                bits: ptr_bits,
                 signed: true,
             },
-            8,
-            8,
+            ptr_sz,
+            ptr_sz,
         ); // 12 ISZ
         t.push_raw(
             TypeKind::Int {
-                bits: 64,
+                bits: ptr_bits,
                 signed: false,
             },
-            8,
-            8,
+            ptr_sz,
+            ptr_sz,
         ); // 13 USZ
         t.push_raw(
             TypeKind::Int {
-                bits: 64,
+                bits: ptr_bits,
                 signed: true,
             },
-            8,
-            8,
+            ptr_sz,
+            ptr_sz,
         ); // 14 IPTR
         t.push_raw(
             TypeKind::Int {
-                bits: 64,
+                bits: ptr_bits,
                 signed: false,
             },
-            8,
-            8,
+            ptr_sz,
+            ptr_sz,
         ); // 15 UPTR
         t.push_raw(
             TypeKind::Float {
@@ -348,14 +391,14 @@ impl TypeTable {
             8,
             8,
         ); // 17 DOUBLE
-        t.push_raw(TypeKind::Fault, 8, 8); // 18 FAULT
-        t.push_raw(TypeKind::Typeid, 8, 8); // 19 TYPEID
-        t.push_raw(TypeKind::Any, 16, 8); // 20 ANY
-        let vp = t.push_raw(TypeKind::Ptr(TypeId::VOID), 8, 8); // 21 VOID_PTR
+        t.push_raw(TypeKind::Fault, ptr_sz, ptr_sz); // 18 FAULT
+        t.push_raw(TypeKind::Typeid, ptr_sz, ptr_sz); // 19 TYPEID
+        t.push_raw(TypeKind::Any, 2 * ptr_sz, ptr_sz); // 20 ANY
+        let vp = t.push_raw(TypeKind::Ptr(TypeId::VOID), ptr_sz, ptr_sz); // 21 VOID_PTR
         t.ptr_cache.insert(TypeId::VOID, vp);
-        let cp = t.push_raw(TypeKind::Ptr(TypeId::CHAR), 8, 8); // 22 CHAR_PTR
+        let cp = t.push_raw(TypeKind::Ptr(TypeId::CHAR), ptr_sz, ptr_sz); // 22 CHAR_PTR
         t.ptr_cache.insert(TypeId::CHAR, cp);
-        let st = t.push_raw(TypeKind::Slice(TypeId::CHAR), 16, 8); // 23 STRING
+        let st = t.push_raw(TypeKind::Slice(TypeId::CHAR), 2 * ptr_sz, ptr_sz); // 23 STRING
         t.slice_cache.insert(TypeId::CHAR, st);
         let f16 = t.push_raw(
             TypeKind::Float {
@@ -432,19 +475,72 @@ impl TypeTable {
         &self.entries[id.index()]
     }
 
+    /// The size of `id`. An array, vector, distinct, or optional type takes
+    /// it from its element or inner type when asked, so it follows a layout
+    /// finished after the type was made.
     pub fn size_of(&self, id: TypeId) -> u64 {
-        self.entries[id.index()].size
+        let e = &self.entries[id.index()];
+        match e.kind {
+            TypeKind::Array { elem, len } => {
+                align_up(self.size_of(elem), self.align_of(elem)).saturating_mul(len)
+            }
+            TypeKind::Vector { elem, len } => self.size_of(elem).saturating_mul(len),
+            TypeKind::Distinct { inner, .. } => align_up(self.size_of(inner), self.align_of(id)),
+            TypeKind::Optional(inner) if inner != TypeId::VOID => {
+                let fsz = self.ptr_size();
+                align_up(align_up(self.size_of(inner), fsz) + fsz, self.align_of(id))
+            }
+            _ if e.size == NO_LAYOUT => self.no_layout(id),
+            _ => e.size,
+        }
     }
 
+    /// Whether `id` is a struct, union, or bitstruct whose layout is not
+    /// computed yet.
+    pub fn lacks_layout(&self, id: TypeId) -> bool {
+        self.entries[id.index()].size == NO_LAYOUT
+    }
+
+    fn no_layout(&self, id: TypeId) -> ! {
+        panic!(
+            "internal compiler error: the layout of '{}' is read before it is computed",
+            self.type_name(id)
+        )
+    }
+
+    /// The alignment of `id`; a distinct type's own `@align` is the least.
     pub fn align_of(&self, id: TypeId) -> u64 {
-        self.entries[id.index()].align.max(1)
+        let e = &self.entries[id.index()];
+        match e.kind {
+            TypeKind::Array { elem, .. } => self.align_of(elem),
+            TypeKind::Vector { elem, len } => {
+                let ealign = self.align_of(elem);
+                if self.simd_vec_cache.get(&(elem, len)) == Some(&id) {
+                    let size = self.size_of(elem).saturating_mul(len);
+                    size.max(1).next_power_of_two().clamp(ealign, 64)
+                } else {
+                    ealign
+                }
+            }
+            TypeKind::Distinct { inner, .. } => e.align.max(self.align_of(inner)),
+            TypeKind::Optional(inner) if inner != TypeId::VOID => {
+                self.align_of(inner).max(self.ptr_size())
+            }
+            _ if e.size == NO_LAYOUT => self.no_layout(id),
+            _ => e.align.max(1),
+        }
+    }
+
+    pub fn ptr_size(&self) -> u64 {
+        self.target.ptr_width_bytes() as u64
     }
 
     pub fn make_ptr(&mut self, elem: TypeId) -> TypeId {
         if let Some(&id) = self.ptr_cache.get(&elem) {
             return id;
         }
-        let id = self.push_raw(TypeKind::Ptr(elem), 8, 8);
+        let psz = self.ptr_size();
+        let id = self.push_raw(TypeKind::Ptr(elem), psz, psz);
         self.ptr_cache.insert(elem, id);
         id
     }
@@ -453,7 +549,8 @@ impl TypeTable {
         if let Some(&id) = self.slice_cache.get(&elem) {
             return id;
         }
-        let id = self.push_raw(TypeKind::Slice(elem), 16, 8);
+        let psz = self.ptr_size();
+        let id = self.push_raw(TypeKind::Slice(elem), 2 * psz, psz);
         self.slice_cache.insert(elem, id);
         id
     }
@@ -462,11 +559,7 @@ impl TypeTable {
         if let Some(&id) = self.array_cache.get(&(elem, len)) {
             return id;
         }
-        let esz = self.size_of(elem);
-        let ealign = self.align_of(elem);
-        let stride = align_up(esz, ealign);
-        let size = stride.saturating_mul(len);
-        let id = self.push_raw(TypeKind::Array { elem, len }, size, ealign);
+        let id = self.push_raw(TypeKind::Array { elem, len }, 0, 1);
         self.array_cache.insert((elem, len), id);
         id
     }
@@ -475,11 +568,7 @@ impl TypeTable {
         if let Some(&id) = self.vec_cache.get(&(elem, len)) {
             return id;
         }
-        let esz = self.size_of(elem);
-        let size = esz.saturating_mul(len);
-        // C3 non-@simd vectors use their element ABI alignment.
-        let align = self.align_of(elem).max(1);
-        let id = self.push_raw(TypeKind::Vector { elem, len }, size, align);
+        let id = self.push_raw(TypeKind::Vector { elem, len }, 0, 1);
         self.vec_cache.insert((elem, len), id);
         id
     }
@@ -488,13 +577,22 @@ impl TypeTable {
         if let Some(&id) = self.simd_vec_cache.get(&(elem, len)) {
             return id;
         }
-        let esz = self.size_of(elem);
-        let size = esz.saturating_mul(len);
-        let ealign = self.align_of(elem).max(1);
-        let simd_align = size.max(1).next_power_of_two().clamp(ealign, 64);
-        let id = self.push_raw(TypeKind::Vector { elem, len }, size, simd_align);
+        let id = self.push_raw(TypeKind::Vector { elem, len }, 0, 1);
         self.simd_vec_cache.insert((elem, len), id);
         id
+    }
+
+    /// The vector of `of`'s length and layout, `@simd` or not, with elements of type `elem`.
+    pub fn vector_with_elem(&mut self, of: TypeId, elem: TypeId) -> Option<TypeId> {
+        let repr = self.underlying_repr(of);
+        let TypeKind::Vector { elem: old, len } = self.get(repr).kind else {
+            return None;
+        };
+        Some(if self.simd_vec_cache.get(&(old, len)) == Some(&repr) {
+            self.make_simd_vector(elem, len)
+        } else {
+            self.make_vector(elem, len)
+        })
     }
 
     pub fn make_optional(&mut self, inner: TypeId) -> TypeId {
@@ -504,27 +602,20 @@ impl TypeTable {
         if let Some(&id) = self.opt_cache.get(&inner) {
             return id;
         }
-        let (size, align) = if inner == TypeId::VOID {
-            (8, 8)
-        } else {
-            let isz = self.size_of(inner);
-            let ial = self.align_of(inner);
-            let align = ial.max(8);
-            let fault_off = align_up(isz, 8);
-            (align_up(fault_off + 8, align), align)
-        };
-        let id = self.push_raw(TypeKind::Optional(inner), size, align);
+        let fsz = self.ptr_size();
+        let id = self.push_raw(TypeKind::Optional(inner), fsz, fsz);
         self.opt_cache.insert(inner, id);
         id
     }
 
     pub fn optional_fault_offset(&self, opt_ty: TypeId) -> u64 {
+        let fsz = self.ptr_size();
         match self.get(opt_ty).kind {
             TypeKind::Optional(inner) => {
                 if inner == TypeId::VOID {
                     0
                 } else {
-                    align_up(self.size_of(inner), 8)
+                    align_up(self.size_of(inner), fsz)
                 }
             }
             _ => 0,
@@ -536,14 +627,15 @@ impl TypeTable {
         if let Some(&id) = self.fn_ptr_cache.get(&key) {
             return id;
         }
+        let psz = self.ptr_size();
         let id = self.push_raw(
             TypeKind::FnPtr {
                 ret,
                 params,
                 variadic,
             },
-            8,
-            8,
+            psz,
+            psz,
         );
         self.fn_ptr_cache.insert(key, id);
         id
@@ -555,14 +647,15 @@ impl TypeTable {
         params: Vec<TypeId>,
         variadic: bool,
     ) -> TypeId {
+        let psz = self.ptr_size();
         self.push_raw(
             TypeKind::FnPtr {
                 ret,
                 params,
                 variadic,
             },
-            8,
-            8,
+            psz,
+            psz,
         )
     }
 
@@ -581,7 +674,7 @@ impl TypeTable {
                 size: 0,
                 align: 1,
             }),
-            0,
+            NO_LAYOUT,
             1,
         )
     }
@@ -620,7 +713,7 @@ impl TypeTable {
                 fields: Vec::new(),
                 is_bigendian: false,
             }),
-            4,
+            NO_LAYOUT,
             4,
         )
     }
@@ -640,73 +733,7 @@ impl TypeTable {
         };
     }
 
-    pub fn refresh_distinct_layouts(&mut self) {
-        for _ in 0..8 {
-            let mut changed = false;
-            for idx in 0..self.entries.len() {
-                match self.entries[idx].kind {
-                    TypeKind::Distinct { inner, .. } => {
-                        let al = self.entries[idx]
-                            .align
-                            .max(self.entries[inner.index()].align);
-                        let sz = align_up(self.entries[inner.index()].size, al);
-                        if self.entries[idx].size != sz || self.entries[idx].align != al {
-                            self.entries[idx].size = sz;
-                            self.entries[idx].align = al;
-                            changed = true;
-                        }
-                    }
-                    TypeKind::Array { elem, len } => {
-                        let esz = self.entries[elem.index()].size;
-                        let eal = self.entries[elem.index()].align.max(1);
-                        let stride = align_up(esz, eal);
-                        let sz = stride.saturating_mul(len);
-                        if self.entries[idx].size != sz || self.entries[idx].align != eal {
-                            self.entries[idx].size = sz;
-                            self.entries[idx].align = eal;
-                            changed = true;
-                        }
-                    }
-                    TypeKind::Vector { elem, len } => {
-                        let esz = self.entries[elem.index()].size;
-                        let eal = self.entries[elem.index()].align.max(1);
-                        let sz = esz.saturating_mul(len);
-                        let is_simd = self
-                            .simd_vec_cache
-                            .get(&(elem, len))
-                            .is_some_and(|&sid| sid.index() == idx);
-                        let al = if is_simd {
-                            sz.max(1).next_power_of_two().clamp(eal, 64)
-                        } else {
-                            eal
-                        };
-                        if self.entries[idx].size != sz || self.entries[idx].align != al {
-                            self.entries[idx].size = sz;
-                            self.entries[idx].align = al;
-                            changed = true;
-                        }
-                    }
-                    TypeKind::Optional(inner) if inner != TypeId::VOID => {
-                        let isz = self.entries[inner.index()].size;
-                        let ial = self.entries[inner.index()].align.max(1);
-                        let align = ial.max(8);
-                        let fault_off = align_up(isz, 8);
-                        let sz = align_up(fault_off + 8, align);
-                        if self.entries[idx].size != sz || self.entries[idx].align != align {
-                            self.entries[idx].size = sz;
-                            self.entries[idx].align = align;
-                            changed = true;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-    }
-
+    /// Records the representation and any explicit alignment of a typedef.
     pub fn finish_distinct(
         &mut self,
         id: TypeId,
@@ -715,8 +742,6 @@ impl TypeTable {
         is_constinit: bool,
         explicit_align: Option<u64>,
     ) {
-        let align = self.align_of(inner).max(explicit_align.unwrap_or(1));
-        let size = align_up(self.size_of(inner), align);
         let name = match &self.entries[id.index()].kind {
             TypeKind::Distinct { name, .. } => name.clone(),
             _ => String::new(),
@@ -728,8 +753,8 @@ impl TypeTable {
                 is_inline,
                 is_constinit,
             },
-            size,
-            align,
+            size: 0,
+            align: explicit_align.unwrap_or(1),
         };
     }
 
@@ -746,7 +771,7 @@ impl TypeTable {
         has_eq_overload: &F,
         depth: u32,
     ) -> bool {
-        if depth >= 32 || has_eq_overload(id) {
+        if depth as usize >= self.entries.len() || has_eq_overload(id) {
             return false;
         }
         match &self.entries[id.index()].kind {
@@ -771,22 +796,24 @@ impl TypeTable {
     }
 
     pub fn add_interface_placeholder(&mut self, name: String) -> TypeId {
+        let psz = self.ptr_size();
         self.push_raw(
             TypeKind::Interface(InterfaceLayout {
                 name,
                 parents: Vec::new(),
                 methods: Vec::new(),
             }),
-            16,
-            8,
+            2 * psz,
+            psz,
         )
     }
 
     pub fn finish_interface(&mut self, id: TypeId, layout: InterfaceLayout) {
+        let psz = self.ptr_size();
         self.entries[id.index()] = TypeEntry {
             kind: TypeKind::Interface(layout),
-            size: 16,
-            align: 8,
+            size: 2 * psz,
+            align: psz,
         };
     }
 
@@ -817,8 +844,6 @@ impl TypeTable {
     }
 
     pub fn add_distinct(&mut self, name: String, inner: TypeId, is_inline: bool) -> TypeId {
-        let size = self.size_of(inner);
-        let align = self.align_of(inner);
         self.push_raw(
             TypeKind::Distinct {
                 name,
@@ -826,8 +851,8 @@ impl TypeTable {
                 is_inline,
                 is_constinit: false,
             },
-            size,
-            align,
+            0,
+            1,
         )
     }
 
@@ -844,7 +869,7 @@ impl TypeTable {
     /// True if `from` reaches `to` by following zero or more `inline` distinct typedef links
     /// (e.g. `PathPosix -> inline PathCommon -> inline String -> inline char[]`).
     pub fn is_inline_distinct_subtype(&self, mut from: TypeId, to: TypeId) -> bool {
-        for _ in 0..32 {
+        for _ in 0..self.entries.len() {
             if from == to {
                 return true;
             }
@@ -863,9 +888,7 @@ impl TypeTable {
     }
 
     pub fn unwrap_distinct(&self, mut id: TypeId) -> TypeId {
-        let mut guard = 0;
-        while guard < 32 {
-            guard += 1;
+        for _ in 0..self.entries.len() {
             match self.get(id).kind {
                 TypeKind::Distinct { inner, .. } => id = inner,
                 _ => return id,
@@ -875,9 +898,7 @@ impl TypeTable {
     }
 
     pub fn unwrap_inline_distinct(&self, mut id: TypeId) -> TypeId {
-        let mut guard = 0;
-        while guard < 32 {
-            guard += 1;
+        for _ in 0..self.entries.len() {
             match self.get(id).kind {
                 TypeKind::Distinct {
                     inner,
@@ -914,7 +935,7 @@ impl TypeTable {
         depth: u32,
         out: &mut Vec<(u64, TypeId)>,
     ) {
-        if depth >= 16 {
+        if depth as usize >= self.entries.len() {
             return;
         }
         let base = self.unwrap_distinct(id);
@@ -964,9 +985,7 @@ impl TypeTable {
     }
 
     pub fn underlying_repr(&self, mut id: TypeId) -> TypeId {
-        let mut guard = 0;
-        while guard < 32 {
-            guard += 1;
+        for _ in 0..self.entries.len() {
             match self.get(id).kind {
                 TypeKind::Distinct { inner, .. } => id = inner,
                 TypeKind::Enum(ref e) => id = e.backing,
@@ -1107,6 +1126,17 @@ impl TypeTable {
 
     /// Look up field `name` in a struct (including recursively in `inline` fields)
     /// or bitstruct. Returns `(byte_offset, field_ty, bitfield_info)`.
+    /// The index of the member `name` in the flattened fields of the struct
+    /// or union `id`.
+    pub fn member_index(&self, id: TypeId, name: &str) -> Option<u32> {
+        match &self.get(self.unwrap_distinct(id)).kind {
+            TypeKind::Struct(s) => (s.fields.iter())
+                .position(|f| f.name == name)
+                .and_then(|i| u32::try_from(i).ok()),
+            _ => None,
+        }
+    }
+
     pub fn lookup_field(
         &self,
         id: TypeId,
@@ -1121,7 +1151,7 @@ impl TypeTable {
         name: &str,
         depth: u32,
     ) -> Option<(u64, TypeId, Option<BitFieldInfo>)> {
-        if depth >= 32 {
+        if depth as usize >= self.entries.len() {
             return None;
         }
         let base = self.unwrap_distinct(id);
@@ -1163,13 +1193,13 @@ impl TypeTable {
         }
     }
 
-    /// Deterministic, cross-TU ABI-stable 64-bit non-zero `typeid` derived from the
+    /// Deterministic, cross-TU ABI-stable non-zero `typeid` derived from the
     /// qualified type name C3 reflection reports.
     pub fn stable_typeid(&self, id: TypeId) -> u64 {
         if id == TypeId::VOID {
             return 0;
         }
-        fnv1a_64_nonzero(self.type_name(id).as_bytes())
+        fnv1a_nonzero_for_target(self.target, self.type_name(id).as_bytes())
     }
 
     pub fn type_name(&self, id: TypeId) -> String {
@@ -1311,6 +1341,17 @@ pub fn fnv1a_64_nonzero(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x100000001b3);
     }
     if h == 0 { 1 } else { h }
+}
+
+/// Target-width non-zero FNV-1a hash (`u32` on 32-bit targets, `u64` on 64-bit).
+pub fn fnv1a_nonzero_for_target(target: Target, bytes: &[u8]) -> u64 {
+    let h = fnv1a_64_nonzero(bytes);
+    if target.is_ilp32() {
+        let folded = (h ^ (h >> 32)) as u32;
+        u64::from(if folded == 0 { 1 } else { folded })
+    } else {
+        h
+    }
 }
 
 /// Mix a `(concrete_typeid, interface_method_hash)` pair into a single 64-bit dispatch key.

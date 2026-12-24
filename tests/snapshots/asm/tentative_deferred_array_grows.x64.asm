@@ -38,19 +38,16 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x61, %eax
+               	cmpb	$0x61, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x64, %eax
+               	cmpb	$0x64, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq
                	movq	<rip>, %rax # <addr>
                	testq	%rax, %rax
                	je	<addr>
-               	movsbq	(%rax), %rax
-               	cmpl	$0x61, %eax
+               	cmpb	$0x61, (%rax)
                	je	<addr>
                	movl	$0x4, %eax
                	retq

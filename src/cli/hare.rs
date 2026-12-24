@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use badc::hare::{CheckOptions, compile, parse_and_check};
-use badc::{NativeOptions, OutputKind, Target, Vm, emit_native_reporting, jit_run_with_options};
+use badc::{NativeOptions, Target, Vm, emit_native_reporting};
 
 use super::diag::{eprint_diagnostic, eprint_diagnostics, report_unimplemented_warnings};
 use super::hare_build;
@@ -145,6 +145,10 @@ struct HareCli {
     warnings: WarningOptions,
     inputs: Vec<PathBuf>,
     prog_args: Vec<String>,
+    /// Libraries `-l` names, linked into an executable.
+    libs: Vec<String>,
+    /// Link options and `-Wl,` / `-Xlinker` groups, passed to the link.
+    link_args: Vec<String>,
 }
 
 pub(crate) fn parse_target(s: &str) -> Result<Target, String> {
@@ -156,11 +160,8 @@ pub(crate) fn parse_target(s: &str) -> Result<Target, String> {
 /// preserve the host OS when `badc` supports that `(os, arch)` pair.
 pub(crate) fn parse_target_with_host(s: &str, preserve_host_os: bool) -> Result<Target, String> {
     match s {
-        "linux-x64" => Ok(Target::LinuxX64),
-        "linux-aarch64" => Ok(Target::LinuxAarch64),
-        "macos-aarch64" | "darwin-aarch64" => Ok(Target::MacOSAarch64),
-        "windows-x64" | "win64" => Ok(Target::WindowsX64),
-        "windows-aarch64" => Ok(Target::WindowsAarch64),
+        "darwin-aarch64" => Ok(Target::MacOSAarch64),
+        "win64" => Ok(Target::WindowsX64),
         "x86_64" | "x64" | "amd64" => {
             if preserve_host_os
                 && matches!(Target::host(), Target::WindowsX64 | Target::WindowsAarch64)
@@ -181,7 +182,7 @@ pub(crate) fn parse_target_with_host(s: &str, preserve_host_os: bool) -> Result<
                 Ok(Target::LinuxAarch64)
             }
         }
-        _ => Err(format!("unknown target/architecture '{s}'")),
+        _ => Target::parse(Some(s)).ok_or_else(|| format!("unknown target/architecture '{s}'")),
     }
 }
 
@@ -196,8 +197,9 @@ fn usage() -> &'static str {
        -D <ident=expr>  Override constant declaration\n\
        -m <sym>         Entry symbol name (default: main)\n\
        -M <path>        Module path prefix stripped from abort/diagnostic paths\n\
-       -a <arch>        Target architecture (x86_64, aarch64)\n\
-       --target=<t>     Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
+       -a <arch>        Target architecture (x86_64, aarch64, wasm32, wasm64)\n\
+       --target=<t>     Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64, wasm32, wasm32-wasi, wasm64, wasm64-wasi)\n\
+       -l <name>        Link the named library into the executable\n\
        -c               Emit relocatable object file (.o)\n\
        -S               Emit assembly listing (.s)\n\
        -o <path>        Output file path ('-' for stdout with -S)\n\
@@ -233,6 +235,8 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
         warnings: WarningOptions::default(),
         inputs: Vec::new(),
         prog_args: Vec::new(),
+        libs: Vec::new(),
+        link_args: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
@@ -278,6 +282,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             "-D" => cli.defines.push(next_val(&mut i, "-D")?),
             "-m" => cli.main_sym = next_val(&mut i, "-m")?,
             "-M" => cli.mod_path = Some(next_val(&mut i, "-M")?),
+            "-l" => cli.libs.push(next_val(&mut i, "-l")?),
             "-a" => cli.target = parse_target(&next_val(&mut i, "-a")?)?,
             "--target" => cli.target = parse_target(&next_val(&mut i, "--target")?)?,
             "--" => {
@@ -308,9 +313,16 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             s if s.starts_with("-M") && s.len() > 2 => {
                 cli.mod_path = Some(String::from(&s[2..]));
             }
+            s if s.starts_with("-l") && s.len() > 2 => cli.libs.push(String::from(&s[2..])),
             "-" => cli.inputs.push(PathBuf::from("-")),
+            s if s.starts_with("-Wl,") => cli.link_args.push(String::from(s)),
             s if s == "-w" || s.starts_with("-W") => cli.warnings.read(s)?,
-            s if s.starts_with('-') => return Err(format!("unknown Hare option '{s}'")),
+            s if s.starts_with('-') => {
+                let n = super::args::link_option_len(s, &args[i + 1..])
+                    .ok_or_else(|| format!("unknown Hare option '{s}'"))?;
+                cli.link_args.extend_from_slice(&args[i..i + n]);
+                i += n - 1;
+            }
             path => cli.inputs.push(PathBuf::from(path)),
         }
         i += 1;
@@ -360,26 +372,21 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
     // program without Hare's runtime: the startup code and the target's C
     // library, which the runtime fallback and `@symbol` declarations call.
     let links = matches!(cli.mode, HareMode::Executable);
-    let (output_kind, listing) = match cli.mode {
-        HareMode::Object => (OutputKind::Relocatable, false),
-        HareMode::Listing => (OutputKind::Relocatable, true),
-        HareMode::Executable => (OutputKind::Relocatable, false),
+    let listing = match cli.mode {
+        HareMode::Object | HareMode::Executable => false,
+        HareMode::Listing => true,
         _ => unreachable!(),
     };
-    // The runtime's `debug` module walks the call chain by the frame
-    // pointer, so every function keeps its frame record, as harec's code does.
-    let mut nopts = NativeOptions {
-        optimize: cli.optimize,
-        debug_info: cli.debug_info,
-        verify_ssa: cli.verify_ssa,
-        output_kind,
-        listing,
-        omit_frame_pointer: Some(false),
-        ..NativeOptions::default()
-    };
-    if cli.dump_ssa {
-        nopts = nopts.with_dump_ssa();
-    }
+    // An object's link is not known; this driver's own link is the usual one.
+    let pic_link =
+        !links || hare_build::links_position_independent(cli.target, false, &cli.link_args);
+    let mut nopts = hare_build::unit_options(
+        (cli.optimize, cli.debug_info),
+        (cli.verify_ssa, cli.dump_ssa),
+        pic_link,
+        &cli.warnings.config,
+    );
+    nopts.listing = listing;
     let emitted = emit_native_reporting(program, cli.target, nopts, None)
         .map_err(|e| format!("codegen error: {e}"))?;
     if !emitted.ssa_dump.is_empty() {
@@ -391,6 +398,7 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
             HareMode::Object => first.with_extension("o"),
             HareMode::Listing => first.with_extension("s"),
             HareMode::Executable if cli.target.is_windows() => PathBuf::from("a.exe"),
+            HareMode::Executable if cli.target.is_wasm() => PathBuf::from("a.wasm"),
             HareMode::Executable => PathBuf::from("a.out"),
             _ => unreachable!(),
         }
@@ -403,7 +411,10 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
                 .map_err(|e| format!("failed to write temp object '{}': {e}", tmp_obj.display()))?;
             let exe = std::env::current_exe()
                 .map_err(|e| format!("failed to locate badc binary: {e}"))?;
-            hare_build::link_with_badc(&exe, cli.target, &[tmp_obj], &out_path)
+            let args: Vec<String> = (cli.libs.iter().map(|l| format!("-l{l}")))
+                .chain(cli.link_args.iter().cloned())
+                .collect();
+            hare_build::link_with_badc(&exe, cli.target, &[tmp_obj], &out_path, &args)
         })();
         let _ = std::fs::remove_dir_all(&work_dir);
         return res;
@@ -452,6 +463,13 @@ pub(crate) fn run(args: &[String]) -> i32 {
             "badc: hare: error: cannot JIT target '{}' on host '{}'",
             cli.target.id_str(),
             Target::host().id_str()
+        ));
+        return 1;
+    }
+    if matches!(cli.mode, HareMode::Vm) && cli.target.ptr_width_bytes() != 8 {
+        eprint_diagnostic(format!(
+            "badc: hare: error: --interp is not supported for 32-bit target '{}'",
+            cli.target.id_str()
         ));
         return 1;
     }
@@ -535,13 +553,19 @@ pub(crate) fn run(args: &[String]) -> i32 {
 
     match cli.mode {
         HareMode::CheckOnly => unreachable!(),
-        HareMode::Vm => match Vm::new(out.program).run() {
-            Ok(rc) => rc as i32,
-            Err(e) => {
-                eprint_diagnostic(format!("badc: hare: vm error: {e}"));
-                1
+        HareMode::Vm => {
+            let vm = Vm::new(out.program);
+            if cli.dump_ssa {
+                eprint!("{}", vm.ssa_dump());
             }
-        },
+            match vm.run() {
+                Ok(rc) => rc as i32,
+                Err(e) => {
+                    eprint_diagnostic(format!("badc: hare: vm error: {e}"));
+                    1
+                }
+            }
+        }
         HareMode::Jit => {
             let mut nopts = NativeOptions {
                 optimize: cli.optimize,
@@ -552,10 +576,15 @@ pub(crate) fn run(args: &[String]) -> i32 {
             if cli.dump_ssa {
                 nopts = nopts.with_dump_ssa();
             }
-            match jit_run_with_options(&out.program, &cli.prog_args, nopts, &mut |d| {
-                eprint_diagnostic(format!("{d}"));
-            }) {
-                Ok(rc) => rc,
+            let front = badc::CompileOptions::default().with_optimize(cli.optimize);
+            let sources = badc::OnDemandSources::new(Target::host(), front);
+            let mut report = |d: &badc::diag::Diagnostic| eprint_diagnostic(format!("{d}"));
+            match badc::jit_load_process(&out.program, nopts, &sources, &mut report) {
+                Ok(process) => {
+                    let args = cli.prog_args.clone();
+                    super::hand_off(Box::new(move || process.exec(&args)));
+                    0
+                }
                 Err(e) => {
                     eprint_diagnostic(format!("badc: hare: jit error: {e}"));
                     1

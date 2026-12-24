@@ -40,10 +40,9 @@ Disassembly of section .text:
                	cmovbq	%r8, %rax
                	movq	%rdi, %rcx
                	cmovbq	%r9, %rcx
-               	nopl	(%rax,%rax)
                	testl	%ecx, %ecx
                	jne	<addr>
-               	leaq	0x7(%rdx), %rax
+               	leal	0x7(%rdx), %eax
                	movswq	%ax, %rax
                	movsbq	%dl, %r10
                	movq	%r10, %rcx
@@ -56,12 +55,12 @@ Disassembly of section .text:
                	shlq	%rax
                	leaq	(%rsi,%rax), %rcx
                	movswq	%dx, %r11
-               	leaq	0x1(%rdx), %rax
+               	leal	0x1(%rdx), %eax
                	movswq	%ax, %rax
-               	movq	%rdx, %rsi
-               	shlq	%rsi
+               	movl	%edx, %esi
+               	shll	%esi
                	movswq	%si, %rsi
-               	leaq	-0x3(%rdx), %rdi
+               	leal	-0x3(%rdx), %edi
                	movswq	%di, %rdi
                	shlq	%rax
                	addq	%r11, %rax
@@ -90,32 +89,32 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
-               	leaq	0x7(%rdx), %rax
+               	leal	0x7(%rdx), %eax
                	movswq	%ax, %rax
-               	movq	%r10, %rcx
-               	xorq	$0x61, %rcx
-               	movq	%rax, %rsi
-               	shlq	%rsi
-               	addq	%rsi, %rcx
-               	addq	$0x3, %rcx
-               	addq	%rcx, %rax
+               	movl	%r10d, %ecx
+               	xorl	$0x61, %ecx
+               	movl	%eax, %esi
+               	shll	%esi
+               	addl	%esi, %ecx
+               	addl	$0x3, %ecx
+               	addl	%ecx, %eax
                	cmpl	$0x83, %eax
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x18, %rsp
                	retq
-               	leaq	0x1(%rdx), %rax
+               	leal	0x1(%rdx), %eax
                	movswq	%ax, %rax
-               	movq	%rdx, %rcx
-               	shlq	%rcx
+               	movl	%edx, %ecx
+               	shll	%ecx
                	movswq	%cx, %rcx
-               	subq	$0x3, %rdx
+               	subl	$0x3, %edx
                	movswq	%dx, %rdx
-               	shlq	%rax
-               	addq	%r11, %rax
-               	leaq	(%rcx,%rcx,2), %rcx
-               	addq	%rcx, %rax
-               	addq	%rdx, %rax
+               	shll	%eax
+               	addl	%r11d, %eax
+               	leal	(%rcx,%rcx,2), %ecx
+               	addl	%ecx, %eax
+               	addl	%edx, %eax
                	cmpl	$0x1d, %eax
                	je	<addr>
                	movl	$0x3, %eax

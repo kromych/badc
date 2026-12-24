@@ -32,9 +32,15 @@ Disassembly of section .text:
                	xorl	%esi, %esi
                	callq	<addr>
                	fstpt	0x10(%rsp)
-               	fldt	0x10(%rsp)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm0
+               	leaq	0x10(%rsp), %r9
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	fldt	(%rsp)
+               	fstpl	(%rsp)
+               	movsd	(%rsp), %xmm0
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
@@ -46,9 +52,15 @@ Disassembly of section .text:
                	xorl	%esi, %esi
                	callq	<addr>
                	fstpt	0x10(%rsp)
-               	fldt	0x10(%rsp)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm0
+               	leaq	0x10(%rsp), %r9
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	fldt	(%rsp)
+               	fstpl	(%rsp)
+               	movsd	(%rsp), %xmm0
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
@@ -56,12 +68,10 @@ Disassembly of section .text:
                	addq	$0x10, %rsp
                	addq	$0x28, %rsp
                	retq
-               	movabsq	$0x3ff0000000000000, %rax # imm = 0x3FF0000000000000
                	leaq	0x20(%rsp), %r9
-               	movq	%rax, %xmm14
-               	movsd	%xmm14, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
-               	fstpt	0x20(%rsp)
+               	movabsq	$-0x8000000000000000, %rax # imm = 0x8000000000000000
+               	movq	%rax, 0x20(%rsp)
+               	movq	$0x3fff, 0x28(%rsp)     # imm = 0x3FFF
                	movq	%r9, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
@@ -70,9 +80,15 @@ Disassembly of section .text:
                	movl	$0x35, %edi
                	callq	<addr>
                	fstpt	0x10(%rsp)
-               	fldt	0x10(%rsp)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm0
+               	leaq	0x10(%rsp), %r9
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	fldt	(%rsp)
+               	fstpl	(%rsp)
+               	movsd	(%rsp), %xmm0
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>

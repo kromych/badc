@@ -17,7 +17,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	mov	x0, x30
+               	mov	x16, x30
                	bl	<addr>
                	bl	<addr>
                	bl	<addr>
@@ -34,11 +34,9 @@ Disassembly of section .text:
                	bl	<addr>
                	bl	<addr>
                	bl	<addr>
-               	mov	x30, x0
+               	mov	x30, x16
                	mov	x16, #0x29              // =41
-               	str	x16, [sp]
-               	ldr	x1, [sp]
-               	mov	x0, x1
+               	mov	x0, x16
                	b	<addr>
                	mov	x0, #0x63               // =99
                	add	x0, x0, #0x1

@@ -1,6 +1,6 @@
 #[cfg(feature = "optimizer")]
-use crate::c5::{NativeOptions, jit_run_with_options};
-use crate::c5::{Vm, jit_run};
+use crate::{NativeOptions, jit_run_with_options};
+use crate::{Vm, jit_run};
 
 use super::*;
 
@@ -33,6 +33,30 @@ fn run_program(prog: Program, expected: i32) {
             .unwrap_or_else(|e| panic!("JIT -O failed: {e}"));
         assert_eq!(jit_opt, expected, "JIT -O result mismatch");
     }
+}
+
+/// An operation on two complex literals is a complex literal, which each
+/// complex type stores, as a real literal's sum is a real literal.
+#[test]
+fn complex_literal_operations_keep_the_literal_type() {
+    let src = r#"
+MODULE C;
+CONST
+  a = CMPLX(1.5, -2.0);
+  s = a + a; d = a - a; m = a * a; q = a / a;
+VAR sc: SHORTCOMPLEX; c: COMPLEX; lc: LONGCOMPLEX; r: REAL; ok: INTEGER;
+BEGIN
+  ok := 0;
+  sc := s; IF (RE(sc) = 3.0) AND (IM(sc) = -4.0) THEN INC(ok) END;
+  c := m; IF (RE(c) = -1.75) AND (IM(c) = -6.0) THEN INC(ok) END;
+  lc := q; IF (RE(lc) = 1.0) AND (IM(lc) = 0.0) THEN INC(ok) END;
+  c := d; IF (RE(c) = 0.0) AND (IM(c) = 0.0) THEN INC(ok) END;
+  sc := a * a; IF RE(sc) = -1.75 THEN INC(ok) END;
+  r := RE(a * a) + IM(a + a); IF r = -5.75 THEN INC(ok) END;
+  HALT(ok)
+END C.
+"#;
+    run_all_backends_in(Dialect::Iso, src, 6);
 }
 
 #[test]
@@ -505,7 +529,7 @@ BEGIN
   RETURN x * x + y * y
 END DistSq;
 
-PROCEDURE ScaleF32(x, factor: REAL): REAL;
+PROCEDURE ScaleF32(x, factor: SHORTREAL): SHORTREAL;
 BEGIN
   RETURN (-x) * factor
 END ScaleF32;
@@ -515,7 +539,7 @@ VAR
   n1, n2: Node;
   cur: NodePtr;
   d: LONGREAL;
-  f: REAL;
+  f: SHORTREAL;
   bits: CARDINAL;
   score: INTEGER;
 BEGIN
@@ -533,11 +557,14 @@ BEGIN
   IF cur^.val + cur^.next^.val = 33 THEN INC(score, 10) END;
 
   d := DistSq(LFLOAT(3), LFLOAT(4)); (* 25.0 *)
-  f := ABS(ScaleF32(FLOAT(3), 2.5)); (* 7.5 *)
+  f := ABS(ScaleF32(VAL(SHORTREAL, 3), 2.5)); (* 7.5 *)
   IF (TRUNC(d) = 25) & (TRUNC(f * 2.0) = 15) THEN INC(score, 10) END;
 
-  bits := SYSTEM.CAST(CARDINAL, FLOAT(1));
-  IF bits = 3F800000H THEN INC(score, 10) END;
+  bits := SYSTEM.CAST(CARDINAL, VAL(SHORTREAL, 1.0));
+  IF (bits = 3F800000H) & (SYSTEM.CAST(LONGCARD, FLOAT(1)) = 3FF0000000000000H)
+     & (SYSTEM.TSIZE(REAL) = 8) THEN
+    INC(score, 10)
+  END;
 
   HALT(score)
 END LowLevelAndFp.
@@ -708,7 +735,7 @@ BEGIN s := 'abcd' END Bad.
 fn emit_native_binaries_across_targets() {
     use alloc::vec::Vec;
 
-    use crate::c5::{OutputKind, Target};
+    use crate::{OutputKind, Target};
 
     let src = "
 MODULE Cross;
@@ -725,7 +752,7 @@ END Cross.
         let prog = compile_with_options(src, CompileOptions::for_target(target))
             .unwrap_or_else(|e| panic!("compile for {target:?} failed: {e:?}"));
         let opts = NativeOptions::new().with_optimize().with_verify_ssa();
-        let bytes: Vec<u8> = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes: Vec<u8> = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("emit executable for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty executable for {target:?}");
     }
@@ -743,9 +770,83 @@ END Cross.
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        let bytes: Vec<u8> = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes: Vec<u8> = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("emit object for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty object for {target:?}");
+    }
+}
+
+/// A variable gm2's `<* bytealignment (n) *>` aligns, by its type, its own
+/// pragma, or a field's, sits at a multiple of n in a section of at least
+/// that alignment in each target's object.
+#[cfg(all(
+    feature = "linker",
+    feature = "std",
+    feature = "target-x86_64",
+    feature = "target-aarch64",
+    feature = "target-wasm"
+))]
+#[test]
+fn byte_aligned_variables_keep_their_alignment_in_the_object() {
+    use crate::{NativeMachine, OutputKind, Target, parse_native_object_for, parse_wasm_object};
+
+    let src = "
+MODULE G;
+TYPE T = INTEGER <* bytealignment (1024) *>;
+VAR
+  c: CHAR;
+  g: CHAR <* bytealignment (4096) *>;
+  t: T;
+  r: RECORD a: CHAR; b: CHAR <* bytealignment (512) *> END;
+BEGIN
+  c := g; t := 1; r.b := c
+END G.
+";
+    let want = [("G__g", 4096), ("G__t", 1024), ("G__r", 512)];
+    let (x64, a64) = (NativeMachine::X86_64, NativeMachine::Aarch64);
+    let targets = [
+        (Target::LinuxX64, Some(x64)),
+        (Target::LinuxAarch64, Some(a64)),
+        (Target::MacOSAarch64, Some(a64)),
+        (Target::WindowsX64, Some(x64)),
+        (Target::WindowsAarch64, Some(a64)),
+        (Target::Wasm32Wasi, None),
+        (Target::Wasm64Wasi, None),
+    ];
+    for (target, machine) in targets {
+        let prog = compile_with_options(src, CompileOptions::for_target(target))
+            .unwrap_or_else(|e| panic!("compile for {target:?} failed: {e:?}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new()
+        };
+        let bytes = crate::emit_native_with_options(&prog, target, opts)
+            .unwrap_or_else(|e| panic!("emit object for {target:?} failed: {e}"));
+        for (name, align) in want {
+            let (section_align, offset) = match machine {
+                Some(m) => {
+                    let obj = parse_native_object_for(&bytes, m).expect("parse object");
+                    let sym = (obj.symbols.iter())
+                        .find(|s| s.name.trim_start_matches('_') == name.trim_start_matches('_'))
+                        .unwrap_or_else(|| panic!("{target:?}: no {name}"));
+                    let sec = sym.input_section.expect("defined in a section") as usize;
+                    (obj.sections[sec].align, sym.value)
+                }
+                None => {
+                    let obj = parse_wasm_object(&bytes, "g.o").expect("parse object");
+                    let sym = (obj.symbols.iter())
+                        .find(|s| s.name == name)
+                        .unwrap_or_else(|| panic!("{target:?}: no {name}"));
+                    let seg = &obj.data_segments[sym.data_seg as usize];
+                    (1 << seg.align_log2, u64::from(sym.data_off))
+                }
+            };
+            assert!(
+                section_align >= align,
+                "{target:?} {name}: section {section_align}"
+            );
+            assert_eq!(offset % align, 0, "{target:?} {name}: offset {offset}");
+        }
     }
 }
 
@@ -772,7 +873,7 @@ fn run_emitted_host_native_executable() {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let target = Target::MacOSAarch64;
@@ -795,7 +896,7 @@ END NativeFact.
     let prog = compile_with_options(src, CompileOptions::for_target(target))
         .unwrap_or_else(|e| panic!("compile failed: {e:?}"));
     let opts = NativeOptions::new().with_optimize().with_verify_ssa();
-    let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+    let bytes = crate::emit_native_with_options(&prog, target, opts)
         .unwrap_or_else(|e| panic!("emit failed: {e}"));
 
     let path = std::env::temp_dir().join(alloc::format!(
@@ -841,7 +942,15 @@ impl SharedBufHost {
     }
 }
 
-impl crate::c5::Host for SharedBufHost {
+/// The standard output a [`SharedBufHost`] took, with CR LF read as LF.
+fn output_text(
+    out: &alloc::rc::Rc<core::cell::RefCell<alloc::vec::Vec<u8>>>,
+) -> alloc::string::String {
+    let text = alloc::string::String::from_utf8(out.borrow().clone()).expect("utf8");
+    text.replace("\r\n", "\n")
+}
+
+impl crate::badc_backend::Host for SharedBufHost {
     fn open(&mut self, _name: &str) -> i64 {
         -1
     }
@@ -869,7 +978,7 @@ impl crate::c5::Host for SharedBufHost {
     fn getenv(&mut self, _name: &str) -> Option<alloc::string::String> {
         None
     }
-    fn setenv(&mut self, _name: &str, _value: &str, _overwrite: crate::c5::Overwrite) {}
+    fn setenv(&mut self, _name: &str, _value: &str, _overwrite: crate::badc_backend::Overwrite) {}
     fn dlopen(&mut self, _path: Option<&str>, _flags: i64) -> i64 {
         0
     }
@@ -996,7 +1105,7 @@ END IoTest.
     let (host, shared_out) = SharedBufHost::new("  -2147483648  -42  4294967295  Hello Z");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res, 0);
-    let text = alloc::string::String::from_utf8(shared_out.borrow().clone()).expect("utf8");
+    let text = output_text(&shared_out);
     assert_eq!(text, "M2:-2147483648,  -42,4294967295,100,  FF,Hello:Z\n");
 }
 
@@ -1050,7 +1159,7 @@ END IsoIo.
     let (host, shared_out) = SharedBufHost::new(" -17 9001\n  key rest of line\n999999999999\n");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res, 0);
-    let text = alloc::string::String::from_utf8(shared_out.borrow().clone()).expect("utf8");
+    let text = output_text(&shared_out);
     assert_eq!(text, "key=rest of line:9001\n");
 }
 
@@ -1406,10 +1515,7 @@ END UncaughtTrap.
     let (host, out) = SharedBufHost::new("");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res as i32, 1);
-    assert_eq!(
-        alloc::string::String::from_utf8(out.borrow().clone()).unwrap(),
-        "FIN"
-    );
+    assert_eq!(output_text(&out), "FIN");
 
     // Disabling runtime checks skips subrange/CASE traps.
     let no_checks_src = "
@@ -1556,7 +1662,7 @@ END RealIoDemo.
     let (host, out) = SharedBufHost::new("  -3.14159  2.5E+02  42.5\nabc\n");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res, 0);
-    let text = alloc::string::String::from_utf8(out.borrow().clone()).expect("utf8");
+    let text = output_text(&out);
     assert_eq!(text, "-3.14,-3.142E+00,12.345E+03,0.01,  42.5\n");
 
     let pim_src = "
@@ -1578,7 +1684,7 @@ END PimRealIo.
     let (host, out) = SharedBufHost::new("  12.25\n");
     let res = Vm::with_host(prog, host).run().expect("VM run");
     assert_eq!(res, 0);
-    let text = alloc::string::String::from_utf8(out.borrow().clone()).expect("utf8");
+    let text = output_text(&out);
     assert_eq!(text, "  24.50\n");
 }
 
@@ -2229,10 +2335,10 @@ END CoroPimDemo.
         let prog = compile_with_options(iso_src, CompileOptions::for_target(target))
             .unwrap_or_else(|e| panic!("coro compile for {target:?} failed: {e:?}"));
         let opts = NativeOptions {
-            output_kind: crate::c5::OutputKind::Relocatable,
+            output_kind: crate::badc_codegen::OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("coro emit_native for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty binary for {target:?}");
     }
@@ -2521,10 +2627,10 @@ END EdgeSuite.
         let prog = compile_with_options(src, CompileOptions::for_target(target))
             .unwrap_or_else(|e| panic!("language edges compile for {target:?} failed: {e:?}"));
         let opts = NativeOptions {
-            output_kind: crate::c5::OutputKind::Relocatable,
+            output_kind: crate::badc_codegen::OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("language edges emit_native for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty binary for {target:?}");
     }
@@ -2573,7 +2679,7 @@ EXCEPT
 END TrapLongRealDivZero;
 
 PROCEDURE TrapRealOverflow(): BOOLEAN;
-  VAR a, b, c: REAL;
+  VAR a, b, c: SHORTREAL;
 BEGIN
   a := 1.0E30;
   b := 1.0E30;
@@ -2586,7 +2692,7 @@ END TrapRealOverflow;
 
 PROCEDURE TrapRealNarrowOverflow(): BOOLEAN;
   VAR big: LONGREAL;
-      small: REAL;
+      small: SHORTREAL;
 BEGIN
   big := 1.0E100;
   small := big;
@@ -2621,10 +2727,10 @@ EXCEPT
 END TrapComplexDivZero;
 
 PROCEDURE TrapComplexOverflow(): BOOLEAN;
-  VAR z1, z2, z3: COMPLEX;
+  VAR z1, z2, z3: SHORTCOMPLEX;
 BEGIN
-  z1 := CMPLX(COMPLEX, 1.0E30, 0.0);
-  z2 := CMPLX(COMPLEX, 1.0E30, 0.0);
+  z1 := CMPLX(SHORTCOMPLEX, 1.0E30, 0.0);
+  z2 := CMPLX(SHORTCOMPLEX, 1.0E30, 0.0);
   z3 := z1 * z2;
   RETURN FALSE
 EXCEPT
@@ -2662,12 +2768,13 @@ BEGIN
   IF TrapComplexOverflow() THEN INC(score, 1) END;
   IF TrapConstNullDeref() THEN INC(score, 1) END;
 
-  (* SHORTREAL, REAL -> LONGREAL widening, structural array assign *)
+  (* SHORTREAL, REAL -> LONGREAL widening, element assignment *)
   sr := 2.5;
   lr := sr;
   a2[0] := 1.25;
   a2[1] := 3.75;
-  a1 := a2;
+  a1[0] := a2[0];
+  a1[1] := a2[1];
   IF (lr = 2.5) & (a1[0] = 1.25) & (a1[1] = 3.75) THEN INC(score, 1) END;
 
   (* HIGH(const_str), ADDRESS identity, CASE on scalar BITSET *)
@@ -2804,10 +2911,7 @@ END TermHaltDemo.
         .run()
         .expect("vm term_halt") as i32;
     assert_eq!(rc, 0);
-    assert_eq!(
-        alloc::string::String::from_utf8(out.borrow().clone()).unwrap(),
-        "B:AAZ\nHALTED"
-    );
+    assert_eq!(output_text(&out), "B:AAZ\nHALTED");
 
     let term_norm_src = "
 MODULE TermNormDemo;
@@ -2826,10 +2930,7 @@ END TermNormDemo.
     let (host2, out2) = SharedBufHost::new("");
     let rc2 = Vm::with_host(nprog, host2).run().expect("vm term_norm") as i32;
     assert_eq!(rc2, 0);
-    assert_eq!(
-        alloc::string::String::from_utf8(out2.borrow().clone()).unwrap(),
-        "RUN:DONE"
-    );
+    assert_eq!(output_text(&out2), "RUN:DONE");
 }
 
 #[test]
@@ -3005,10 +3106,10 @@ END IsoStdSuite.
         let prog = compile_with_options(&src, CompileOptions::for_target(target))
             .unwrap_or_else(|e| panic!("isostd compile for {target:?} failed: {e:?}"));
         let opts = NativeOptions {
-            output_kind: crate::c5::OutputKind::Relocatable,
+            output_kind: crate::badc_codegen::OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("isostd emit_native for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty binary for {target:?}");
     }
@@ -3410,7 +3511,7 @@ BEGIN
   IF (cres = strAllRight) & (lr > 1.79E308) THEN INC(score, 10) END;
   LongStr.StrToReal('2.0E308', lr, cres);
   IF cres = strOutOfRange THEN INC(score, 10) END;
-  RealStr.StrToReal('1.0E50', r32, cres);
+  RealStr.StrToReal('2.0E308', r32, cres);
   IF cres = strOutOfRange THEN INC(score, 10) END;
 
   FOR i := 0 TO 135 DO longBad[i] := '0' END;
@@ -3584,7 +3685,7 @@ BEGIN
 
   r32 := RealConv.ValueReal(' 3.25');
   lr := LongConv.ValueReal('1.7976931348623157E308');
-  IF (RealConv.FormatReal('1.0E50') = ConvTypes.strOutOfRange)
+  IF (RealConv.FormatReal('2.0E308') = ConvTypes.strOutOfRange)
      & (LongConv.FormatReal('2.0E308') = ConvTypes.strOutOfRange)
      & (r32 > 3.2) & (r32 < 3.3) & (lr > 1.79E308)
      & (RealConv.LengthFixedReal(12.5, 2) = 5)
@@ -3593,7 +3694,7 @@ BEGIN
     INC(score, 10)
   END;
 
-  IF CatchRealConv('1.0E50') & CatchRealConv('nope')
+  IF CatchRealConv('2.0E308') & CatchRealConv('nope')
      & CatchLongConv('2.0E308') & CatchLongConv('') THEN
     INC(score, 10)
   END;
@@ -3607,7 +3708,7 @@ BEGIN
     TextIO.WriteLn(cid);
     TextIO.WriteString(cid, '7.5');
     TextIO.WriteLn(cid);
-    TextIO.WriteString(cid, '(1.0E50, 0.0)');
+    TextIO.WriteString(cid, '(2.0E308, 0.0)');
     TextIO.WriteLn(cid);
     SeqFile.Reread(cid);
 
@@ -4492,7 +4593,7 @@ END TestIOLinkAll.
     // when exceptions + strings + globals are repacked in .data.
     #[cfg(feature = "optimizer")]
     {
-        use crate::c5::Target;
+        use crate::badc_codegen::Target;
         for target in [Target::MacOSAarch64, Target::LinuxAarch64, Target::LinuxX64] {
             let tprog = compile_modules(
                 &[dev_def],
@@ -4502,7 +4603,7 @@ END TestIOLinkAll.
             )
             .unwrap_or_else(|e| panic!("compile IOLink native for {target:?} failed: {e:?}"));
             let opts = NativeOptions::new().with_optimize().with_verify_ssa();
-            let bytes = crate::c5::emit_native_with_options(&tprog, target, opts)
+            let bytes = crate::emit_native_with_options(&tprog, target, opts)
                 .unwrap_or_else(|e| panic!("emit IOLink native for {target:?} failed: {e}"));
             assert!(!bytes.is_empty(), "empty native binary for {target:?}");
         }
@@ -4769,6 +4870,531 @@ END AddrPim.
     assert!(errs[0].message.contains("ADDADR"), "{errs:?}");
 }
 
+/// Under ISO GNU Modula-2 orders two addresses as unsigned values and
+/// subtracts them to an ADDRESS; its other ADDRESS arithmetic and strict
+/// ISO/IEC 10514-1 stay rejected.
+#[test]
+fn exec_gm2_iso_orders_and_subtracts_addresses() {
+    let src = r#"
+MODULE AddrIso;
+FROM SYSTEM IMPORT ADDRESS, CAST;
+CONST
+  Folded = CAST(ADDRESS, 0FFFFFFFFFFFFFFF0H) > CAST(ADDRESS, 16);
+VAR
+  hi, lo, d: ADDRESS;
+  score: INTEGER;
+BEGIN
+  hi := CAST(ADDRESS, 0FFFFFFFFFFFFFFF0H);
+  lo := CAST(ADDRESS, 16);
+  score := 0;
+  IF (hi > lo) & (lo < hi) THEN INC(score) END;
+  IF (hi >= lo) & (lo <= hi) & (hi <= hi) & (lo >= lo) THEN INC(score, 2) END;
+  IF NOT (hi < lo) & NOT (lo > hi) THEN INC(score, 4) END;
+  d := hi - lo;
+  IF d = CAST(ADDRESS, 0FFFFFFFFFFFFFFE0H) THEN INC(score, 8) END;
+  IF Folded THEN INC(score, 16) END;
+  HALT(score)
+END AddrIso.
+"#;
+    run_all_backends_in(Dialect::Gm2Iso, src, 31);
+    let opts = CompileOptions::default().with_dialect(Dialect::Iso);
+    let errs = compile_with_options(src, opts).expect_err("ISO refuses ADDRESS ordering");
+    assert!(
+        errs.iter().all(|e| e.message.contains("ADDADR")),
+        "{errs:?}"
+    );
+    let refused = "MODULE R;\nFROM SYSTEM IMPORT ADDRESS;\nVAR a, p: ADDRESS; c: CARDINAL;\nBEGIN\n\
+                   a := a + 1; a := a + c; a := a - 1; c := a - p; c := a; a := c\nEND R.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Iso);
+    let errs = compile_with_options(refused, opts).expect_err("gm2-iso ADDRESS arithmetic");
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(messages.len(), 6, "{errs:?}");
+    assert!(
+        messages[..3].iter().all(|m| m.contains("ADDADR")),
+        "{errs:?}"
+    );
+    assert!(
+        messages[3..]
+            .iter()
+            .all(|m| m.contains("assignment-compatible")),
+        "{errs:?}"
+    );
+}
+
+/// A whole-number constant stored by an assignment, a RETURN, or a
+/// constructor element in a subrange that excludes it, but inside the
+/// subrange's host type, draws a warning and raises a range exception when
+/// the statement runs; one not reached raises nothing. A constant formed
+/// outside its subrange, a value parameter given one, and a constant outside
+/// the host type are refused.
+#[test]
+fn exec_subrange_constant_outside_raises_when_the_statement_runs() {
+    let src = r#"
+MODULE RangeConst;
+IMPORT M2EXCEPTION;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+TYPE
+  Month = [1..12];
+  R = RECORD f: Month END;
+  A = ARRAY [0..1] OF Month;
+VAR
+  m: Month;
+  r: R;
+  a: A;
+  n, score: INTEGER;
+
+PROCEDURE Ret(): Month;
+BEGIN
+  RETURN 0
+END Ret;
+
+PROCEDURE Raises(k: INTEGER): BOOLEAN;
+BEGIN
+  CASE k OF
+    0: m := 0
+  | 1: m := Ret()
+  | 2: r := R{13}
+  | 3: a := A{1, 0}
+  END;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = rangeException)
+END Raises;
+
+BEGIN
+  m := 1; n := 0; score := 0;
+  IF n = 1 THEN m := 0 END;
+  IF m = 1 THEN INC(score) END;
+  IF Raises(0) THEN INC(score, 2) END;
+  IF Raises(1) THEN INC(score, 4) END;
+  IF Raises(2) THEN INC(score, 8) END;
+  IF Raises(3) THEN INC(score, 16) END;
+  HALT(score)
+END RangeConst.
+"#;
+    run_all_backends_in(Dialect::Iso, src, 31);
+    let prog = compile_with_options(src, CompileOptions::default()).expect("compiles");
+    let texts: Vec<&str> = prog.warnings.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!(texts.len(), 5, "{texts:?}");
+    for (w, v) in prog.warnings.iter().zip(["0", "0", "13", "0", "0"]) {
+        assert_eq!(w.code, crate::badc_codegen::diag::Code::RANGE_EXCEPTION);
+        let head = format!("the constant {v} is outside the subrange 1..12");
+        assert!(w.text.starts_with(&head), "{texts:?}");
+    }
+    for (decl, stmt) in [
+        ("CONST c = VAL(Month, 0);", "m := c"),
+        ("CONST c = R{0};", "r := c"),
+        ("PROCEDURE P(x: Month); BEGIN END P;", "P(0)"),
+        ("", "m := -1"),
+    ] {
+        let src = format!(
+            "MODULE Refused;\nTYPE Month = [1..12]; R = RECORD f: Month END;\n\
+             VAR m: Month; r: R;\n{decl}\nBEGIN\n  {stmt}\nEND Refused.\n"
+        );
+        let errs = compile_with_options(&src, CompileOptions::default()).expect_err(stmt);
+        assert!(
+            errs[0].message.contains("outside the type's range"),
+            "{stmt}: {errs:?}"
+        );
+    }
+}
+
+/// Under the gm2 dialects an operation on subranges declared without a host
+/// type and whole-number literals computes in LONGINT, or LONGCARD when only
+/// that holds the operands' ranges, and its result stays unhosted; such a
+/// value meeting another whole type is converted to that type. Exact values
+/// match GNU Modula-2's; a value gm2 wraps silently raises unless run-time
+/// checks are off, and then matches gm2's.
+#[test]
+fn exec_gm2_unhosted_subrange_mixes_with_whole_numbers() {
+    let exact = r#"
+MODULE Exact;
+TYPE B = [-5..5]; W = [0..5000000000]; Sec = [0..59];
+CONST k = MAX(Sec); k1 = MAX(Sec) + 1;
+VAR
+  b: B; w: W; s: Sec; c: CARDINAL; l, l2: LONGCARD; i, i2: INTEGER; n, n2: LONGINT;
+  a: ARRAY [0..k1] OF CHAR;
+  score: INTEGER;
+BEGIN
+  b := -3; c := 10; l := 10; i := 10; s := 7; score := 0;
+  w := 7;
+  IF (i + w = 17) & (w < i) & (b < w) & (w + b = 4) THEN INC(score) END;
+  w := 5000000000;
+  l2 := w + b;
+  IF NOT (w < b) & (b < w) & NOT (w = b) & (l2 = 4999999997) THEN INC(score, 2) END;
+  IF (l * (MAX(Sec) + 1) = 600) & (l + s = 17) & (l * k = 590) & (l + k1 = 70)
+     & (HIGH(a) = 60) THEN
+    INC(score, 4)
+  END;
+  IF (c + MAX(Sec) = 69) & (i + MAX(Sec) = 69) & (l DIV s = 1) & (s = l - 3) THEN
+    INC(score, 8)
+  END;
+  IF (l + (s + 1) = 18) & (l * (s * 2) = 140) & ((s + 1) * l = 80) & (i + (s - 1) = 16)
+     & (l + (s + s) = 24) & (l + (k + 1) = 70) & (l + ABS(s) = 17) & (l + VAL(Sec, 3) = 13)
+     & (l + (s + b) = 14) THEN
+    INC(score, 16)
+  END;
+  s := 0;
+  i2 := s - 1;
+  n := (s - 1) * 3000000000;
+  IF (i + (s - 1) = 9) & ((s - 1) + i = 9) & (i2 = -1) & (s - 1 < 0) & (n = -3000000000) THEN
+    INC(score, 32)
+  END;
+  w := 0;
+  n := w - 1;
+  n2 := (s - 1) DIV 2;
+  IF (n2 = -1) & ((s - 1) MOD 2 = 1) & ((s - 3) DIV 2 = -2) & ((s - 3) MOD 2 = 1) & (n = -1) THEN
+    INC(score, 64)
+  END;
+  HALT(score)
+END Exact.
+"#;
+    let wrapped = r#"
+MODULE Wrapped;
+TYPE B = [-5..5]; W = [0..5000000000]; Sec = [0..59];
+VAR
+  b: B; w: W; s: Sec; c, c2, c3: CARDINAL; l, l2, l3: LONGCARD; i, i2: INTEGER;
+  score: INTEGER;
+BEGIN
+  b := -3; c := 10; l := 10; i := 10; s := 7; score := 0;
+  IF NOT (b < c) & NOT (c > b) & NOT (b < l) & NOT (b = c) THEN INC(score) END;
+  c2 := c + b;
+  IF c2 = 7 THEN INC(score, 2) END;
+  w := 5000000000;
+  i2 := i + w;
+  l2 := c + w;
+  IF (i2 = 705032714) & (l2 = 705032714) THEN INC(score, 4) END;
+  w := 4294967306;
+  IF w = c THEN INC(score, 8) END;
+  s := 0;
+  b := -5;
+  c2 := c + (s - 1);
+  l3 := l + (b + 1);
+  c3 := s - 1;
+  IF (c2 = 9) & (l3 = 6) & (c3 = 4294967295) THEN INC(score, 16) END;
+  HALT(score)
+END Wrapped.
+"#;
+    let raises = r#"
+MODULE Raises;
+IMPORT M2EXCEPTION;
+TYPE B = [-5..5]; W = [0..5000000000]; Sec = [0..59];
+VAR
+  b: B; w: W; s: Sec; c, c2: CARDINAL; l, l2: LONGCARD; i, i2: INTEGER; bo: BOOLEAN;
+  k, score: INTEGER;
+
+PROCEDURE Lost(k: INTEGER): BOOLEAN;
+BEGIN
+  b := -3; c := 10; l := 10; i := 10; s := 7;
+  CASE k OF
+    0: bo := b < c
+  | 1: bo := c > b
+  | 2: bo := b < l
+  | 3: bo := b = c
+  | 4: c2 := c + b
+  | 5: w := 5000000000; i2 := i + w
+  | 6: w := 5000000000; l2 := c + w
+  | 7: w := 4294967306; bo := w = c
+  | 8: s := 0; c2 := c + (s - 1)
+  | 9: b := -5; l2 := l + (b + 1)
+  | 10: s := 0; c2 := s - 1
+  END;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception()
+    & (M2EXCEPTION.M2Exception() = M2EXCEPTION.wholeValueException)
+END Lost;
+
+BEGIN
+  score := 0;
+  FOR k := 0 TO 10 DO
+    IF Lost(k) THEN INC(score) END
+  END;
+  HALT(score)
+END Raises.
+"#;
+    let sweep = r#"
+MODULE Sweep;
+FROM SYSTEM IMPORT BYTE;
+TYPE Sec = [0..59];
+VAR
+  s: Sec; c: CARDINAL; n1, n2: LONGINT; r1, r2, k: INTEGER; score: INTEGER;
+
+PROCEDURE Bytes(a: ARRAY OF BYTE): CARDINAL;
+BEGIN
+  RETURN HIGH(a) + 1
+END Bytes;
+
+PROCEDURE Id(x: LONGINT): LONGINT;
+BEGIN
+  RETURN x
+END Id;
+
+BEGIN
+  s := 7; c := 7; score := 0;
+  CASE s + 1 OF 8: r1 := 1 ELSE r1 := 2 END;
+  CASE VAL(LONGINT, c) + 1 OF 8: r2 := 1 ELSE r2 := 2 END;
+  IF (r1 = 1) & (r1 = r2) THEN INC(score) END;
+  r1 := 0;
+  FOR k := 0 TO s + 1 DO INC(r1) END;
+  r2 := 0;
+  FOR k := 0 TO VAL(LONGINT, c) + 1 DO INC(r2) END;
+  IF (r1 = 9) & (r1 = r2) THEN INC(score, 2) END;
+  IF (SIZE(s + 1) = SIZE(VAL(LONGINT, c) + 1)) & (Bytes(s + 1) = Bytes(VAL(LONGINT, c) + 1)) THEN
+    INC(score, 4)
+  END;
+  IF (ORD(s + 1) = ORD(VAL(LONGINT, c) + 1)) & (FLOAT(s + 1) = FLOAT(VAL(LONGINT, c) + 1))
+     & (VAL(CARDINAL, s + 1) = VAL(CARDINAL, VAL(LONGINT, c) + 1)) THEN
+    INC(score, 8)
+  END;
+  n1 := 100; n2 := 100;
+  INC(n1, s + 1); INC(n2, VAL(LONGINT, c) + 1);
+  DEC(n1, s * 2); DEC(n2, VAL(LONGINT, c) * 2);
+  IF (n1 = 94) & (n1 = n2) THEN INC(score, 16) END;
+  IF (ABS(s - 9) = ABS(VAL(LONGINT, c) - 9)) & (ODD(s + 1) = ODD(VAL(LONGINT, c) + 1))
+     & (Id(s + 1) = Id(VAL(LONGINT, c) + 1)) THEN
+    INC(score, 32)
+  END;
+  HALT(score)
+END Sweep.
+"#;
+    let unchecked = |d: Dialect| {
+        CompileOptions::default()
+            .with_dialect(d)
+            .with_runtime_checks(false)
+    };
+    for d in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        run_all_backends_in(d, exact, 127);
+        run_program(
+            compile_with_options(exact, unchecked(d)).expect("exact"),
+            127,
+        );
+        run_program(
+            compile_with_options(wrapped, unchecked(d)).expect("wrapped"),
+            31,
+        );
+        run_all_backends_in(d, sweep, 63);
+    }
+    run_all_backends_in(Dialect::Gm2Iso, raises, 11);
+    for (d, body, want) in [
+        (
+            Dialect::Iso,
+            "l := l + s",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Pim,
+            "l := l + s",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "l := l + h",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "l := l + (s + c)",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "bo := m < u",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "i := i + MAX(W)",
+            "the constant 5000000000 is outside",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "c := c + (k - 60)",
+            "the constant -1 is outside",
+        ),
+    ] {
+        let src = format!(
+            "MODULE Refused;\nTYPE Sec = [0..59]; H = CARDINAL[0..59]; W = [0..5000000000];\n\
+             M = [-1..1]; U = [0..18446744073709551615];\nCONST k = MAX(Sec);\n\
+             VAR l: LONGCARD; c: CARDINAL; i: INTEGER; s: Sec; h: H; m: M; u: U; bo: BOOLEAN;\n\
+             BEGIN\n  {body}\nEND Refused.\n"
+        );
+        let opts = CompileOptions::default().with_dialect(d);
+        let errs = compile_with_options(&src, opts).expect_err(body);
+        assert!(errs[0].message.starts_with(want), "{d:?} {body}: {errs:?}");
+    }
+}
+
+/// An operand held by address and changed by a later operand's call reads
+/// either its value before the call or after it, never a mix, for sets wider
+/// than a register, COMPLEX and LONGCOMPLEX values, value parameters of record
+/// and array type, and constructors; a value parameter is a copy; and an
+/// assignment's designator and value each run once.
+#[test]
+fn exec_operand_changed_by_a_later_operand() {
+    let src = r#"
+MODULE Order;
+TYPE
+  Big = SET OF [0..255];
+  R = RECORD x, y: INTEGER END;
+  A = ARRAY [0..3] OF INTEGER;
+VAR
+  s, t: Big; z, w: COMPLEX; lz, lw: LONGCOMPLEX; r: R; a: A; n, i, score: INTEGER;
+  rs: ARRAY [0..1] OF R;
+
+PROCEDURE ChangeS(): Big;
+BEGIN s := Big{64, 200}; RETURN Big{1} END ChangeS;
+
+PROCEDURE ChangeS2(): Big;
+BEGIN s := Big{1, 200}; RETURN Big{0, 200} END ChangeS2;
+
+PROCEDURE ChangeZ(): COMPLEX;
+BEGIN z := CMPLX(100.0, 100.0); RETURN CMPLX(1.0, 2.0) END ChangeZ;
+
+PROCEDURE ChangeLZ(): LONGCOMPLEX;
+BEGIN lz := CMPLX(100.0, 100.0); RETURN CMPLX(1.0, 2.0) END ChangeLZ;
+
+PROCEDURE ChangeR(): INTEGER;
+BEGIN r.x := 100; r.y := 200; RETURN 0 END ChangeR;
+
+PROCEDURE ChangeA(): INTEGER;
+BEGIN a[0] := 100; a[3] := 300; RETURN 0 END ChangeA;
+
+PROCEDURE Take(v: R; k: INTEGER): INTEGER;
+BEGIN RETURN v.x * 1000 + v.y END Take;
+
+PROCEDURE TakeLate(k: INTEGER; v: R): INTEGER;
+BEGIN RETURN v.x * 1000 + v.y END TakeLate;
+
+PROCEDURE TakeA(v: A; k: INTEGER): INTEGER;
+BEGIN RETURN v[0] * 1000 + v[3] END TakeA;
+
+PROCEDURE Alias(v: R): INTEGER;
+BEGIN r.x := 7; RETURN v.x END Alias;
+
+PROCEDURE AliasA(v: A): INTEGER;
+BEGIN a[0] := 7; RETURN v[0] END AliasA;
+
+PROCEDURE Rx(): INTEGER;
+BEGIN RETURN r.x END Rx;
+
+PROCEDURE Ry(): INTEGER;
+BEGIN RETURN r.y END Ry;
+
+PROCEDURE Ai(i: INTEGER): INTEGER;
+BEGIN RETURN a[i] END Ai;
+
+PROCEDURE Idx(): INTEGER;
+BEGIN INC(n); RETURN n END Idx;
+
+PROCEDURE Check(ok: BOOLEAN);
+BEGIN IF ok THEN INC(score) END END Check;
+
+BEGIN
+  score := 0;
+  s := Big{0, 255};
+  t := s + ChangeS();
+  Check((t = Big{0, 1, 255}) OR (t = Big{1, 64, 200}));
+  s := Big{0, 255};
+  Check(NOT (s = ChangeS2()));
+  s := Big{0, 255};
+  Check(NOT (ChangeS2() <= s));
+  z := CMPLX(1.0, 1.0);
+  w := z + ChangeZ();
+  Check((w = CMPLX(2.0, 3.0)) OR (w = CMPLX(101.0, 102.0)));
+  z := CMPLX(1.0, 1.0);
+  w := z * ChangeZ();
+  Check((w = CMPLX(-1.0, 3.0)) OR (w = CMPLX(-100.0, 300.0)));
+  lz := CMPLX(1.0, 1.0);
+  lw := lz - ChangeLZ();
+  Check((lw = CMPLX(0.0, -1.0)) OR (lw = CMPLX(99.0, 98.0)));
+  lz := CMPLX(1.0, 1.0);
+  Check(NOT (lz = ChangeLZ()));
+  r.x := 1; r.y := 2;
+  i := Take(r, ChangeR());
+  Check((i = 1002) OR (i = 100200));
+  r.x := 1; r.y := 2;
+  i := TakeLate(ChangeR(), r);
+  Check((i = 1002) OR (i = 100200));
+  a[0] := 1; a[3] := 2;
+  i := TakeA(a, ChangeA());
+  Check((i = 1002) OR (i = 100300));
+  r.x := 1; r.y := 2;
+  Check(Alias(r) = 1);
+  a[0] := 1;
+  Check(AliasA(a) = 1);
+  r.x := 1; r.y := 2;
+  r := R{Ry(), Rx()};
+  Check((r.x = 2) & (r.y = 1));
+  a[0] := 1; a[1] := 2; a[2] := 3; a[3] := 4;
+  a := A{Ai(3), Ai(2), Ai(1), Ai(0)};
+  Check((a[0] = 4) & (a[1] = 3) & (a[2] = 2) & (a[3] = 1));
+  r.x := 1; r.y := 2;
+  r := R{Ry(), ChangeR()};
+  Check(((r.x = 2) OR (r.x = 200)) & (r.y = 0));
+  n := 0;
+  s := Big{Idx(), Idx() + 100, 255 - Idx()};
+  Check((n = 3) & ((1 IN s) & (102 IN s) & (252 IN s) OR (1 IN s) & (103 IN s) & (253 IN s)
+    OR (2 IN s) & (101 IN s) & (252 IN s) OR (2 IN s) & (103 IN s) & (254 IN s)
+    OR (3 IN s) & (101 IN s) & (253 IN s) OR (3 IN s) & (102 IN s) & (254 IN s)));
+  n := 0;
+  a[0] := 0; a[1] := 0; a[2] := 0; a[3] := 0;
+  a[Idx()] := Idx();
+  Check((n = 2) & ((a[1] = 2) & (a[2] = 0) OR (a[1] = 0) & (a[2] = 1)));
+  rs[0].x := 0; rs[1].x := 0; n := -1;
+  rs[Idx()].x := Idx() + 10;
+  Check((n = 1) & ((rs[0].x = 11) & (rs[1].x = 0) OR (rs[0].x = 0) & (rs[1].x = 10)));
+  rs[0].x := 1; rs[0].y := 2; rs[1].x := 3; rs[1].y := 4; n := -1;
+  rs[Idx()] := rs[Idx()];
+  Check((n = 1) & ((rs[0].x = 3) & (rs[0].y = 4) & (rs[1].x = 3) & (rs[1].y = 4)
+    OR (rs[0].x = 1) & (rs[0].y = 2) & (rs[1].x = 1) & (rs[1].y = 2)));
+  HALT(score)
+END Order.
+"#;
+    for d in [Dialect::Iso, Dialect::Gm2Iso] {
+        run_all_backends_in(d, src, 19);
+    }
+}
+
+/// An unhosted whole-number expression passed for a C variadic parameter is
+/// passed as a LONGINT, which a `%d` conversion reads in full.
+#[test]
+fn exec_gm2_unhosted_expression_passed_to_a_c_variadic() {
+    let def = r#"
+DEFINITION MODULE FOR "C" CVar;
+FROM SYSTEM IMPORT ADDRESS, CSIZE_T;
+PROCEDURE snprintf(dest: ADDRESS; size: CSIZE_T; format: ARRAY OF CHAR; ...): INTEGER;
+END CVar.
+"#;
+    let main = r#"
+MODULE Variadic;
+IMPORT CVar;
+FROM SYSTEM IMPORT ADR;
+TYPE Sec = [0..59];
+VAR s: Sec; c: CARDINAL; n: INTEGER; buf: ARRAY [0..63] OF CHAR;
+BEGIN
+  s := 0; c := 7;
+  n := CVar.snprintf(ADR(buf), SIZE(buf), "%d %d %d|%lld %d", s + 1, c, 9, s - 1, c);
+  IF (n = 10) & (buf[0] = '1') & (buf[2] = '7') & (buf[4] = '9') & (buf[5] = '|')
+     & (buf[6] = '-') & (buf[7] = '1') & (buf[9] = '7') & (buf[10] = 0C) THEN
+    HALT(42)
+  END;
+  HALT(1)
+END Variadic.
+"#;
+    let opts = || CompileOptions::default().with_dialect(Dialect::Gm2Iso);
+    let prog = compile_modules(&[def], &[], main, opts()).expect("variadic");
+    assert_eq!(jit_run(&prog, &[]).expect("JIT"), 42);
+    #[cfg(feature = "optimizer")]
+    {
+        let o = NativeOptions::new().with_optimize().with_verify_ssa();
+        assert_eq!(
+            jit_run_with_options(&prog, &[], o, &mut |_| {}).expect("JIT -O"),
+            42
+        );
+    }
+}
+
 /// GNU Modula-2 appends a nul to a string constant passed for an ARRAY OF
 /// CHAR parameter: HIGH of an n-character string is n and element n is 0C
 /// ("Behavior of the high procedure function"; PIM and ISO leave it open).
@@ -4833,11 +5459,12 @@ fn statements_name_the_file_of_their_unit() {
     let (defs, impls) = ([unit(def, 2)], [unit(imp, 3)]);
     let program = compile_parsed_modules(&defs, &impls, Some(&unit(main, 1)), opts.clone())
         .expect("compiles");
-    let lines: alloc::collections::BTreeSet<(&str, u32)> = (program.user_ssa_funcs.iter())
-        .flat_map(|f| f.inst_src.iter())
-        .filter(|s| s.line != 0)
-        .map(|s| (program.source_file_name(s.file as usize), s.line))
-        .collect();
+    let lines: alloc::collections::BTreeSet<(&str, u32)> =
+        (crate::badc_codegen::ssa::bodies::prebuilt(&program).iter())
+            .flat_map(|f| f.inst_src.iter())
+            .filter(|s| s.line != 0)
+            .map(|s| (program.source_file_name(s.file as usize), s.line))
+            .collect();
     assert!(
         lines.contains(&("Twice.mod", 4)) && lines.contains(&("hello.mod", 5)),
         "{lines:?}"
@@ -4882,7 +5509,7 @@ fn a_c_tagged_procedure_is_named_by_its_identifier() {
     let opts = CompileOptions::default();
     let unit = |src: &str| parse_with_options(src, opts.parse.clone()).expect("parses");
     let external = |p: &Program, name: &str| {
-        (p.user_ssa_funcs.iter())
+        (crate::badc_codegen::ssa::bodies::prebuilt(p).iter())
             .find(|f| f.name == name)
             .map(|f| !f.is_internal)
     };
@@ -4919,9 +5546,9 @@ fn a_c_tagged_procedure_is_named_by_its_identifier() {
 /// one (a driver, an EFI or a freestanding image).
 #[test]
 fn a_failed_check_traps_in_an_image_without_a_c_library() {
-    use crate::c5::Target;
-    use crate::c5::ir::Inst;
-    use crate::c5::op::Intrinsic;
+    use crate::badc_codegen::Target;
+    use crate::badc_codegen::ir::Inst;
+    use crate::badc_codegen::op::Intrinsic;
     let def = "DEFINITION MODULE Lib7;\nPROCEDURE [\"C\"] Entry(a, b: LONGCARD): INTEGER;\n\
                END Lib7.\n";
     let imp = "IMPLEMENTATION MODULE Lib7;\nVAR n: INTEGER;\n\
@@ -4939,11 +5566,33 @@ fn a_failed_check_traps_in_an_image_without_a_c_library() {
                 .collect();
             let reports = ["exit", "strlen"].iter().all(|n| bound.contains(n));
             assert_eq!(reports, hosted, "{target:?} hosted={hosted}: {bound:?}");
-            let traps = (prog.user_ssa_funcs.iter().flat_map(|f| &f.insts)).any(
-                |i| matches!(i, Inst::Intrinsic { kind, .. } if *kind == Intrinsic::Trap as i64),
-            );
+            let traps = (crate::badc_codegen::ssa::bodies::prebuilt(&prog)
+                .iter()
+                .flat_map(|f| &f.insts))
+            .any(|i| matches!(i, Inst::Intrinsic { kind, .. } if *kind == Intrinsic::Trap as i64));
             assert!(traps || hosted, "{target:?}: no trap");
         }
+    }
+}
+
+/// The runtime's C library calls bind as the target's headers bind each name, and a
+/// name they bind to no library, `fflush` on Windows, is an external function the
+/// link takes from badc's C library.
+#[test]
+fn a_c_library_call_binds_as_the_headers_bind_it() {
+    use crate::badc_codegen::Target;
+    let src = "MODULE Fl;\nIMPORT FIO;\nBEGIN\n  FIO.FlushBuffer(FIO.StdOut)\nEND Fl.\n";
+    for target in Target::ALL {
+        let prog =
+            compile_modules(&[], &[], src, CompileOptions::for_target(target)).expect("compiles");
+        let bound = (prog.dylibs.iter())
+            .flat_map(|d| d.bindings.iter().map(move |b| (d, b)))
+            .find(|(_, b)| b.local_name == "fflush")
+            .map(|(d, b)| (d.path.as_str(), b.real_symbol.as_str()));
+        let export = target.c_library_binding("fflush");
+        assert_eq!(bound, export.map(|e| (e.path, e.symbol)), "{target:?}");
+        let external = (prog.extern_function_imports.iter()).any(|(_, n)| n == "fflush");
+        assert_eq!(external, export.is_none(), "{target:?}");
     }
 }
 
@@ -4955,7 +5604,7 @@ fn a_failed_check_traps_in_an_image_without_a_c_library() {
 #[cfg(feature = "debuginfo")]
 #[test]
 fn debug_info_describes_globals_locals_and_captured_variables() {
-    use crate::c5::debug_model::{Location, Register, Type};
+    use crate::badc_backend::debug_model::{Location, Register, Type};
     let src = "\
 MODULE Main;
 TYPE Pt = RECORD x: INTEGER; y: LONGREAL END;
@@ -4984,7 +5633,7 @@ END Main.
     opts.source_names.push((1, "Main.mod".into()));
     let unit = parse_with_options(src, opts.parse.clone().with_unit(1)).expect("parse");
     let prog = compile_parsed_modules(&[], &[], Some(&unit), opts).expect("compile");
-    let info = crate::c5::elf_debug_info(&prog, crate::Target::LinuxX64);
+    let info = crate::badc_backend::elf_debug_info(&prog, crate::Target::LinuxX64);
     let unit = &info.units[0];
     let global = unit
         .globals
@@ -5001,7 +5650,7 @@ END Main.
             .find(|f| f.name.contains(name))
             .unwrap_or_else(|| panic!("no `{name}`"))
     };
-    let names = |f: &crate::c5::debug_model::Function| -> Vec<(String, bool)> {
+    let names = |f: &crate::badc_backend::debug_model::Function| -> Vec<(String, bool)> {
         (f.scope.variables.iter())
             .map(|v| (v.name.clone(), v.is_parameter))
             .collect()
@@ -5073,7 +5722,7 @@ fn asm_operands_program(x86: bool, imm_and_memory: bool) -> alloc::string::Strin
 #[cfg(feature = "inline-asm")]
 #[test]
 fn exec_gm2_asm_statement_binds_its_operands() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     for (target, x86) in [(Target::LinuxX64, true), (Target::LinuxAarch64, false)] {
         let opts = CompileOptions::for_target(target).with_dialect(Dialect::Gm2Iso);
         let prog = compile_with_options(&asm_operands_program(x86, false), opts)
@@ -5096,7 +5745,7 @@ fn exec_gm2_asm_statement_binds_its_operands() {
 #[cfg(all(feature = "inline-asm", feature = "listing"))]
 #[test]
 fn gm2_asm_statement_emits_its_instruction_with_bound_operands() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_reporting};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_reporting};
     let x86_reg = |s: &str| s.starts_with("%r") && s.len() <= 4;
     let a64_reg = |s: &str| s.starts_with('x') && s[1..].parse::<u8>().is_ok();
     for (target, x86) in [(Target::LinuxX64, true), (Target::LinuxAarch64, false)] {
@@ -5134,4 +5783,905 @@ fn gm2_asm_statement_emits_its_instruction_with_bound_operands() {
                 && o[1].starts_with("[x")));
         }
     }
+}
+
+/// `Flush`, which the FINALLY part of `InOut` runs, flushes `stdout`, not
+/// every stream of the process: the JIT runs a program in a process that
+/// holds the lock of a stream the program does not own.
+#[test]
+#[cfg(all(unix, feature = "std"))]
+fn console_flush_leaves_other_streams() {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn tmpfile() -> *mut c_void;
+        fn flockfile(f: *mut c_void);
+        fn funlockfile(f: *mut c_void);
+        fn fclose(f: *mut c_void) -> i32;
+    }
+    let src = "MODULE T;\nFROM InOut IMPORT WriteLn;\nBEGIN\n  WriteLn\nEND T.\n";
+    let prog = compile(src).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), 0);
+    let held = unsafe { tmpfile() };
+    assert!(!held.is_null(), "tmpfile");
+    unsafe { flockfile(held) };
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(jit_run(&prog, &[]).map_err(|e| alloc::format!("{e}")));
+    });
+    let status = ended.recv_timeout(std::time::Duration::from_secs(20));
+    unsafe {
+        funlockfile(held);
+        fclose(held);
+    }
+    let status = status.expect("the program's end waited on a stream it does not own");
+    assert_eq!(status, Ok(0));
+}
+
+/// An `ARRAY OF WORD` formal holds `SIZE(actual) DIV SIZE(WORD)` whole words of
+/// its actual, an open-array actual smaller than a word raises, and a string
+/// constant is padded with 0C to whole words.
+#[test]
+fn exec_array_of_word_covers_whole_words_of_the_actual() {
+    let src = "
+MODULE WordUnits;
+FROM SYSTEM IMPORT WORD;
+TYPE R12 = RECORD a, b, c: INTEGER END;
+     R16 = RECORD a, b, c, d: INTEGER END;
+VAR r12: R12; r16: R16; a3: ARRAY [0..2] OF INTEGER; s: ARRAY [0..2] OF CHAR;
+    score: CARDINAL;
+PROCEDURE HighVar(VAR x: ARRAY OF WORD): CARDINAL;
+BEGIN RETURN HIGH(x) END HighVar;
+PROCEDURE HighVal(x: ARRAY OF WORD): CARDINAL;
+BEGIN RETURN HIGH(x) END HighVal;
+PROCEDURE Pass(VAR c: ARRAY OF CHAR): BOOLEAN;
+BEGIN
+  RETURN HighVar(c) = 0
+EXCEPT
+  RETURN TRUE
+END Pass;
+BEGIN
+  score := 0;
+  IF HighVar(r12) = 0 THEN INC(score) END;
+  IF HighVar(r16) = 1 THEN INC(score) END;
+  IF HighVal(a3) = 0 THEN INC(score) END;
+  IF Pass(s) THEN INC(score) END;
+  IF HighVal('ABCDEFGHI') = 1 THEN INC(score) END;
+  HALT(score)
+END WordUnits.
+";
+    run_all_backends(src, 5);
+}
+
+/// A WITH statement's field identifiers hide outer names of the same
+/// spelling in its body: in calls as statements and in expressions, in
+/// reads and writes, and an inner WITH's fields hide an outer one's.
+#[test]
+fn exec_with_fields_hide_outer_names() {
+    let src = "
+MODULE WithScope;
+TYPE Act = PROCEDURE (): CARDINAL;
+     Run = PROCEDURE;
+     R = RECORD act: Act; run: Run; v: CARDINAL END;
+     S = RECORD v: CARDINAL END;
+VAR r: R; s: S; v, score: CARDINAL;
+PROCEDURE act(): CARDINAL; BEGIN RETURN 1 END act;
+PROCEDURE run; BEGIN score := 1000 END run;
+PROCEDURE Field(): CARDINAL; BEGIN RETURN 10 END Field;
+PROCEDURE FieldRun; BEGIN INC(score, 100) END FieldRun;
+BEGIN
+  score := 0; v := 7; s.v := 3;
+  r.act := Field; r.run := FieldRun; r.v := 0;
+  WITH r DO
+    INC(score, act());
+    run;
+    v := 20;
+    WITH s DO INC(score, v) END;
+    INC(score, v)
+  END;
+  IF (v = 7) & (r.v = 20) THEN INC(score, 1) END;
+  HALT(score)
+END WithScope.
+";
+    run_all_backends(src, 134);
+}
+
+/// A CHAR in 200C..377C is one byte of a string constant, in a literal and
+/// in a concatenation, as a constant and inline.
+#[test]
+fn exec_high_chars_are_one_byte_of_a_string() {
+    let src = "
+MODULE HighChars;
+CONST s = 'a' + 300C; t = 377C + 'b' + 200C;
+VAR buf: ARRAY [0..7] OF CHAR; c: CHAR; score: CARDINAL;
+BEGIN
+  score := 0;
+  IF LENGTH(s) = 2 THEN INC(score) END;
+  buf := s;
+  IF (ORD(buf[1]) = 192) & (buf[2] = 0C) THEN INC(score) END;
+  buf := t;
+  IF (ORD(buf[0]) = 255) & (buf[1] = 'b') & (ORD(buf[2]) = 128) & (LENGTH(t) = 3) THEN
+    INC(score)
+  END;
+  c := 300C;
+  buf := 'x' + 300C;
+  IF (ORD(buf[1]) = ORD(c)) & (buf[2] = 0C) THEN INC(score) END;
+  HALT(score)
+END HighChars.
+";
+    run_all_backends(src, 4);
+}
+
+/// A string constant of length 0 or 1 where a scalar is expected is the
+/// CHAR it holds: VAL, INT, ORD, CAP, a relation, IN, a set element and an
+/// assignment to BYTE. CAST of a longer string transfers its bytes.
+#[test]
+fn exec_a_one_character_string_is_a_char_operand() {
+    let src = "
+MODULE OneChar;
+FROM SYSTEM IMPORT BYTE, CAST;
+TYPE CS = SET OF CHAR;
+CONST a = 'A'; e = '';
+VAR c: CARDINAL; i: INTEGER; s: CS; score: CARDINAL; b: BYTE;
+BEGIN
+  score := 0;
+  b := 'A';
+  IF CAST(CHAR, b) = 'A' THEN INC(score) END;
+  c := CAST(CARDINAL, 'abc'); IF c = 636261H THEN INC(score) END;
+  c := VAL(CARDINAL, 'A'); IF c = 65 THEN INC(score) END;
+  c := VAL(CARDINAL, a); IF c = 65 THEN INC(score) END;
+  i := INT('A'); IF i = 65 THEN INC(score) END;
+  c := ORD(''); IF c = 0 THEN INC(score) END;
+  c := ORD(e); IF c = 0 THEN INC(score) END;
+  IF CAP('b') = 'B' THEN INC(score) END;
+  IF 'A' < 'B' THEN INC(score) END;
+  s := CS{'x'}; INCL(s, 'y');
+  IF ('x' IN s) & ('y' IN s) & ~('z' IN s) THEN INC(score) END;
+  HALT(score)
+END OneChar.
+";
+    run_all_backends(src, 10);
+}
+
+/// A constant equals the same expression evaluated at run time: CAST
+/// transfers bits, VAL converts the value, REAL operations round to REAL
+/// after each step, and a real literal expression is one constant inline
+/// and declared.
+#[test]
+fn exec_constants_fold_as_the_run_time_computes() {
+    let src = "
+MODULE Fold;
+FROM SYSTEM IMPORT CAST;
+CONST bits = CAST(CARDINAL, FLOAT(1));
+      tiny = CAST(REAL, VAL(CARDINAL, 1));
+      one = VAL(REAL, TRUE);
+      d = FLOAT(16777217) - FLOAT(16777216);
+      s = 0.1 + 0.6;
+      a = INT('A');
+      o = ORD(BITSET{1});
+      big = VAL(LONGCARD, 18446744073709551615) DIV 2;
+VAR c: CARDINAL; r, x: REAL; n, m: LONGCARD; score: CARDINAL;
+BEGIN
+  score := 0;
+  r := 1.0; IF bits = CAST(CARDINAL, r) THEN INC(score) END;
+  c := 1; IF tiny = CAST(REAL, c) THEN INC(score) END;
+  IF one = 1.0 THEN INC(score) END;
+  c := 16777217; r := FLOAT(c); c := 16777216; x := FLOAT(c);
+  IF d = r - x THEN INC(score) END;
+  x := 0.1 + 0.6; r := s;
+  IF r = x THEN INC(score) END;
+  IF (a = 65) & (o = 2) THEN INC(score) END;
+  n := MAX(LONGCARD); m := n DIV 2;
+  IF big = m THEN INC(score) END;
+  HALT(score)
+END Fold.
+";
+    run_all_backends(src, 7);
+}
+
+/// CASE labels, subrange and array bounds, FOR steps and LEN dimensions
+/// are folded by the rules a CONST declaration is folded by.
+#[test]
+fn exec_constant_sites_fold_as_declarations() {
+    let src = "
+MODULE Sites;
+TYPE Color = (red, green, blue, black, white);
+     Mid = [green..VAL(Color, ORD(white) - 1)];
+     Low = ['a'..CHR(ORD('a') + 2)];
+     Neg = [-(2 * 3)..ABS(-3)];
+VAR a: ARRAY [0..2 * 3 - 1] OF Mid; i, n, score: INTEGER; c: CHAR;
+BEGIN
+  score := 0;
+  IF (ORD(MAX(Mid)) = 3) & (MAX(Low) = 'c') & (MIN(Neg) = -6) THEN INC(score) END;
+  IF (HIGH(a) = 5) & (LEN(a, 2 DIV 2 - 1) = 6) THEN INC(score) END;
+  i := 9;
+  CASE i OF ORD(TRUE): | 3 * 3: INC(score) ELSE END;
+  c := 'b';
+  CASE c OF 'a': | CHR(ORD('a') + 1): INC(score) ELSE END;
+  n := 0;
+  FOR i := 10 TO 1 BY -(2 * 2) DO INC(n) END;
+  IF n = 3 THEN INC(score) END;
+  HALT(score)
+END Sites.
+";
+    run_all_backends(src, 5);
+}
+
+/// A literal operand of ABS, BNOT, CAST and a type transfer gives the same
+/// value declared as a constant and written inline.
+#[test]
+fn exec_a_literal_operand_takes_its_context_type() {
+    let src = "
+MODULE Lits;
+FROM SYSTEM IMPORT CAST;
+CONST k = ABS(-3000000000);
+      m = CAST(LONGCARD, 18446744073709551615);
+      n = LONGINT(3000000000);
+VAR l: LONGINT; c: CARDINAL; lc: LONGCARD; i: INTEGER; score: CARDINAL;
+BEGIN
+  score := 0;
+  l := ABS(-3000000000); IF l = k THEN INC(score) END;
+  i := CAST(INTEGER, 0FFFFFFFFH); IF i = -1 THEN INC(score) END;
+  c := BNOT 0; IF c = MAX(CARDINAL) THEN INC(score) END;
+  l := BNOT 0; IF l = -1 THEN INC(score) END;
+  lc := CAST(LONGCARD, 18446744073709551615); IF lc = m THEN INC(score) END;
+  l := LONGINT(3000000000); IF l = n THEN INC(score) END;
+  HALT(score)
+END Lits.
+";
+    run_all_backends(src, 6);
+}
+
+/// A WORD takes a value of its size by a bit transfer, in an assignment and
+/// for a value parameter: a record's bytes, not its address, and a
+/// LONGREAL's bits, at -O as at -O0.
+#[test]
+fn exec_word_compatibility_transfers_the_bits() {
+    let src = "
+MODULE WordBits;
+FROM SYSTEM IMPORT WORD, CAST;
+TYPE R = RECORD a, b: INTEGER END;
+VAR r: R; w: WORD; x: LONGREAL; score: CARDINAL;
+PROCEDURE Bits(v: WORD): LONGCARD;
+BEGIN
+  RETURN CAST(LONGCARD, v)
+END Bits;
+BEGIN
+  score := 0;
+  r.a := 1; r.b := 2;
+  IF Bits(r) = 200000001H THEN INC(score) END;
+  w := r;
+  IF CAST(LONGCARD, w) = 200000001H THEN INC(score) END;
+  x := 1.5;
+  IF Bits(x) = 3FF8000000000000H THEN INC(score) END;
+  w := x; x := 0.0; x := w;
+  IF x = 1.5 THEN INC(score) END;
+  HALT(score)
+END WordBits.
+";
+    run_all_backends(src, 4);
+}
+
+/// A procedure a separately compiled module defines is a procedure value, in
+/// an assignment, as an argument, and as an operand of `=` and ADR. A
+/// variadic procedure and a C procedure with an open-array parameter are not.
+#[test]
+fn a_separately_compiled_procedure_is_a_procedure_value() {
+    let def = "DEFINITION MODULE Procs;\nTYPE P = PROCEDURE (INTEGER): INTEGER;\n\
+               PROCEDURE Twice(x: INTEGER): INTEGER;\nEND Procs.\n";
+    let main = "MODULE Main;\nFROM SYSTEM IMPORT ADR;\nIMPORT Procs;\nFROM Procs IMPORT Twice;\n\
+                VAR p: Procs.P;\n\
+                PROCEDURE Apply(f: Procs.P; x: INTEGER): INTEGER;\nBEGIN RETURN f(x) END Apply;\n\
+                BEGIN\n  p := Procs.Twice;\n  IF (p = Twice) AND (ADR(Twice) # NIL) THEN\n\
+                    HALT(Apply(p, 10) + Apply(Twice, 1))\n  END\nEND Main.\n";
+    compile_modules(&[def], &[], main, CompileOptions::default()).expect("compiles");
+    let c_def = "DEFINITION MODULE FOR \"C\" CLib;\n\
+                 PROCEDURE printf(f: ARRAY OF CHAR; ...): INTEGER;\n\
+                 PROCEDURE puts(s: ARRAY OF CHAR): INTEGER;\n\
+                 PROCEDURE abs(x: INTEGER): INTEGER;\nEND CLib.\n";
+    let values = "MODULE Main;\nIMPORT CLib;\n\
+                  TYPE S = PROCEDURE (ARRAY OF CHAR): INTEGER;\n\
+                  VAR s: S; a: PROCEDURE (INTEGER): INTEGER;\n\
+                  BEGIN\n  a := CLib.abs;\n  s := CLib.puts;\n  s := CLib.printf\nEND Main.\n";
+    let errs = compile_modules(&[c_def], &[], values, CompileOptions::default()).unwrap_err();
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert!(
+        (errs.iter()).all(|e| e.message.contains("cannot be a procedure value")),
+        "{errs:?}"
+    );
+}
+
+/// A variant part's labels are case labels of its tag type: constants of
+/// that type, nonempty ranges, and no value labeling two variants. The tag
+/// type is ordinal.
+#[test]
+fn variant_labels_are_checked_as_case_labels() {
+    let ok = "MODULE V;\nTYPE C = (red, green, blue);\n\
+              R = RECORD CASE c: C OF red: a: CHAR | green..blue: b: INTEGER END END;\n\
+              S = RECORD CASE : CARDINAL OF 0, 2..4: x: CHAR | 1, 5: y: REAL\n\
+              ELSE z: BOOLEAN END END;\n\
+              VAR r: R; s: S;\nBEGIN r.c := red; s.x := 'a'\nEND V.\n";
+    compile_modules(&[], &[], ok, CompileOptions::default()).expect("compiles");
+    let bad = "MODULE V;\nTYPE R = RECORD CASE t: CARDINAL OF\n\
+               'x': a: CHAR\n| undeclared: b: INTEGER\n| 5..2: c: REAL\n\
+               | 1: d: BOOLEAN\n| 0..1: e: CHAR\nEND END;\n\
+               Q = RECORD CASE u: REAL OF 1: f: CHAR END END;\nBEGIN\nEND V.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    for want in [
+        "a CASE label is not of the selector's type",
+        "undeclared identifier 'undeclared'",
+        "CASE label range lower bound exceeds upper bound",
+        "a CASE label repeats a value of an earlier label",
+        "a variant tag must have ordinal type",
+    ] {
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{want}: {errs:?}"
+        );
+    }
+}
+
+/// A standard procedure has no procedure value: a constant naming one, an
+/// assignment of one, and one passed as an argument are refused, while a
+/// constant naming a library procedure stays its alias. A call of a refused
+/// constant adds no diagnostic; a call of another constant is refused.
+#[test]
+fn a_standard_procedure_is_not_a_procedure_value() {
+    let ok = "MODULE P;\nIMPORT STextIO;\nCONST ws = STextIO.WriteString;\n\
+              BEGIN ws('x')\nEND P.\n";
+    compile_modules(&[], &[], ok, CompileOptions::default()).expect("compiles");
+    let bad = "MODULE P;\nFROM SYSTEM IMPORT ADR;\nTYPE F = PROCEDURE (CHAR): CHAR;\n\
+               CONST myfunc = CAP;\nVAR f: F;\n\
+               PROCEDURE Take(g: F); BEGIN END Take;\n\
+               CONST five = 5;\n\
+               BEGIN\n  f := CAP;\n  Take(CAP);\n  IF ADR = NIL THEN END;\n\
+               IF myfunc('a') = 'A' THEN END;\n  five(1)\nEND P.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let refused = "a standard procedure cannot be a procedure value";
+    assert_eq!(
+        messages,
+        [
+            refused,
+            refused,
+            refused,
+            refused,
+            "a constant is not a procedure"
+        ],
+        "{errs:?}"
+    );
+}
+
+/// SYSTEM.DIFADR is an INTEGER: it compares with and assigns to INTEGER, and a
+/// difference outside INTEGER raises the conversion's exception.
+#[test]
+fn exec_difadr_is_an_integer_difference() {
+    let src = "
+MODULE DifAdr;
+IMPORT M2EXCEPTION;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+FROM SYSTEM IMPORT ADDRESS, ADR, ADDADR, DIFADR, MAKEADR, TSIZE, LOC;
+VAR a: ARRAY [0..3] OF INTEGER; p, q: ADDRESS; n: INTEGER; score: CARDINAL;
+PROCEDURE Far(x, y: ADDRESS): CARDINAL;
+VAR d: INTEGER;
+BEGIN
+  d := DIFADR(x, y);
+  RETURN 0
+EXCEPT
+  IF M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = rangeException) THEN RETURN 2 END;
+  IF M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException) THEN RETURN 3 END;
+  RETURN 4
+END Far;
+BEGIN
+  score := 0;
+  p := ADR(a[0]); q := ADR(a[1]);
+  IF DIFADR(q, p) = INTEGER(TSIZE(INTEGER)) THEN INC(score) END;
+  n := DIFADR(p, q);
+  IF n = -4 THEN INC(score) END;
+  q := ADDADR(p, 100000000H);
+  INC(score, 10 * Far(q, p));
+  HALT(score)
+END DifAdr.
+";
+    run_all_backends(src, 32);
+}
+
+/// A case label is a constant of the selector's type and so lies in its
+/// range, in a CASE statement and in a variant part, as an out-of-range
+/// constant is refused in an assignment.
+#[test]
+fn a_case_label_lies_in_the_selector_range() {
+    let ok = "MODULE L;\nTYPE C = (red, green, blue); G = [green..blue]; D = ['0'..'9'];\n\
+              R = RECORD CASE g: G OF green: a: CHAR | blue: b: INTEGER END END;\n\
+              VAR g: G; d: D; s: [1..5]; r: R;\nBEGIN\n\
+              g := blue; d := '7'; s := 5;\n\
+              CASE g OF green: | blue: END;\n\
+              CASE d OF '0'..'4': | '5'..'9': END;\n\
+              CASE s OF 1..3: | 4, 5: END\nEND L.\n";
+    compile_modules(&[], &[], ok, CompileOptions::default()).expect("compiles");
+    let bad = "MODULE L;\nTYPE C = (red, green, blue); G = [green..blue]; Digit = [0..9];\n\
+               R = RECORD CASE t: Digit OF 0: a: CHAR | 10: b: INTEGER END END;\n\
+               VAR c: CARDINAL; g: G; d: ['0'..'9']; s: [1..5];\nBEGIN\n\
+               CASE c OF -1: | 1: END;\n\
+               CASE g OF red: | blue: END;\n\
+               CASE d OF 'a': | '0': END;\n\
+               CASE s OF 3..7: END\nEND L.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "the constant 10 is outside the type's range 0..9",
+            "the constant -1 is outside the type's range 0..4294967295",
+            "the constant 0 is outside the type's range 1..2",
+            "the constant 97 is outside the type's range 48..57",
+            "the constant 7 is outside the type's range 1..5",
+        ],
+        "{errs:?}"
+    );
+}
+
+/// A set constructor without a type identifier is a BITSET in an expression,
+/// whatever set its context expects; as a component of a typed constructor
+/// it is a value of the component's type.
+#[test]
+fn an_untyped_set_constructor_is_a_bitset() {
+    let bad = "MODULE U;\nTYPE Small = SET OF [0..31];\nVAR s: Small; b: BITSET;\n\
+               BEGIN\n  b := {1, 3};\n  s := {1, 3};\n  IF s = {} THEN END\nEND U.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "expression type is not assignment-compatible with target type",
+            "incompatible SET operand types",
+        ],
+        "{errs:?}"
+    );
+}
+
+/// Components of typed array and record constructors that are untyped set
+/// constructors take the component's set type, in a constant and at run
+/// time.
+#[test]
+fn exec_an_untyped_component_takes_the_component_type() {
+    let src = "
+MODULE Components;
+TYPE S = SET OF [0..7]; A = ARRAY [0..1] OF S; R = RECORD s: S; n: INTEGER END;
+CONST c = A{{1}, {2}}; r = R{{3}, 4};
+VAR a: A; x: R; k: INTEGER; score: CARDINAL;
+BEGIN
+  score := 0;
+  a := c; x := r;
+  IF (1 IN a[0]) AND (2 IN a[1]) AND (3 IN x.s) AND (x.n = 4) THEN INC(score) END;
+  k := 5;
+  a := A{{k}, {}};
+  x := R{{k, 6}, k};
+  IF (a[0] = S{5}) AND (a[1] = S{}) AND (x.s = S{5, 6}) AND (x.n = 5) THEN INC(score) END;
+  HALT(score)
+END Components.
+";
+    run_all_backends(src, 2);
+}
+
+/// WORD16 and WORD32 are storage types of their size: they take a value of a
+/// type of that size bit for bit, and a whole-number constant that fits.
+/// CSIZE_T and CSSIZE_T are C's size_t and ssize_t.
+#[test]
+fn exec_sized_words_transfer_their_bits() {
+    let src = "
+MODULE Words;
+FROM SYSTEM IMPORT WORD16, WORD32, BYTE, CSIZE_T, CSSIZE_T, TSIZE;
+VAR w16: WORD16; w32: WORD32; b: BYTE; c16: CARDINAL16; i16: INTEGER16;
+    c: CARDINAL; n: CSIZE_T; m: CSSIZE_T; score: CARDINAL;
+PROCEDURE Less(k: CSIZE_T): CSSIZE_T;
+BEGIN
+  RETURN VAL(CSSIZE_T, k) - 11
+END Less;
+BEGIN
+  score := 0;
+  IF (TSIZE(WORD16) = 2) & (TSIZE(WORD32) = 4) & (TSIZE(CSIZE_T) = 8) THEN INC(score) END;
+  c16 := 65535; w16 := c16; i16 := w16;
+  IF i16 = -1 THEN INC(score) END;
+  w16 := -2; c16 := w16;
+  IF c16 = 65534 THEN INC(score) END;
+  w32 := 1; c := w32;
+  IF c = 1 THEN INC(score) END;
+  b := 255; w32 := 4294967295; c := w32;
+  IF c = 4294967295 THEN INC(score) END;
+  n := 10; m := Less(n);
+  IF m = -1 THEN INC(score) END;
+  HALT(score)
+END Words.
+";
+    run_all_backends(src, 6);
+}
+
+/// A constant taken by a storage type fits in its size, and a storage type
+/// has no arithmetic.
+#[test]
+fn a_constant_fits_its_storage_type() {
+    let bad = "MODULE S;\nFROM SYSTEM IMPORT WORD16, WORD32, BYTE;\n\
+               VAR w: WORD16; v: WORD32; b: BYTE; c: CARDINAL;\nBEGIN\n\
+               w := 65536; b := 256; b := -129; v := v + v; w := c\nEND S.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "the constant 65536 is outside the type's range -32768..65535",
+            "the constant 256 is outside the type's range -128..255",
+            "the constant -129 is outside the type's range -128..255",
+            "incompatible binary operand types",
+            "expression type is not assignment-compatible with target type",
+        ],
+        "{errs:?}"
+    );
+}
+
+/// gm2's CSIZE_T and CSSIZE_T are whole-number types of their own: an
+/// operation with one takes the other operand's type, and a VAR parameter of
+/// either takes a whole-number variable of its size.
+#[test]
+fn c_size_types_are_compatible_with_whole_numbers() {
+    let decls = "MODULE S;\nFROM SYSTEM IMPORT CSIZE_T, CSSIZE_T;\n\
+                 VAR i: INTEGER; c: CARDINAL; l: LONGINT; lc: LONGCARD; sc: SHORTCARD;\n\
+                 n: CSIZE_T; s: CSSIZE_T; b: BOOLEAN;\n\
+                 PROCEDURE V(VAR x: CSIZE_T); BEGIN END V;\n\
+                 PROCEDURE VS(VAR x: CSSIZE_T); BEGIN END VS;\n\
+                 PROCEDURE X(x: INTEGER); BEGIN END X;\nBEGIN\n";
+    let accepted = "i := n; n := i; c := n; n := c; l := s; s := l; lc := n; i := s;\n\
+                    s := n; n := s; lc := s; b := n = i; b := n = c; b := n = lc;\n\
+                    b := n = l; b := s = i; b := s = c; b := s = l; b := n = s;\n\
+                    b := n < i; b := n = sc; i := n + i; l := n + i; n := n + i;\n\
+                    c := s * c; i := s DIV i; n := n + 1; lc := n + lc; i := i + n;\n\
+                    s := s + n; b := (n + n) = i; b := (s + n) = i; b := (n + c) = c;\n\
+                    V(lc); V(n); VS(n); VS(l); X(n); X(s); INC(n, i); INC(i, n);\n\
+                    FOR n := 1 TO 10 DO END; CASE n OF 1: | 2: ELSE END\nEND S.\n";
+    let refused = "b := i = l; b := c = lc; b := i = c; b := (n + i) = l;\n\
+                   b := (n + c) = lc; V(c); VS(i)\nEND S.\n";
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let src = format!("{decls}{accepted}");
+        if let Err(errs) = compile_modules(&[], &[], &src, opts.clone()) {
+            panic!("{dialect:?}: {errs:?}");
+        }
+        let src = format!("{decls}{refused}");
+        let errs = compile_modules(&[], &[], &src, opts).unwrap_err();
+        let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+        let binary = "incompatible binary operand types";
+        let var = "VAR argument type does not match parameter type";
+        assert_eq!(
+            messages,
+            [binary, binary, binary, binary, binary, var, var],
+            "{errs:?}"
+        );
+    }
+}
+
+/// An operation with CSIZE_T or CSSIZE_T runs in the other operand's type.
+#[test]
+fn exec_c_size_operations_take_the_other_operand_type() {
+    let src = "MODULE S;\nFROM SYSTEM IMPORT CSIZE_T, CSSIZE_T;\n\
+               VAR n: CSIZE_T; s: CSSIZE_T; i: INTEGER; c: CARDINAL; l: LONGINT;\nBEGIN\n\
+               n := 5; i := -7; l := VAL(LONGINT, n + i);\n\
+               s := -7; i := 2; i := s DIV i;\n\
+               s := 9; c := 2; c := s DIV c;\n\
+               HALT((VAL(INTEGER, l) + 3) * 100 + (i + 5) * 10 + VAL(INTEGER, c))\nEND S.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    let prog = compile_modules(&[], &[], src, opts).unwrap_or_else(|e| panic!("{e:?}"));
+    run_program(prog, 114);
+}
+
+/// SYSTEM.THROW raises an exception that an EXCEPT part handles and RETRY
+/// resumes from; it is not a language exception.
+#[test]
+fn exec_throw_raises_an_exception() {
+    let src = "
+MODULE Throw;
+IMPORT M2EXCEPTION, EXCEPTIONS;
+FROM SYSTEM IMPORT THROW;
+VAR tries, score: CARDINAL;
+PROCEDURE Fly;
+BEGIN
+  IF tries < 2 THEN INC(tries); THROW(7) END;
+  INC(score, 10)
+EXCEPT
+  IF EXCEPTIONS.IsExceptionalExecution() & ~M2EXCEPTION.IsM2Exception() THEN INC(score) END;
+  RETRY
+END Fly;
+BEGIN
+  tries := 0; score := 0;
+  Fly;
+  HALT(score)
+END Throw.
+";
+    run_all_backends(src, 12);
+}
+
+/// gm2's optional last parameter: a call that omits it passes the default,
+/// a constant of the parameter's type; a call through a procedure value
+/// passes every argument.
+#[test]
+fn exec_an_omitted_optional_parameter_takes_its_default() {
+    let src = "
+MODULE Opt;
+CONST Two = 2;
+TYPE P2 = PROCEDURE (CARDINAL, CARDINAL): CARDINAL;
+VAR pv: P2; last: CHAR; score: CARDINAL;
+PROCEDURE Add(a: CARDINAL; [b: CARDINAL = Two * 3]): CARDINAL;
+BEGIN
+  RETURN a + b
+END Add;
+PROCEDURE Note([c: CHAR = 'x']);
+BEGIN
+  last := c
+END Note;
+BEGIN
+  score := Add(1) + Add(1, 2);
+  Note;
+  IF last = 'x' THEN INC(score) END;
+  Note('y');
+  IF last = 'y' THEN INC(score) END;
+  pv := Add;
+  HALT(score + pv(10, 10))
+END Opt.
+";
+    run_all_backends_in(Dialect::Gm2Pim, src, 32);
+}
+
+/// The default of a definition module's optional parameter serves its
+/// importers; the implementation repeats it or writes only the mark.
+#[test]
+fn exec_an_optional_parameter_default_comes_from_the_definition() {
+    let def = "DEFINITION MODULE Opt;\nPROCEDURE Scale(a: INTEGER; [k: INTEGER = -1]): INTEGER;\n\
+               PROCEDURE Shift(a: INTEGER; [k: INTEGER = 3]): INTEGER;\nEND Opt.\n";
+    let imp = "IMPLEMENTATION MODULE Opt;\n\
+               PROCEDURE Scale(a: INTEGER; [k: INTEGER]): INTEGER;\nBEGIN RETURN a * k END Scale;\n\
+               PROCEDURE Shift(a: INTEGER; [k: INTEGER = 3]): INTEGER;\nBEGIN RETURN a + k END Shift;\n\
+               END Opt.\n";
+    let main = "MODULE Main;\nFROM Opt IMPORT Scale, Shift;\n\
+                BEGIN\n  HALT(Scale(5) + Scale(5, 3) + Shift(10) + Shift(10, 7))\nEND Main.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    let prog = compile_modules(&[def], &[imp], main, opts.clone())
+        .unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    run_program(prog, 40);
+    compile_modules(&[def], &[], main, opts.clone()).expect("a separately compiled module");
+    let other = imp.replace("[k: INTEGER = 3]", "[k: INTEGER = 4]");
+    let plain = imp.replace("[k: INTEGER])", "k: INTEGER)");
+    for bad in [other, plain] {
+        let errs = compile_modules(&[def], &[&bad], main, opts.clone()).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("parameter default does not match")),
+            "{errs:?}"
+        );
+    }
+}
+
+/// An optional parameter is a value parameter, not an open array, with a
+/// constant default in range; GNU Modula-2's dialects alone accept it.
+#[test]
+fn an_optional_parameter_has_a_constant_default() {
+    let bad = "MODULE E;\nTYPE Digit = [0..9];\nVAR v: INTEGER; p: PROCEDURE (INTEGER, INTEGER);\n\
+               PROCEDURE A(a: INTEGER; [b: INTEGER = 1]); BEGIN END A;\n\
+               PROCEDURE B([s: ARRAY OF CHAR = \"x\"]); BEGIN END B;\n\
+               PROCEDURE C([c: Digit = 10]); BEGIN END C;\n\
+               PROCEDURE D([c: INTEGER = v]); BEGIN END D;\n\
+               PROCEDURE F([c: INTEGER]); BEGIN END F;\n\
+               BEGIN\n  A(); A(1, 2, 3); p := A; p(1)\nEND E.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    let errs = compile_modules(&[], &[], bad, opts).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "an optional parameter cannot be an open array",
+            "the constant 10 is outside the type's range 0..9",
+            "expression is not a compile-time constant",
+            "the optional parameter of procedure 'F' has no default",
+            "expected 1 or 2 argument(s), found 0",
+            "expected 1 or 2 argument(s), found 3",
+            "expected 2 argument(s), found 1",
+        ],
+        "{errs:?}"
+    );
+    let strict = "MODULE S;\nPROCEDURE A([b: INTEGER = 1]); BEGIN END A;\nEND S.\n";
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        assert!(compile_modules(&[], &[], strict, opts).is_err());
+    }
+}
+
+/// ISO's COROUTINES.NEWCOROUTINE takes its protection as an optional last
+/// parameter.
+#[test]
+fn exec_newcoroutine_takes_an_optional_protection() {
+    let src = "
+MODULE Coro;
+FROM COROUTINES IMPORT COROUTINE, NEWCOROUTINE, TRANSFER;
+FROM SYSTEM IMPORT ADR;
+VAR main, co: COROUTINE; ws: ARRAY [0..16383] OF CARDINAL; n: CARDINAL;
+PROCEDURE Body;
+BEGIN
+  INC(n); TRANSFER(co, main)
+END Body;
+BEGIN
+  n := 0;
+  NEWCOROUTINE(Body, ADR(ws), SIZE(ws), co);
+  TRANSFER(main, co);
+  NEWCOROUTINE(Body, ADR(ws), SIZE(ws), co, 0);
+  TRANSFER(main, co);
+  HALT(n)
+END Coro.
+";
+    run_all_backends_in(Dialect::Iso, src, 2);
+}
+
+/// An implementation module sees every declaration of its definition
+/// module; the definition's EXPORT list governs only its importers.
+#[test]
+fn exec_an_implementation_sees_unexported_definitions() {
+    let def = "DEFINITION MODULE D;\nEXPORT QUALIFIED Run;\n\
+               TYPE Handler = PROCEDURE (): INTEGER; Colour = (red, green);\n\
+               CONST Base = 30;\nPROCEDURE Run(h: Handler): INTEGER;\nEND D.\n";
+    let imp = "IMPLEMENTATION MODULE D;\n\
+               PROCEDURE Run(h: Handler): INTEGER;\nVAR c: Colour;\n\
+               BEGIN\n  c := green;\n  RETURN h() + Base + VAL(INTEGER, ORD(c))\nEND Run;\nEND D.\n";
+    let main = "MODULE Main;\nIMPORT D;\nPROCEDURE Ten(): INTEGER;\nBEGIN RETURN 10 END Ten;\n\
+                BEGIN\n  HALT(D.Run(Ten))\nEND Main.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    let prog = compile_modules(&[def], &[imp], main, opts.clone())
+        .unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    run_program(prog, 41);
+    let outside = "MODULE Main;\nIMPORT D;\nVAR h: D.Handler;\nEND Main.\n";
+    let errs = compile_modules(&[def], &[imp], outside, opts).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["module 'D' does not export 'Handler'"],
+        "{errs:?}"
+    );
+}
+
+/// gm2's SHORTCOMPLEX is the complex type of SHORTREAL components.
+#[test]
+fn exec_shortcomplex_is_a_pair_of_shortreal() {
+    let src = "MODULE C;\nFROM SYSTEM IMPORT TSIZE;\n\
+               VAR z, w: SHORTCOMPLEX; x: SHORTREAL;\nBEGIN\n\
+               x := 1.5; z := CMPLX(x, 2.0); w := z * z; x := RE(w);\n\
+               HALT(VAL(INTEGER, TSIZE(SHORTCOMPLEX)) * 10 + TRUNC(IM(w)) + TRUNC(x + 1.75))\n\
+               END C.\n";
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let prog = compile_modules(&[], &[], src, opts).unwrap_or_else(|e| panic!("{e:?}"));
+        run_program(prog, 86);
+    }
+}
+
+/// Each complex type has its own real component type: RE, IM, and ABS
+/// yield it, and CMPLX without an expected complex type takes the
+/// lower-ranked of its operands' real types.
+#[test]
+fn complex_types_pair_with_their_component_types() {
+    let decls = "MODULE P;\nTYPE C = COMPLEX; R = REAL;\n\
+                 VAR z: C; lz: LONGCOMPLEX; r: R; l: LONGREAL; b: BOOLEAN;\nBEGIN\n";
+    let accepted = "b := RE(z) = r; b := IM(z) = r; b := ABS(z) = r; b := RE(lz) = l;\n\
+                    b := ABS(lz) = l; b := ABS(CMPLX(r, r)) = r; b := ABS(CMPLX(r, 1.0)) = r;\n\
+                    b := ABS(CMPLX(l, 1.0)) = l; lz := lz + CMPLX(l, l); z := CMPLX(1.0, 2.0)\n\
+                    END P.\n";
+    let refused = "b := RE(lz) = r; b := ABS(z) = l; b := ABS(CMPLX(r, r)) = l;\n\
+                   b := ABS(CMPLX(l, 1.0)) = r\nEND P.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Iso);
+    let src = format!("{decls}{accepted}");
+    if let Err(errs) = compile_modules(&[], &[], &src, opts.clone()) {
+        panic!("{errs:?}");
+    }
+    let src = format!("{decls}{refused}");
+    let errs = compile_modules(&[], &[], &src, opts).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let real = "incompatible real operand types";
+    assert_eq!(messages, [real, real, real, real], "{errs:?}");
+}
+
+/// The operands of CMPLX(re, im) that have a real type share it; a real
+/// literal or an untyped real constant takes it, and only a pair of them
+/// takes the expected type's components. CMPLX(T, re, im) converts.
+#[test]
+fn cmplx_operands_share_one_real_type() {
+    let decls = "MODULE P;\n\
+                 CONST k = 1.0; k2 = k * 2.0; kr = VAL(REAL, 1.0); kl = VAL(LONGREAL, 1.0);\n\
+                 ks = VAL(SHORTREAL, 1.0);\n\
+                 VAR s: SHORTREAL; r: REAL; l: LONGREAL;\n\
+                 sc: SHORTCOMPLEX; c: COMPLEX; lc: LONGCOMPLEX;\nBEGIN\n";
+    let accepted = "c := CMPLX(r, r); lc := CMPLX(l, l); sc := CMPLX(s, s);\n\
+                    c := CMPLX(r, 1.0); lc := CMPLX(1.0, l); c := CMPLX(r, k);\n\
+                    lc := CMPLX(l, k2); sc := CMPLX(k, s); c := CMPLX(r, kr);\n\
+                    lc := CMPLX(kl, kl); c := CMPLX(kr, 1.0); c := CMPLX(1.0, 2.0);\n\
+                    lc := CMPLX(k, k); sc := CMPLX(1.0, 2.0);\n\
+                    lc := CMPLX(LONGCOMPLEX, r, s); sc := CMPLX(SHORTCOMPLEX, l, l)\n\
+                    END P.\n";
+    let refused = "c := CMPLX(s, r); c := CMPLX(r, l); c := CMPLX(r, kl); c := CMPLX(r, ks);\n\
+                   lc := CMPLX(r, r); c := CMPLX(l, l); sc := CMPLX(l, 1.0);\n\
+                   lc := CMPLX(kr, 1.0)\nEND P.\n";
+    let mixed = |a: &str, b: &str| {
+        format!("CMPLX operands of types {a} and {b}; convert one with VAL or use CMPLX(T, re, im)")
+    };
+    let assign = "expression type is not assignment-compatible with target type".to_string();
+    let expected = [
+        mixed("SHORTREAL", "REAL"),
+        mixed("REAL", "LONGREAL"),
+        mixed("REAL", "LONGREAL"),
+        mixed("REAL", "SHORTREAL"),
+        assign.clone(),
+        assign.clone(),
+        assign.clone(),
+        assign,
+    ];
+    for dialect in [Dialect::Pim, Dialect::Iso, Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let src = format!("{decls}{accepted}");
+        if let Err(errs) = compile_modules(&[], &[], &src, opts.clone()) {
+            panic!("{dialect:?}: {errs:?}");
+        }
+        let src = format!("{decls}{refused}");
+        let errs = compile_modules(&[], &[], &src, opts).unwrap_err();
+        let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, expected, "{dialect:?}: {errs:?}");
+    }
+}
+
+#[test]
+fn exec_nested_procedure_returns_records_and_reads_its_parent() {
+    // A record result returned through the result pointer, the indirect-result
+    // register, or registers, with the static link passed after the pointer.
+    let src = "
+MODULE NestedRecords;
+TYPE
+  Big = RECORD a: ARRAY [0..9] OF LONGINT END;
+  Pair = RECORD x, y: REAL END;
+VAR
+  status: INTEGER;
+
+PROCEDURE Outer(k: LONGINT): INTEGER;
+VAR
+  base: LONGINT;
+  b: Big;
+  p: Pair;
+  i: INTEGER;
+  bad: INTEGER;
+
+  PROCEDURE Fill(m: LONGINT): Big;
+  VAR r: Big; j: INTEGER;
+  BEGIN
+    FOR j := 0 TO 9 DO r.a[j] := base + k * VAL(LONGINT, j) + m END;
+    RETURN r
+  END Fill;
+
+  PROCEDURE Scale(q: Pair; f: REAL): Pair;
+  VAR r: Pair;
+  BEGIN
+    r.x := q.x * f + FLOAT(base);
+    r.y := q.y * f;
+    RETURN r
+  END Scale;
+
+BEGIN
+  base := 100;
+  bad := 0;
+  b := Fill(5);
+  FOR i := 0 TO 9 DO
+    IF b.a[i] # 105 + k * VAL(LONGINT, i) THEN INC(bad) END
+  END;
+  p.x := 1.5; p.y := 2.5;
+  p := Scale(p, 2.0);
+  IF (p.x # 103.0) OR (p.y # 5.0) THEN INC(bad, 100) END;
+  RETURN bad
+END Outer;
+
+BEGIN
+  status := Outer(3);
+  HALT(status)
+END NestedRecords.
+";
+    run_all_backends(src, 0);
 }

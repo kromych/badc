@@ -144,13 +144,13 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
         }
     }
     if have_lazy {
-        let mut defined: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut defined: badc::hash::HashSet<String> = badc::hash::HashSet::default();
         // `-u` names a reference ahead of every input.
-        let mut undefined: std::collections::HashSet<String> =
+        let mut undefined: badc::hash::HashSet<String> =
             cli.link.required.iter().cloned().collect();
         let account = |o: &badc::LdsObject,
-                       defined: &mut std::collections::HashSet<String>,
-                       undefined: &mut std::collections::HashSet<String>| {
+                       defined: &mut badc::hash::HashSet<String>,
+                       undefined: &mut badc::hash::HashSet<String>| {
             for name in o.defined_globals() {
                 undefined.remove(name);
                 defined.insert(name.to_string());
@@ -236,6 +236,7 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
         discard_none: cli.link.discard_none,
         apply_dynamic_relocs: cli.link.apply_dynamic_relocs,
         emit_relocs: cli.link.emit_relocs,
+        gc_sections: cli.gc_sections(),
         // The `-W` family the command line left, `-w` among them. A link
         // diagnostic has no position in a translation unit, so no pragma
         // applies.

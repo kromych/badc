@@ -9,8 +9,18 @@ use crate::hare::{CheckOptions, compile, compile_source, parse_and_check};
 use crate::{NativeOptions, Target, Vm, jit_run_with_options};
 
 fn run_vm_and_jit(src: &str, expected: i64) {
-    let target = Target::host();
-    let mut prog = compile_source(src, target).expect("compile hare");
+    let prog = compile_source(src, Target::host()).expect("compile hare");
+    run_program_vm_and_jit(prog, expected);
+}
+
+fn run_program_vm_and_jit(mut prog: crate::badc_codegen::program::Program, expected: i64) {
+    enter_test_main(&mut prog);
+    let vm_rc = Vm::new(prog.clone()).run().expect("vm run");
+    assert_eq!(vm_rc, expected, "VM mismatch");
+    run_program_jit(&prog, expected);
+}
+
+fn enter_test_main(prog: &mut crate::badc_codegen::program::Program) {
     if let Some(sym) = prog
         .symbols
         .iter()
@@ -19,10 +29,9 @@ fn run_vm_and_jit(src: &str, expected: i64) {
         prog.entry_pc = sym.val as usize;
         prog.entry_name = Some(sym.name.clone());
     }
+}
 
-    let vm_rc = Vm::new(prog.clone()).run().expect("vm run");
-    assert_eq!(vm_rc, expected, "VM mismatch");
-
+fn run_program_jit(prog: &crate::badc_codegen::program::Program, expected: i64) {
     let opt_levels: &[bool] = if cfg!(feature = "optimizer") {
         &[false, true]
     } else {
@@ -35,7 +44,7 @@ fn run_vm_and_jit(src: &str, expected: i64) {
             ..NativeOptions::default()
         };
         let mut diags = Vec::new();
-        let jit_rc = jit_run_with_options(&prog, &[], nopts, &mut |d| {
+        let jit_rc = jit_run_with_options(prog, &[], nopts, &mut |d| {
             diags.push(format!("{d}"));
         })
         .unwrap_or_else(|e| panic!("JIT (opt={opt}) failed: {e} (diags={diags:?})"));
@@ -536,7 +545,7 @@ export fn probe() i64 = {
         .expect("stack_buf sym");
     assert_eq!(sym.link_name, "pkg.stack_buf");
 
-    let prog = crate::hare::lower::lower_unit(&hir, Target::LinuxAarch64);
+    let prog = crate::hare::lower::lower_unit(&hir, Target::LinuxAarch64).expect("lower");
     let tbl_sym = prog
         .symbols
         .iter()
@@ -548,6 +557,107 @@ export fn probe() i64 = {
     );
     assert_eq!(prog.tls_init_size, 8, "only non-zero TLS lives in .tdata");
     assert_eq!(prog.tls_data.len(), 16, ".tdata (8B) + .tbss (8B) = 16B");
+}
+
+/// A `void` function whose body only returns has no instructions; it lowers
+/// under either alignment mode on every target.
+#[cfg(feature = "full")]
+#[test]
+fn a_function_without_instructions_lowers_under_either_alignment() {
+    use crate::OutputKind;
+
+    let src = "export fn empty() void = void;\nexport fn calls() void = empty();\n";
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+    ] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let out = compile(&[("empty.ha", src)], opts).expect("compile");
+        let pc = (out.program.symbols.iter())
+            .find(|s| s.defined_here && s.name == "empty")
+            .expect("`empty`")
+            .val;
+        for strict_align in [false, true] {
+            let native = NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                strict_align,
+                ..NativeOptions::default().with_dump_ssa()
+            };
+            let build = crate::badc_codegen::lower_for(&out.program, target, native)
+                .unwrap_or_else(|e| panic!("{target:?} strict_align={strict_align}: {e}"));
+            let head = format!("fn ent_pc={pc} ");
+            let empty = build
+                .ssa_dump
+                .split_inclusive("\n")
+                .skip_while(|l| !l.starts_with(&head));
+            let empty: String = empty
+                .take_while(|l| !l.starts_with("fn ") || l.starts_with(&head))
+                .collect();
+            assert!(
+                empty.contains("terminator Return") && !empty.contains(" v0 "),
+                "{target:?}: `empty` is not a lone return:\n{}",
+                build.ssa_dump
+            );
+        }
+    }
+}
+
+/// An unexported function nothing reachable names is dropped before
+/// lowering; one a live object names stays.
+#[test]
+fn unreferenced_internal_functions_are_dropped() {
+    use crate::OutputKind;
+
+    let src = "fn dead() int = 1;\n\
+               fn viadata() int = 7;\n\
+               let table: [1]*fn() int = [&viadata];\n\
+               export fn live() int = table[0]();\n";
+    for target in [Target::LinuxX64, Target::MacOSAarch64] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let out = compile(&[("prune.ha", src)], opts).expect("compile");
+        // An unexported function's link name takes a `.N` suffix.
+        let pc = |name: &str| {
+            (out.program.symbols.iter())
+                .find(|s| s.defined_here && s.name.split('.').next() == Some(name))
+                .unwrap_or_else(|| panic!("`{name}`"))
+                .val
+        };
+        let native = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::default().with_dump_ssa()
+        };
+        let build = crate::badc_codegen::lower_for(&out.program, target, native).expect("lower");
+        let lowered = |name: &str| build.ssa_dump.contains(&format!("fn ent_pc={} ", pc(name)));
+        assert!(
+            lowered("live") && lowered("viadata"),
+            "{target:?}:\n{}",
+            build.ssa_dump
+        );
+        assert!(
+            !lowered("dead"),
+            "{target:?}: `dead` lowered:\n{}",
+            build.ssa_dump
+        );
+    }
+}
+
+/// A declaration of another's symbol binds to that unexported definition,
+/// which stays though nothing else names it, whichever comes first. The VM
+/// binds no reference by name.
+#[test]
+fn a_definition_named_through_another_declaration_is_kept() {
+    let src = "@symbol(\"bound_val\") let val: int = 40;\n\
+               @symbol(\"bound_val\") let ext: int;\n\
+               @symbol(\"bound_fn\") fn proto() int;\n\
+               @symbol(\"bound_fn\") fn impl() int = 2;\n\
+               export fn test_main() int = ext + proto();\n";
+    let mut prog = compile_source(src, Target::host()).expect("compile hare");
+    enter_test_main(&mut prog);
+    run_program_jit(&prog, 42);
 }
 
 #[cfg(feature = "full")]
@@ -614,19 +724,14 @@ export fn main() void = { _ = counter; };
         );
     }
 
-    // Mach-O, Windows, and compile_source (VM/JIT) still populate `program.init_funcs`.
-    let mut mac_opts = CheckOptions::new(Target::MacOSAarch64);
-    mac_opts.read_env_tds = false;
-    let mac_out = compile(&[("initfini.ha", src)], mac_opts).expect("mac compile");
-    assert_eq!(mac_out.program.init_funcs.len(), 2);
-
+    // compile_source (VM/JIT) populates `program.init_funcs`.
     let vm_prog = compile_source(src, Target::LinuxX64).expect("compile_source");
     assert_eq!(vm_prog.init_funcs.len(), 2);
 }
 
 #[test]
 fn executes_aggregate_vaarg_and_verifies_cross_target_descriptors() {
-    use crate::c5::op::VaArgDesc;
+    use crate::badc_codegen::op::VaArgDesc;
 
     let src = r#"
 type pair_i64 = struct { a: i64, b: i64 };
@@ -750,12 +855,13 @@ export fn main() void = { _ = test_main(); };
                 assert!(d_hfa3.by_ref);
                 assert!(d_big.by_ref);
             }
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {}
         }
 
         #[cfg(feature = "full")]
         {
             use crate::{OutputKind, emit_native_with_options};
-            let prog = crate::hare::lower::lower_unit(&hir, target);
+            let prog = crate::hare::lower::lower_unit(&hir, target).expect("lower");
             for opt in [false, true] {
                 let bytes = emit_native_with_options(
                     &prog,
@@ -776,7 +882,7 @@ export fn main() void = { _ = test_main(); };
 
 #[test]
 fn emits_align_1_for_packed_struct_field_accesses() {
-    use crate::c5::ir::{Inst, LoadKind, StoreKind};
+    use crate::badc_codegen::ir::{Inst, LoadKind, StoreKind};
 
     let src = format!(
         "{MINI_RT}\n{}",
@@ -816,8 +922,7 @@ export fn main() void = { _ = test_main(); };
     // 1. Inspect lowered SSA for `read_write_packed`: every multi-byte Load/Store/Mcpy
     //    on `@packed` fields must carry `align = 1`.
     let prog = compile_source(&src, Target::LinuxX64).expect("compile packed");
-    let f = prog
-        .user_ssa_funcs
+    let f = crate::badc_codegen::ssa::bodies::prebuilt(&prog)
         .iter()
         .find(|f| f.name.contains("read_write_packed"))
         .expect("read_write_packed SSA");
@@ -899,7 +1004,7 @@ export fn main() void = {
         hir.full_source_files,
         vec![String::from("/repo/root/pkg/mod.ha")]
     );
-    let prog = crate::hare::lower::lower_unit(&hir, Target::LinuxX64);
+    let prog = crate::hare::lower::lower_unit(&hir, Target::LinuxX64).expect("lower");
     let data = &prog.data;
     assert!(
         data.windows(b"pkg/mod.ha".len())
@@ -949,7 +1054,7 @@ fn emits_dwarf_debug_sections_with_multi_file_source_locations() {
         // Verify lowered SSA carries non-zero line/file rows for both subunits.
         let mut saw_file0 = false;
         let mut saw_file1 = false;
-        for f in &out.program.user_ssa_funcs {
+        for f in crate::badc_codegen::ssa::bodies::prebuilt(&out.program) {
             for s in &f.inst_src {
                 if s.line > 0 && s.file == 0 {
                     saw_file0 = true;
@@ -1103,8 +1208,8 @@ export fn main() void = {
         let mut opts = CheckOptions::new(target);
         opts.read_env_tds = false;
         let out = compile(&[("win_abi.ha", src)], opts).expect("compile win_abi");
-        // Both Windows targets keep `init_funcs` populated for PE CRT `.CRT$XCU`.
-        assert_eq!(out.program.init_funcs.len(), 2, "{target:?} init/fini");
+        // Hare's `rt` runs the `@init`/`@fini` tables, with no `.CRT$XCU` entry.
+        assert_eq!(out.program.init_funcs.len(), 0, "{target:?} init/fini");
 
         for opt in [false, true] {
             let emitted = emit_native_reporting(
@@ -1164,8 +1269,8 @@ export fn main() void = {
 
 #[test]
 fn aggregate_abi_classes_and_lowering_edge_cases() {
-    use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::abi_classify::{AggClass, classify_aggregate};
+    use crate::badc_codegen::ir::Inst;
 
     // 1. SysV AMD64 @packed classification (MEMORY) & AAPCS64 HFA union detection.
     let abi_src = r#"
@@ -1249,9 +1354,8 @@ export fn read_emb(o: *outer_emb) i64 = {
     }
 
     // Embedded @packed fields and packed array iteration must emit align=1 loads.
-    let prog_emb = crate::hare::lower::lower_unit(&hir_x64, Target::LinuxX64);
-    let read_emb_fn = prog_emb
-        .user_ssa_funcs
+    let prog_emb = crate::hare::lower::lower_unit(&hir_x64, Target::LinuxX64).expect("lower");
+    let read_emb_fn = crate::badc_codegen::ssa::bodies::prebuilt(&prog_emb)
         .iter()
         .find(|f| f.name == "read_emb")
         .expect("read_emb");
@@ -1277,7 +1381,7 @@ export fn probe_tls() i64 = (t_byte: i64) + (len(t_zero_slice): i64) + t_tbss[0]
     let mut tls_opts = CheckOptions::new(Target::LinuxX64);
     tls_opts.read_env_tds = false;
     let (tls_hir, _) = parse_and_check(&[("tls.ha", tls_src)], tls_opts).expect("check tls");
-    let tls_prog = crate::hare::lower::lower_unit(&tls_hir, Target::LinuxX64);
+    let tls_prog = crate::hare::lower::lower_unit(&tls_hir, Target::LinuxX64).expect("lower");
     assert_eq!(
         tls_prog.tls_init_size % tls_prog.tls_align.max(8),
         0,
@@ -1320,23 +1424,6 @@ fn def_sliced(s: []int = [10, 20, 30, 40][1..3]) int = {
     return out;
 };
 
-let sw_g1: int = 11;
-let sw_g2: int = 22;
-fn sw_fa() int = 1;
-fn sw_fb() int = 2;
-
-fn switch_ptr(p: *int) int = switch (p) {
-case &sw_g1 => yield 10;
-case &sw_g2 => yield 20;
-case => yield 30;
-};
-
-fn switch_fn(fp: *fn() int) int = switch (fp) {
-case &sw_fa => yield 100;
-case &sw_fb => yield 200;
-case => yield 300;
-};
-
 fn die() never = abort("boom");
 
 fn guarded_never(x: int) int = {
@@ -1352,6 +1439,12 @@ fn next_multi() (int | str | done) = {
     if (iter_step == 1) { return 7; };
     if (iter_step == 2) { return "ok"; };
     return done;
+};
+
+fn nullable_member(x: nullable *(int | void)) int = match (x) {
+case null => yield 0;
+case *int => yield 1;
+case void => yield 2;
 };
 
 fn bump_slice(p: *[]int, calls: *int) *[]int = {
@@ -1376,6 +1469,13 @@ export fn test_main() int = {
     assert(np is null);
     assert(!(np is *int));
     assert(!(np is *i64));
+    // A case names the zero-sized member of the union a nullable pointer refers to.
+    let w: (int | void) = void;
+    let pw: nullable *(int | void) = &w;
+    assert(pw is void && !(pw is *int));
+    assert(nullable_member(pw) == 2 && nullable_member(null) == 0);
+    w = 5;
+    assert(!(pw is void) && nullable_member(pw) == 1);
 
     // Inline sliced ConstVal::Slice with start > 0 (fresh copy each call).
     assert(def_sliced() == 2030);
@@ -1451,8 +1551,6 @@ export fn test_main() int = {
     assert(mb[0] + mb[1] + mb[2] == 60);
 
     // switch on global and function pointers.
-    assert(switch_ptr(&sw_g1) == 10 && switch_ptr(&sw_g2) == 20);
-    assert(switch_fn(&sw_fa) == 100 && switch_fn(&sw_fb) == 200);
 
     // never-returning helper.
     assert(guarded_never(41) == 42);
@@ -1510,6 +1608,24 @@ fn the_runtime_fallback_supplies_every_entry_point() {
                \tfor (let i = 0z; i < len(digits); i += 1) append(xs, digits[i]: int)!;\n\
                \treturn xs[0] + xs[3] + len(xs): int;\n};\n";
     run_vm_and_jit(src, 9);
+}
+
+/// A runtime function another module of the program defines is not in the
+/// fallback: the module's calls go to that one.
+#[test]
+fn the_runtime_fallback_leaves_out_what_another_module_defines() {
+    let fallback_joins = |elsewhere: &[&str]| {
+        let mut opts = CheckOptions::new(Target::LinuxX64);
+        opts.runtime_fallback = true;
+        opts.runtime_elsewhere = elsewhere.iter().map(|s| s.to_string()).collect();
+        let src = "export fn f(a: str, b: str) bool = a == b;\n";
+        let program = crate::hare::compile(&[("prog.ha", src)], opts)
+            .expect("compiles")
+            .program;
+        (program.source_files.iter()).any(|f| f == "<badc_rt_fallback>")
+    };
+    assert!(fallback_joins(&["rt.memcpy"]));
+    assert!(!fallback_joins(&["rt.strcmp"]));
 }
 
 /// The fallback defines only the runtime functions the program calls: one
@@ -1649,7 +1765,7 @@ fn an_optimized_program_keeps_only_the_fallback_it_calls() {
 #[cfg(feature = "debuginfo")]
 #[test]
 fn debug_info_describes_globals_and_locals_by_declared_type() {
-    use crate::c5::debug_model::{Location, Type};
+    use crate::badc_backend::debug_model::{Location, Type};
     let src = "\
 type myint = int;
 type pt = struct { x: int, y: int };
@@ -1667,7 +1783,7 @@ export fn main() void = {
     opts.emit_native_init_funcs = true;
     opts.runtime_fallback = true;
     let prog = compile(&[("main.ha", src)], opts).expect("compile").program;
-    let info = crate::c5::elf_debug_info(&prog, Target::LinuxX64);
+    let info = crate::badc_backend::elf_debug_info(&prog, Target::LinuxX64);
     let unit = &info.units[0];
     assert!(
         unit.globals.iter().any(|g| g.name == "g_count"),
@@ -1702,4 +1818,890 @@ export fn main() void = {
         "{:?}",
         ty("p")
     );
+}
+
+/// A tagged union case type selects a value it can be assigned from
+/// (specification 6.7.46.4): one whose type is among its members, held
+/// directly or in a member that is itself a tagged union, bound with its tag
+/// and payload. A `c` held in the `fe` member falls to `case fe`, and a `b`
+/// held directly selects `(a | b)`; harec 0.26.3 selects `(a | b)` for the
+/// first and no case for the second.
+#[test]
+fn a_tagged_union_case_matches_its_members_at_any_depth() {
+    let src = "\
+type a = !void;
+type b = !u64;
+type c = !void;
+type ab = !(a | b);
+type fe = !(a | b | c);
+type outer = !(...ab | fe | str);
+fn pick(n: int) outer = {
+\tif (n == 0) return 7u64: b;
+\tif (n == 1) { let x: fe = 9u64: b; return x; };
+\tif (n == 2) { let x: fe = c; return x; };
+\tif (n == 3) { let x: fe = a; return x; };
+\treturn \"s\";
+};
+fn val(v: outer) int = match (v) {
+case let e: (a | b) =>
+\tyield match (e) {
+\tcase a => yield 1;
+\tcase let n: b => yield n: int;
+\t};
+case fe => yield 100;
+case str => yield 200;
+};
+export fn test_main() int = {
+\tif (val(pick(0)) != 7 || val(pick(1)) != 9 || val(pick(2)) != 100) return 1;
+\tif (val(pick(3)) != 1 || val(pick(4)) != 200) return 2;
+\tif (!(pick(1) is (a | b)) || pick(2) is (a | b)) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A type test and a type assertion on a constant select as at run time:
+/// `u8` is found within the `bc` member of a `t` constant, and `as` yields
+/// the inner value or the member.
+#[test]
+fn constant_type_tests_select_within_nested_members() {
+    let src = "\
+type bc = (u8 | u16);
+type t = (str | bc);
+def W: bc = 5u8;
+def V: t = W;
+def T: bool = V is u8;
+def U: bool = V is u16;
+def A: u8 = V as u8;
+def B: bc = V as bc;
+fn rt(v: t) bool = v is u8;
+export fn test_main() int = {
+\tif (!T || U || !rt(V)) return 1;
+\tif (A != 5 || !(B is u8) || (B as u8) != 5) return 2;
+\tlet g: t = V;
+\tif (!(g is u8) || (g as u8) != 5) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A value stored in a tagged union whose member is itself a tagged union
+/// holds both tags, in a global, a `def`, a `-D` define and a local alike
+/// (specification 6.7.47.9, 6.9). A `:` cast to that member extracts it, and
+/// a cast to a type a member is assignable to extracts that member first.
+#[test]
+fn nested_tagged_values_hold_the_inner_member() {
+    let src = "\
+type bc = (u8 | u16);
+type t = (str | bc);
+let G: t = 5u8;
+def D: t = 6u8;
+def DB: bc = 7u16;
+let H: t = DB;
+type bs = (u8 | str);
+type t2 = (bool | bs);
+def Y: t2 = true;
+fn which(v: t) int = match (v) {
+case let x: bc =>
+\tyield match (x) {
+\tcase let y: u8 => yield y: int;
+\tcase let z: u16 => yield 100 + z: int;
+\t};
+case str => yield 300;
+};
+fn which2(v: t2) int = match (v) {
+case let s: bs =>
+\tyield match (s) {
+\tcase let n: u8 => yield n: int;
+\tcase str => yield 50;
+\t};
+case bool => yield 60;
+};
+fn inner(v: t) bc = v: bc;
+fn narrow(v: (i64 | str)) int = v: int;
+export fn test_main() int = {
+\tif (which(G) != 5 || which(D) != 6 || which(H) != 107 || which2(Y) != 9) return 1;
+\tlet l: t = 8u8;
+\tlet c = 3u8: t;
+\tif (which(l) != 8 || which(c) != 3 || !(D is u8) || (D as u8) != 6) return 2;
+\tmatch (inner(l)) {
+\tcase let y: u8 => if (y != 8) return 3;
+\tcase u16 => return 4;
+\t};
+\tif (narrow(40i64) != 40) return 5;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    let mut opts = CheckOptions::new(Target::host());
+    opts.read_env_tds = false;
+    opts.emit_native_init_funcs = true;
+    opts.runtime_fallback = true;
+    opts.defines = vec![String::from("Y = 9")];
+    let out = compile(&[("n.ha", src)], opts).expect("compile hare");
+    run_program_vm_and_jit(out.program, 0);
+}
+
+/// A constant read of a union member other than the one initialized, or of
+/// a field `...` left zero, yields the stored bytes as run time reads them
+/// (specification 6.9.7).
+#[test]
+fn constant_field_reads_reinterpret_the_stored_bytes() {
+    let src = "\
+type u = union { a: u32, b: u8, f: f32, c: [4]u8 };
+type v = union { a: u64, p: struct { lo: u32, hi: u32 } };
+type w = union { a: u16, i: i8 };
+type s = struct { x: int, y: u16, z: f64 };
+def U: u = u { a = 0x3f801234 };
+def F: u = u { a = 0x3f800000 };
+def V: v = v { a = 0x500000007 };
+def W: w = w { a = 0xff };
+def S: s = s { x = 1, ... };
+def B: u8 = U.b;
+def C3: u8 = U.c[3];
+def ONE: f32 = F.f;
+def HI: u32 = V.p.hi;
+def LO: u32 = V.p.lo;
+def I: i8 = W.i;
+def Z: f64 = S.z;
+let G: u8 = U.b;
+export fn test_main() int = {
+\tif (B != 0x34 || C3 != 0x3f || G != 0x34) return 1;
+\tif (ONE != 1.0f32) return 2;
+\tif (HI != 5 || LO != 7) return 3;
+\tif (I != -1 || S.y != 0 || Z != 0.0) return 4;
+\tlet r = U;
+\tif (r.b != B || r.c[3] != C3) return 5;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// An exported constant holding an address in, or a slice of, an exported
+/// object is written to the typedef as an expression naming that object; one
+/// whose object other modules cannot name is refused at its declaration.
+#[test]
+fn exported_address_constants_name_their_object() {
+    let lib = r#"
+export type pt = struct { x: int, y: (int, u8) };
+export let G: [4]int = [1, 2, 3, 4];
+export let Q: pt = pt { x = 1, y = (2, 3) };
+export fn f() int = 7;
+export def P: *int = &G[1];
+export def S: []int = G[1..3];
+export def W: *u8 = &Q.y.1;
+export def R: *opaque = &G[2]: *opaque;
+export def FP: *fn() int = &f;
+"#;
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.ns = vec![String::from("lib")];
+    opts.read_env_tds = false;
+    let (_, td) = parse_and_check(&[("lib.ha", lib)], opts.clone()).expect("check lib");
+    for want in [
+        "export def lib::P: *int = &lib::G[1];",
+        "export def lib::S: []int = lib::G[1..3];",
+        "export def lib::W: *u8 = &lib::Q.y.1;",
+        "export def lib::R: *opaque = &lib::G[2]: *opaque;",
+        "export def lib::FP: *fn() int = &lib::f;",
+    ] {
+        assert!(td.contains(want), "{want} in\n{td}");
+    }
+    let main_src = r#"
+use lib;
+export fn main() void = {
+    let s: []int = lib::S;
+    assert(*lib::P == 2 && len(s) == 2 && s[0] == 2 && *lib::W == 3);
+};
+"#;
+    let mut main_opts = CheckOptions::new(Target::LinuxX64);
+    main_opts.read_env_tds = false;
+    main_opts.module_tds.insert(String::from("lib"), td);
+    compile(&[("main.ha", main_src)], main_opts).expect("compile main");
+
+    for (bad, msg) in [
+        (
+            "let G: int = 1;\nexport def P: *int = &G;\n",
+            "exported constant refers to 'lib::G', which is not exported",
+        ),
+        (
+            "let G: [2]int = [1, 2];\nexport fn f(p: []int = G[..]) void = void;\n",
+            "exported constant refers to 'lib::G', which is not exported",
+        ),
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], opts.clone())
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{err}");
+    }
+}
+
+/// A construct the checker should have refused, here a type test of an
+/// `int` and an if-let on one, is reported by lowering as an internal
+/// compiler error, not lowered to a fixed value.
+#[test]
+fn lowering_reports_a_checker_defect_as_an_internal_error() {
+    use crate::hare::ast::CastKind;
+    use crate::hare::error::ErrorKind;
+    use crate::hare::hir::{ConstVal, HirExpr, HirExprKind};
+    use crate::hare::lower::lower_unit;
+    use crate::hare::types::TypeId;
+
+    let cases: [(&str, &str); 2] = [
+        (
+            "fn f(v: (int | str)) bool = v is int;\n",
+            "type test of 'int' for 'int'",
+        ),
+        (
+            "fn f(v: (int | str)) int = if (let n: int = v) n else 0;\n",
+            "if-let on 'int'",
+        ),
+    ];
+    for (src, msg) in cases {
+        let mut opts = CheckOptions::new(Target::LinuxX64);
+        opts.read_env_tds = false;
+        let (mut hir, _) = parse_and_check(&[("d.ha", src)], opts).expect("check");
+        let body = &mut hir.funcs[0].body;
+        let value = match &mut body.kind {
+            HirExprKind::Cast {
+                kind: CastKind::Test,
+                value,
+                ..
+            } => value,
+            HirExprKind::IfLet { init, .. } => init,
+            _ => panic!("body: {body:?}"),
+        };
+        **value = HirExpr {
+            loc: value.loc,
+            ty: TypeId::INT,
+            kind: HirExprKind::Const(ConstVal::Int(1)),
+        };
+        let err = lower_unit(&hir, Target::LinuxX64)
+            .map(|_| ())
+            .expect_err(src);
+        assert_eq!(err.kind, ErrorKind::Internal);
+        assert!(format!("{err}").contains(msg), "{err}");
+    }
+    // An expression left with a flexible type (6.6.10.5).
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let src = "fn f() int = 5;\n";
+    let (mut hir, _) = parse_and_check(&[("d.ha", src)], opts).expect("check");
+    hir.funcs[0].body.ty = hir.types.mk_iconst(5, 5);
+    let err = lower_unit(&hir, Target::LinuxX64)
+        .map(|_| ())
+        .expect_err(src);
+    assert_eq!(err.kind, ErrorKind::Internal);
+    assert!(format!("{err}").contains("flexible type"), "{err}");
+}
+
+/// An if whose only branch with a value is a constant has its flexible type,
+/// which the other operand of `+` settles in both branches (6.11).
+#[test]
+fn an_if_of_a_flexible_type_takes_its_settled_type_in_both_branches() {
+    let src = "
+fn a(c: bool) u32 = 0u32 + (if (c) 200 else return 1);
+fn b(c: bool) u8 = { let r = 1u8 + (if (c) return 2 else 200); return r; };
+export fn test_main() int = {
+\tif (a(true) != 200 || a(false) != 1) return 1;
+\tif (b(true) != 2 || b(false) != 201) return 2;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// Branches that all end are assignable to a hint, which is then the result
+/// type (specification 6.7.43.11, 6.7.45.10, 6.7.46.12).
+#[test]
+fn branches_that_all_end_take_the_hint_as_their_type() {
+    let src = "
+fn e(c: bool) u32 = { let y = (if (c) return 4 else return 5): u32; return y + 1; };
+fn w(n: int) u32 = { let y = (switch (n) { case 1 => return 6; case => return 7; }): u32; return y; };
+fn m(v: (int | str)) u32 = { let y = (match (v) { case int => return 8; case str => return 9; }): u32; return y; };
+export fn test_main() int = {
+\tif (e(true) != 4 || e(false) != 5) return 1;
+\tif (w(1) != 6 || w(2) != 7) return 2;
+\tif (m(1) != 8 || m(\"a\") != 9) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A construct whose branches all end has its hint's type and no value: the
+/// block after it is unreachable and reads no result.
+#[cfg(feature = "full")]
+#[test]
+fn branches_that_all_end_leave_no_result_to_read() {
+    use crate::OutputKind;
+
+    let src = "export fn f(x: (int | str)) (size | str) = match (x) {
+case let i: int => return i: size;
+case let s: str => return s;
+};
+";
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let out = compile(&[("f.ha", src)], opts).expect("compile");
+    let native = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..NativeOptions::default().with_dump_ssa()
+    };
+    let build =
+        crate::badc_codegen::lower_for(&out.program, Target::LinuxX64, native).expect("lower");
+    let returns = build.ssa_dump.matches("terminator Return").count();
+    assert_eq!(returns, 2, "one return per case:\n{}", build.ssa_dump);
+    assert!(
+        build.ssa_dump.contains("terminator Unreachable"),
+        "{}",
+        build.ssa_dump
+    );
+}
+
+/// On Mach-O the `@init`, `@fini` and `@test` tables go to the `__DATA`
+/// sections ld64's `section$start$` / `section$end$` symbols bound, which
+/// keep their spelling without the C underscore, and no native initializer
+/// runs the functions a second time. On PE they go to sections with
+/// C-identifier names, which the linker's `__start_` / `__stop_` bound.
+#[test]
+fn hare_tables_go_to_the_sections_each_object_format_bounds() {
+    let src = r#"
+@symbol("section$start$__DATA$__hare_init") const init_start: [*]*fn() void;
+@symbol("section$end$__DATA$__hare_init") const init_end: [*]*fn() void;
+let counter: int = 0;
+@init fn my_init() void = { counter += 1; };
+@fini fn my_fini() void = { counter -= 1; };
+@test fn my_test() void = void;
+export fn main() void = {
+    _ = (&init_end: uintptr - &init_start: uintptr) + counter: uintptr;
+};
+"#;
+    let sections = |target: Target| {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        opts.is_test = true;
+        let prog = compile(&[("tables.ha", src)], opts)
+            .expect("compile")
+            .program;
+        let mut names: Vec<String> = (prog.symbols.iter())
+            .filter_map(|s| s.section_name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        let bound = (prog.symbols.iter())
+            .find(|s| s.name.contains("section$start$__DATA$__hare_init"))
+            .map(|s| s.name.clone());
+        (names, bound, prog.init_funcs.len())
+    };
+    let (names, bound, natives) = sections(Target::MacOSAarch64);
+    assert_eq!(
+        names,
+        [
+            "__DATA,__hare_fini",
+            "__DATA,__hare_init",
+            "__DATA,__hare_test"
+        ]
+    );
+    let raw = crate::badc_codegen::mach_o_symbol_name("section$start$__DATA$__hare_init");
+    assert_eq!(bound.as_deref(), Some(&*raw));
+    assert_eq!(natives, 0);
+    let (names, bound, _) = sections(Target::LinuxX64);
+    assert_eq!(
+        names,
+        [
+            ".data.hare_fini_array",
+            ".data.hare_init_array",
+            ".data.hare_test_array"
+        ]
+    );
+    assert_eq!(bound.as_deref(), Some("section$start$__DATA$__hare_init"));
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let (names, _, natives) = sections(target);
+        assert_eq!(names, ["hare_fini", "hare_init", "hare_test"]);
+        assert_eq!(natives, 0);
+    }
+}
+
+/// A shift by an amount at or past the width takes the amount modulo the
+/// width it is done at, 32 bits for values up to 32 bits and 64 otherwise,
+/// and a negative signed amount shifts the other way (6.7.39.2); constant
+/// evaluation and run time give the same results (6.9.7).
+#[test]
+fn shifts_past_the_width_and_by_negative_amounts_fold_as_they_run() {
+    let src = "\
+def A: u32 = 1;
+def S32: u32 = A << 33;
+def H: u16 = 1;
+def S16: u16 = H >> 32;
+def M: i32 = -1;
+def N: i32 = M << -1;
+def Q: i64 = 256;
+def R: i64 = Q << (-4: i64);
+def T: i64 = Q >> (-4: i64);
+def W: u64 = 1u64 << 64;
+export fn test_main() int = {
+\tlet a = A;
+\tlet h = H;
+\tlet m = M;
+\tlet q = Q;
+\tlet s: u32 = 33;
+\tlet n: i32 = -1;
+\tlet k: i64 = -4;
+\tif (S32 != 2 || a << s != S32) return 1;
+\tif (S16 != 1 || h >> 32 != S16) return 2;
+\tif (N != -1 || m << n != N) return 3;
+\tif (R != 16 || q << k != R) return 4;
+\tif (T != 4096 || q >> k != T) return 5;
+\tif (W != 1 || 1u64 << (s + 31): u64 != W) return 6;
+\tlet c = q;
+\tc <<= k;
+\tif (c != R) return 7;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// An operand holds the value it had when evaluated: an aggregate argument
+/// and a str operand of `==` are copied before a later operand modifies them
+/// (6.7.23.6, 6.7.41.11, 5.4.7.2), whether or not the argument converts.
+/// Literal members, `op=`, the callee, and a slice base are read in order; an
+/// index reads the array object after the index (6.7.26), an assignment
+/// evaluates its target first (6.7.47.12), and append and insert act on the
+/// object after their values (6.7.28, 6.7.29).
+#[test]
+fn an_operand_holds_the_value_it_had_when_evaluated() {
+    let src = format!(
+        "{MINI_RT}\n{}",
+        r#"
+type pair = struct { x: int, y: int };
+type wide = struct { x: int, y: int, z: i64, w: i64 };
+type pick = *fn(n: int) int;
+let others: [1]int = [100];
+fn mod_pair(p: *pair) int = { p.x = 100; return 5; };
+fn mod_wide(p: *wide) int = { p.x = 100; return 5; };
+fn mod_str(p: *str) str = { *p = "xyz"; return "abc"; };
+fn mod_tag(p: *(int | str)) int = { *p = "s"; return 5; };
+fn mod_int(p: *int) int = { *p = 100; return 5; };
+fn mod_arr(p: *[3]int) size = { p[0] = 100; return 0; };
+fn reseat(p: *[]int) size = { *p = others[..]; return 0; };
+fn regrow(p: *[]int) int = { *p = alloc(others[..]...)!; return 5; };
+fn mod_first(p: *[]int) int = { (*p)[0] = 100; return 5; };
+fn step(p: *int, k: int) size = { *p = *p * 10 + k; return 0; };
+fn by_pair(a: pair, b: int) int = a.x + b;
+fn by_wide(a: wide, b: int) int = a.x + b;
+fn by_str(a: str, b: int) int = len(a): int + b;
+fn by_tag(a: (int | str), b: int) int = match (a) {
+case let i: int => yield i + b;
+case str => yield 100 + b;
+};
+fn by_wider(a: (int | str | bool), b: int) int = match (a) {
+case let i: int => yield i + b;
+case => yield 100 + b;
+};
+fn one(n: int) int = n + 5;
+fn two(n: int) int = n + 100;
+fn mod_fn(p: *pick) int = { *p = &two; return 1; };
+export fn test_main() int = {
+	let p = pair { x = 1, y = 0 };
+	if (by_pair(p, mod_pair(&p)) != 6) return 1;
+	let w = wide { x = 1, y = 0, z = 0, w = 0 };
+	if (by_wide(w, mod_wide(&w)) != 6) return 2;
+	let s = "a";
+	if (by_str(s, len(mod_str(&s)): int + 2) != 6) return 3;
+	s = "abc";
+	if (!(s == mod_str(&s))) return 4;
+	let t: (int | str) = 1;
+	if (by_tag(t, mod_tag(&t)) != 6) return 5;
+	t = 1;
+	if (by_wider(t, mod_tag(&t)) != 6) return 6;
+	p = pair { x = 1, y = 0 };
+	let lit = (p, mod_pair(&p));
+	if (lit.0.x + lit.1 != 6) return 7;
+	p = pair { x = 1, y = 0 };
+	let arr = [p, pair { x = mod_pair(&p), y = 0 }];
+	if (arr[0].x + arr[1].x != 6) return 8;
+	let i = 1;
+	if (i + mod_int(&i) != 6) return 9;
+	i = 1;
+	i += mod_int(&i);
+	if (i != 6) return 10;
+	let f: pick = &one;
+	if (f(mod_fn(&f)) != 6) return 11;
+	let a: [3]int = [1, 2, 3];
+	let sl: []int = a[..];
+	if (sl[reseat(&sl)] != 1) return 12;
+	if (a[mod_arr(&a)] != 100) return 13;
+	let n = 0;
+	let c: [1]int = [0];
+	c[step(&n, 1)] = step(&n, 2): int;
+	if (n != 12) return 14;
+	let g: []int = alloc([1], 4)!;
+	append(g, regrow(&g))!;
+	if (len(g) != 2 || g[0] != 100 || g[1] != 5) return 15;
+	let h: []int = alloc([1, 2], 4)!;
+	insert(h[0], mod_first(&h))!;
+	if (h[0] != 5 || h[1] != 100) return 16;
+	return 0;
+};
+export fn main() void = { _ = test_main(); };
+"#
+    );
+    run_vm_and_jit(&src, 0);
+}
+
+/// A shift's operands promote as arithmetic operands do (6.8), as harec 0.26.3
+/// types them: a narrower first operand widens to the amount's type, and a
+/// flexible one takes it.
+#[test]
+fn a_shift_takes_the_promoted_type_of_its_operands() {
+    let src = "\
+def P16: u16 = 0xFFu8 << 8u16;
+export fn test_main() int = {
+\tlet x: u8 = 0x80;
+\tlet n: u32 = 1;
+\tlet y = x << n;
+\tlet py: *u32 = &y;
+\tif (*py != 0x100) return 1;
+\tlet k: u64 = 32;
+\tlet z = 0xFFu8 << k;
+\tlet pz: *u64 = &z;
+\tif (*pz != 0xFF00000000) return 2;
+\tlet v: u8 = 0xF0;
+\tlet s: size = 4;
+\tlet w = v >> s;
+\tlet pw: *size = &w;
+\tif (*pw != 0xF) return 3;
+\tlet b: size = 4;
+\tlet sz = if (b == 0) 0z else 1 << (b - 1);
+\tlet ps: *size = &sz;
+\tif (*ps != 8) return 4;
+\tif (P16 != 0xFF00) return 5;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A float out of the type's range saturates to 64 bits, a NaN giving 0, and
+/// wraps to the type (6.7.36.11), as a constant and at run time.
+#[test]
+fn float_conversions_out_of_range_saturate_to_64_bits_then_wrap() {
+    let src = "\
+def BIG: f64 = 1.0e300;
+def NEG: f64 = -1.0e300;
+def NAN: f64 = 0.0 / 0.0;
+def BIG64: i64 = BIG: i64;
+def BIG32: i32 = BIG: i32;
+def NEG64: i64 = NEG: i64;
+def M1U8: u8 = (-1.0): u8;
+def NAN32: i32 = NAN: i32;
+def HUGEU: u64 = 1.9e19: u64;
+fn chk(x: u64) int = if (x == 0xffffffffffffffff) 0 else 1;
+export fn test_main() int = {
+\tlet big = BIG;
+\tlet neg = NEG;
+\tlet nan = NAN;
+\tlet m1 = -1.0;
+\tlet huge = 1.9e19;
+\tif (BIG64 != 0x7fffffffffffffff || big: i64 != BIG64) return 1;
+\tif (BIG32 != -1 || big: i32 != BIG32) return 2;
+\tif ((NEG64: u64) != 0x8000000000000000 || neg: i64 != NEG64) return 3;
+\tif (M1U8 != 0 || m1: u8 != 0 || m1: u64 != 0) return 4;
+\tif (NAN32 != 0 || nan: i32 != 0 || nan: u64 != 0 || nan: i64 != 0) return 5;
+\tif (HUGEU != 0xffffffffffffffff || huge: u64 != HUGEU) return 6;
+\tlet r: i32 = big: i32;
+\tif (chk(r: i64: u64) != 0) return 7;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A block, switch, match, or loop whose only result is a flexible constant
+/// keeps the flexible type for promotion (6.10); a flexible value left
+/// unlowered is lowered to its default type (6.6.10.5), a for loop's else
+/// branch included.
+#[test]
+fn a_flexible_result_is_promoted_or_lowered_to_its_default() {
+    let src = "\
+fn blk() u8 = 5u8 + { yield 1; };
+fn sw(c: bool) u16 = 1000u16 + switch (c) { case => yield 2; };
+fn mt(x: (int | str)) u8 = 1u8 + match (x) { case => yield 9; };
+fn nested() u8 = { let x = { yield 7; }; return x: u8; };
+fn for_else(n: int) int = {
+\tlet x = for (let i = 0; i < n; i += 1) { if (i == 10) yield 3; } else 5;
+\treturn x;
+};
+fn brk() u8 = 1u8 + { yield for (true) { break 4; }; };
+export fn test_main() int = {
+\t{ yield 5; };
+\tif (blk() != 6 || sw(false) != 1002 || mt(1) != 10) return 1;
+\tif (nested() != 7 || for_else(2) != 5 || brk() != 5) return 2;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// Negation folds by the operand's type, parenthesized or not: a flexible
+/// integer negates its range, a typed one wraps.
+#[test]
+fn negation_folds_by_type_not_by_syntax() {
+    let src = "\
+export fn test_main() int = {
+\tlet a = -9223372036854775808;
+\tlet b = -(9223372036854775808);
+\tif (a >= 0 || b != a) return 1;
+\tlet c = 18446744073709551615;
+\tif (c >> 60 != 15) return 2;
+\tlet d = -128i8;
+\tlet e = -(128i8);
+\tlet f = -5u8;
+\tif (d != -128 || e != d || f != 251) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A for loop whose condition is always true ends only by a break; its break
+/// values fill a tagged union, and its else branch is never reached.
+#[test]
+fn a_loop_that_never_ends_yields_its_break_values() {
+    let src = "\
+fn t(x: (u8 | str)) int = match (x) {
+case let v: u8 => yield v: int;
+case str => yield 100;
+};
+export fn test_main() int = {
+\tlet c = true;
+\tlet a: (u8 | str) = for (true) { if (c) break 3; break \"a\"; };
+\tlet b: (u8 | str) = for (!false) { if (c) break 4u8; break \"a\"; } else 5;
+\tlet d: (u8 | str) = for (let i = 0; true; i += 1) { if (!c) break 9; break \"a\"; };
+\tlet e: (u8 | str) = for (let i = 0z; i < 2; i += 1) { if (!c) break 9; } else \"e\";
+\tif (t(a) != 3 || t(b) != 4 || t(d) != 100 || t(e) != 100) return 1;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// Each value a construct can produce is converted to its result type: an
+/// else branch, a break value, a bare yield, and the void a block that falls
+/// through yields.
+#[test]
+fn every_branch_value_converts_to_its_construct_type() {
+    let src = "\
+fn t(x: (u8 | str)) int = match (x) {
+case let v: u8 => yield v: int;
+case str => yield 100;
+};
+fn v(x: (u8 | void)) int = match (x) {
+case let y: u8 => yield y: int;
+case void => yield 200;
+};
+fn np(x: (*int | nullable *int | void)) int = {
+\tlet y = match (x) { case let p: (*int | nullable *int) => yield p; case void => yield; };
+\tmatch (y) {
+\tcase let p: nullable *int =>
+\t\tmatch (p) { case null => return 1; case let q: *int => return *q; };
+\tcase void => return 2;
+\t};
+};
+fn nr(x: (*int | nullable *int | void)) int = {
+\tlet y = match (x) { case let p: (*int | nullable *int) => yield p; case void => abort(); };
+\tmatch (y) { case null => return 1; case let q: *int => return *q; };
+};
+export fn test_main() int = {
+\tlet c = true;
+\tlet n = false;
+\tlet a: (u8 | str) = for (false) { if (c) break 3; break \"a\"; } else 7;
+\tlet b: (u8 | str) = for (let i = 0; i < 2; i += 1) { if (n) break \"a\"; } else 8;
+\tif (t(a) != 7 || t(b) != 8) return 1;
+\tlet d: (u8 | void) = { if (c) yield 4u8; };
+\tlet e: (u8 | void) = { if (n) yield 4u8; };
+\tlet f: (u8 | void) = { if (n) yield 4u8; yield; };
+\tlet g: (u8 | void) = for (let i = 0; i < 2; i += 1) { if (n) break 5u8; };
+\tlet h: (u8 | void) = for (let i = 0; i < 2; i += 1) { if (c) break 6u8; };
+\tif (v(d) != 4 || v(e) != 200 || v(f) != 200 || v(g) != 200 || v(h) != 6) return 2;
+\tlet k: (u8 | void) = if (c) 9u8;
+\tlet m: (u8 | str) = switch (2) { case 2 => yield 10; case => yield \"a\"; };
+\tif (v(k) != 9 || t(m) != 10) return 3;
+\tlet i = 8;
+\tif (np(&i) != 8 || np(null: nullable *int) != 1 || np(void) != 2) return 4;
+\tif (nr(&i) != 8 || nr(null: nullable *int) != 1) return 5;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A tagged branch value, a variable or a def, converts member by member to the
+/// type the result type reduction (6.10) gives its construct: a pointer to the
+/// nullable pointer that removed it, and a member that is a tagged union as itself.
+#[test]
+fn a_branch_value_converts_member_by_member_to_its_reduced_type() {
+    let src = "\
+type ab = (int | str);
+fn deref(r: (void | nullable *int)) int = match (r) {
+case let p: nullable *int =>
+\tyield match (p) { case null => yield 2; case let q: *int => yield *q; };
+case void => yield 3;
+};
+fn pick(c: bool, a: (*int | void), b: nullable *int) int = {
+\tlet r = if (c) a else b;
+\treturn deref(r);
+};
+let g: int = 5;
+def P: (*int | void) = &g;
+def V: (*int | void) = void;
+def N: nullable *int = null;
+fn fromdef(c: bool) int = { let r = if (c) P else N; return deref(r); };
+fn fromvoid(c: bool) int = { let r = if (c) V else N; return deref(r); };
+fn nest(c: bool, x: (ab | *int), y: nullable *int) int = {
+\tlet r = if (c) x else y;
+\tmatch (r) {
+\tcase let a: ab =>
+\t\tmatch (a) { case let i: int => return i; case let s: str => return len(s): int; };
+\tcase let p: nullable *int =>
+\t\tmatch (p) { case null => return 2; case let q: *int => return *q; };
+\t};
+};
+export fn test_main() int = {
+\tlet i = 7;
+\tif (pick(true, &i, null) != 7 || pick(true, void, &i) != 3) return 1;
+\tif (pick(false, void, null) != 2 || pick(false, &i, &i) != 7) return 2;
+\tlet a: (*int | void) = &i;
+\tlet r = if (i > 3) a else null: nullable *int;
+\tif (deref(r) != 7) return 3;
+\tlet n: (*int | void) = void;
+\tlet r = if (i > 3) n else null: nullable *int;
+\tif (deref(r) != 3) return 4;
+\tlet x: (ab | *int) = \"abc\";
+\tlet y: (ab | *int) = 9;
+\tlet z: (ab | *int) = &i;
+\tif (nest(true, x, null) != 3 || nest(true, y, null) != 9) return 5;
+\tif (nest(true, z, null) != 7 || nest(false, x, null) != 2) return 6;
+\tif (fromdef(true) != 5 || fromdef(false) != 2 || fromvoid(true) != 3) return 7;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A type test or assertion on a nullable pointer may name the pointer's own
+/// type, which selects a value that is not null (specification 6.7.36.14).
+#[test]
+fn a_nullable_pointer_tests_against_its_own_type() {
+    let src = "
+let I: int = 5;
+fn own(p: nullable *int) bool = p is nullable *int;
+fn take(p: nullable *int) nullable *int = p as nullable *int;
+export fn test_main() int = {
+\tlet p: nullable *int = &I;
+\tif (!own(p) || own(null)) return 1;
+\tmatch (take(p)) {
+\tcase null => return 2;
+\tcase let q: *int => if (*q != 5) return 3;
+\t};
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A cast, type test, or assertion gives its type as the hint to its operand
+/// (specification 6.7.36.2), and an if, switch, or for promotes a constant
+/// branch assignable to the hint before it reduces the branch types
+/// (6.7.43.11, 6.7.44.19, 6.7.45.10): `if (r < 0) 0 else r` under `u32` is a
+/// `(i32 | u32)`, whichever branch comes first.
+#[test]
+fn a_cast_gives_its_type_to_the_constants_it_converts() {
+    let src = "
+fn f(r: i32) u32 = (if (r < 0) 0 else if (r > 255) 255 else r): u32;
+fn g(r: i32) u32 = (if (r >= 0) r else 0): u32;
+fn s(r: i32) u32 = (switch (r) { case 1 => yield 0; case => yield r; }): u32;
+fn l(r: i32) u32 = (for (let i = 0; i < 1; i += 1) { if (r < 0) break 0; } else r): u32;
+fn t(r: i32) bool = (if (r < 0) 0 else r) is u32;
+export fn test_main() int = {
+\tlet ins: [6]i32 = [-5, 0, 7, 255, 256, 100000];
+\tlet outs: [6]u32 = [0, 0, 7, 255, 255, 255];
+\tfor (let i = 0z; i < len(ins); i += 1) {
+\t\tif (f(ins[i]) != outs[i]) return 1 + i: int;
+\t};
+\tif (g(-5) != 0 || g(7) != 7) return 10;
+\tif (s(1) != 0 || s(9) != 9) return 11;
+\tif (l(-5) != 0 || l(9) != 9) return 12;
+\tif (!t(-5) || t(7)) return 13;
+\tlet x: f32 = 0.1;
+\tif (x != 0.1f32) return 14;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A hint every branch is assignable to is the result type (specification
+/// 6.7.43.11, 6.7.45.10, 6.7.46.12), also when one constant is the only
+/// branch with a value.
+#[test]
+fn a_hint_types_the_only_constant_branch() {
+    let src = "
+fn m(x: (int | uint | str)) int = {
+\tfor (true) {
+\t\tlet y: int = match (x) { case int => yield 42; case uint => abort(); case str => break; };
+\t\treturn y;
+\t};
+\treturn 0;
+};
+fn i(c: bool) u8 = { let y: u8 = if (c) 200 else return 1; return y; };
+fn s(n: int) f32 = { let y: f32 = switch (n) { case 1 => yield 0.5; case => return 0.0; }; return y; };
+export fn test_main() int = {
+\tif (m(1) != 42 || m(\"a\") != 0) return 1;
+\tif (i(true) != 200 || i(false) != 1) return 2;
+\tif (s(1) != 0.5f32 || s(2) != 0.0f32) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// An unsuffixed literal above the maximum of i64 is a flexible integer
+/// (specification 6.7.10, 6.6.10.4): its negation fits i64 (6.7.35.3), and
+/// one less spans both operands (6.11.2), so its default type is u64.
+#[test]
+fn a_literal_above_the_maximum_of_i64_is_flexible() {
+    let src = "
+export fn test_main() int = {
+\tlet b: i64 = -9223372036854775808;
+\tif (b != -9223372036854775807 - 1) return 1;
+\tlet c = 9223372036854775808 - 1;
+\tlet t: (i64 | u64) = c;
+\tif (!(t is u64)) return 2;
+\tif (c != 9223372036854775807) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
 }

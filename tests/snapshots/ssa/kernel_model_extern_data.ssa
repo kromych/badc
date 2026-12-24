@@ -4,8 +4,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ImmData(0)                                       -> x0
-    v2   Load { addr=v1, disp=0, kind=I64 }               -> x0
+    v1   ImmData(0)                                       -> -
+    v2   Load { addr=v1, disp=0, kind=I64 pc_rel }        -> x0
     terminator Return(v2)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=ticks_addr
@@ -21,8 +21,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ImmData(0)                                       -> x0
-    v2   Load { addr=v1, disp=0, kind=I32 }               -> x0
+    v1   ImmData(0)                                       -> -
+    v2   Load { addr=v1, disp=0, kind=I32 pc_rel }        -> x0
     v3   Extend { value=v2, kind=I32 }                    -> -
     terminator Return(v2)
 ; --- SSA dump (ok=true) ent_pc=3 ---
@@ -31,8 +31,8 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ImmData(0)                                       -> x0
-    v2   Load { addr=v1, disp=0, kind=U8 }                -> x0
+    v1   ImmData(0)                                       -> -
+    v2   Load { addr=v1, disp=0, kind=U8 pc_rel }         -> x0
     terminator Return(v2)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=cpu_base

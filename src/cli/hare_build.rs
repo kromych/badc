@@ -16,7 +16,7 @@ use badc::hare::hir::SymKind;
 use badc::hare::lower::lower_unit;
 use badc::hare::parse::Parser;
 use badc::hare::{CheckOptions, parse_and_check};
-use badc::{NativeOptions, OutputKind, Target, emit_native_reporting};
+use badc::{NativeOptions, Target, emit_native_reporting};
 
 use super::diag::{eprint_diagnostic, eprint_diagnostics};
 use super::hare::WarningOptions;
@@ -45,6 +45,10 @@ struct BuildCli {
     namespace: String,
     root_path: PathBuf,
     run_args: Vec<String>,
+    /// Libraries `-l` names; they link the program through the C library.
+    libs: Vec<String>,
+    /// Link options and `-Wl,` / `-Xlinker` groups, passed to the link.
+    link_args: Vec<String>,
 }
 
 #[derive(Default)]
@@ -55,6 +59,8 @@ struct ModuleFiles {
     sc_files: Vec<PathBuf>,
     /// `def` lines of the module's `hare.ini`, as `ident=expr`.
     defines: Vec<String>,
+    /// The `-l` and `-L` flags of the module's `hare.ini` `libs`.
+    libs: Vec<String>,
 }
 
 struct DepGraph {
@@ -69,8 +75,45 @@ struct ModuleCompileCfg<'a> {
     is_test: bool,
     emit_native_init: bool,
     rename_user_main: bool,
+    /// The symbol of the root module's `main`, when not `main`.
+    main_sym: Option<&'a str>,
     extra_src: Option<(&'a str, &'a str)>,
     defines: &'a [String],
+    /// See [`links_position_independent`].
+    pic_link: bool,
+}
+
+/// The emitter options for a Hare unit: the C driver's for a relocatable
+/// object, keeping every function's frame record, which the runtime's
+/// `debug` module walks, as harec's code keeps it.
+pub(crate) fn unit_options(
+    (optimize, debug_info): (bool, bool),
+    (verify_ssa, dump_ssa): (bool, bool),
+    pic_link: bool,
+    diag: &badc::diag::Config,
+) -> NativeOptions {
+    let codegen = super::args::Codegen {
+        emit_debug_info: debug_info,
+        verify_ssa,
+        dump_ssa,
+        omit_frame_pointer: Some(false),
+        ..Default::default()
+    };
+    codegen.relocatable_options(optimize, pic_link, diag)
+}
+
+/// Whether an object for `target` goes to a link that applies its
+/// relocations after mapping ([`NativeOptions::pic_link`]): this driver's
+/// link writes a position-independent executable unless `link_args` place
+/// it; a linker `script` links at fixed addresses.
+pub(crate) fn links_position_independent(
+    target: Target,
+    script: bool,
+    link_args: &[String],
+) -> bool {
+    let placed = target.binary_format() == badc::BinaryFormat::Elf
+        && super::args::link_args_exec_form(link_args).placed();
+    !script && !placed
 }
 
 struct CompiledModule {
@@ -89,9 +132,10 @@ fn usage(subcmd: SubCmd) -> &'static str {
                -L <dir>         Add directory to module search path (prepends to HAREPATH)\n\
                -T <^|+tag|-tag> Modify Hare build tags (^ clears defaults, e.g. -T +debug-libc)\n\
                -D <ident=expr>  Override constant declaration in root module\n\
+               -l <name>        Link the named library, with the C library (adds the libc tag)\n\
                -N <namespace>   Namespace of the root module (default: none)\n\
-               -t, --target=<t> Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
-               -a <arch>        Target architecture (x86_64, aarch64)\n\
+               -t, --target=<t> Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64, wasm32, wasm32-wasi, wasm64, wasm64-wasi)\n\
+               -a <arch>        Target architecture (x86_64, aarch64, wasm32, wasm64)\n\
                -O / -O0         Enable / disable SSA optimization\n\
                -g / -g0         Emit / disable DWARF debug info\n\
                --verify-ssa     Verify SSA invariants\n\
@@ -134,6 +178,8 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
         namespace: String::new(),
         root_path: PathBuf::from("."),
         run_args: Vec::new(),
+        libs: Vec::new(),
+        link_args: Vec::new(),
     };
     let mut saw_root = false;
     let next_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
@@ -162,6 +208,7 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
             "-L" | "-I" => cli.search_paths.push(PathBuf::from(next_val(&mut i, a)?)),
             "-T" => cli.tag_mods.push(next_val(&mut i, "-T")?),
             "-D" => cli.defines.push(next_val(&mut i, "-D")?),
+            "-l" => cli.libs.push(next_val(&mut i, "-l")?),
             "-a" => cli.target = parse_target_with_host(&next_val(&mut i, "-a")?, true)?,
             "-t" | "--target" => cli.target = parse_target(&next_val(&mut i, a)?)?,
             "--" => {
@@ -195,6 +242,7 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
             s if s.starts_with("-T") && s.len() > 2 => {
                 cli.tag_mods.push(String::from(&s[2..]));
             }
+            s if s.starts_with("-l") && s.len() > 2 => cli.libs.push(String::from(&s[2..])),
             s if s.starts_with("-D") && s.len() > 2 => {
                 cli.defines.push(String::from(&s[2..]));
             }
@@ -204,8 +252,14 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
             s if s.starts_with("-t") && s.len() > 2 => {
                 cli.target = parse_target(&s[2..])?;
             }
+            s if s.starts_with("-Wl,") => cli.link_args.push(String::from(s)),
             s if s == "-w" || s.starts_with("-W") => cli.warnings.read(s)?,
-            s if s.starts_with('-') => return Err(format!("unknown Hare build option '{s}'")),
+            s if s.starts_with('-') => {
+                let n = super::args::link_option_len(s, &args[i + 1..])
+                    .ok_or_else(|| format!("unknown Hare build option '{s}'"))?;
+                cli.link_args.extend_from_slice(&args[i..i + n]);
+                i += n - 1;
+            }
             path => {
                 if !saw_root {
                     cli.root_path = PathBuf::from(path);
@@ -238,8 +292,32 @@ fn parse_namespace(ns: &str) -> Result<String, String> {
     }
 }
 
-fn default_tags(target: Target, is_test: bool) -> BTreeSet<String> {
+/// A target's entry in the `hare` driver's platform table.
+#[derive(Clone, Copy)]
+struct Platform {
+    /// The runtime starts from the C library's `main`: the `libc` tag
+    /// selects its sources and the root's `main` is `.main`.
+    need_libc: bool,
+}
+
+/// A library, named by `-l` or by a module's `hare.ini`, links the program
+/// with the C library and adds the `libc` tag, as `hare build` does.
+fn platform(target: Target, libc: bool) -> Option<Platform> {
+    match target {
+        Target::LinuxX64 | Target::LinuxAarch64 => Some(Platform { need_libc: libc }),
+        Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => {
+            Some(Platform { need_libc: true })
+        }
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => None,
+    }
+}
+
+fn default_tags(cli: &BuildCli, is_test: bool, libc: bool) -> BTreeSet<String> {
+    let target = cli.target;
     let mut tags = BTreeSet::new();
+    if platform(target, libc).is_some_and(|p| p.need_libc) {
+        tags.insert(String::from("libc"));
+    }
     match target {
         Target::LinuxX64 => {
             tags.insert(String::from("linux"));
@@ -261,6 +339,20 @@ fn default_tags(target: Target, is_test: bool) -> BTreeSet<String> {
         Target::WindowsAarch64 => {
             tags.insert(String::from("windows"));
             tags.insert(String::from("aarch64"));
+        }
+        Target::Wasm32 => {
+            tags.insert(String::from("wasm32"));
+        }
+        Target::Wasm32Wasi => {
+            tags.insert(String::from("wasi"));
+            tags.insert(String::from("wasm32"));
+        }
+        Target::Wasm64 => {
+            tags.insert(String::from("wasm64"));
+        }
+        Target::Wasm64Wasi => {
+            tags.insert(String::from("wasi"));
+            tags.insert(String::from("wasm64"));
         }
     }
     if is_test {
@@ -366,8 +458,9 @@ const SOURCE_EXTS: [&str; 4] = [".ha", ".s", ".o", ".sc"];
 /// build-tag filtering and specificity override (including `+tag/`
 /// subdirectories) and rejecting ambiguous ties.
 fn collect_module_dir(dir: &Path, active: &BTreeSet<String>) -> Result<ModuleFiles, String> {
-    if let Some(mf) = read_module_config(dir, active)? {
-        return Ok(mf);
+    let (config, listed) = read_module_config(dir, active)?.unwrap_or_default();
+    if listed {
+        return Ok(config);
     }
     let mut groups: BTreeMap<(String, String), (usize, Vec<PathBuf>)> = BTreeMap::new();
     collect_dir_recursive(dir, active, 0, &mut groups)?;
@@ -389,6 +482,8 @@ fn collect_module_dir(dir: &Path, active: &BTreeSet<String>) -> Result<ModuleFil
     mf.s_files.sort();
     mf.o_files.sort();
     mf.sc_files.sort();
+    mf.defines = config.defines;
+    mf.libs = config.libs;
     Ok(mf)
 }
 
@@ -408,12 +503,13 @@ impl ModuleFiles {
 /// Read `dir/hare.ini` as the `hare` build driver does: the keys before any
 /// section always apply, a `[+tag -tag]` section's when the active tags match
 /// it, and a `[^]` section's when no tag section before it has applied.
-/// `sources` lists the module's files, which replace the directory scan, and
-/// `def NAME = expr` defines a constant.
+/// `sources` lists the module's files, which replace the directory scan,
+/// `def NAME = expr` defines a constant, and `libs` gives `-l` and `-L` flags.
+/// The flag is whether `sources` listed the files.
 fn read_module_config(
     dir: &Path,
     active: &BTreeSet<String>,
-) -> Result<Option<ModuleFiles>, String> {
+) -> Result<Option<(ModuleFiles, bool)>, String> {
     let path = dir.join("hare.ini");
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(None);
@@ -467,13 +563,31 @@ fn read_module_config(
                     mf.add_source(src);
                 }
             }
-            "libs" | "dependencies" => {
+            "libs" => {
+                let flags = link_flags(val)
+                    .ok_or_else(|| format!("{}: invalid link flag in '{val}'", at()))?;
+                mf.libs.extend(flags);
+            }
+            "dependencies" => {
                 return Err(format!("{}: '{key}' is not supported", at()));
             }
             _ => {}
         }
     }
-    Ok(has_sources.then_some(mf))
+    Ok(Some((mf, has_sources)))
+}
+
+/// `-lname`, `-l name`, `-Ldir` and `-L dir`, each as one word; None for any
+/// other word, as `hare build` refuses it.
+fn link_flags(val: &str) -> Option<Vec<String>> {
+    let mut words = val.split_whitespace();
+    let mut flags = Vec::new();
+    while let Some(w) = words.next() {
+        let opt = w.get(..2).filter(|o| *o == "-l" || *o == "-L")?;
+        let arg = if w.len() > 2 { &w[2..] } else { words.next()? };
+        flags.push(format!("{opt}{arg}"));
+    }
+    Some(flags)
 }
 
 /// The namespace of a `def` override `a::b::NAME[: type] = expr`: `a::b`.
@@ -792,6 +906,8 @@ fn compile_hare_module(
     opts.emit_native_init_funcs = cfg.emit_native_init;
     if cfg.rename_user_main {
         opts.main_sym = String::from("__badc_user_main");
+    } else if let Some(sym) = cfg.main_sym {
+        opts.main_sym = String::from(sym);
     }
     if cfg.is_root {
         opts.defines = cli.defines.clone();
@@ -842,15 +958,13 @@ fn compile_hare_module(
         .filter(|n| defines_fn(n))
         .collect();
 
-    let program = lower_unit(&hir, cli.target);
-    let nopts = NativeOptions {
-        optimize: cli.optimize,
-        debug_info: cli.debug_info,
-        verify_ssa: cli.verify_ssa,
-        output_kind: OutputKind::Relocatable,
-        omit_frame_pointer: Some(false),
-        ..NativeOptions::default()
-    };
+    let program = lower_unit(&hir, cli.target).map_err(|e| hare_error_text(&e, &refs))?;
+    let nopts = unit_options(
+        (cli.optimize, cli.debug_info),
+        (cli.verify_ssa, false),
+        cfg.pic_link,
+        &cli.warnings.config,
+    );
     let emitted = emit_native_reporting(program, cli.target, nopts, None).map_err(|e| {
         format!(
             "codegen error in module '{}': {e}",
@@ -952,14 +1066,14 @@ pub(crate) fn link_with_badc(
     target: Target,
     objs: &[PathBuf],
     out_path: &Path,
+    args: &[String],
 ) -> Result<(), String> {
     let mut cmd = Command::new(badc_exe);
     cmd.env(NO_HARE_DRIVER_ENV, "1")
         .args([&format!("--target={}", target.id_str()), "-o"])
-        .arg(out_path);
-    for o in objs {
-        cmd.arg(o);
-    }
+        .arg(out_path)
+        .args(objs)
+        .args(args);
     let out = cmd
         .output()
         .map_err(|e| format!("failed to invoke badc linker: {e}"))?;
@@ -973,13 +1087,14 @@ pub(crate) fn link_with_badc(
 }
 
 fn link_executable(
+    cli: &BuildCli,
     badc_exe: &Path,
-    target: Target,
-    hare_sc: Option<&Path>,
+    rt: &RuntimeLink<'_>,
     objs: &[PathBuf],
+    libs: &[String],
     out_path: &Path,
 ) -> Result<(), String> {
-    if let Some(script) = hare_sc {
+    if let Some(script) = rt.script {
         let mut ld_args: Vec<String> = vec![
             String::from("--gc-sections"),
             String::from("-z"),
@@ -992,13 +1107,21 @@ fn link_executable(
         for o in objs {
             ld_args.push(o.to_string_lossy().into_owned());
         }
+        let mut groups = cli.link_args.iter();
+        while let Some(arg) = groups.next() {
+            match arg.strip_prefix("-Wl,") {
+                Some(list) => ld_args.extend(list.split(',').map(String::from)),
+                None if arg == "-Xlinker" => ld_args.extend(groups.next().cloned()),
+                None => ld_args.push(arg.clone()),
+            }
+        }
         let rc = badc::run_ld(&ld_args);
         if rc != 0 {
             return Err(format!("badc --ld failed with exit code {rc}"));
         }
         return Ok(());
     }
-    link_with_badc(badc_exe, target, objs, out_path)
+    link_with_badc(badc_exe, cli.target, objs, out_path, libs)
 }
 
 fn default_out_path(root: &Path, target: Target) -> PathBuf {
@@ -1015,6 +1138,8 @@ fn default_out_path(root: &Path, target: Target) -> PathBuf {
     };
     let cand = if matches!(target, Target::WindowsX64 | Target::WindowsAarch64) {
         PathBuf::from(format!("{stem}.exe"))
+    } else if target.is_wasm() {
+        PathBuf::from(format!("{stem}.wasm"))
     } else {
         PathBuf::from(&stem)
     };
@@ -1070,6 +1195,7 @@ fn emit_rt_fallback(
     module_tds: &BTreeMap<String, String>,
     work_dir: &Path,
     missing: &[&str],
+    pic_link: bool,
 ) -> Result<PathBuf, String> {
     let rt_stub = badc::hare::runtime_fallback_source(cli.target, missing, true);
     let stub_o = work_dir.join("998_rt_fallback.o");
@@ -1083,29 +1209,42 @@ fn emit_rt_fallback(
             is_test: false,
             emit_native_init: false,
             rename_user_main: false,
+            main_sym: None,
             extra_src: Some(("<badc_rt_fallback>", &rt_stub)),
             defines: &[],
+            pic_link,
         },
         &stub_o,
     )?;
     Ok(stub_o)
 }
 
-fn emit_elf_test_runner(
+fn emit_table_test_runner(
     cli: &BuildCli,
     module_tds: &BTreeMap<String, String>,
     work_dir: &Path,
+    main_sym: Option<&str>,
+    pic_link: bool,
 ) -> Result<PathBuf, String> {
-    let runner_src = "\
-type __badc_test_entry = struct { name: str, func: *fn() void };\n\
-@symbol(\"__hare_test_array_start\") const __badc_ts: [*]__badc_test_entry;\n\
-@symbol(\"__hare_test_array_end\") const __badc_te: [*]__badc_test_entry;\n\
-export fn main() void = {\n\
+    let (start, end) = match cli.target {
+        Target::MacOSAarch64 => (
+            "section$start$__DATA$__hare_test",
+            "section$end$__DATA$__hare_test",
+        ),
+        Target::WindowsX64 | Target::WindowsAarch64 => ("__start_hare_test", "__stop_hare_test"),
+        _ => ("__hare_test_array_start", "__hare_test_array_end"),
+    };
+    let runner_src = format!(
+        "type __badc_test_entry = struct {{ name: str, func: *fn() void }};\n\
+@symbol(\"{start}\") const __badc_ts: [*]__badc_test_entry;\n\
+@symbol(\"{end}\") const __badc_te: [*]__badc_test_entry;\n\
+export fn main() void = {{\n\
     const n = ((&__badc_te: uintptr - &__badc_ts: uintptr): size) / size(__badc_test_entry);\n\
-    for (let i = 0z; i < n; i += 1) {\n\
+    for (let i = 0z; i < n; i += 1) {{\n\
         __badc_ts[i].func();\n\
-    };\n\
-};\n";
+    }};\n\
+}};\n"
+    );
     let runner_o = work_dir.join("999_test_runner.o");
     compile_hare_module(
         &[],
@@ -1117,8 +1256,10 @@ export fn main() void = {\n\
             is_test: false,
             emit_native_init: false,
             rename_user_main: false,
-            extra_src: Some(("<badc_test_runner>", runner_src)),
+            main_sym,
+            extra_src: Some(("<badc_test_runner>", &runner_src)),
             defines: &[],
+            pic_link,
         },
         &runner_o,
     )?;
@@ -1160,10 +1301,59 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
         ));
     }
 
+    let mut gathered = gather(cli, !cli.libs.is_empty())?;
+    let module_libs = gathered.graph.files.values().any(|m| !m.libs.is_empty());
+    if module_libs && gathered.platform.is_some_and(|p| !p.need_libc) {
+        gathered = gather(cli, true)?;
+    }
+    let Gathered {
+        graph,
+        platform,
+        module_runner,
+    } = gathered;
+    let use_rt = platform.is_some();
+    // The runtime names its linker script among its sources.
+    let hare_sc = (graph.files.values())
+        .find_map(|m| m.sc_files.first().cloned())
+        .filter(|_| use_rt);
+    if hare_sc.is_some() && platform.is_some_and(|p| p.need_libc) {
+        // TODO(#3018): a -T script with INSERT augments a hosted link, as in GNU ld.
+        return Err(String::from(
+            "a library link: the runtime's INSERT linker script does not take part \
+             in a link with the C library",
+        ));
+    }
+
+    let work_dir = make_temp_dir("badc-hare-build")?;
+    let res = build_and_maybe_run(
+        cli,
+        &graph.root,
+        &graph.order,
+        &graph.files,
+        RuntimeLink {
+            script: hare_sc.as_deref(),
+            platform,
+            module_runner,
+        },
+        &work_dir,
+    );
+    let _ = std::fs::remove_dir_all(&work_dir);
+    res
+}
+
+/// The modules a build takes and how its runtime starts.
+struct Gathered {
+    graph: DepGraph,
+    platform: Option<Platform>,
+    module_runner: bool,
+}
+
+/// The module graph for the tags of the target, with the C library or not.
+fn gather(cli: &BuildCli, libc: bool) -> Result<Gathered, String> {
     let is_test = cli.subcmd == SubCmd::Test;
-    let mut root_tags = default_tags(cli.target, is_test);
+    let mut root_tags = default_tags(cli, is_test, libc);
     apply_tag_mods(&mut root_tags, &cli.tag_mods)?;
-    let mut prod_tags = default_tags(cli.target, false);
+    let mut prod_tags = default_tags(cli, false, libc);
     apply_tag_mods(&mut prod_tags, &cli.tag_mods)?;
 
     let root_files = if cli.root_path.is_file() {
@@ -1184,13 +1374,13 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
     }
 
     let search_roots = collect_search_roots(cli);
-    let use_linux_rt = matches!(cli.target, Target::LinuxX64 | Target::LinuxAarch64)
-        && resolve_module_dir("rt", &search_roots).is_some();
+    let platform =
+        platform(cli.target, libc).filter(|_| resolve_module_dir("rt", &search_roots).is_some());
+    let use_rt = platform.is_some();
     // With the runtime and the `test` module at hand, a test build selects
     // every module's sources with the `test` tag, as `hare test` does: the
     // runtime's test entry then runs the `test` module's runner.
-    let module_runner =
-        is_test && use_linux_rt && resolve_module_dir("test", &search_roots).is_some();
+    let module_runner = is_test && use_rt && resolve_module_dir("test", &search_roots).is_some();
     let dep_tags = if module_runner {
         &root_tags
     } else {
@@ -1203,37 +1393,22 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
         root_files,
         &search_roots,
         dep_tags,
-        use_linux_rt,
+        use_rt,
         is_test,
     )?;
-    // The runtime names its linker script among its sources.
-    let hare_sc = (graph.files.values())
-        .find_map(|m| m.sc_files.first().cloned())
-        .filter(|_| use_linux_rt);
-
-    let work_dir = make_temp_dir("badc-hare-build")?;
-    let res = build_and_maybe_run(
-        cli,
-        &graph.root,
-        &graph.order,
-        &graph.files,
-        RuntimeLink {
-            script: hare_sc.as_deref(),
-            linux_rt: use_linux_rt,
-            module_runner,
-        },
-        &work_dir,
-    );
-    let _ = std::fs::remove_dir_all(&work_dir);
-    res
+    Ok(Gathered {
+        graph,
+        platform,
+        module_runner,
+    })
 }
 
 /// How the runtime takes part in a link.
 struct RuntimeLink<'a> {
     /// The runtime's linker script.
     script: Option<&'a Path>,
-    /// The Linux runtime module is linked, with `rt.abort` and the entry.
-    linux_rt: bool,
+    /// The platform of the linked runtime; None links the library's fallback.
+    platform: Option<Platform>,
     /// The `test` module's runner runs the tests.
     module_runner: bool,
 }
@@ -1246,11 +1421,14 @@ fn build_and_maybe_run(
     rt: RuntimeLink<'_>,
     work_dir: &Path,
 ) -> Result<i32, String> {
-    let hare_sc = rt.script;
     let badc_exe = std::env::current_exe()
         .map_err(|e| format!("failed to locate current badc binary: {e}"))?;
     let is_test = cli.subcmd == SubCmd::Test;
-    let emit_native_init = hare_sc.is_none();
+    let emit_native_init = rt.platform.is_none();
+    let pic_link = links_position_independent(cli.target, rt.script.is_some(), &cli.link_args);
+    let libc_main = (rt.platform)
+        .is_some_and(|p| p.need_libc)
+        .then_some(".main");
 
     let mut module_tds: BTreeMap<String, String> = BTreeMap::new();
     let mut objs: Vec<PathBuf> = Vec::new();
@@ -1275,7 +1453,7 @@ fn build_and_maybe_run(
         }
 
         let owned_sources = read_ha_sources(&mf.ha_files)?;
-        let (extra_harness, rename_user_main) = if is_root && is_test && hare_sc.is_none() {
+        let (extra_harness, rename_user_main) = if is_root && is_test && rt.platform.is_none() {
             let (hsrc, ntests) =
                 build_standalone_test_harness(&owned_sources, &module_tds, cli, mod_name)?;
             standalone_test_count = Some(ntests);
@@ -1297,8 +1475,10 @@ fn build_and_maybe_run(
                 is_test: is_root && is_test,
                 emit_native_init,
                 rename_user_main,
+                main_sym: libc_main.filter(|_| is_root),
                 extra_src: extra_harness.as_deref().map(|s| ("<badc_test_harness>", s)),
                 defines: &mf.defines,
+                pic_link,
             },
             &obj_path,
         )?;
@@ -1319,12 +1499,24 @@ fn build_and_maybe_run(
     let missing: Vec<&str> = (badc::hare::RUNTIME_ENTRY_POINTS.iter().copied())
         .filter(|n| !defined_rt.contains(n))
         .collect();
-    if !rt.linux_rt && !missing.is_empty() {
-        objs.push(emit_rt_fallback(cli, &module_tds, work_dir, &missing)?);
+    if rt.platform.is_none() && !missing.is_empty() {
+        objs.push(emit_rt_fallback(
+            cli,
+            &module_tds,
+            work_dir,
+            &missing,
+            pic_link,
+        )?);
     }
 
-    if is_test && hare_sc.is_some() && !rt.module_runner {
-        objs.push(emit_elf_test_runner(cli, &module_tds, work_dir)?);
+    if is_test && rt.platform.is_some() && !rt.module_runner {
+        objs.push(emit_table_test_runner(
+            cli,
+            &module_tds,
+            work_dir,
+            libc_main,
+            pic_link,
+        )?);
     }
 
     let out_path = match (&cli.output, cli.subcmd) {
@@ -1333,8 +1525,14 @@ fn build_and_maybe_run(
         (None, SubCmd::Run | SubCmd::Test) => work_dir.join("hare_run_out"),
     };
 
-    link_executable(&badc_exe, cli.target, hare_sc, &objs, &out_path)?;
-    mark_executable(&out_path);
+    let libs: Vec<String> = (cli.libs.iter().map(|l| format!("-l{l}")))
+        .chain(order.iter().flat_map(|m| files_map[m].libs.iter().cloned()))
+        .chain(cli.link_args.iter().cloned())
+        .collect();
+    link_executable(cli, &badc_exe, &rt, &objs, &libs, &out_path)?;
+    if !cli.target.is_wasm() {
+        mark_executable(&out_path);
+    }
 
     if cli.subcmd == SubCmd::Build || (cli.subcmd == SubCmd::Test && cli.output.is_some()) {
         return Ok(0);

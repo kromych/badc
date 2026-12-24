@@ -32,6 +32,9 @@ impl<'a> Walker<'a> {
                     return Ok(self.int128_materialize(b, pair));
                 }
                 let v = self.walk_expr_rvalue(b, child)?;
+                if self.wide_ld(ty) {
+                    return Ok(self.ld_sign(b, v, false));
+                }
                 if is_floating_scalar(ty) {
                     // C99 6.5.3.3: `-x` keeps the operand's type, so a
                     // `float` negation stays single precision.
@@ -77,7 +80,7 @@ impl<'a> Walker<'a> {
                 // struct rvalues: the dereference yields the struct's
                 // address, which the enclosing site consumes, so there
                 // is no load.
-                if is_struct_value_ty(ty) {
+                if is_struct_value_ty(ty) || self.wide_ld(ty) {
                     return Ok(addr);
                 }
                 let kind = load_kind_for(ty, self.target);
@@ -94,14 +97,20 @@ impl<'a> Walker<'a> {
         child: ExprId,
         to_ty: i64,
     ) -> Result<ValueId, WalkError> {
+        // An asm statement yields no value, and is never a cast operand.
+        let src_ty = expr_ty(self.ast.expr(child)).unwrap_or(Ty::Int as i64);
+        if self.wide_ld(src_ty)
+            && !self.wide_ld(to_ty)
+            && !(is_void_ty(to_ty) || is_pointer_ty(to_ty) || is_struct_ty(to_ty))
+            && let Some(v) = self.ld_fold_convert(b, child, to_ty)
+        {
+            return Ok(v);
+        }
         let v = self.walk_expr_rvalue(b, child)?;
         // C99 6.3.2.2p1: a cast to void discards the value.
         if is_void_ty(to_ty) {
             return Ok(v);
         }
-        // An asm statement yields no value, and is never a cast
-        // operand.
-        let src_ty = expr_ty(self.ast.expr(child)).unwrap_or(Ty::Int as i64);
         // GNU C: a vector cast keeps the bits of an operand of the same size.
         // A vector or 128-bit value is carried as its address, which passes
         // through; a scalar integer is stored into a fresh object or loaded.
@@ -126,9 +135,12 @@ impl<'a> Walker<'a> {
         // 2^64 -- and the convert narrows that to `to_ty`. A floating
         // target converts the whole 128-bit value (C99 6.3.1.4), and
         // `_Bool` tests it (6.3.1.2).
-        if self.is_int128_value_ty(src_ty) && !is_struct_ty(to_ty) {
+        if self.is_int128_value_ty(src_ty) && !is_struct_value_ty(to_ty) {
             let v = self.flatten_copy_operand(b, child, v)?;
             let align = self.int128_align(child);
+            if self.wide_ld(to_ty) {
+                return Ok(self.ld_from_int128(b, v, src_ty));
+            }
             if is_floating_scalar(to_ty) {
                 let pair = Self::int128_load_at(b, v, false, align);
                 let signed = !is_unsigned_ty(src_ty);
@@ -144,7 +156,10 @@ impl<'a> Walker<'a> {
         }
         // The reverse: a scalar cast to a 128-bit type materializes a
         // 16-byte object, whose address is the value.
-        if !is_struct_ty(src_ty) && self.is_int128_value_ty(to_ty) {
+        if self.wide_ld(src_ty) && self.is_int128_value_ty(to_ty) {
+            return Ok(self.ld_to_int128(b, v, to_ty));
+        }
+        if !is_struct_value_ty(src_ty) && self.is_int128_value_ty(to_ty) {
             let slot = b.alloc_synthetic_struct(16, 8);
             let addr = b.local_addr(slot);
             self.store_scalar_as_int128(b, addr, v, src_ty, to_ty);

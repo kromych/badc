@@ -54,10 +54,10 @@ Disassembly of section .text:
                	ret
                	mov	x0, #0x7                // =7
                	str	x0, [x1]
-               	stur	x1, [x29, #-0x8]
-               	ldur	x0, [x29, #-0x8]
+               	str	x1, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
                	ldr	x0, [x0]
-               	ldur	x1, [x29, #-0x8]
+               	ldr	x1, [sp, #0x8]
                	ldr	x1, [x1]
                	add	x0, x0, x1
                	cmp	x0, #0xe

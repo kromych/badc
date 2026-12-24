@@ -1,0 +1,517 @@
+behavior behavior.zig
+behavior behavior/abs.zig
+behavior behavior/addrspace_and_linksection.zig
+behavior behavior/align.zig
+behavior behavior/alignof.zig
+behavior behavior/array.zig
+behavior behavior/asm.zig
+behavior behavior/atomics.zig
+behavior behavior/backing_int.zig
+behavior behavior/basic.zig
+behavior behavior/bit_shifting.zig
+behavior behavior/bitcast.zig
+behavior behavior/bitreverse.zig
+behavior behavior/bool.zig
+behavior behavior/builtin_functions_returning_void_or_noreturn.zig
+behavior behavior/byteswap.zig
+behavior behavior/byval_arg_var.zig
+behavior behavior/call.zig
+behavior behavior/cast.zig
+behavior behavior/cast_int.zig
+behavior behavior/comptime_memory.zig
+behavior behavior/const_slice_child.zig
+behavior behavior/decl_literals.zig
+behavior behavior/decltest.zig
+behavior behavior/defer.zig
+behavior behavior/destructure.zig
+behavior behavior/duplicated_test_names.zig
+behavior behavior/enum.zig
+behavior behavior/error.zig
+behavior behavior/eval.zig
+behavior behavior/export_builtin.zig
+behavior behavior/export_keyword.zig
+behavior behavior/extern.zig
+behavior behavior/field_parent_ptr.zig
+behavior behavior/floatop.zig
+behavior behavior/fn.zig
+behavior behavior/fn_delegation.zig
+behavior behavior/fn_in_struct_in_comptime.zig
+behavior behavior/for.zig
+behavior behavior/generics.zig
+behavior behavior/globals.zig
+behavior behavior/hasdecl.zig
+behavior behavior/hasfield.zig
+behavior behavior/if.zig
+behavior behavior/import.zig
+behavior behavior/import_c_keywords.zig
+behavior behavior/incomplete_struct_param_tld.zig
+behavior behavior/inline_switch.zig
+behavior behavior/int128.zig
+behavior behavior/int_comparison_elision.zig
+behavior behavior/ir_block_deps.zig
+behavior behavior/lower_strlit_to_vector.zig
+behavior behavior/math.zig
+behavior behavior/maximum_minimum.zig
+behavior behavior/member_func.zig
+behavior behavior/memcpy.zig
+behavior behavior/memmove.zig
+behavior behavior/memset.zig
+behavior behavior/merge_error_sets.zig
+behavior behavior/muladd.zig
+behavior behavior/multiple_externs_with_conflicting_types.zig
+behavior behavior/namespace_depends_on_compile_var.zig
+behavior behavior/nan.zig
+behavior behavior/null.zig
+behavior behavior/optional.zig
+behavior behavior/overlapping_assign.zig
+behavior behavior/packed-struct.zig
+behavior behavior/packed-union.zig
+behavior behavior/packed_struct_explicit_backing_int.zig
+behavior behavior/pointers.zig
+behavior behavior/popcount.zig
+behavior behavior/prefetch.zig
+behavior behavior/ptrcast.zig
+behavior behavior/ptrfromint.zig
+behavior behavior/pub_enum.zig
+behavior behavior/ref_var_in_if_after_if_2nd_switch_prong.zig
+behavior behavior/reflection.zig
+behavior behavior/return_address.zig
+behavior behavior/saturating_arithmetic.zig
+behavior behavior/select.zig
+behavior behavior/shuffle.zig
+behavior behavior/sizeof_and_typeof.zig
+behavior behavior/slice.zig
+behavior behavior/slice_sentinel_comptime.zig
+behavior behavior/splat.zig
+behavior behavior/src.zig
+behavior behavior/string_literals.zig
+behavior behavior/struct.zig
+behavior behavior/struct_contains_null_ptr_itself.zig
+behavior behavior/struct_contains_slice_of_itself.zig
+behavior behavior/switch.zig
+behavior behavior/switch_loop.zig
+behavior behavior/switch_on_captured_error.zig
+behavior behavior/switch_prong_err_enum.zig
+behavior behavior/switch_prong_implicit_cast.zig
+behavior behavior/this.zig
+behavior behavior/threadlocal.zig
+behavior behavior/truncate.zig
+behavior behavior/try.zig
+behavior behavior/tuple.zig
+behavior behavior/tuple_declarations.zig
+behavior behavior/type.zig
+behavior behavior/type_info.zig
+behavior behavior/typename.zig
+behavior behavior/undefined.zig
+behavior behavior/underscore.zig
+behavior behavior/union.zig
+behavior behavior/var_args.zig
+behavior behavior/vector.zig
+behavior behavior/void.zig
+behavior behavior/while.zig
+behavior behavior/widening.zig
+mvzr
+mvzr "Get the char sets you asked for"
+mvzr "M of N multibyte"
+mvzr "Multibyte continues"
+mvzr "Uppercase Greek"
+mvzr "alt | on repetition qualifiers"
+mvzr "c0 regex"
+mvzr "c1 regex"
+mvzr "comptime isMatch"
+mvzr "comptime regex"
+mvzr "date regex"
+mvzr "do not make this test any longer"
+mvzr "heap allocated regex and match"
+mvzr "iteration"
+mvzr "iterator with empty alternation terminates"
+mvzr "iterator with empty regex"
+mvzr "low-high combined"
+mvzr "mandatory a fails on zero length haystack"
+mvzr "match end"
+mvzr "match some things"
+mvzr "matchPos"
+mvzr "mvzr compile in releasesafe mode"
+mvzr "mvzr is not longest-leftmost"
+mvzr "nested empty star terminates (issue #15)"
+mvzr "repetition and word break"
+mvzr "rewrites coin address at the end"
+mvzr "some == 0 is an optional for termination"
+mvzr "word boundary with zero length haystack"
+mvzr "zero length bookended optional match on zero length haystack"
+mvzr "zero length match on zero length haystack"
+mvzr "zero length optional match on zero length haystack"
+mvzr "zero-match group after greedy star (issue #11)"
+uuid-zig
+uuid-zig "A.4 Example of a UUIDv5 Value (rfc9562) - only hash"
+uuid-zig "A.4 Example of a UUIDv5 Value (rfc9562)"
+uuid-zig "create a version 4 UUID"
+uuid-zig "create a version 5 UUID"
+uuid-zig "create a version 7 UUID"
+uuid-zig "get variant"
+uuid-zig "get version"
+uuid-zig "get/set clock_seq_hi_and_reserved"
+uuid-zig "get/set clock_seq_low"
+uuid-zig "get/set node"
+uuid-zig "get/set time_hi_and_version"
+uuid-zig "get/set time_low"
+uuid-zig "get/set time_mid"
+uuid-zig "main tests"
+uuid-zig "urn full circle"
+uuid-zig "urn tu uudi"
+uuid-zig "uuid to urn"
+uuid-zig "uuid to urnZ"
+zalgebra "swizzle"
+zalgebra "test_0"
+zalgebra "vector conversions 2 -> 3 -> 4"
+zalgebra "vector conversions 2 -> 4"
+zalgebra "vector conversions 4 -> 2"
+zalgebra "vector conversions 4 -> 3 -> 2"
+zalgebra "zalgebra.Mat3.cast"
+zalgebra "zalgebra.Mat3.det"
+zalgebra "zalgebra.Mat3.eql"
+zalgebra "zalgebra.Mat3.extractScale"
+zalgebra "zalgebra.Mat3.fromScale"
+zalgebra "zalgebra.Mat3.fromSlice"
+zalgebra "zalgebra.Mat3.inv"
+zalgebra "zalgebra.Mat3.negate"
+zalgebra "zalgebra.Mat3.scale"
+zalgebra "zalgebra.Mat3.set"
+zalgebra "zalgebra.Mat3.transpose"
+zalgebra "zalgebra.Mat4.cast"
+zalgebra "zalgebra.Mat4.decompose"
+zalgebra "zalgebra.Mat4.det"
+zalgebra "zalgebra.Mat4.eql"
+zalgebra "zalgebra.Mat4.extractScale"
+zalgebra "zalgebra.Mat4.extractTranslation"
+zalgebra "zalgebra.Mat4.fromScale"
+zalgebra "zalgebra.Mat4.fromSlice"
+zalgebra "zalgebra.Mat4.fromTranslate"
+zalgebra "zalgebra.Mat4.inv"
+zalgebra "zalgebra.Mat4.negate"
+zalgebra "zalgebra.Mat4.recompose"
+zalgebra "zalgebra.Mat4.scale"
+zalgebra "zalgebra.Mat4.set"
+zalgebra "zalgebra.Mat4.translate"
+zalgebra "zalgebra.Mat4.transpose"
+zalgebra "zalgebra.Quaternion.cast"
+zalgebra "zalgebra.Quaternion.eql"
+zalgebra "zalgebra.Quaternion.extractAxisAngle"
+zalgebra "zalgebra.Quaternion.extractEulerAngles"
+zalgebra "zalgebra.Quaternion.fromAxis"
+zalgebra "zalgebra.Quaternion.fromEulerAngles"
+zalgebra "zalgebra.Quaternion.fromSlice"
+zalgebra "zalgebra.Quaternion.fromVec3"
+zalgebra "zalgebra.Quaternion.inv"
+zalgebra "zalgebra.Quaternion.lerp"
+zalgebra "zalgebra.Quaternion.new"
+zalgebra "zalgebra.Quaternion.norm"
+zalgebra "zalgebra.Quaternion.rotateVec"
+zalgebra "zalgebra.Quaternion.set"
+zalgebra "zalgebra.Quaternion.slerp"
+zalgebra "zalgebra.Vectors.add"
+zalgebra "zalgebra.Vectors.cast"
+zalgebra "zalgebra.Vectors.cross"
+zalgebra "zalgebra.Vectors.distance/Sq"
+zalgebra "zalgebra.Vectors.dot"
+zalgebra "zalgebra.Vectors.eql"
+zalgebra "zalgebra.Vectors.fromSlice"
+zalgebra "zalgebra.Vectors.getAngle"
+zalgebra "zalgebra.Vectors.length"
+zalgebra "zalgebra.Vectors.lerp"
+zalgebra "zalgebra.Vectors.max"
+zalgebra "zalgebra.Vectors.min"
+zalgebra "zalgebra.Vectors.negate"
+zalgebra "zalgebra.Vectors.normalize"
+zalgebra "zalgebra.Vectors.scale"
+zalgebra "zalgebra.Vectors.set"
+zalgebra "zalgebra.Vectors.toArray"
+zalgebra "zalgebra.lerp"
+zalgebra "zalgebra.toDegrees"
+zalgebra "zalgebra.toRadians"
+zalgebra@interp "swizzle"
+zalgebra@interp "test_0"
+zalgebra@interp "vector conversions 2 -> 3 -> 4"
+zalgebra@interp "vector conversions 2 -> 4"
+zalgebra@interp "vector conversions 4 -> 2"
+zalgebra@interp "vector conversions 4 -> 3 -> 2"
+zalgebra@interp "zalgebra.Mat3.cast"
+zalgebra@interp "zalgebra.Mat3.det"
+zalgebra@interp "zalgebra.Mat3.eql"
+zalgebra@interp "zalgebra.Mat3.extractEulerAngles"
+zalgebra@interp "zalgebra.Mat3.extractScale"
+zalgebra@interp "zalgebra.Mat3.fromScale"
+zalgebra@interp "zalgebra.Mat3.fromSlice"
+zalgebra@interp "zalgebra.Mat3.inv"
+zalgebra@interp "zalgebra.Mat3.negate"
+zalgebra@interp "zalgebra.Mat3.scale"
+zalgebra@interp "zalgebra.Mat3.set"
+zalgebra@interp "zalgebra.Mat3.transpose"
+zalgebra@interp "zalgebra.Mat4.cast"
+zalgebra@interp "zalgebra.Mat4.decompose"
+zalgebra@interp "zalgebra.Mat4.det"
+zalgebra@interp "zalgebra.Mat4.eql"
+zalgebra@interp "zalgebra.Mat4.extractEulerAngles"
+zalgebra@interp "zalgebra.Mat4.extractScale"
+zalgebra@interp "zalgebra.Mat4.extractTranslation"
+zalgebra@interp "zalgebra.Mat4.fromScale"
+zalgebra@interp "zalgebra.Mat4.fromSlice"
+zalgebra@interp "zalgebra.Mat4.fromTranslate"
+zalgebra@interp "zalgebra.Mat4.inv"
+zalgebra@interp "zalgebra.Mat4.negate"
+zalgebra@interp "zalgebra.Mat4.recompose"
+zalgebra@interp "zalgebra.Mat4.scale"
+zalgebra@interp "zalgebra.Mat4.set"
+zalgebra@interp "zalgebra.Mat4.translate"
+zalgebra@interp "zalgebra.Mat4.transpose"
+zalgebra@interp "zalgebra.Quaternion.cast"
+zalgebra@interp "zalgebra.Quaternion.eql"
+zalgebra@interp "zalgebra.Quaternion.extractAxisAngle"
+zalgebra@interp "zalgebra.Quaternion.extractEulerAngles"
+zalgebra@interp "zalgebra.Quaternion.fromAxis"
+zalgebra@interp "zalgebra.Quaternion.fromEulerAngles"
+zalgebra@interp "zalgebra.Quaternion.fromSlice"
+zalgebra@interp "zalgebra.Quaternion.fromVec3"
+zalgebra@interp "zalgebra.Quaternion.inv"
+zalgebra@interp "zalgebra.Quaternion.lerp"
+zalgebra@interp "zalgebra.Quaternion.new"
+zalgebra@interp "zalgebra.Quaternion.norm"
+zalgebra@interp "zalgebra.Quaternion.rotateVec"
+zalgebra@interp "zalgebra.Quaternion.set"
+zalgebra@interp "zalgebra.Quaternion.slerp"
+zalgebra@interp "zalgebra.Vectors.add"
+zalgebra@interp "zalgebra.Vectors.cast"
+zalgebra@interp "zalgebra.Vectors.cross"
+zalgebra@interp "zalgebra.Vectors.distance/Sq"
+zalgebra@interp "zalgebra.Vectors.dot"
+zalgebra@interp "zalgebra.Vectors.eql"
+zalgebra@interp "zalgebra.Vectors.fromSlice"
+zalgebra@interp "zalgebra.Vectors.getAngle"
+zalgebra@interp "zalgebra.Vectors.length"
+zalgebra@interp "zalgebra.Vectors.lerp"
+zalgebra@interp "zalgebra.Vectors.max"
+zalgebra@interp "zalgebra.Vectors.min"
+zalgebra@interp "zalgebra.Vectors.negate"
+zalgebra@interp "zalgebra.Vectors.normalize"
+zalgebra@interp "zalgebra.Vectors.scale"
+zalgebra@interp "zalgebra.Vectors.set"
+zalgebra@interp "zalgebra.Vectors.toArray"
+zalgebra@interp "zalgebra.lerp"
+zalgebra@interp "zalgebra.toDegrees"
+zalgebra@interp "zalgebra.toRadians"
+zig-args
+zig-args "ErrorCollection"
+zig-args "basic error handling (with verbs)"
+zig-args "basic parsing (no verbs)"
+zig-args "basic parsing (with verbs)"
+zig-args "full help (with verb)"
+zig-args "full help"
+zig-args "help with no usage summary"
+zig-args "help with wrapping"
+zig-args "index of raw indicator --"
+zig-args "option argument --"
+zig-args "parseInt"
+zig-args "shorthand parsing (no verbs)"
+zig-args "shorthand parsing (with verbs)"
+zig-args "strings with sentinel"
+zig-args "test_0"
+zig-clap
+zig-clap "CodepointCountingWriter"
+zig-clap "Diagnostic.report"
+zig-clap "SliceIterator"
+zig-clap "all params"
+zig-clap "clap.help"
+zig-clap "different assignment separators"
+zig-clap "different assignment separators" #2
+zig-clap "empty"
+zig-clap "enumeration"
+zig-clap "errors"
+zig-clap "errors" #2
+zig-clap "everything"
+zig-clap "float"
+zig-clap "handles partial UTF-8 writes"
+zig-clap "int"
+zig-clap "long params"
+zig-clap "multiple positionals"
+zig-clap "overflow-safe"
+zig-clap "parseParams"
+zig-clap "positional params"
+zig-clap "short params"
+zig-clap "single positional"
+zig-clap "str and u64"
+zig-clap "string"
+zig-clap "terminating positional"
+zig-clap "test_0"
+zig-clap "usage"
+zig-string
+zig-string "Basic Usage"
+zig-string "String Tests"
+zig-string "count Tests"
+zig-string "endsWith Tests"
+zig-string "includes Tests"
+zig-string "init with contents"
+zig-string "replace Tests"
+zig-string "rfind Tests"
+zig-string "startsWith Tests"
+zig-string "toCapitalized Tests"
+zig-toml
+zig-toml "array without commas"
+zig-toml "array"
+zig-toml "arrays containing complex objects"
+zig-toml "arrays"
+zig-toml "bare"
+zig-toml "basic literals"
+zig-toml "bool"
+zig-toml "date times"
+zig-toml "date"
+zig-toml "datetime"
+zig-toml "deinit table"
+zig-toml "disallow unknown fields collects all unknown keys"
+zig-toml "disallow unknown fields reports nested table keys"
+zig-toml "dotted"
+zig-toml "double escape"
+zig-toml "empty array"
+zig-toml "empty file into struct with a required field"
+zig-toml "empty file into struct"
+zig-toml "empty file"
+zig-toml "empty"
+zig-toml "enums"
+zig-toml "error in inline table"
+zig-toml "error in list"
+zig-toml "error in table"
+zig-toml "escape codes"
+zig-toml "escape"
+zig-toml "float"
+zig-toml "full"
+zig-toml "infinities"
+zig-toml "inline table"
+zig-toml "int"
+zig-toml "invalid escape"
+zig-toml "invalid unicode 1"
+zig-toml "key value pair"
+zig-toml "leading new line"
+zig-toml "maps with maps"
+zig-toml "maps with structs"
+zig-toml "multi-line inline table"
+zig-toml "multiline literal"
+zig-toml "multiline"
+zig-toml "new line"
+zig-toml "new lines in single line strings"
+zig-toml "next"
+zig-toml "no crash with integer out of range"
+zig-toml "optionals (--release=fast/safe)"
+zig-toml "optionals"
+zig-toml "parse into struct"
+zig-toml "pointers"
+zig-toml "quoted key error"
+zig-toml "quoted key"
+zig-toml "quoted literal key"
+zig-toml "scalar"
+zig-toml "simple escape"
+zig-toml "simple value maps"
+zig-toml "simple"
+zig-toml "single quote"
+zig-toml "skip lines "
+zig-toml "skip spaces"
+zig-toml "skip"
+zig-toml "sort fields"
+zig-toml "strings"
+zig-toml "structs containing maps"
+zig-toml "structs"
+zig-toml "sub tables"
+zig-toml "table content"
+zig-toml "table header bare"
+zig-toml "table header dotted"
+zig-toml "tables follow top level fields"
+zig-toml "tables with no basic value"
+zig-toml "takeWhile 1"
+zig-toml "takeWhile 2"
+zig-toml "test_0"
+zig-toml "time"
+zig-toml "top level tables"
+zig-toml "trailing backslash"
+zig-toml "unicode 2"
+zig-toml "unicode 4"
+zig-toml "unicode 8"
+zig-toml "unions"
+zig-toml "unknown fields are ignored by default"
+zig-toml "value string"
+zmath
+zmath "zmath.acos32"
+zmath "zmath.all"
+zmath "zmath.andInt"
+zmath "zmath.andNotInt"
+zmath "zmath.any"
+zmath "zmath.arrNPtr"
+zmath "zmath.asin32"
+zmath "zmath.atan"
+zmath "zmath.atan2"
+zmath "zmath.ceil"
+zmath "zmath.clamp"
+zmath "zmath.clampFast"
+zmath "zmath.color.hslToRgb"
+zmath "zmath.color.hsvToRgb"
+zmath "zmath.color.rgbToHsl"
+zmath "zmath.color.rgbToHsv"
+zmath "zmath.color.rgbToSrgb"
+zmath "zmath.color.srgbToRgb"
+zmath "zmath.cos"
+zmath "zmath.cross3"
+zmath "zmath.dot2"
+zmath "zmath.dot3"
+zmath "zmath.dot4"
+zmath "zmath.fft16"
+zmath "zmath.fft4"
+zmath "zmath.fft8"
+zmath "zmath.fftN"
+zmath "zmath.floatToIntAndBack"
+zmath "zmath.floor"
+zmath "zmath.ifft"
+zmath "zmath.isInBounds"
+zmath "zmath.isInf"
+zmath "zmath.isNan"
+zmath "zmath.isNearEqual"
+zmath "zmath.length3"
+zmath "zmath.lerpInverse"
+zmath "zmath.lerpOverTime"
+zmath "zmath.linePointDistance"
+zmath "zmath.load"
+zmath "zmath.loadArr"
+zmath "zmath.loadMat"
+zmath "zmath.mapLinear"
+zmath "zmath.matrix.determinant"
+zmath "zmath.matrix.inverse"
+zmath "zmath.matrix.lookToLh"
+zmath "zmath.matrix.matFromAxisAngle"
+zmath "zmath.matrix.matFromQuat"
+zmath "zmath.matrix.mul"
+zmath "zmath.matrix.transpose"
+zmath "zmath.max"
+zmath "zmath.maxFast"
+zmath "zmath.min"
+zmath "zmath.minFast"
+zmath "zmath.mod"
+zmath "zmath.modAngle"
+zmath "zmath.mul"
+zmath "zmath.normalize3"
+zmath "zmath.normalize4"
+zmath "zmath.orInt"
+zmath "zmath.quatFromMat"
+zmath "zmath.quaternion.inverseQuat"
+zmath "zmath.quaternion.mul"
+zmath "zmath.quaternion.quatFromNormAxisAngle"
+zmath "zmath.quaternion.quatFromRollPitchYawV"
+zmath "zmath.quaternion.quatToAxisAngle"
+zmath "zmath.quaternion.quatToRollPitchYaw"
+zmath "zmath.quaternion.rotate"
+zmath "zmath.quaternion.slerp"
+zmath "zmath.round"
+zmath "zmath.saturate"
+zmath "zmath.saturateFast"
+zmath "zmath.sin"
+zmath "zmath.sincos32"
+zmath "zmath.sincos32xN"
+zmath "zmath.store"
+zmath "zmath.trunc"
+zmath "zmath.vecMulMat"
+zmath "zmath.xorInt"

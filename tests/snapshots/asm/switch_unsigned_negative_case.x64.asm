@@ -42,7 +42,7 @@ Disassembly of section .text:
                	retq
 
 <u16>:
-               	andq	$0xffff, %rdi           # imm = 0xFFFF
+               	andl	$0xffff, %edi           # imm = 0xFFFF
                	cmpl	$0x7, %edi
                	jl	<addr>
                	cmpl	$0x7, %edi
@@ -53,7 +53,7 @@ Disassembly of section .text:
                	retq
 
 <u8>:
-               	andq	$0xff, %rdi
+               	andl	$0xff, %edi
                	cmpl	$0x3, %edi
                	jl	<addr>
                	cmpl	$0x3, %edi

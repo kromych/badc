@@ -1,17 +1,24 @@
 
 named_code_section_bounds.aarch64:	file format elf64-littleaarch64
 
+Disassembly of section probe_code:
+
+<first>:
+               	add	x0, x0, #0x1
+               	ret
+
+<second>:
+               	stp	x29, x30, [sp, #-0x10]!
+               	mov	x29, sp
+               	bl	<addr>
+               	lsl	x0, x0, #1
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+
 Disassembly of section .text:
 
-<_start>:
-               	mov	x29, #0x0               // =0
-               	mov	x0, sp
-               	mov	x1, <entry_off>
-               	movk	x1, #0x0, lsl #16
-               	b	<addr>
-               	brk	#0x1
-               	brk	#0x1
-               	brk	#0x1
+<__stop_probe_code>:
+		...
 
 <outside>:
                	sub	x0, x0, #0x1
@@ -45,17 +52,4 @@ Disassembly of section .text:
                	mov	x0, #0x2                // =2
                	ret
                	mov	x0, #0x0                // =0
-               	ret
-		...
-
-<first>:
-               	add	x0, x0, #0x1
-               	ret
-
-<second>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	bl	<addr>
-               	lsl	x0, x0, #1
-               	ldp	x29, x30, [sp], #0x10
                	ret

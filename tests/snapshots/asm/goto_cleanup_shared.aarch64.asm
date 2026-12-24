@@ -228,8 +228,7 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	ldrsw	x1, [x0, #0x48]
                	cbnz	w1, <addr>
-               	mov	x1, x2
-               	str	w1, [x0, #0x48]
+               	str	w2, [x0, #0x48]
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
                	adrp	x3, <page>

@@ -6,30 +6,34 @@
 
 use super::ast::{
     Ast, AtomicKind, BitfieldDesc, Decl, DeclId, Expr, ExprId, FinishedFunction, LabelId,
-    LocalInit, LocalInitPrelude, MAX_MEM_FILL_ACCESSES, MemTransferOp, RuntimeInitValue,
-    SLOT_ALIGN, ShortCircuitOp, Stmt, StmtId, UnOp, bitfield_slice_mask, mem_transfer_accesses,
-    mem_transfer_chunks,
+    LocalInit, LocalInitPrelude, MemTransferOp, RuntimeInitValue, SLOT_ALIGN, ShortCircuitOp, Stmt,
+    StmtId, UnOp, bitfield_slice_mask, mem_transfer_accesses, mem_transfer_chunks,
 };
-use super::codegen::ssa::build::SsaBuilder;
-use super::codegen::{ArgPlacement, LongDoubleKind, Target, offset_align, plan_param_regs_aggs};
-use super::compiler::types::{
+use super::token::Token;
+use crate::badc_codegen::NamedRefs;
+use crate::badc_codegen::ir::MAX_MEM_FILL_ACCESSES;
+use crate::badc_codegen::ir::{
+    AsmSeg, AtomicRmwOp, BinOp, BlockId, FpCastKind, FunctionSsa, LoadKind, MemOrder, NO_VALUE,
+    StoreKind, ValueId,
+};
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::symbol::Symbol;
+use crate::badc_codegen::target::{LongDoubleKind, Target};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     Segment, is_atomic_object_ty, is_long_double_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, is_volatile_object_ty,
     is_volatile_ty, load_kind, segment_of_object_ty, strip_unsigned, struct_id_of,
     struct_ptr_depth, unsigned_ty, with_signedness_of,
 };
-use super::ir::{
-    AsmSeg, AtomicRmwOp, BinOp, BlockId, FpCastKind, FunctionSsa, LoadKind, MemOrder, NO_VALUE,
-    StoreKind, ValueId,
-};
-use super::op::Intrinsic;
-use super::symbol::Symbol;
-use super::token::{Token, Ty};
+use crate::badc_codegen::{ArgPlacement, offset_align, plan_param_regs_aggs};
 
 mod access;
 mod atomic;
 mod atomic_object;
 mod bitfield;
+pub(crate) mod bodies;
 mod builtin;
 mod decl;
 mod expr;
@@ -199,7 +203,7 @@ pub(crate) fn glo_ident_addr(
 
 /// An `extern` declaration not defined here resolves by name.
 fn live_glo_addr(symbols: &[Symbol], sym: u32, fallback_val: i64) -> GloAddr {
-    use crate::c5::symbol::Linkage;
+    use crate::badc_codegen::symbol::Linkage;
     if let Some(s) = symbols.get(sym as usize) {
         if s.class == Token::Glo as i64
             && s.is_extern_decl
@@ -257,7 +261,7 @@ struct SwitchLabels {
     /// `(value, block)` per `case`.
     cases: alloc::vec::Vec<(i128, BlockId)>,
     /// The block of each value in `cases`.
-    block_of: hashbrown::HashMap<i128, BlockId>,
+    block_of: crate::hash::HashMap<i128, BlockId>,
     /// `(low, high, block)` per GNU `case lo ... hi`.
     ranges: alloc::vec::Vec<(i128, i128, BlockId)>,
     /// The block for `default`, when the switch has one.
@@ -298,7 +302,7 @@ struct Walker<'a> {
     /// funclet's `ent_pc` and the region.
     finally_calls: alloc::collections::BTreeMap<u32, (usize, u32)>,
     symbols: &'a [Symbol],
-    structs: &'a [crate::c5::compiler::StructDef],
+    structs: &'a [crate::badc_codegen::types::StructDef],
     target: Target,
     /// The enclosing loops / switches and open scopes, innermost last.
     loop_ctx: alloc::vec::Vec<LoopCtx>,
@@ -325,11 +329,11 @@ struct Walker<'a> {
     switch_dispatch: alloc::vec::Vec<SwitchLabels>,
     /// [`Self::expected_truth`] of the expressions asked so far: an operand
     /// of a chain is asked for again at each operator after it.
-    truths: core::cell::RefCell<hashbrown::HashMap<ExprId, Option<bool>>>,
+    truths: core::cell::RefCell<crate::hash::HashMap<ExprId, Option<bool>>>,
     /// [`Self::object_align`] and [`Self::expr_is_volatile`] of the member
     /// and element expressions asked so far.
-    aligns: core::cell::RefCell<hashbrown::HashMap<ExprId, Option<u32>>>,
-    volatiles: core::cell::RefCell<hashbrown::HashMap<ExprId, bool>>,
+    aligns: core::cell::RefCell<crate::hash::HashMap<ExprId, Option<u32>>>,
+    volatiles: core::cell::RefCell<crate::hash::HashMap<ExprId, bool>>,
     /// True when the declared return type is a struct returned through
     /// the c5 out-pointer convention, where `return s;` copies the
     /// struct into the hidden out-pointer from slot 2 and returns it.
@@ -369,52 +373,15 @@ struct Walker<'a> {
     freestanding: bool,
     /// The x86 extensions, which set the widest vector one instruction
     /// takes.
-    x86: crate::c5::X86Features,
+    x86: crate::badc_codegen::X86Features,
     /// `-mno-sse` / `-mgeneral-regs-only`: vector operations stay lane by
     /// lane in the integer registers.
     no_fp_regs: bool,
+    /// `-msimd128` on WebAssembly targets: lower 16-byte vector ops to `v128`.
+    wasm_simd128: bool,
     /// The aggregate result temporaries of the calls walked so far whose
     /// full expression has not ended (C17 6.2.4p8).
     call_temps: alloc::vec::Vec<i64>,
-}
-
-/// Which of the unit's definitions a reference names by its symbol, so the
-/// link binds it: a weak one, and an interposable one
-/// ([`Symbol::is_interposable_definition`]).
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct NamedRefs {
-    pub weak: bool,
-    pub interposable: bool,
-    /// [`crate::c5::program::Program::no_plt_calls`].
-    pub got_calls: bool,
-}
-
-impl NamedRefs {
-    pub(crate) fn of(program: &crate::c5::program::Program) -> Self {
-        Self {
-            weak: program.weak_refs_by_name,
-            interposable: program.interposable_refs,
-            got_calls: program.no_plt_calls,
-        }
-    }
-
-    fn names(self, s: &Symbol) -> bool {
-        (self.weak && s.is_weak_definition())
-            || (self.interposable && s.is_interposable_definition())
-    }
-
-    /// `-fno-plt`: a call to a library binding or to a function this unit
-    /// declares without defining loads the callee from its GOT entry,
-    /// unless its visibility binds it within the component.
-    pub(crate) fn calls_through_got(self, s: &Symbol) -> bool {
-        use crate::c5::program::SymVisibility;
-        self.got_calls
-            && (s.class == Token::Sys as i64 || (s.is_fun_entity() && !s.defined_here))
-            && !matches!(
-                s.visibility,
-                Some(SymVisibility::Hidden | SymVisibility::Internal)
-            )
-    }
 }
 
 impl<'a> Walker<'a> {
@@ -448,11 +415,11 @@ impl<'a> Walker<'a> {
     /// or through a pointer: that of the callee expression's function type
     /// the parse recorded (C99 6.5.2.2). Every ABI question the call site
     /// asks is asked of this, not of the target's own convention.
-    fn callee_conv(&self, callee: ExprId) -> crate::c5::codegen::CallConv {
+    fn callee_conv(&self, callee: ExprId) -> crate::badc_codegen::target::CallConv {
         self.ast
             .callee_types
             .get(&callee)
-            .map_or(crate::c5::codegen::CallConv::Target, |f| f.conv)
+            .map_or(crate::badc_codegen::target::CallConv::Target, |f| f.conv)
     }
 
     /// [`glo_ident_addr`], a definition [`NamedRefs`] names by name.

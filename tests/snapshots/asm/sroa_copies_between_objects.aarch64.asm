@@ -54,15 +54,13 @@ Disassembly of section .text:
                	mov	x7, x16
                	cmp	x1, x0
                	b.lt	<addr>
-               	mov	x17, #0x4240            // =16960
-               	movk	x17, #0xf, lsl #16
-               	mul	x0, x4, x17
+               	mov	x0, #0x4240             // =16960
+               	movk	x0, #0xf, lsl #16
                	mov	x17, #0x2710            // =10000
                	mul	x1, x5, x17
-               	add	x0, x0, x1
-               	mov	x17, #0x64              // =100
-               	mul	x1, x3, x17
-               	add	x0, x0, x1
+               	madd	x0, x4, x0, x1
+               	mov	x1, #0x64               // =100
+               	madd	x0, x3, x1, x0
                	add	x0, x0, x2
                	ret
 

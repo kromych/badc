@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <make>:
-               	movq	%rdi, %rcx
-               	shlq	%rcx
+               	movl	%edi, %ecx
+               	shll	%ecx
                	movl	%edi, %eax
                	shlq	$0x20, %rcx
                	orq	%rcx, %rax
@@ -49,7 +49,7 @@ Disassembly of section .text:
                	movl	$0x3, %edi
                	callq	<addr>
                	shrq	$0x20, %rax
-               	addq	$0x3, %rax
+               	addl	$0x3, %eax
                	cmpl	$0x9, %eax
                	je	<addr>
                	movl	$0x3, %eax

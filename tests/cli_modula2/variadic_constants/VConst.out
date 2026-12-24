@@ -1,0 +1,17 @@
+literal 7 7
+negative -7 7
+expression 7 7
+named 7 7
+min -2147483648 7
+longint 2147483648 7
+negative longint -5000000000 7
+longcard 18446744073709551615 7
+long -1 1 7
+char A B 7
+enumeration 2 7
+boolean 1 7
+bitset 5 7
+small set 2 7
+real 2.5 7
+nil 0 0 7
+past 64 777777777777777777777777777777777777777777777777777777777777777777 5 7

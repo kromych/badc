@@ -364,7 +364,13 @@ fn generated_loop_body_over_the_reach_compiles() {
     use core::fmt::Write;
     let mut src = String::from("int big(int *a, int n) {\n  int s = 0;\n  while (n-- > 0) {\n");
     for k in 0..20_000 {
-        writeln!(src, "    s += a[{}] ^ {k};", k % 64).unwrap();
+        writeln!(
+            src,
+            "    s += (a[{}] ^ (0x12345678 + {k})) + (a[{}] ^ (0x76543210 - {k}));",
+            k % 64,
+            (k + 1) % 64
+        )
+        .unwrap();
     }
     src.push_str("  }\n  return s;\n}\n");
     let ws = words(&src, "big", false);
@@ -380,7 +386,7 @@ fn generated_loop_body_over_the_reach_compiles() {
 /// the line rows and the data runs of the text stream stay ascending.
 #[test]
 fn reemission_leaves_no_rows_of_the_discarded_pass() {
-    use crate::c5::codegen::{LowerMode, ResolvedImports, aarch64};
+    use crate::badc_codegen::{LowerMode, ResolvedImports, aarch64};
     use crate::{CompileOptions, Compiler, NativeOptions};
     let (_, src, _) = far_sources().into_iter().next().unwrap();
     let src = format!("{src}\nint after(int x) {{ return x + 1; }}\n");
@@ -394,6 +400,7 @@ fn reemission_leaves_no_rows_of_the_discarded_pass() {
     .expect("compile");
     let imports = ResolvedImports::resolve(&program).expect("imports");
     let build = aarch64::lower(
+        crate::badc_backend::vm::run_ctfe_call,
         &program,
         target,
         NativeOptions::new(),
@@ -403,7 +410,7 @@ fn reemission_leaves_no_rows_of_the_discarded_pass() {
     )
     .expect("lower");
     assert!(
-        build.ssa_line_rows.windows(2).all(|w| w[0].0 <= w[1].0),
+        build.ssa_line_rows.windows(2).all(|w| w[0].at <= w[1].at),
         "line rows: {:?}",
         build.ssa_line_rows
     );

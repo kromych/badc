@@ -4,17 +4,18 @@
 //! whose values are known at compile time and representable in the target
 //! type (6.7.10). As a language extension, `constexpr` on a function
 //! definition enables deterministic compile-time function execution (CTFE)
-//! through the SSA interpreter (`crate::c5::vm::ssa`).
+//! through the SSA interpreter (`crate::badc_backend::vm::ssa`).
 
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::token::Ty;
 use super::Compiler;
-use super::const_expr::{ConstAddr, ConstRoot, ConstVal};
-use super::types::{
+use super::const_expr::{ConstAddr, ConstRoot, ConstVal, float_format};
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::softfloat::Format;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     is_atomic_object_ty, is_floating_scalar, is_pointer_ty, is_struct_value_ty, is_unsigned_ty,
     is_void_ty, is_volatile_ty, narrow_const_int, strip_unsigned, struct_id_of,
 };
@@ -115,8 +116,7 @@ impl Compiler {
         }
         if is_floating_scalar(target_ty) {
             let f = match val {
-                ConstVal::Float { val, .. } => *val,
-                ConstVal::Int { val, .. } => *val as f64,
+                ConstVal::Float { .. } | ConstVal::Int { .. } => val.as_f128(),
                 ConstVal::Addr(_) => {
                     return Err(self.compile_err(
                         Code::CONSTANT_EXPRESSION,
@@ -124,10 +124,11 @@ impl Compiler {
                     ));
                 }
             };
-            if self.size_of_type(target_ty) == 4 && f.is_finite() && (f as f32).is_infinite() {
+            let fmt = float_format(target_ty, self.ld_format());
+            if f.is_finite() && f.to_format(fmt).is_infinite() {
                 return Err(self.compile_err(
                     Code::CONSTANT_EXPRESSION,
-                    "`constexpr` initializer value is not representable in `float`",
+                    "`constexpr` initializer value is not representable in the floating type",
                 ));
             }
             return Ok(());
@@ -168,23 +169,13 @@ impl Compiler {
                 Ok(())
             }
             ConstVal::Float { val: f, .. } => {
-                if !f.is_finite() || libm::trunc(*f) != *f {
+                let Some(int) = f.to_big().filter(|_| f.is_integral()) else {
                     return Err(self.compile_err(
                         Code::CONSTANT_EXPRESSION,
                         "`constexpr` floating-point value is not representable in integer type",
                     ));
-                }
-                // `i64::MAX as f64` rounds up to 2^63 and `u64::MAX as f64`
-                // rounds up to 2^64, so 64-bit targets must use strict `<`.
-                let out_of_range = if bytes == 8 {
-                    if unsigned {
-                        *f < 0.0 || *f >= 18446744073709551616.0
-                    } else {
-                        *f < -9223372036854775808.0 || *f >= 9223372036854775808.0
-                    }
-                } else {
-                    *f < min as f64 || *f > max as f64
                 };
+                let out_of_range = int.to_i128().is_none_or(|v| v < min || v > max);
                 if out_of_range {
                     return Err(self.compile_err(
                         Code::CONSTANT_EXPRESSION,
@@ -258,11 +249,11 @@ impl Compiler {
                 ));
             }
             let encoded: i64 = if is_floating_scalar(pty) {
-                let f = arg.as_float();
-                if self.size_of_type(pty) == 4 {
-                    (f as f32).to_bits() as u64 as i64
-                } else {
-                    f.to_bits() as i64
+                // The VM holds a floating value at binary64 (`f32` bits for `float`).
+                let f = self.const_convert(*arg, pty).as_f128();
+                match self.size_of_type(pty) {
+                    4 => i64::from(f.image(Format::F32) as u32),
+                    _ => f.to_f64().to_bits() as i64,
                 }
             } else if is_pointer_ty(pty) {
                 match arg {
@@ -306,14 +297,17 @@ impl Compiler {
 
         // Mutable static objects and relocated slots, which CTFE does not read.
         let static_end = self.data.len();
-        let mut mutable_ranges =
-            super::super::vm::ctfe_mutable_objects(&self.symbols, static_end, |s| {
+        let mut mutable_ranges = crate::badc_codegen::passes::ipsccp::ctfe_mutable_objects(
+            &self.symbols,
+            static_end,
+            |s| {
                 if s.data_byte_size > 0 {
                     s.data_byte_size as usize
                 } else {
                     self.object_storage_bytes(s.type_, s.array_size).max(0) as usize
                 }
-            });
+            },
+        );
         // Reject reads of unrelocated pointer slots in `self.data`.
         for r in &self.data_relocs {
             let off = r.data_offset as usize;
@@ -330,7 +324,7 @@ impl Compiler {
 
         // Lower any newly finished functions into `ctfe_ssa_cache` so repeated
         // `constexpr` calls do not re-walk every function in the unit.
-        let named = super::super::irgen::NamedRefs {
+        let named = crate::badc_codegen::NamedRefs {
             weak: false,
             interposable: false,
             got_calls: false,
@@ -349,7 +343,7 @@ impl Compiler {
                 false,
                 named,
                 self.freestanding,
-                (self.x86_features, self.no_fp_regs),
+                (self.x86_features, self.no_fp_regs, self.wasm_simd128),
             ) {
                 Ok((ssa, funclets)) => {
                     let mut group = Vec::with_capacity(1 + funclets.len());
@@ -369,7 +363,7 @@ impl Compiler {
         if let Some(e) = callee_err {
             return Err(e);
         }
-        let ssa_funcs: Vec<super::super::ir::FunctionSsa> = self
+        let ssa_funcs: Vec<crate::badc_codegen::ir::FunctionSsa> = self
             .ctfe_ssa_cache
             .values()
             .flat_map(|g| g.iter().cloned())
@@ -381,19 +375,29 @@ impl Compiler {
             .filter(|s| s.is_weak_definition() && s.is_fun_entity())
             .map(|s| s.val as usize)
             .collect();
-        let cfg = super::super::vm::CtfeConfig {
+        let undefined_callees: alloc::collections::BTreeSet<u32> = (ssa_funcs.iter())
+            .flat_map(|f| f.extern_call_refs.iter().map(|&(_, sym)| sym))
+            .filter(|&sym| {
+                !self
+                    .symbols
+                    .get(sym as usize)
+                    .is_some_and(|s| s.defined_here)
+            })
+            .collect();
+        let cfg = crate::badc_codegen::passes::ipsccp::CtfeConfig {
             step_limit: CTFE_STEP_LIMIT,
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &mutable_ranges,
             arg_is_addr: &[],
             opaque: &replaceable,
             static_end,
+            undefined_callees: &undefined_callees,
         };
         if is_struct_value_ty(ret_ty) {
             let ret_size = self.size_of_type(ret_ty);
             let abi = super::struct_return_abi(&self.structs, self.target, ret_ty);
             let indirect = matches!(abi, super::StructReturnAbi::OutPtr);
-            let bytes = super::super::vm::run_ctfe_agg_call(
+            let bytes = crate::badc_backend::vm::run_ctfe_agg_call(
                 &ssa_funcs,
                 &self.data,
                 entry_pc,
@@ -418,7 +422,7 @@ impl Compiler {
                 function: false,
             }));
         }
-        let raw = super::super::vm::run_ctfe_call(
+        let raw = crate::badc_backend::vm::run_ctfe_call(
             &ssa_funcs,
             &self.data,
             entry_pc,
@@ -431,12 +435,7 @@ impl Compiler {
         self.symbols[fn_idx].binding.was_referenced = true;
         if is_floating_scalar(ret_ty) {
             let f = f64::from_bits(raw as u64);
-            let f = if self.size_of_type(ret_ty) == 4 {
-                f as f32 as f64
-            } else {
-                f
-            };
-            Ok(ConstVal::float(f, ret_ty))
+            Ok(ConstVal::from_f64(f, ret_ty, self.ld_format()))
         } else if is_pointer_ty(ret_ty) {
             if raw == 0 {
                 Ok(self.const_pointer_of(0, ret_ty, false))

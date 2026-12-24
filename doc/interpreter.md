@@ -20,7 +20,12 @@ status 0
 The JIT runs on Linux x86-64 and ARM64, macOS ARM64, and Windows x64 and
 ARM64. It runs host code only: `--jit` with another `--target` is an error.
 Library calls go to the host's C library, as from a native image. `-O`
-applies as it does to an image.
+applies as it does to an image. `__dso_handle`, the Itanium C++ ABI's image
+handle, is the host executable's Mach-O header on macOS and the runtime's
+object on Linux, as a native link defines it; the interpreter takes the
+runtime's object on both. A unified-log call (`<os/log.h>`) under the JIT
+is logged, but its format is in no image file, so `log show` prints
+`<compose failure>` for it.
 
 The JIT refuses four constructs, each with B4001 `unsupported`:
 
@@ -48,8 +53,12 @@ fp();   /* error: runtime: vm_ssa: CallIndirect: target raw=0x000000000000002a i
 ```
 
 The program ends as a native one does: a return from `main` or `exit` gives
-its status, and `abort()` gives 134, what a shell reports for a process
-`SIGABRT` ends, or 3 on a Windows target. Reaching `__builtin_trap()`,
+its status and calls the functions `atexit` registered, latest first, and
+the destructors, in the target's order (`constructor`, `destructor` in
+[std-conformance.md](std-conformance.md)); `_Exit` gives its status and calls
+neither, and `abort()`
+gives 134, what a shell reports for a process `SIGABRT` ends, or 3 on a
+Windows target. Reaching `__builtin_trap()`,
 `__builtin_unreachable()`, or a check under `-fsanitize-trap` stops it with an
 error saying the program trapped.
 
@@ -79,16 +88,30 @@ The interpreter has its own C library. It provides `malloc`, `calloc`,
 `fileno`, `stdin`, `stdout`, `stderr`, `tmpfile`, `open`, `read`, `write`,
 `pread`, `pwrite`, `lseek`, Linux's `copy_file_range`, `close`, msvcrt's
 `_fileno`, `_read`, `_write`, `_lseek`, and `_lseeki64`, `getenv`, `setenv`,
-`_putenv_s`, `exit`, and the `dlopen` family. Calls that
+`_putenv_s`, `exit`, `_Exit`, `atexit`, and the `dlopen` family. A program
+may take the address of a function the interpreter provides, also of one it
+declares itself rather than through the header. Calls that
 badc compiles to instructions, such as `sqrt`, `fabs`, `floor`, and `labs`,
 also work.
 
-`<math.h>`'s functions (C17 7.12) are computed with the `libm` crate, so a
-program's values are the same on every host; an `l` function is computed
-where `long double` is `double`. `sqrt` and `fma` round in the current
-direction, as `rint`, `nearbyint`, `lrint` and `llrint` do, and a domain
-error raises invalid, a pole divide-by-zero, and an overflow overflow, as
-`MATH_ERREXCEPT` asks.
+A lookup by name gives a function the interpreter provides the address `&f`
+gives, which is the same in every unit, and a call through it runs the
+function. `dlsym` looks under any handle, and for another name gives the
+host's address, which a call cannot run. On Windows `GetModuleHandle` and
+`LoadLibrary` give kernel32.dll, kernelbase.dll, ntdll.dll, msvcrt.dll, and
+ucrtbase.dll, and `GetProcAddress` finds the function in any of them. No
+other module loads, as the interpreter runs no DLL's code, and
+`GetProcAddress` takes no ordinal. As in a PE image, `&f` in data, and in
+code where `f` is not declared dllimport, is the image's import thunk, which
+differs from the DLL's address that `GetProcAddress`, `dlsym`, and a
+dllimport `&f` give.
+
+`<math.h>`'s functions (C17 7.12) are computed by badc's port of the
+`libm` crate 0.2.16 (`src/math`), so a program's values are the same on
+every host; an `l` function is computed where `long double` is `double`.
+`sqrt` and `fma` round in the current direction, as `rint`, `nearbyint`,
+`lrint` and `llrint` do, and a domain error raises invalid, a pole
+divide-by-zero, and an overflow overflow, as `MATH_ERREXCEPT` asks.
 
 The `<string.h>` functions are there: `strlen`, `strnlen`, `strcmp`,
 `strncmp`, `strcoll`, `strxfrm`, `strcpy`, `strncpy`, `stpcpy`, `stpncpy`,
@@ -137,7 +160,22 @@ functions write and `fgetc`, `getc`, `getchar`, `ungetc`, `fgets`,
 `clearerr`, `fseek`, `ftell`, `rewind`, and `fclose` work on it as on the
 standard streams. Output is unbuffered. A failed `fopen` sets `errno`
 from the host's error. A true `feof` or `ferror` is 1, or msvcrt's flag bit
-on Windows.
+on Windows. A write error sets the stream's error indicator and `errno`,
+and the output function returns `EOF`, a short count, or a negative value;
+the next `fflush`, `fclose`, `fseek`, or `rewind` of the stream sets `errno`
+for it too, as a buffered stream reports the failed write of its output
+there: `fflush` and `fclose` return `EOF`, and outside Windows `fseek`
+returns -1 and neither seeks. Output to a stream not opened for it fails at
+once with `EBADF`. `fflush` delivers the host's line-buffered standard
+output.
+
+On Windows a descriptor and its streams are in the Microsoft C runtime's
+text mode, as the standard streams start: a write puts a carriage return
+before each new-line, and a read takes a carriage return and new-line pair
+as a new-line and ends at a CTRL+Z in a file or pipe. A file `fopen` opens
+with `b` in its mode or `_open` with `_O_BINARY`, `tmpfile`'s and
+`mkstemp`'s files, and a descriptor `_setmode` puts in `_O_BINARY` are in
+binary mode. `_setmode` takes no Unicode mode.
 
 `qsort` and `bsearch`, and msvcrt's `qsort_s` and `bsearch_s`, call the
 program's comparison function. `qsort` is glibc's merge sort on Linux and
@@ -170,17 +208,25 @@ Among the calls not implemented are `remove`, `rename`, `mktime`,
   operand (`m`) is its object: on x86-64 its register holds the object's
   value, read before the template runs and, for an output the template
   names, stored after it; on AArch64 the register holds the object's
-  address, through which the loads and stores of one general register run.
+  address, through which the loads and stores of one general register or a
+  pair run. AArch64 templates set and test the condition flags and branch
+  to their own labels; a store-exclusive always succeeds, as no other
+  thread runs; `mrs` reads a fixed CTR_EL0, and cache maintenance by
+  address does nothing.
   An address the template spells itself on x86-64, `asm goto`, vector
-  registers, condition-flag outputs, the AArch64 instructions that read or
-  write the flags, and system registers are refused at the `asm` statement,
-  except that the
-  fences, `stmxcsr`, `ldmxcsr`, `fnstcw`, `fldcw`, and `fxsave` run and a
-  cache write-back or prefetch does nothing. A control word that unmasks an
-  exception, sets DAZ or FZ, changes the x87 precision, or rounds apart from
-  the other unit's is refused when it is loaded.
+  registers, condition-flag outputs, a branch out of the template, and the
+  other system registers are refused at the `asm` statement, except that the
+  fences, `stmxcsr`, `ldmxcsr`, `fnstcw`, `fldcw`, `fxsave`, and `fxrstor`
+  run and a cache flush, write-back, or prefetch does nothing. `div` and
+  `idiv` divide rdx:rax, and a divide error stops the program. A control
+  word that unmasks an exception, sets DAZ or FZ, changes the x87
+  precision, or rounds apart from the other unit's is refused when it is
+  loaded.
 * A structured exception handling region (`__try`) is refused with B4001
   `unsupported`.
+* `__builtin_sponentry()` and a read of the stack pointer register give the
+  base of the function's frame in the interpreter's memory, which grows up,
+  and not the address its stack arguments start at.
 
 The `programs` test suite runs its fixtures in the interpreter with pointer
 tracking on. The native backends are checked against exit codes measured

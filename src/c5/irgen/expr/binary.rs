@@ -6,9 +6,9 @@ use super::super::atomic::{RmwOpen, RmwPlace};
 use super::super::types::is_floating_scalar;
 use super::super::*;
 use super::postfix::MemberRef;
+use crate::badc_codegen::ir::is_fp_arith_op;
+use crate::badc_codegen::ir::{imm_safe_binop, is_comparison_op, is_fp_comparison_op};
 use crate::c5::ast::expr_ty;
-use crate::c5::ir::is_fp_arith_op;
-use crate::c5::ir::{imm_safe_binop, is_comparison_op, is_fp_comparison_op};
 impl<'a> Walker<'a> {
     /// Lower `&&` / `||` (C99 6.5.13 / 6.5.14): evaluate lhs, skip rhs
     /// when it decides the result, and merge through a synthetic local
@@ -162,9 +162,15 @@ impl<'a> Walker<'a> {
         rhs: ExprId,
         op_ty: i64,
     ) -> Result<ValueId, WalkError> {
-        let rv = self.walk_expr_rvalue(b, rhs)?;
+        let rv = self.walk_copy_operand(b, rhs)?;
         let rhs_ty = expr_ty(self.ast.expr(rhs)).unwrap_or(op_ty);
-        let rv = self.convert_scalar_value(b, rv, rhs_ty, op_ty);
+        let rv = match self.wide_ld(op_ty) && self.is_int128_value_ty(rhs_ty) {
+            true => self.ld_from_int128(b, rv, rhs_ty),
+            false => self.convert_scalar_value(b, rv, rhs_ty, op_ty),
+        };
+        if self.wide_ld(op_ty) {
+            return Ok(self.ld_binop(b, op, lv, rv));
+        }
         Ok(self.walk_fp_binop(b, op, lv, rv))
     }
 
@@ -220,6 +226,11 @@ impl<'a> Walker<'a> {
             return self.walk_int128_binary(b, op, lhs, rhs);
         }
         let op = self.fp_comparison_for_operands(op, lhs, rhs);
+        if (is_fp_arith_op(op) || is_fp_comparison_op(op))
+            && (self.expr_is_wide_ld(lhs) || self.expr_is_wide_ld(rhs))
+        {
+            return self.walk_ld_binary(b, op, lhs, rhs);
+        }
         if is_fp_arith_op(op) || is_fp_comparison_op(op) {
             let lv = self.walk_expr_rvalue(b, lhs)?;
             let rv = self.walk_expr_rvalue(b, rhs)?;
@@ -265,7 +276,7 @@ impl<'a> Walker<'a> {
         let Expr::IntLit { val: k, .. } = *self.ast.expr(rhs) else {
             return Ok(None);
         };
-        let Some(kind) = crate::c5::codegen::ssa::build::sign_narrow_kind(k) else {
+        let Some(kind) = crate::badc_codegen::ssa::build::sign_narrow_kind(k) else {
             return Ok(None);
         };
         let Expr::Binary {
@@ -409,7 +420,7 @@ impl<'a> Walker<'a> {
         rhs: ExprId,
         ty: i64,
     ) -> Result<(ValueId, ValueId), WalkError> {
-        use crate::c5::op::Intrinsic as I;
+        use crate::badc_codegen::op::Intrinsic as I;
         let store = if self.sve_kind(ty) == Some(LoadKind::SveVector) {
             I::SveStoreZ
         } else {
@@ -428,7 +439,7 @@ impl<'a> Walker<'a> {
         b: &mut SsaBuilder,
         id: ExprId,
     ) -> Result<ValueId, WalkError> {
-        use crate::c5::op::Intrinsic as I;
+        use crate::badc_codegen::op::Intrinsic as I;
         let ty = expr_ty(self.ast.expr(id)).unwrap_or(0);
         let Some(kind) = self.sve_kind(ty) else {
             return Err(WalkError::InvalidExpr {
@@ -467,6 +478,12 @@ impl<'a> Walker<'a> {
         // destination, whose address is the expression's value.
         if self.sve_kind(ty).is_some() {
             return Ok(self.walk_sve_assign(b, lhs, rhs, ty)?.0);
+        }
+        if self.wide_ld(ty) {
+            let dst = self.walk_expr_lvalue(b, lhs)?;
+            let src = self.walk_copy_operand(b, rhs)?;
+            self.ld_copy(b, dst, src);
+            return Ok(dst);
         }
         // C99 6.5.16.1p1: a struct-typed assignment copies the bytes.
         // Both sides are address producers, and the expression's value
@@ -580,6 +597,12 @@ impl<'a> Walker<'a> {
         if self.is_int128_value_ty(ty) {
             return self.walk_int128_compound_assign(b, op, lhs, rhs, ty, op_ty);
         }
+        if self.wide_ld(ty) {
+            let dst = self.walk_expr_lvalue(b, lhs)?;
+            let res = self.walk_fp_operation(b, op, dst, rhs, op_ty)?;
+            self.ld_copy(b, dst, res);
+            return Ok(dst);
+        }
         let RmwOpen {
             place,
             load_kind,
@@ -672,6 +695,7 @@ fn zero_literal_bytes(e: &crate::c5::ast::Expr) -> Option<i64> {
                     size_bytes,
                 }),
             elements,
+            ..
         } if elements.is_empty() => Some(*size_bytes),
         _ => None,
     }

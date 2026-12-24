@@ -49,6 +49,21 @@ pub(crate) enum Attr {
     /// `address_space(N)`: non-generic address space number for DWARF
     /// `DW_AT_address_class`.
     AddressSpace,
+    /// `deprecated`, with an optional message.
+    Deprecated,
+    /// `availability(platform, ...)`, clang's and Darwin GCC's.
+    Availability,
+    /// clang's `unavailable`, with an optional message: a use is an error.
+    Unavailable,
+    /// WebAssembly `import_module("m")`: an undefined function's import module.
+    ImportModule,
+    /// WebAssembly `import_name("f")`: an undefined function's import field.
+    ImportName,
+    /// WebAssembly `export_name("name")`: a function's export name.
+    ExportName,
+    /// `fallthrough` on a null statement, the annotation -Wimplicit-fallthrough
+    /// takes.
+    Fallthrough,
     /// Parsed with its operands and without effect on the code badc emits.
     Accepted,
 }
@@ -101,7 +116,7 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("alias", Alias, Gnu),
     ("visibility", Visibility, Gnu),
     ("patchable_function_entry", PatchableFunctionEntry, Gnu),
-    ("deprecated", Accepted, Gnu),
+    ("deprecated", Deprecated, Gnu),
     ("const", Accepted, Gnu),
     ("pure", Accepted, Gnu),
     ("malloc", Accepted, Gnu),
@@ -112,6 +127,9 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("nonnull", Nonnull, Gnu),
     ("returns_nonnull", ReturnsNonnull, Gnu),
     ("address_space", AddressSpace, Gnu),
+    ("import_module", ImportModule, Gnu),
+    ("import_name", ImportName, Gnu),
+    ("export_name", ExportName, Gnu),
     ("warn_unused_result", Accepted, Gnu),
     ("alloc_size", Accepted, Gnu),
     ("alloc_align", Accepted, Gnu),
@@ -119,36 +137,34 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("cold", Accepted, Gnu),
     ("hot", Accepted, Gnu),
     ("may_alias", Accepted, Gnu),
-    ("fallthrough", Accepted, Gnu),
+    ("fallthrough", Fallthrough, Gnu),
     ("nothrow", Accepted, Gnu),
     ("returns_twice", ReturnsTwice, Gnu),
     ("noclone", Accepted, Gnu),
     ("error", CallDiagnostic, Gnu),
     ("warning", CallDiagnostic, Gnu),
-    ("unavailable", Accepted, Gnu),
+    ("unavailable", Unavailable, Gnu),
+    ("availability", Availability, Gnu),
     // Validated for its feature names; badc emits every instruction its
     // intrinsic surface carries on x86-64, so it selects nothing further.
     ("target", Accepted, Gnu),
 ];
 
-fn lookup(name: &str) -> Option<(Attr, Spelling)> {
+fn lookup(name: &str) -> Option<&'static (&'static str, Attr, Spelling)> {
     let core = (name.strip_prefix("__").and_then(|n| n.strip_suffix("__")))
         .filter(|n| !n.is_empty())
         .unwrap_or(name);
-    TABLE
-        .iter()
-        .find(|(n, ..)| *n == core)
-        .map(|&(_, a, s)| (a, s))
+    TABLE.iter().find(|(n, ..)| *n == core)
 }
 
-/// The attribute `name` names, bare or as `__name__`, in any spelling.
-pub(crate) fn attribute(name: &str) -> Option<Attr> {
-    lookup(name).map(|(a, _)| a)
+/// The canonical spelling and effect of a bare or reserved attribute name.
+pub(crate) fn attribute(name: &str) -> Option<(&'static str, Attr)> {
+    lookup(name).map(|&(n, a, _)| (n, a))
 }
 
 /// The GNU attribute `name` names, which `__has_attribute` reports.
 pub(crate) fn gnu_attribute(name: &str) -> Option<Attr> {
-    lookup(name).and_then(|(a, s)| (s == Gnu).then_some(a))
+    lookup(name).and_then(|&(_, a, s)| (s == Gnu).then_some(a))
 }
 
 #[cfg(test)]
@@ -163,6 +179,6 @@ mod tests {
         }
         assert_eq!(attribute("_packed_"), None);
         assert_eq!(gnu_attribute("maybe_unused"), None);
-        assert_eq!(attribute("maybe_unused"), Some(Unused));
+        assert_eq!(attribute("maybe_unused"), Some(("maybe_unused", Unused)));
     }
 }

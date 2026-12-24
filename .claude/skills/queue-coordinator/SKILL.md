@@ -76,7 +76,7 @@ Gate the combined head before every push: the queues' lanes cover each series on
 own base, not their combination.
 
 ```
-bash .claude/skills/queue-coordinator/scripts/run_gate.sh   # takes the box locks first
+bash .claude/skills/queue-coordinator/scripts/run_gate.sh   # each Linux lane takes its box's locks
 ```
 
 The user pushes (or asks the coordinator to); ask first. After the push, run

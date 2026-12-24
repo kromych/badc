@@ -22,19 +22,19 @@ Disassembly of section .text:
                	str	w1, [x0, #0x20]
                	mov	x0, #0xb                // =11
                	movk	x0, #0xb, lsl #32
-               	stur	x0, [x29, #-0x48]
-               	stur	x0, [x29, #-0x40]
-               	stur	x0, [x29, #-0x38]
-               	stur	x0, [x29, #-0x30]
-               	stur	x0, [x29, #-0x28]
+               	str	x0, [sp, #0x8]
+               	str	x0, [sp, #0x10]
+               	str	x0, [sp, #0x18]
+               	str	x0, [sp, #0x20]
+               	str	x0, [sp, #0x28]
                	mov	x0, #0xb                // =11
                	mov	x2, #0xb                // =11
                	movk	x2, #0xb, lsl #32
-               	sub	x1, x29, #0x48
-               	stur	x2, [x29, #-0x20]
-               	stur	x2, [x29, #-0x18]
-               	stur	x2, [x29, #-0x10]
-               	stur	w0, [x29, #-0x8]
+               	add	x1, sp, #0x8
+               	str	x2, [sp, #0x30]
+               	str	x2, [sp, #0x38]
+               	str	x2, [sp, #0x40]
+               	str	w0, [sp, #0x48]
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0x20]
                	cmp	w0, #0x1
@@ -54,9 +54,9 @@ Disassembly of section .text:
                	mov	x2, #0x5                // =5
                	str	w2, [x1, #0x20]
                	fmov	s0, #3.00000000
-               	stur	s0, [x29, #-0x10]
-               	ldur	w2, [x29, #-0x10]
-               	stur	w2, [x29, #-0x8]
+               	str	s0, [sp, #0x40]
+               	ldr	w2, [sp, #0x40]
+               	str	w2, [sp, #0x48]
                	ldrsw	x2, [x1, #0x20]
                	cmp	w2, #0x5
                	b.eq	<addr>
@@ -69,19 +69,19 @@ Disassembly of section .text:
                	str	w0, [x1, #0x20]
                	mov	x0, #0x13               // =19
                	movk	x0, #0x13, lsl #32
-               	stur	x0, [x29, #-0x48]
-               	stur	x0, [x29, #-0x40]
-               	stur	x0, [x29, #-0x38]
-               	stur	x0, [x29, #-0x30]
-               	stur	x0, [x29, #-0x28]
+               	str	x0, [sp, #0x8]
+               	str	x0, [sp, #0x10]
+               	str	x0, [sp, #0x18]
+               	str	x0, [sp, #0x20]
+               	str	x0, [sp, #0x28]
                	mov	x0, #0x13               // =19
                	mov	x2, #0x13               // =19
                	movk	x2, #0x13, lsl #32
-               	sub	x1, x29, #0x48
-               	stur	x2, [x29, #-0x20]
-               	stur	x2, [x29, #-0x18]
-               	stur	x2, [x29, #-0x10]
-               	stur	w0, [x29, #-0x8]
+               	add	x1, sp, #0x8
+               	str	x2, [sp, #0x30]
+               	str	x2, [sp, #0x38]
+               	str	x2, [sp, #0x40]
+               	str	w0, [sp, #0x48]
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0x20]
                	cmp	w0, #0x1
@@ -110,10 +110,10 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x0, #0xe                // =14
                	b	<addr>
-               	ldur	s1, [x29, #-0x10]
+               	ldr	s1, [sp, #0x40]
                	fcmp	s1, s0
                	b.ne	<addr>
-               	ldur	s1, [x29, #-0x8]
+               	ldr	s1, [sp, #0x48]
                	fcmp	s1, s0
                	b.eq	<addr>
                	mov	x0, #0xd                // =13

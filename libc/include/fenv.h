@@ -32,6 +32,17 @@
 #else
 #define FE_ALL_EXCEPT 0x1f
 #endif
+#elif defined(__wasi__)
+#define FE_TONEAREST  0x000
+#define FE_DOWNWARD   0x400
+#define FE_UPWARD     0x800
+#define FE_TOWARDZERO 0xc00
+#define FE_INVALID    0x01
+#define FE_DIVBYZERO  0x04
+#define FE_OVERFLOW   0x08
+#define FE_UNDERFLOW  0x10
+#define FE_INEXACT    0x20
+#define FE_ALL_EXCEPT 0x3d
 #else
 #define FE_TONEAREST  0x000
 #define FE_DOWNWARD   0x400
@@ -62,6 +73,12 @@ typedef struct {
     unsigned int __fpcr;
     unsigned int __fpsr;
 } fenv_t;
+#elif defined(__wasi__)
+typedef unsigned int fexcept_t;
+typedef struct {
+    unsigned int __round;
+    unsigned int __excepts;
+} fenv_t;
 #else
 /* The x87 fnstenv block, then MXCSR. */
 typedef unsigned short fexcept_t;
@@ -85,6 +102,8 @@ typedef struct {
 static const fenv_t __c5_fe_dfl_env = {0, 0};
 #elif defined(__aarch64__)
 static const fenv_t __c5_fe_dfl_env = {0x3f, 0};
+#elif defined(__wasi__)
+static const fenv_t __c5_fe_dfl_env = {0, 0};
 #else
 static const fenv_t __c5_fe_dfl_env = {0x3f00003f, 0};
 #endif

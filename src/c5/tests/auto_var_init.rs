@@ -152,7 +152,7 @@ fn text_for(src: &str, target: Target, mode: AutoVarInit, optimize: bool) -> all
         optimize,
         ..NativeOptions::default()
     };
-    crate::c5::codegen::lower_for(&program, target, opts)
+    crate::badc_codegen::lower_for(&program, target, opts)
         .unwrap_or_else(|e| panic!("lower: {e}"))
         .text
 }

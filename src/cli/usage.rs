@@ -41,6 +41,8 @@ Output mode -- pick at most one (defaults to a native binary):
                            name no library (flat lookup).
   -bundle_loader <exe>     A bundle binds what <exe> exports to the
                            main executable.
+  -Wl,-stack_size,<hex>    ld64's: the main thread's stack size a
+                           Mach-O executable's LC_MAIN records.
   --list-symbols           Print built-in keywords / library calls /
                            constants and exit.
   --list-diagnostics       Print the diagnostic catalog -- code,
@@ -55,6 +57,10 @@ Output mode -- pick at most one (defaults to a native binary):
   --dump-bindings          Print the library bindings the bundled
                            headers state for --target, one
                            `<soname> <symbol>` per line, and exit.
+  --dump-c-library         Print the C library the bundled headers
+                           describe for --target, as
+                           libc/bindings/<target>.txt records it, and
+                           exit.
   --dump-native-link <obj>...
                            Merge the relocatable objects and print the
                            sections and the symbols the merge defines,
@@ -63,6 +69,12 @@ Output mode -- pick at most one (defaults to a native binary):
                            the build; with no input, only report it.
                            -Wl,-v reports the linker's.
   --version                Print the version and exit.
+  @<file>                  Read arguments from <file>, which may name
+                           other response files; an unreadable one
+                           stays an argument.
+  --rsp-quoting=posix|windows
+                           How a response file splits into arguments:
+                           GNU's (the default) or CommandLineToArgvW's.
   --install [<dir>]        Write every embedded header and the runtime
                            source under <dir> (default $BADC_HOME, else
                            ~/.badc), recreating the include/ + lib/
@@ -81,6 +93,18 @@ Output mode -- pick at most one (defaults to a native binary):
                            the directory the executable sits in -- is
                            read, so the image depends on the command line
                            and the environment alone.
+  --emit-runtime-sets <dir>
+                           Compile the runtime and the on-demand C library
+                           for every native target, at -O0 with debug
+                           information and at -O, under
+                           <dir>/<source fingerprint>, then exit. A link
+                           takes them from the directory
+                           $BADC_RUNTIME_SETS_DIR names, writing a missing
+                           one there, instead of compiling those sources,
+                           unless $BADC_RUNTIME_SOURCE is set. A release
+                           binary embeds them and takes those first.
+  --verify-runtime-sets    Compile the runtime sets the binary embeds again
+                           and check they match, then exit.
   --dump-pp, -E            Run the preprocessor on the input and
                            write the expanded source to `-o`'s path,
                            or to stdout when `-o` is absent or names
@@ -134,6 +158,11 @@ Multi-TU knobs:
                            Searched in the -L directories, then in the
                            standard directories under --sysroot; no
                            other directory is read.
+  -F <dir>                 Framework search path for `-framework`,
+                           ahead of System/Library/Frameworks and
+                           Library/Frameworks under --sysroot.
+  -framework <name>        Link the Mach-O framework `<name>`: its
+                           `.tbd` stub, else its library.
   -u <symbol>, -u<symbol>, --undefined=<symbol>
                            Treat <symbol> as referenced, so the archive
                            member defining it joins the link.
@@ -203,6 +232,7 @@ Multi-TU knobs:
                            SHA-1; fast: lld's 8-byte XXH3), -z
                            max-page-size=, -z
                            [no]pack-relative-relocs, -z [no]execstack,
+                           -z stack-size= (PT_GNU_STACK's size),
                            --[no-]warn-execstack,
                            --[no-]warn-rwx-segments, -z now, -z [no]text,
                            --no-apply-dynamic-relocs, --strip-debug
@@ -231,6 +261,12 @@ Multi-TU knobs:
                            WinMain / wWinMain program is a windows
                            one, as link.exe infers.
   -mwindows, -mconsole     --subsystem=windows / console.
+  --backend-threads=N      Run a lowering's per-function work on at
+                           most N threads of the --jobs budget,
+                           whatever the unit's size; 1 keeps it on
+                           one. Without it a unit of many functions
+                           takes what the budget holds. The output is
+                           the same for every N.
   --jobs N, -jN            Compile independent `.c` sources
                            concurrently in up to N worker threads
                            (capped at the source count). Output is
@@ -446,6 +482,21 @@ Compile knobs:
                            another module resolves it, the data half
                            of the toolchain's -rdynamic. Pair with
                            --export-all for full coverage.
+  --export=<name>          WebAssembly: export symbol <name> (repeatable).
+  --no-entry               WebAssembly: omit the default entry export.
+  --gc-sections            Drop the input sections, or a WebAssembly
+                           module's functions and data, the output
+                           does not reach; --no-gc-sections undoes it.
+  --import-memory          WebAssembly: import `env.memory` instead of
+                           defining linear memory.
+  --initial-memory=N       WebAssembly: initial linear memory size in bytes
+                           (multiple of 65536).
+  --max-memory=N           WebAssembly: maximum linear memory size in bytes
+                           (multiple of 65536).
+  --stack-size=N           WebAssembly: shadow stack size in bytes (default
+                           1048576; also `-Wl,-z,stack-size=N`).
+  --allow-undefined        WebAssembly: emit unresolved references as host
+                           imports instead of failing the link.
   --gnu                    Define the GNU C identity macros (__GNUC__,
                            __VERSION__, __extension__, ...). Off by
                            default: badc implements most but not all of
@@ -596,6 +647,16 @@ Compile knobs:
                            Keep every compiler-generated memory access
                            naturally aligned for its width, as memory
                            that faults on an unaligned access needs.
+  -msimd128, -mno-simd128  WebAssembly: enable or disable 128-bit Wasm SIMD
+                           (defines __wasm_simd128__ and enables vectorization).
+  -mtail-call, -mno-tail-call
+                           WebAssembly: emit return_call / return_call_indirect
+                           for eligible tail calls (defines __wasm_tail_call__).
+  -fwasm-exceptions, -fno-wasm-exceptions
+                           WebAssembly: lower setjmp/longjmp via Wasm Exception
+                           Handling (try_table/throw on __c_longjmp).
+  -matomics, -mno-atomics  WebAssembly: emit 0xFE atomic ops, shared memory,
+                           and $__tls_base / __wasm_init_tls.
   -m[no-]branches-within-32B-boundaries
                            x86-64: start every function at a multiple of
                            32 bytes and pad with NOPs before a jump or a
@@ -827,4 +888,83 @@ macro_rules! c3_usage {
     };
 }
 
-pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!(), c3_usage!());
+#[cfg(feature = "zig")]
+macro_rules! zig_usage {
+    () => {
+        "
+
+Zig options (the `zig` feature; `.zig` inputs are Zig sources):
+  -x zig                   Take the inputs after it as Zig sources.
+  --zig-no-stdlib          Load no bundled Zig `std` module.
+  --zig-std=<dir>          Load Zig `std` from <dir> instead of the bundled
+                           standard library.
+  --zig-module=<name>=<path>
+                           The module <name> rooted at <path>: the --zig-dep
+                           options after it are its dependencies.
+  --zig-dep=<name>=<path>  `@import(\"<name>\")` in the files of the last
+                           --zig-module, or of the root module before any,
+                           is the module rooted at <path>. A `.h` <path>
+                           is a C header, translated as --zig-translate-c
+                           does under the C options.
+  --zig-translate-c        Print each C source's declarations and macros as
+                           a Zig module, as `zig translate-c` does; the C
+                           options apply.
+  --zig-test               Synthesize a `main` that runs every `test` block.
+  --zig-test-filter=<pat>  Run only `test` blocks whose fully qualified name
+                           (`<file>.test.<name>`) contains <pat>.
+  --zig-test-runner=<path> The root module of a --zig-test build, which runs
+                           the tests through `builtin.test_functions`; with
+                           --zig-std, Zig's `compiler/test_runner.zig` is the
+                           default.
+  --zig-mode=<mode>        Build mode (`debug`, `release-safe`, `release-fast`,
+                           `release-small`) exposed via `@import(\"builtin\")`;
+                           a release mode implies -O unless an -O option
+                           names the level."
+    };
+}
+
+#[cfg(not(feature = "zig"))]
+macro_rules! zig_usage {
+    () => {
+        ""
+    };
+}
+
+#[cfg(feature = "fortran")]
+macro_rules! fortran_usage {
+    () => {
+        "
+
+Fortran options (the `fortran` feature):
+  .f90 / .f95 / .f03 / .f08  Free-form Fortran source (.F90 / .F95 / .F03 / .F08
+                             preprocess with the C preprocessor first).
+  .f / .for / .f77 / .ftn    Fixed-form Fortran source (.F / .FOR / .F77 / .FTN
+                             preprocess with the C preprocessor first).
+  -x fortran | f90 | f95 | f03 | f08 | f77 | f90-cpp-input | f77-cpp-input
+                             Take the inputs after it as Fortran sources.
+  -ffree-form, -ffixed-form  Override free-form or fixed-form source layout.
+  -ffixed-line-length-none, -ffixed-line-length-<N>
+                             Override the fixed-form right column margin (default 72).
+  -fdefault-real-8           Promote default REAL to 8-byte double precision.
+  -fdefault-double-8         Keep DOUBLE PRECISION at 8 bytes (no-op).
+  -fdefault-integer-8        Promote default INTEGER to 8-byte integer.
+  -fimplicit-none            Require explicit declarations in every program unit.
+  -cpp, -nocpp               Enable or disable C preprocessing for Fortran inputs.
+  -J <dir>                   Directory for emitted and searched `.mod` files."
+    };
+}
+
+#[cfg(not(feature = "fortran"))]
+macro_rules! fortran_usage {
+    () => {
+        ""
+    };
+}
+
+pub(crate) const USAGE: &str = concat!(
+    base_usage!(),
+    m2_usage!(),
+    c3_usage!(),
+    zig_usage!(),
+    fortran_usage!()
+);

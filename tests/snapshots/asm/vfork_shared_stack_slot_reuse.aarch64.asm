@@ -115,8 +115,7 @@ Disassembly of section .text:
                	add	x16, x0, #0xb
                	str	x16, [sp, #0xa8]
                	bl	<addr>
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	bl	<addr>
@@ -130,8 +129,8 @@ Disassembly of section .text:
                	ret
                	cbz	w0, <addr>
                	mov	x2, #0x0                // =0
-               	stur	w2, [x29, #-0x8]
-               	sub	x1, x29, #0x8
+               	str	w2, [sp, #0xc8]
+               	add	x1, sp, #0xc8
                	bl	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

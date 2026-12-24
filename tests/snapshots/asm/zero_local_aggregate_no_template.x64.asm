@@ -32,8 +32,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)
-               	movq	(%rsp,%rdi,8), %rax
-               	jmpq	*%rax
+               	jmpq	*(%rsp,%rdi,8)
                	movl	$0xa, %eax
                	addq	$0x18, %rsp
                	retq

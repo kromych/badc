@@ -24,7 +24,7 @@ i386 ones (boot setup, the real-mode blob, the 32-bit vDSO), and writes the
 dynamic metadata and symbol versions of all three vDSOs.
 [The kernel page](./linux-kernel.md) has the details.
 
-## Target five platforms from any host
+## Compile for five native targets and WebAssembly
 
 badc writes Mach-O, ELF, and PE32+ directly:
 
@@ -40,12 +40,17 @@ M1's ARMv8.4-A ([baseline](./native-compilation.md#instruction-set-baseline)).
 A macOS image carries the ad-hoc code signature Apple's linker writes, so one
 built on Linux or Windows runs on a Mac as written.
 
+It also writes WebAssembly modules: freestanding (`wasm32`, `wasm64`) or WASI
+Preview 1 commands with a bundled C library (`wasm32-wasi`, `wasm64-wasi`),
+and relocatable objects its linker joins with clang's
+([WebAssembly and WASI](./native-compilation.md#webassembly-and-wasi)).
+
 ## Ship as one binary
 
 The headers and the C runtime are built into the binary; `--install` writes
-them to disk for editing. badc needs no `ld`, `lld`, or `link.exe`, and its
-linker can stand in for `LD=` in an existing build. It assembles `.s` and `.S`
-files and inline `asm`.
+them to disk for editing. badc needs no `ld`, `lld`, `wasm-ld`, or `link.exe`,
+and its linker can stand in for `LD=` in an existing build. It assembles `.s`
+and `.S` files and inline `asm`.
 
 ## Optimize
 
@@ -58,9 +63,10 @@ and every push to `master`; the results are at
 ## Emit debug info
 
 `-g` writes DWARF version 4 for lldb, gdb, rr, and profilers, so breakpoints,
-watchpoints, and structure layouts work. On Windows targets the DWARF is in
-the PE image, and a `-g` link writes the PDB beside it, named by the image's
-debug directory. The `-g<level>`, `-ggdb`, `-gdwarf`, and
+watchpoints, and structure layouts work. On macOS a `-g` link writes the
+DWARF to the image's dSYM bundle beside it, as `dsymutil` does. On Windows
+targets the DWARF is in the PE image, and a `-g` link writes the PDB beside
+it, named by the image's debug directory. The `-g<level>`, `-ggdb`, `-gdwarf`, and
 `-gdwarf-<n>` spellings are accepted. A request badc cannot meet, such as
 DWARF 5 or `-gdwarf64`, reports B7011 `dwarf-output`, and the compile
 continues with DWARF 4.
@@ -86,13 +92,13 @@ interpreter that keeps code apart from data and can check every heap access
 ([`--interp` and `--jit`](./interpreter.md)). A `.c` file that starts with a
 `#!` line can be run directly.
 
-## Compile Modula-2, Hare and C3
+## Compile Modula-2, Hare, C3, Zig, and Fortran
 
-Opt-in frontends lower Modula-2 (ISO, PIM and gm2's dialects), Hare 0.26.3
-and C3 onto the same SSA IR as C, so programs in them run under `--interp`
-and `--jit`, are optimized, and are emitted for the five targets. Modula-2
-and C3 sources share a command line with C and call it, and are called from
-it, under the C ABI ([additional frontends](./additional-frontends.md)).
+The [opt-in frontends](./languages.md) in `badc-x` lower their sources to the
+same SSA IR as C. They share the optimizer, interpreter, host JIT, and code
+generators for the five native targets and the four WebAssembly targets.
+Modula-2, C3, Zig, and Fortran sources can share a command line with C
+sources. Calls in either direction use the target's C ABI.
 
 ## Be a library
 

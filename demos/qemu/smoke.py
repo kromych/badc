@@ -607,15 +607,40 @@ def _drive_boot(cmd: list[str], stall: float) -> tuple[int | None, str, str]:
     while alive() and p.poll() is None:
         time.sleep(0.2)
     rc = p.poll()
+    serial = out()
     capture = ""
     if rc is None:
-        capture = _stall_capture(p.pid)
+        capture = _guest_cpus(p, out, len(serial)) + _stall_capture(p.pid)
         p.kill()
         try:
             p.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
-    return rc, out(), capture
+    return rc, serial, capture
+
+
+# The lines of `info registers -a` that name a vCPU and give its pc: x86's
+# `RIP=` line also carries `HLT=`, AArch64's first line holds `PC=`.
+_CPU_STATE = ("CPU#", "RIP=", " PC=")
+
+
+def _guest_cpus(p: subprocess.Popen, read, start: int) -> str:
+    """Each guest vCPU's pc, and on x86 whether it is halted, twice a second
+    apart, from the monitor that -nographic multiplexes onto the serial
+    console (Ctrl-A c switches to it). `read` gives the console output, of
+    which the replies are what follows `start`."""
+    try:
+        assert p.stdin is not None
+        p.stdin.write(b"\x01c")
+        for _ in range(2):
+            p.stdin.write(b"info registers -a\n")
+            p.stdin.flush()
+            time.sleep(1)
+    except (BrokenPipeError, OSError) as e:
+        return f"--- guest vCPUs: monitor unavailable: {e} ---\n"
+    lines = read()[start:].splitlines()
+    state = [ln.strip() for ln in lines if any(k in ln for k in _CPU_STATE)]
+    return "--- guest vCPUs (info registers -a, twice) ---\n" + "\n".join(state) + "\n"
 
 
 def _thread_ticks(pid: int) -> dict[int, tuple[str, int]]:
@@ -944,15 +969,24 @@ def _boot_result(ok: bool, reason: str, out: str, best_effort: bool) -> None:
 
 def self_test() -> int:
     """A process that prints once and then nothing is given up on after the
-    silence budget, captured, and killed."""
+    silence budget, captured, and killed. The stand-in answers the monitor's
+    `info registers -a`, whose vCPU lines go to the capture and not to the
+    serial log."""
     stand_in = [sys.executable, "-c",
-                "import time; print('Linux version stand-in', flush=True); time.sleep(600)"]
+                "import sys\nprint('Linux version stand-in', flush=True)\n"
+                "for line in sys.stdin:\n"
+                "    if 'info registers' in line:\n"
+                "        print('CPU#0\\nRAX=0\\nRIP=0000000000000001 HLT=1', flush=True)\n"]
     t0 = time.time()
     rc, out, capture = _drive_boot(stand_in, 2.0)
     assert rc is None and "Linux version stand-in" in out, (rc, out)
+    assert "CPU#0" not in out and capture.count("RIP=0000000000000001 HLT=1") == 2, (out, capture)
+    assert "RAX=" not in capture, capture
     assert time.time() - t0 < 2.0 * BOOT_CAP_FACTOR + 130, time.time() - t0
-    head, tail = capture.splitlines()[0], capture.splitlines()[-1]
-    assert head.startswith("--- stall capture: pid ") and tail == "--- end of stall capture ---", capture
+    lines = capture.splitlines()
+    assert lines[0] == "--- guest vCPUs (info registers -a, twice) ---", capture
+    head = next(ln for ln in lines if ln.startswith("--- stall capture: pid "))
+    assert lines[-1] == "--- end of stall capture ---", capture
     pid = int(head.split()[4])
     assert not Path(f"/proc/{pid}").is_dir() or "zombie" in Path(f"/proc/{pid}/status").read_text(), pid
     stacks = "Thread" in capture and "#0" in capture

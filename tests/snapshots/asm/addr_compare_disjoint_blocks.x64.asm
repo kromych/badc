@@ -34,7 +34,7 @@ Disassembly of section .text:
                	cmpq	%rdx, %rsi
                	sete	%al
                	movzbq	%al, %rax
-               	leaq	(%rax,%rax,2), %rax
+               	leal	(%rax,%rax,2), %eax
                	movb	%al, <rip> # <addr>
                	testl	%eax, %eax
                	je	<addr>
@@ -49,8 +49,7 @@ Disassembly of section .text:
                	leaq	0x1(%rcx), %rdi
                	cmpq	%rsi, %rdx
                	cmoveq	%rdi, %rcx
-               	incq	%rax
-               	nopl	(%rax)
+               	incl	%eax
                	cmpl	$0x4, %eax
                	jl	<addr>
                	testl	%ecx, %ecx

@@ -33,18 +33,14 @@ Disassembly of section .text:
                	movl	$0x6, %ecx
                	movl	%ecx, <rip> # <addr>
                	movl	$0x8, <rip> # <addr>
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	$0x7, %rdx
+               	cmpq	$0x7, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	$0x9, %rdx
+               	cmpq	$0x9, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %edx # <addr>
-               	cmpl	$0x5, %edx
+               	cmpl	$0x5, <rip> # <addr>
                	je	<addr>
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x6, %eax
+               	cmpl	$0x6, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	retq

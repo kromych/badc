@@ -31,8 +31,8 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	addq	$0x7, %rax
-               	subq	$0x2a, %rax
+               	addl	$0x7, %eax
+               	subl	$0x2a, %eax
                	retq
 
 <boot>:

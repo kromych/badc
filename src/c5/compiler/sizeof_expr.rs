@@ -4,12 +4,18 @@
 //! `__builtin_choose_expr`, `__builtin_has_attribute`,
 //! `__builtin_constant_p`.
 
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::ast::Spelling;
+use super::super::token::Token;
 use super::expr::TypeName;
-use super::types::{is_struct_value_ty, remove_ptr_level, struct_id_of, struct_ptr_depth};
-use super::{Compiler, Extent, ObjectRef, StructField};
+use super::{Compiler, Extent, ObjectRef};
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::ir::object_size_fallback;
+use crate::badc_codegen::types::StructField;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
+    is_struct_value_ty, remove_ptr_level, struct_id_of, struct_ptr_depth,
+};
 
 impl Compiler {
     /// Whether `sizeof ( id )` is the bare-identifier form: the identifier
@@ -74,6 +80,7 @@ impl Compiler {
         // size the `sizeof` site must read at runtime (C99 6.5.3.4p2).
         self.pending.sizeof_vla_size_slot = None;
         self.pending.sizeof_vla_store = None;
+        self.pending.sizeof_spelling = None;
         // C99 6.5.3.4 admits `sizeof unary-expression` and
         // `sizeof ( type-name )`: a `(` consumed for a type name is put back
         // when the content is an expression, so a trailing `->` / `.` / `[`
@@ -88,6 +95,13 @@ impl Compiler {
         let mut had_paren = leading_paren;
         let total: i64 = if had_paren && self.lex_is_type_start() {
             let type_name = self.parse_type_name()?;
+            let t = &type_name;
+            let plain = t.dims.is_empty() && t.fn_ty.is_none() && t.fn_ptr_indirection.is_none();
+            let alone = t.typedef.is_some() && !t.declarator;
+            if !t.is_vla && (plain || alone) {
+                let (ty, typedef) = (t.ty, t.typedef);
+                self.pending.sizeof_spelling = Some(Spelling::SizeofType { ty, typedef, alone });
+            }
             self.sizeof_type_name(&type_name)?
         } else if self.lex.tk == Token::Id
             && self.symbols[self.lex.curr_id_idx].class != 0
@@ -103,6 +117,7 @@ impl Compiler {
             // takes the expression path and its diagnostics.
             let idx = self.lex.curr_id_idx;
             self.mark_unevaluated_use(idx);
+            self.warn_deprecated_use(idx);
             let var_ty = self.symbols[idx].type_;
             let arr = self.symbols[idx].array_size;
             let class = self.symbols[idx].class;
@@ -127,6 +142,7 @@ impl Compiler {
                 self.pending.sizeof_vla_size_slot = Some(self.symbols[idx].vla_size_slot);
             }
             self.next()?;
+            self.pending.sizeof_spelling = self.zig_sizeof_object(idx).map(Spelling::SizeofExpr);
             if self.symbols[idx].is_zero_len_array {
                 // `T x[] = {}`: 0 bytes; the `array_size == 0` scalar encoding
                 // would report `sizeof(T)`.
@@ -165,7 +181,9 @@ impl Compiler {
                     // incomplete.
                     let incomplete = p.last_array_decay_dims.first() == Some(&-1);
                     let (count, bytes) = (p.last_array_decay_size, p.last_array_decay_bytes);
-                    (c.ty, c.value_is_fn_designator(), count, bytes, incomplete)
+                    let function = c.value_is_fn_designator();
+                    c.pending.sizeof_spelling = c.zig_sizeof_operand(count, bytes, function);
+                    (c.ty, function, count, bytes, incomplete)
                 },
             )?;
             self.drop_operand_array_decay();
@@ -228,7 +246,7 @@ impl Compiler {
             match self.ast.expr(id) {
                 Expr::Cast { child, .. } => id = *child,
                 Expr::Binary {
-                    op: super::super::ir::BinOp::Add | super::super::ir::BinOp::Sub,
+                    op: crate::badc_codegen::ir::BinOp::Add | crate::badc_codegen::ir::BinOp::Sub,
                     lhs,
                     ..
                 } => id = *lhs,
@@ -245,7 +263,7 @@ impl Compiler {
         }
     }
 
-    pub(super) fn parse_object_size_builtin(&mut self) -> Result<(), C5Error> {
+    pub(super) fn parse_object_size_builtin(&mut self, name: &str) -> Result<(), C5Error> {
         // The call dispatch consumed `__builtin_object_size (`.
         self.drop_operand_array_decay();
         self.pending.object_size_operands += 1;
@@ -258,20 +276,20 @@ impl Compiler {
         let (designated, operand) = parsed?;
         self.drop_operand_array_decay();
         if self.lex.tk != ',' {
-            return Err(self.compile_err(Code::SYNTAX, "`,` expected in `__builtin_object_size`"));
+            return Err(self.compile_err(Code::SYNTAX, alloc::format!("`,` expected in `{name}`")));
         }
         self.next()?;
         let kind = self.parse_constant_int()?;
         if !(0..=3).contains(&kind) {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
-                "`__builtin_object_size` type must be 0..=3",
+                alloc::format!("`{name}` type must be 0..=3"),
             ));
         }
         if self.lex.tk != ')' {
             return Err(self.compile_err(
                 Code::SYNTAX,
-                "`)` expected to close `__builtin_object_size`",
+                alloc::format!("`)` expected to close `{name}`"),
             ));
         }
         self.next()?;
@@ -300,7 +318,7 @@ impl Compiler {
             );
             let node = self.ast.push_expr(
                 super::super::ast::Expr::Intrinsic {
-                    kind: crate::c5::op::Intrinsic::ObjectSize as i64,
+                    kind: crate::badc_codegen::op::Intrinsic::ObjectSize as i64,
                     args: alloc::vec![id, type_lit],
                     ty,
                 },
@@ -312,7 +330,7 @@ impl Compiler {
         }
         let v = match extent {
             Some(e) => e.remaining(),
-            None => object_size_fallback(kind),
+            None => object_size_fallback(kind, self.target),
         };
         self.emit_imm(v);
         self.ast_emit_int_lit(v, self.ty);
@@ -660,7 +678,7 @@ impl Compiler {
                 let pos = self.ast_src_pos();
                 let node = self.ast.push_expr(
                     super::super::ast::Expr::Intrinsic {
-                        kind: crate::c5::op::Intrinsic::ConstantP as i64,
+                        kind: crate::badc_codegen::op::Intrinsic::ConstantP as i64,
                         args: alloc::vec![id],
                         ty: self.ty,
                     },
@@ -689,8 +707,8 @@ impl Compiler {
     /// accesses, and division do not.
     fn constant_p_operand_defers(&self, id: super::super::ast::ExprId) -> bool {
         use super::super::ast::{Expr, UnOp};
-        use super::super::ir::BinOp;
-        use super::types::{is_struct_value_ty, is_volatile_ty, segment_of_ty};
+        use crate::badc_codegen::ir::BinOp;
+        use crate::badc_codegen::types::{is_struct_value_ty, is_volatile_ty, segment_of_ty};
         let plain_load =
             |ty| !is_volatile_ty(ty) && segment_of_ty(ty).is_none() && !is_struct_value_ty(ty);
         match self.ast.expr(id) {
@@ -972,10 +990,4 @@ impl Compiler {
         self.mark_unevaluated_use(idx);
         Ok(Some(align))
     }
-}
-
-/// `__builtin_object_size`'s answer where the size is not known: the
-/// maximum forms (types 0 and 1) `(size_t)-1`, the minimum forms 0.
-pub(crate) fn object_size_fallback(kind: i64) -> i64 {
-    if kind & 2 == 0 { -1 } else { 0 }
 }

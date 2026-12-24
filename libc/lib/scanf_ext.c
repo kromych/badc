@@ -7,7 +7,7 @@
 // and strtold. Elsewhere the file is empty; the link offers it like an
 // archive member.
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasi__)
 
 #include <ctype.h>
 #include <limits.h>
@@ -21,18 +21,23 @@
 #include <wchar.h>
 #include <wctype.h>
 
-void __c5_lock_stream(FILE *stream);
-void __c5_unlock_stream(FILE *stream);
 
 // A stream, or a string of narrow or `wide` characters; `count` characters
-// read so far, for %n.
+// read so far, for %n; the UCRT's scanner `options`.
 struct input {
     FILE *f;
     const unsigned char *s;
     const wchar_t *ws;
     int wide;
     size_t count;
+    unsigned long long options;
 };
+
+// _CRT_INTERNAL_SCANF_SECURECRT: each %c, %s and %[ destination is followed
+// by its size. _LEGACY_WIDE_SPECIFIERS: a wide function's %c, %s and %[
+// store wide characters, and its %C and %S narrow ones.
+#define SECURE 1ULL
+#define LEGACY_WIDE 2ULL
 
 static int get(struct input *in) {
     int c;
@@ -247,11 +252,11 @@ static int in_set(struct format f, size_t a, size_t b, int c) {
 // %c, %s and %[: the characters of the field, stored through `p` unless it
 // is NULL, converted to the destination's width by mbrtowc or wcrtomb.
 static int scan_chars(struct input *in, size_t width, unsigned conv, struct format f,
-                      size_t set, size_t set_end, void *p, int wdest) {
-    char *np = p;
+                      size_t set, size_t set_end, void *p, int wdest, size_t cap) {
+    char *np = p, mb[MB_LEN_MAX];
     wchar_t *wp = p;
     mbstate_t st;
-    size_t n = 0, want = width;
+    size_t n = 0, want = width, room = cap - (cap && conv != 'c');
     int c;
     memset(&st, 0, sizeof st);
     while ((c = next(in, &width)) != EOF) {
@@ -262,6 +267,14 @@ static int scan_chars(struct input *in, size_t width, unsigned conv, struct form
         ++n;
         if (!p)
             continue;
+        size_t need = 1;
+        if (in->wide && !wdest && (need = wcrtomb(mb, (wchar_t)c, &st)) == (size_t)-1)
+            return 0;
+        if ((size_t)(wdest ? wp - (wchar_t *)p : np - (char *)p) + need > room) {
+            if (cap)
+                memset(p, 0, wdest ? sizeof(wchar_t) : 1);
+            return 0;
+        }
         if (in->wide == wdest) {
             if (wdest)
                 *wp++ = (wchar_t)c;
@@ -274,10 +287,8 @@ static int scan_chars(struct input *in, size_t width, unsigned conv, struct form
                 return 0;
             wp += r != (size_t)-2;
         } else {
-            size_t r = wcrtomb(np, (wchar_t)c, &st);
-            if (r == (size_t)-1)
-                return 0;
-            np += r;
+            memcpy(np, mb, need);
+            np += need;
         }
     }
     if (!n || (conv == 'c' && n != want))
@@ -327,12 +338,14 @@ static int scan(struct input *in, const void *format, va_list ap) {
         }
         int suppress = at(f, i) == '*';
         size_t width = 0, isize = sizeof(int);
-        int fkind = 0, wdest = 0;
+        int legacy = in->wide && (in->options & LEGACY_WIDE);
+        int fkind = 0, wdest = legacy;
         for (i += suppress; at(f, i) >= '0' && at(f, i) <= '9'; ++i)
             width = width * 10 + (at(f, i) - '0');
         switch (at(f, i)) {
         case 'h':
             isize = at(f, i + 1) == 'h' ? (++i, 1) : sizeof(short);
+            wdest = 0;
             ++i;
             break;
         case 'l':
@@ -366,7 +379,7 @@ static int scan(struct input *in, const void *format, va_list ap) {
             break;
         ++i;
         if (conv == 'S' || conv == 'C') {
-            wdest = 1;
+            wdest = !legacy;
             conv = conv == 'S' ? 's' : 'c';
         }
         if (conv == 'n') {
@@ -390,6 +403,8 @@ static int scan(struct input *in, const void *format, va_list ap) {
         unget(in, c);
         width = width ? width : conv == 'c' ? 1 : SIZE_MAX;
         void *p = suppress ? NULL : va_arg(ap, void *);
+        int sized = p && (in->options & SECURE) && strchr("cs[", (int)conv);
+        size_t cap = sized ? va_arg(ap, unsigned) : SIZE_MAX;
         int ok;
         unsigned long long v;
         struct text t;
@@ -432,7 +447,7 @@ static int scan(struct input *in, const void *format, va_list ap) {
         case 'c':
         case 's':
         case '[':
-            ok = scan_chars(in, width, conv, f, set, set_end, p, wdest);
+            ok = scan_chars(in, width, conv, f, set, set_end, p, wdest, cap);
             break;
         default:
             ok = 0;
@@ -446,14 +461,39 @@ static int scan(struct input *in, const void *format, va_list ap) {
     return assigned;
 }
 
+#ifdef __wasi__
+// A WASI Preview 1 program runs one thread, so a stream takes no lock.
+#define _lock_file(stream) ((void)(stream))
+#define _unlock_file(stream) ((void)(stream))
+#endif
+
 // C11 7.21.2p8: the stream's lock is held across the call.
-int vfscanf(FILE *restrict stream, const char *restrict format, va_list ap) {
-    struct input in = {stream, NULL, NULL, 0, 0};
-    __c5_lock_stream(stream);
+static int scan_stream(FILE *stream, int wide, unsigned long long options, const void *format,
+                       va_list ap) {
+    struct input in = {stream, NULL, NULL, wide, 0, options};
+    _lock_file(stream);
     int r = scan(&in, format, ap);
-    __c5_unlock_stream(stream);
+    _unlock_file(stream);
     return r;
 }
+
+int vfscanf(FILE *restrict stream, const char *restrict format, va_list ap) {
+    return scan_stream(stream, 0, 0, format, ap);
+}
+
+#ifdef _WIN32
+// The UCRT's stream scanners, which an object compiled against its headers
+// calls, scan msvcrt.dll's streams under the caller's options.
+int __stdio_common_vfscanf(unsigned long long options, FILE *stream, const char *format,
+                           _locale_t loc, va_list ap) {
+    return scan_stream(stream, 0, options, format, ap);
+}
+
+int __stdio_common_vfwscanf(unsigned long long options, FILE *stream, const wchar_t *format,
+                            _locale_t loc, va_list ap) {
+    return scan_stream(stream, 1, options, format, ap);
+}
+#endif
 
 int vscanf(const char *restrict format, va_list ap) {
     return vfscanf(stdin, format, ap);
@@ -464,7 +504,7 @@ int vsscanf(const char *restrict s, const char *restrict format, va_list ap) {
     return scan(&in, format, ap);
 }
 
-int fscanf(FILE *stream, const char *fmt, ...) {
+int __c5_fscanf(FILE *stream, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vfscanf(stream, fmt, ap);
@@ -472,7 +512,7 @@ int fscanf(FILE *stream, const char *fmt, ...) {
     return r;
 }
 
-int scanf(const char *fmt, ...) {
+int __c5_scanf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vfscanf(stdin, fmt, ap);
@@ -480,7 +520,7 @@ int scanf(const char *fmt, ...) {
     return r;
 }
 
-int sscanf(const char *src, const char *fmt, ...) {
+int __c5_sscanf(const char *src, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vsscanf(src, fmt, ap);
@@ -489,11 +529,7 @@ int sscanf(const char *src, const char *fmt, ...) {
 }
 
 int vfwscanf(FILE *restrict stream, const wchar_t *restrict format, va_list ap) {
-    struct input in = {stream, NULL, NULL, 1, 0};
-    __c5_lock_stream(stream);
-    int r = scan(&in, format, ap);
-    __c5_unlock_stream(stream);
-    return r;
+    return scan_stream(stream, 1, 0, format, ap);
 }
 
 int vwscanf(const wchar_t *restrict format, va_list ap) {
@@ -505,7 +541,7 @@ int vswscanf(const wchar_t *restrict s, const wchar_t *restrict format, va_list 
     return scan(&in, format, ap);
 }
 
-int fwscanf(FILE *restrict stream, const wchar_t *restrict format, ...) {
+int __c5_fwscanf(FILE *restrict stream, const wchar_t *restrict format, ...) {
     va_list ap;
     va_start(ap, format);
     int r = vfwscanf(stream, format, ap);
@@ -513,7 +549,7 @@ int fwscanf(FILE *restrict stream, const wchar_t *restrict format, ...) {
     return r;
 }
 
-int wscanf(const wchar_t *restrict format, ...) {
+int __c5_wscanf(const wchar_t *restrict format, ...) {
     va_list ap;
     va_start(ap, format);
     int r = vfwscanf(stdin, format, ap);
@@ -521,12 +557,27 @@ int wscanf(const wchar_t *restrict format, ...) {
     return r;
 }
 
-int swscanf(const wchar_t *restrict s, const wchar_t *restrict format, ...) {
+int __c5_swscanf(const wchar_t *restrict s, const wchar_t *restrict format, ...) {
     va_list ap;
     va_start(ap, format);
     int r = vswscanf(s, format, ap);
     va_end(ap);
     return r;
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5_fscanf) __c5_weak_fscanf __asm__("fscanf")
+    __attribute__((weak, alias("__c5_fscanf")));
+__typeof__(__c5_fwscanf) __c5_weak_fwscanf __asm__("fwscanf")
+    __attribute__((weak, alias("__c5_fwscanf")));
+__typeof__(__c5_scanf) __c5_weak_scanf __asm__("scanf")
+    __attribute__((weak, alias("__c5_scanf")));
+__typeof__(__c5_sscanf) __c5_weak_sscanf __asm__("sscanf")
+    __attribute__((weak, alias("__c5_sscanf")));
+__typeof__(__c5_swscanf) __c5_weak_swscanf __asm__("swscanf")
+    __attribute__((weak, alias("__c5_swscanf")));
+__typeof__(__c5_wscanf) __c5_weak_wscanf __asm__("wscanf")
+    __attribute__((weak, alias("__c5_wscanf")));
 
 #endif

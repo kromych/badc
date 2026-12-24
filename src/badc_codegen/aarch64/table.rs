@@ -1,0 +1,2019 @@
+//! Table-driven AArch64 (A64) encoder.
+//!
+//! Every A64 instruction is one 32-bit little-endian word: a fixed base with
+//! named bit-fields spliced in. The catalog in [`super::isa_a64_table`] is
+//! generated from an external instruction-set database (see
+//! `tools/gen_isa_a64.py`) as a base word plus a field list; this module packs
+//! concrete operand values into those fields. Some fields need a computed
+//! encoding rather than a raw value -- the logical-immediate bitmask, the
+//! move-wide `hw` shift -- which the field kind selects.
+//!
+//! Register numbers are architectural (0..31, 31 = xzr/sp per context). The
+//! `sf` bit (W vs X) is baked into the two separate catalog rows.
+
+use alloc::format;
+use alloc::string::String;
+
+use super::encode::encode_logical_imm;
+
+/// A field of a form: where a value lands in the 32-bit word and how the
+/// operand that feeds it is encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Field {
+    /// A register spliced at bit `shift`, fed by the operand at index `op`.
+    /// The value is a plain register's number or a memory operand's base
+    /// register; the operand widths (`sf`) are baked into the base word.
+    Reg { op: u8, shift: u8 },
+    /// A raw unsigned immediate: `shift` = low bit, `width` = bit count. Fed by
+    /// the operand at `op` (index into the instruction's operand list).
+    UImm { op: u8, shift: u8, width: u8 },
+    /// The add/sub-immediate value group: the 12-bit field at bit 10 plus the
+    /// `sh` bit at 22 selecting a left shift of 12. An optional `lsl #0|#12` at
+    /// `shift_op` fixes the shift; without one it comes from the value.
+    AddSubImm { op: u8, shift_op: u8 },
+    /// A two's-complement signed immediate: `shift` = low bit, `width` = bit
+    /// count. Fed by the operand at `op` -- either a plain immediate (`smax`
+    /// imm8) or a memory reference's offset (`ldur`/`ldtr` unscaled imm9).
+    SImm { op: u8, shift: u8, width: u8 },
+    /// A scaled unsigned immediate offset: the written byte offset must be a
+    /// non-negative multiple of `scale`, and the `width`-bit field at `shift`
+    /// holds offset/scale (the `ldrh` #imm*2, `ldrsw` #imm*4 loads/stores).
+    ScaledUImm {
+        op: u8,
+        shift: u8,
+        width: u8,
+        scale: u16,
+    },
+    /// A scaled two's-complement immediate offset: the written byte offset
+    /// must be a multiple of `scale`, and the signed `width`-bit field at
+    /// `shift` holds offset/scale (the `ldp`/`stp` imm7 pair offsets).
+    ScaledSImm {
+        op: u8,
+        shift: u8,
+        width: u8,
+        scale: u16,
+    },
+    /// The index-register group of a register-offset memory operand: Rm at
+    /// bit 16, the extend option at 13, and the S bit at 12. A written shift
+    /// must be the access-size log2 `sl2` (S = 1) or 0 (S = 0; for a byte
+    /// access `lsl #0` written out is the S = 1 form, as the assembler
+    /// encodes it). The base register is a separate `Reg` field.
+    MemRegIdx { op: u8, sl2: u8 },
+    /// The 13-bit logical-immediate bitmask field (`N:immr:imms` at bit 10),
+    /// computed from the operand value. `is64` selects the 64/32-bit element.
+    LogicalImm { op: u8, is64: bool },
+    /// Like [`Field::LogicalImm`] but encoding the bitwise complement of the
+    /// operand value at the `is64` element width. The `bic`/`bics` immediate
+    /// aliases assemble as `and`/`ands` with the inverted bitmask.
+    LogicalImmNot { op: u8, is64: bool },
+    /// Move-wide 16-bit immediate at bit 5.
+    MovImm { op: u8 },
+    /// Move-wide `hw` shift-amount/16 at bit 21, from an optional `lsl #s`
+    /// operand (absent = 0).
+    MovHw { op: u8 },
+    /// Left-shift amount for a `lsl #n` alias encoded through `ubfm`/`ubfm`:
+    /// `immr = (-n) mod width` at bit 16, `imms = width-1-n` at bit 10.
+    LslAlias { op: u8, is64: bool },
+    /// Logical/arithmetic right-shift `#n` for the `lsr`/`asr` aliases: `immr`
+    /// at bit 16 (imms is baked in the base word).
+    ShrAlias { op: u8 },
+    /// 4-bit condition code at bit 12, fed by the operand at `op`. `inv` stores
+    /// the inverted condition for the aliases whose written condition flips
+    /// (`cset`/`csetm`); al/nv have no inversion and are rejected there.
+    Cond { op: u8, inv: bool },
+    /// The shifted-register group: the 2-bit shift kind at bit 22 and the
+    /// 6-bit amount at bit 10, fed by an optional trailing operand (absent =
+    /// LSL #0). `is64` bounds the amount (0..63 vs 0..31); `ror` admits the
+    /// fourth kind, which the arithmetic forms reserve.
+    Shift { op: u8, is64: bool, ror: bool },
+    /// The extended-register group: the 3-bit extend option at bit 13 and the
+    /// 3-bit amount at bit 10, fed by an optional trailing operand (absent =
+    /// UXTX #0 at 64 bits, UXTW #0 at 32). The option also fixes the width of
+    /// the extended register at slot `rm`.
+    Extend { op: u8, rm: u8, is64: bool },
+    /// The SVE predicate-constraint pattern, 5 bits at `shift`, from an
+    /// optional operand (absent = ALL, 31).
+    SvePattern { op: u8, shift: u8 },
+    /// The SVE element-count multiplier `mul #imm` (1..16), stored as imm - 1
+    /// in 4 bits at `shift`, from an optional operand (absent = 1).
+    SveMul { op: u8, shift: u8 },
+    /// A second spelling of the register at slot `first` -- the `Wdn` of the
+    /// signed saturating `Xdn, Wdn` pair -- which must name the same register
+    /// and encodes nothing of its own.
+    SameReg { op: u8, first: u8 },
+    /// A governing predicate in the three-bit field at `shift`: p0 to p7.
+    PLow { op: u8, shift: u8 },
+    /// The merging (`/m`) bit of a `/m`-or-`/z` predicate at `op`.
+    PredMerge { op: u8, shift: u8 },
+    /// The SVE element size: the value `k` at `shift` whose `sizes[k]` is
+    /// the size log2 of the operands in bitmask `a`, which agree, plus that
+    /// of the operands in `b` (a widening form's narrow ones) shifted by 4.
+    /// An unallocated value is 0xFF.
+    SveSize {
+        a: u8,
+        b: u8,
+        shift: u8,
+        sizes: [u8; 4],
+    },
+    /// The SVE 8-bit immediate at bit 5 and its `lsl #8` bit at 13. An
+    /// absent shift is taken when the value needs it; a byte element has
+    /// none. `zop` is an operand giving the element size.
+    SveImm8 {
+        op: u8,
+        shift_op: u8,
+        signed: bool,
+        zop: u8,
+    },
+    /// An SVE shift by an immediate: `tsz:imm3`, the low five bits at `lo`
+    /// and the high two at `hi`, from the element size of operand `zop`
+    /// and the shift, `2 * esize - shift` right and `esize + shift` left.
+    SveShiftImm {
+        op: u8,
+        zop: u8,
+        left: bool,
+        lo: u8,
+        hi: u8,
+    },
+    /// The 13-bit logical immediate at bit 5 of a value replicated across
+    /// the element size of operand `zop`, complemented first for `bic`.
+    SveLogicalImm { op: u8, zop: u8, invert: bool },
+    /// One bit at `shift` choosing the constant `one` over `zero`, as VFP
+    /// imm8 codes; 0xFF is 0.0.
+    SveFpPair {
+        op: u8,
+        shift: u8,
+        zero: u8,
+        one: u8,
+    },
+    /// A VFP imm8 constant at `shift`.
+    VfpImm8 { op: u8, shift: u8 },
+    /// A VFP imm8 constant split as a SIMD modified immediate: `abc` at bit
+    /// 16, `defgh` at bit 5.
+    VfpImm8Split { op: u8 },
+    /// A vector register in a field of `width` bits at `shift`, z0 up to
+    /// z(2^width - 1).
+    ZLow { op: u8, shift: u8, width: u8 },
+    /// The element index of operand `op`: its low `lo_w` bits at `lo` and
+    /// the next `hi_w` at `hi`.
+    SveIndex {
+        op: u8,
+        lo: u8,
+        lo_w: u8,
+        hi: u8,
+        hi_w: u8,
+    },
+    /// The indexed dup's imm2:tsz, `index << (size + 1) | 1 << size`: its
+    /// low five bits at `lo` and the high two at `hi`.
+    SveDupIndex { op: u8, lo: u8, hi: u8 },
+    /// An unsigned immediate split in two: its low `lo_w` bits at `lo` and
+    /// the next `hi_w` at `hi`.
+    SplitImm {
+        op: u8,
+        lo: u8,
+        lo_w: u8,
+        hi: u8,
+        hi_w: u8,
+    },
+    /// The operands in bitmask `a` agree on an element size of the
+    /// `sizes` bitmask, which the form's immediate encodes.
+    SveSizeAgree { a: u8, sizes: u8 },
+    /// The element size of the SIMD vector slots in `a` (a mask of operand
+    /// indices), which agree on it, those in `b` one size wider: the
+    /// `width`-bit field at `shift` holds its log2 (less 2 for a one-bit
+    /// single / double field; none for a size an immediate encodes), and
+    /// `sizes` is the mask of the logs the form takes.
+    VecSize {
+        a: u8,
+        b: u8,
+        shift: u8,
+        width: u8,
+        sizes: u8,
+    },
+    /// A SIMD shift amount in `immh:immb` (bits 16..22) of the element size
+    /// of slot `vop`: `esize + n` left, `2 * esize - n` right.
+    VecShiftImm { op: u8, vop: u8, left: bool },
+    /// `immh:immb` holding the element size of slot `vop` alone: the left
+    /// shift by 0 of an alias (`sxtl`, `uxtl`).
+    VecEsize { vop: u8 },
+    /// An immediate the form fixes, written out (`shll`'s element width).
+    ImmIs { op: u8, value: u8 },
+    /// A SIMD modified immediate of `kind` (0 movi, 1 mvni, 2 orr, 3 bic):
+    /// the 8-bit value in abc (bits 16..18) and defgh (5..9), and cmode
+    /// (12..15) and op (29) chosen from it, the element size of slot `vop`
+    /// and the shift at `shift_op` ([`mod_imm`]).
+    ModImm {
+        op: u8,
+        shift_op: u8,
+        vop: u8,
+        kind: u8,
+    },
+    /// An element index the form fixes (`fmov Vd.D[1], Xn`).
+    ElemIndexIs { op: u8, index: u8 },
+    /// The registers of the slots in the mask `a` are distinct.
+    Distinct { a: u8 },
+    /// A register pair written out: slot `op` an even register, slot
+    /// `op + 1` its successor, which no field holds.
+    RegPair { op: u8 },
+    /// The registers of the slots in the mask `a` are not register 31.
+    NoZr { a: u8 },
+    /// A bitfield alias's written `#lsb, #width` (operands `op` and `op + 1`)
+    /// as the bfm family's immr (bit 16) and imms (bit 10): an extract keeps
+    /// immr = lsb, imms = lsb + width - 1; an insert sets immr = -lsb modulo
+    /// the register size (64 when `wide`), imms = width - 1.
+    Bitfield { op: u8, insert: bool, wide: bool },
+    /// The fraction bits of a fixed-point conversion between a general and
+    /// an FP register, 1 to `max`, as `scale` (bits 10..15) = 64 - fbits.
+    FBitsScale { op: u8, max: u8 },
+    /// An immediate of `count` elements of slot `vop`'s size, written out
+    /// (a replicating load's post-index amount).
+    ImmIsElems { op: u8, vop: u8, count: u8 },
+    /// The base at bit 5 and the signed 4-bit offset at `shift` of an
+    /// [`A64Op::MemVl`] operand, in multiples of `scale` vector lengths.
+    SveMemVl { op: u8, shift: u8, scale: u8 },
+    /// A vector base at bit 5 and its offset at 16, scaled by the memory
+    /// size log2 `msz`.
+    SveZMem { op: u8, msz: u8 },
+    /// A scalar base at bit 5 and a vector index at 16, the index's shift
+    /// the memory size log2 `msz`, and a `sxtw` index's bit at `xs`.
+    SveZMemReg { op: u8, msz: u8, xs: u8 },
+    /// The base at bit 5 and the index at 16 of a register-offset address
+    /// whose index is shifted left by the memory size log2 `msz`; `xzr`
+    /// admits the zero register as the index.
+    SveMemReg { op: u8, msz: u8, xzr: bool },
+}
+
+/// One catalog entry: a base word and the fields spliced into it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Form {
+    pub mnemonic: &'static str,
+    /// Operand shapes this form accepts, in written order.
+    pub ops: &'static [A64Op],
+    pub base: u32,
+    /// Bitmask of operand slots whose register field reads 31 as the stack
+    /// pointer. Register 31 is the zero register in every other slot, so a
+    /// written `sp` there does not name this form.
+    pub sp: u8,
+    pub fields: &'static [Field],
+}
+
+/// The catalog form of `mnemonic` with operand shapes `ops`, for a
+/// code-generator encoder to name in a constant: the search runs when the
+/// constant is evaluated, and a form the catalog lacks fails the build.
+pub(crate) const fn form(mnemonic: &str, ops: &[A64Op]) -> &'static Form {
+    let forms = super::isa_a64_table::FORMS;
+    let mut i = 0;
+    while i < forms.len() {
+        let f = &forms[i];
+        if bytes_eq(f.mnemonic.as_bytes(), mnemonic.as_bytes()) && shapes_eq(f.ops, ops) {
+            return f;
+        }
+        i += 1;
+    }
+    panic!("no catalog form with these operand shapes")
+}
+
+const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn shapes_eq(a: &[A64Op], b: &[A64Op]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        let (x, y) = (a[i].key(), b[i].key());
+        if x[0] != y[0] || x[1] != y[1] || x[2] != y[2] || x[3] != y[3] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `mrs Xt, <sysreg>` when `read`, else `msr <sysreg>, Xt`: `field` is the
+/// 16-bit `op0:op1:CRn:CRm:op2` at bit 5, the L bit fixed by the base word.
+pub(crate) fn sysreg_move(read: bool, rt: u8, field: u16) -> u32 {
+    let base: u32 = if read { 0xD520_0000 } else { 0xD500_0000 };
+    base | (u32::from(field) << 5) | u32::from(rt & 31)
+}
+
+/// `ops` placed into form `f`, which the caller chose: the code generator's
+/// encoding of an instruction. A value the form's fields cannot hold is a
+/// code-generator invariant violation.
+pub(crate) fn place(f: &Form, ops: &[Opnd]) -> u32 {
+    pack(f, ops).unwrap_or_else(|e| panic!("native emit: `{}`: {e}", f.mnemonic))
+}
+
+/// Operand-shape a form slot accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum A64Op {
+    /// A 64-bit `X` register.
+    X,
+    /// A 32-bit `W` register.
+    W,
+    /// A register of either width: the extended-register second source, whose
+    /// width the written extend selects.
+    RegAny,
+    /// An immediate.
+    Imm,
+    /// An optional `lsl #s` shift (move-wide / add-sub-imm); absent = 0.
+    OptLsl,
+    /// An optional `lsl #s` or `msl #s` of a SIMD modified immediate.
+    OptModShift,
+    /// A 64-bit register the instruction writes back, written `Xn!`.
+    XWb,
+    /// An optional shifted-register `<lsl|lsr|asr|ror> #n` group; absent = 0.
+    OptShift,
+    /// An optional extended-register `<extend> {#n}` group; absent = the
+    /// width's identity extend.
+    OptExt,
+    /// A condition code.
+    Cond,
+    /// A base-register memory reference `[Xn|SP]`, with or without an
+    /// immediate offset.
+    Mem,
+    /// A pre-index writeback memory reference `[Xn|SP, #off]!`.
+    MemPre,
+    /// A register-offset memory reference `[Xn|SP, Rm{, <ext> #s}]`.
+    MemReg,
+    /// An optional SVE predicate-constraint pattern (`all`, `vl4`, `#imm`).
+    OptPattern,
+    /// An optional SVE element-count multiplier `mul #imm`.
+    OptMul,
+    /// An SVE vector register written without an element size.
+    Z,
+    /// An SVE vector register of the form's element size (`zN.T`).
+    Zt,
+    /// An SVE vector register of a fixed element size log2 (Q = 4).
+    Zs(u8),
+    /// An SVE predicate register written without an element size.
+    P,
+    /// An SVE predicate register of the form's element size (`pN.T`).
+    Pt,
+    /// An SVE predicate register of a fixed element size log2.
+    Ps(u8),
+    /// A merging governing predicate `pN/m`.
+    PgM,
+    /// A zeroing governing predicate `pN/z`.
+    PgZ,
+    /// A governing predicate `pN/m` or `pN/z`.
+    PgMZ,
+    /// A scalar SIMD&FP register of the element size log2 (`bN` .. `qN`).
+    Fpr(u8),
+    /// A SIMD vector register `vN.T` of a fixed arrangement: the element size
+    /// log2 and Q (128 bits).
+    Vec(u8, bool),
+    /// A SIMD vector register of the form's arrangement ([`Field::VecSize`])
+    /// and Q.
+    Vt(bool),
+    /// An element `vN.T[i]` of a SIMD vector of a fixed element size log2.
+    VecElem(u8),
+    /// A word element written as a dot product's group, of four bytes
+    /// (`vN.4b[i]`, 0) or two halfwords (`vN.2h[i]`, 1).
+    VecGroup(u8),
+    /// A list `{vN.T, ..}` of a count of consecutive SIMD registers of a
+    /// fixed arrangement: the count, the element size log2 and Q.
+    VecList(u8, u8, bool),
+    /// A list of a count of consecutive SIMD registers of the form's
+    /// arrangement ([`Field::VecSize`]) and Q.
+    VtList(u8, bool),
+    /// A lane `{vN.T, ..}[i]` of a count of consecutive SIMD registers of an
+    /// element size log2.
+    VecLane(u8, u8),
+    /// A list of a count of consecutive SVE vector registers of the
+    /// element size log2.
+    ZList(u8, u8),
+    /// An element `zN.T[i]` of an SVE vector of a fixed size log2.
+    ZElem(u8),
+    /// An element `zN.T[i]` of the form's element size.
+    ZtElem,
+    /// A floating-point immediate: an imm8 VFP constant or `#0.0`.
+    FImm,
+    /// An imm8 VFP constant.
+    FImm8,
+    /// `#0.0`.
+    Zero,
+    /// `[Xn|SP{, #imm, mul vl}]`: a base and an offset in vector lengths.
+    MemVl,
+    /// `[zN.T{, #imm}]`: a vector base of the element size log2.
+    ZMem(u8),
+    /// `[Xn|SP, zM.T{, <mod>}]`: a scalar base and a vector index of the
+    /// element size log2; the kind is 0 for a 64-bit index, 1 for one
+    /// shifted by `lsl`, 2 for a 32-bit `uxtw`/`sxtw` one, 3 scaled.
+    ZMemReg(u8, u8),
+}
+
+impl A64Op {
+    /// The variant and its fields as bytes, compared by [`form`] where
+    /// `PartialEq` is not available.
+    const fn key(self) -> [u8; 4] {
+        use A64Op::*;
+        let (tag, a, b, c) = match self {
+            X => (0, 0, 0, 0),
+            W => (1, 0, 0, 0),
+            RegAny => (2, 0, 0, 0),
+            Imm => (3, 0, 0, 0),
+            OptLsl => (4, 0, 0, 0),
+            OptModShift => (5, 0, 0, 0),
+            XWb => (6, 0, 0, 0),
+            OptShift => (7, 0, 0, 0),
+            OptExt => (8, 0, 0, 0),
+            Cond => (9, 0, 0, 0),
+            Mem => (10, 0, 0, 0),
+            MemPre => (11, 0, 0, 0),
+            MemReg => (12, 0, 0, 0),
+            OptPattern => (13, 0, 0, 0),
+            OptMul => (14, 0, 0, 0),
+            Z => (15, 0, 0, 0),
+            Zt => (16, 0, 0, 0),
+            Zs(n) => (17, n, 0, 0),
+            P => (18, 0, 0, 0),
+            Pt => (19, 0, 0, 0),
+            Ps(n) => (20, n, 0, 0),
+            PgM => (21, 0, 0, 0),
+            PgZ => (22, 0, 0, 0),
+            PgMZ => (23, 0, 0, 0),
+            Fpr(n) => (24, n, 0, 0),
+            Vec(n, q) => (25, n, q as u8, 0),
+            Vt(q) => (26, q as u8, 0, 0),
+            VecElem(n) => (27, n, 0, 0),
+            VecGroup(n) => (28, n, 0, 0),
+            VecList(n, m, q) => (29, n, m, q as u8),
+            VtList(n, q) => (30, n, q as u8, 0),
+            VecLane(n, m) => (31, n, m, 0),
+            ZList(n, m) => (32, n, m, 0),
+            ZElem(n) => (33, n, 0, 0),
+            ZtElem => (34, 0, 0, 0),
+            FImm => (35, 0, 0, 0),
+            FImm8 => (36, 0, 0, 0),
+            Zero => (37, 0, 0, 0),
+            MemVl => (38, 0, 0, 0),
+            ZMem(n) => (39, n, 0, 0),
+            ZMemReg(n, m) => (40, n, m, 0),
+        };
+        [tag, a, b, c]
+    }
+}
+
+/// A resolved operand handed to [`encode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opnd {
+    /// Register: `num` 0..31, `is64` selects X vs W. `sp` records that
+    /// register 31 was written as `sp`/`wsp` rather than `xzr`/`wzr`; the two
+    /// spellings share the field value and differ only by form.
+    Reg {
+        num: u8,
+        is64: bool,
+        sp: bool,
+    },
+    /// `Xn!`: a 64-bit register the instruction writes back, as the memory
+    /// copy/set family spells its size and pointer operands.
+    RegWb(u8),
+    /// SIMD/FP register: `num` 0..31, `is_d` selects the D (64) vs S (32) view.
+    VReg {
+        num: u8,
+        is_d: bool,
+    },
+    /// The 128-bit `qN` view of a SIMD register, used by the vector load/store
+    /// forms (`ldr`/`str qN`).
+    QReg(u8),
+    /// A SIMD register `vN` written without an arrangement, as the Apple
+    /// syntax names one after an arranged mnemonic (`add.4s v0, v1, v2`).
+    VBare(u8),
+    /// A byte/half scalar-SIMD view `bN`/`hN` (`size` 0 or 1). The word/dword
+    /// views `sN`/`dN` are `VReg`; together they name the scalar destination of
+    /// the across-lane reductions.
+    VScalar {
+        num: u8,
+        size: u8,
+    },
+    /// SIMD vector-arrangement register view `vN.T`: `size` is the element-size
+    /// log2 (byte 0 .. dword 3), `q` selects the 128- vs 64-bit register.
+    VecReg {
+        num: u8,
+        size: u8,
+        q: bool,
+    },
+    /// A single SIMD element `vN.T[index]`: `size` is the element-size log2,
+    /// `index` the lane. Used by the lane-transfer forms (umov/smov/ins).
+    VecElem {
+        num: u8,
+        size: u8,
+        index: u8,
+    },
+    /// A SIMD register list `{v0.T, ..}` of `count` consecutive registers (1..4)
+    /// starting at `first`, all of one arrangement. Used by ld1..ld4/st1..st4.
+    VecList {
+        first: u8,
+        count: u8,
+        size: u8,
+        q: bool,
+    },
+    /// A SIMD register list with a lane `{v0.T, ..}[index]`: `count`
+    /// consecutive registers (1..4) starting at `first`, one element each, of
+    /// element-size log2 `size`. The operand of the single-structure
+    /// ld1..ld4/st1..st4.
+    VecListLane {
+        first: u8,
+        count: u8,
+        size: u8,
+        index: u8,
+    },
+    Imm(i64),
+    /// A floating-point immediate as its 8-bit VFP encoding (`fmov Vd, #imm`).
+    FpImm(u8),
+    /// An `lsl #shift` modifier operand. In a shifted-register group it is the
+    /// LSL kind; in an extended-register one, the width's identity extend.
+    Lsl(u32),
+    /// An `msl #shift` modifier operand of `movi` / `mvni`.
+    Msl(u32),
+    /// A shifted-register `<lsr|asr|ror> #amount` modifier (`kind` 1..3; LSL
+    /// arrives as [`Opnd::Lsl`], which the extended forms also accept).
+    Shift {
+        kind: u8,
+        amount: u8,
+    },
+    /// An extended-register `<extend> {#amount}` modifier; `option` is the
+    /// 3-bit extend selector (UXTB 0 .. UXTX 3, SXTB 4 .. SXTX 7).
+    Extend {
+        option: u8,
+        amount: u8,
+    },
+    /// A system register, as its 16-bit `mrs`/`msr` field
+    /// (`op0<<14 | op1<<11 | CRn<<7 | CRm<<3 | op2`).
+    SysReg(u16),
+    /// A `dc`/`ic`/`tlbi`/`at`/`sys` system-operation base word (Rt field left
+    /// zero); the encoder ORs in the register operand or xzr.
+    SysOp(u32),
+    /// A memory reference `[base, #off]` (`off` in bytes, signed); the form's
+    /// offset field decides the scaling and range.
+    Mem {
+        base: u8,
+        off: i64,
+        /// Pre-index writeback (`[base, #off]!`); the offset forms leave it
+        /// false.
+        pre: bool,
+    },
+    /// A register-offset memory reference `[base, Rm, <option> {#shift}]`. The
+    /// `option` is the 3-bit extend selector (UXTW 2, LSL/UXTX 3, SXTW 6,
+    /// SXTX 7); `shift` is the written scale amount, `None` when absent.
+    MemReg {
+        base: u8,
+        index: u8,
+        option: u8,
+        shift: Option<u8>,
+    },
+    /// A 4-bit condition code for the conditional-select forms.
+    Cond(u8),
+    /// An SVE predicate-constraint pattern, 0..31.
+    SvePattern(u8),
+    /// An SVE element-count multiplier `mul #imm`, as written.
+    SveMul(i64),
+    /// An SVE vector register `zN`, with its element-size log2, if written.
+    ZReg {
+        num: u8,
+        size: Option<u8>,
+    },
+    /// An SVE predicate register `pN`, with its element-size log2, if written.
+    PReg {
+        num: u8,
+        size: Option<u8>,
+    },
+    /// A governing predicate `pN/m` (`merge`) or `pN/z`.
+    PRegQ {
+        num: u8,
+        merge: bool,
+    },
+    /// `[zN.T{, #off}]`: a vector base.
+    ZMem {
+        base: u8,
+        size: u8,
+        off: i64,
+    },
+    /// `[Xn|SP, zM.T{, <mod> {#amount}}]`: a scalar base and a vector
+    /// index; `ext` is 0 none, 1 `lsl`, 2 `uxtw`, 3 `sxtw`.
+    ZMemReg {
+        base: u8,
+        index: u8,
+        size: u8,
+        ext: u8,
+        amount: Option<u8>,
+    },
+    /// An element `zN.T[index]` of an SVE vector.
+    ZElem {
+        num: u8,
+        size: u8,
+        index: u8,
+    },
+    /// An SVE register list `{zN.T, ..}` of `count` consecutive registers.
+    ZList {
+        first: u8,
+        count: u8,
+        size: u8,
+    },
+    /// `[base, #off, mul vl]`: an offset in vector or predicate lengths.
+    MemVl {
+        base: u8,
+        off: i64,
+    },
+    /// An SME ZA array vector `za[Wv, #off]`; `select` is the W register.
+    ZaVec {
+        select: u8,
+        off: i64,
+    },
+}
+
+fn reg(o: Opnd) -> Result<u8, String> {
+    match o {
+        Opnd::Reg { num, .. }
+        | Opnd::ZReg { num, .. }
+        | Opnd::PReg { num, .. }
+        | Opnd::PRegQ { num, .. }
+        | Opnd::VReg { num, .. }
+        | Opnd::VScalar { num, .. }
+        | Opnd::QReg(num)
+        | Opnd::VecReg { num, .. }
+        | Opnd::VecElem { num, .. }
+        | Opnd::ZElem { num, .. } => Ok(num),
+        Opnd::VecList { first, .. } | Opnd::VecListLane { first, .. } => Ok(first),
+        Opnd::RegWb(num) => Ok(num),
+        Opnd::ZList { first, .. } => Ok(first),
+        // A memory reference contributes its base register (the Rn field).
+        Opnd::Mem { base, .. } | Opnd::MemReg { base, .. } => Ok(base),
+        _ => Err(String::from("inline asm: register operand expected")),
+    }
+}
+
+fn imm(o: Opnd) -> Result<i64, String> {
+    match o {
+        Opnd::Imm(v) => Ok(v),
+        _ => Err(String::from("inline asm: immediate operand expected")),
+    }
+}
+
+/// An immediate field's value: a plain immediate, or a memory reference's
+/// offset (the imm9/imm12 offset of the load-store forms). Used by the raw
+/// unsigned and signed immediate fields, which a memory operand may feed.
+fn imm_or_off(o: Opnd) -> Result<i64, String> {
+    match o {
+        Opnd::Imm(v) => Ok(v),
+        Opnd::Mem { off, .. } => Ok(off),
+        _ => Err(String::from("inline asm: immediate operand expected")),
+    }
+}
+
+fn cond(o: Opnd) -> Result<u8, String> {
+    match o {
+        Opnd::Cond(c) => Ok(c),
+        _ => Err(String::from("inline asm: condition operand expected")),
+    }
+}
+
+fn op_matches(p: A64Op, o: Opnd) -> bool {
+    match (p, o) {
+        (A64Op::X, Opnd::Reg { is64, .. }) => is64,
+        (A64Op::W, Opnd::Reg { is64, .. }) => !is64,
+        (A64Op::RegAny, Opnd::Reg { .. }) => true,
+        (A64Op::Imm, Opnd::Imm(_)) => true,
+        (A64Op::OptLsl, Opnd::Lsl(_)) => true,
+        (A64Op::OptModShift, Opnd::Lsl(_) | Opnd::Msl(_)) => true,
+        (A64Op::XWb, Opnd::RegWb(_)) => true,
+        (A64Op::OptShift, Opnd::Lsl(_) | Opnd::Shift { .. }) => true,
+        (A64Op::OptExt, Opnd::Lsl(_) | Opnd::Extend { .. }) => true,
+        (A64Op::Cond, Opnd::Cond(_)) => true,
+        // The offset and writeback addressing modes are distinct catalog
+        // shapes, so a pre-index operand never takes an offset-only encoding.
+        (A64Op::Mem, Opnd::Mem { pre, .. }) => !pre,
+        (A64Op::MemPre, Opnd::Mem { pre, .. }) => pre,
+        (A64Op::MemReg, Opnd::MemReg { .. }) => true,
+        (A64Op::OptPattern, Opnd::SvePattern(_)) => true,
+        (A64Op::OptMul, Opnd::SveMul(_)) => true,
+        (A64Op::Z, Opnd::ZReg { size: None, .. }) => true,
+        (A64Op::Zt, Opnd::ZReg { size: Some(_), .. })
+        | (A64Op::Pt, Opnd::PReg { size: Some(_), .. }) => true,
+        (A64Op::Zs(k), Opnd::ZReg { size: Some(s), .. })
+        | (A64Op::Ps(k), Opnd::PReg { size: Some(s), .. }) => s == k,
+        (A64Op::P, Opnd::PReg { size: None, .. }) => true,
+        (A64Op::PgM, Opnd::PRegQ { merge, .. }) => merge,
+        (A64Op::PgZ, Opnd::PRegQ { merge, .. }) => !merge,
+        (A64Op::PgMZ, Opnd::PRegQ { .. }) => true,
+        (A64Op::Fpr(k), Opnd::VReg { is_d, .. }) => k == 2 + u8::from(is_d),
+        (A64Op::Fpr(k), Opnd::VScalar { size, .. }) => k == size,
+        (A64Op::Fpr(4), Opnd::QReg(_)) => true,
+        (A64Op::Vec(k, q), Opnd::VecReg { size, q: oq, .. }) => k == size && q == oq,
+        (A64Op::Vt(q), Opnd::VecReg { q: oq, .. }) => q == oq,
+        (A64Op::VecElem(k), Opnd::VecElem { size, .. }) => k == size,
+        (A64Op::VecGroup(_), Opnd::VecElem { size, .. }) => size == 2,
+        (
+            A64Op::VecList(c, k, q),
+            Opnd::VecList {
+                count, size, q: oq, ..
+            },
+        ) => (c, k, q) == (count, size, oq),
+        (A64Op::VtList(c, q), Opnd::VecList { count, q: oq, .. }) => (c, q) == (count, oq),
+        (A64Op::VecLane(c, k), Opnd::VecListLane { count, size, .. }) => (c, k) == (count, size),
+        (A64Op::ZList(c, k), Opnd::ZList { count, size, .. }) => count == c && size == k,
+        (A64Op::FImm, Opnd::FpImm(_) | Opnd::Imm(0)) | (A64Op::FImm8, Opnd::FpImm(_)) => true,
+        (A64Op::ZElem(k), Opnd::ZElem { size, .. }) => size == k,
+        (A64Op::ZMem(k), Opnd::ZMem { size, .. }) => size == k,
+        (
+            A64Op::ZMemReg(k, kind),
+            Opnd::ZMemReg {
+                size, ext, amount, ..
+            },
+        ) => {
+            size == k
+                && match kind {
+                    0 => ext == 0,
+                    1 => ext == 1 && amount.is_some(),
+                    2 => ext >= 2 && amount.is_none(),
+                    _ => ext >= 2 && amount.is_some(),
+                }
+        }
+        (A64Op::ZtElem, Opnd::ZElem { .. }) => true,
+        (A64Op::Zero, Opnd::Imm(0)) => true,
+        (
+            A64Op::MemVl,
+            Opnd::MemVl { .. }
+            | Opnd::Mem {
+                off: 0, pre: false, ..
+            },
+        ) => true,
+        _ => false,
+    }
+}
+
+/// A memory operand with a nonzero offset must feed an immediate field of the
+/// form; otherwise a base-only shape would silently drop the written offset.
+fn mem_offsets_consumed(f: &Form, ops: &[Opnd]) -> bool {
+    ops.iter().enumerate().all(|(i, o)| {
+        let Opnd::Mem { off, .. } = o else {
+            return true;
+        };
+        *off == 0
+            || f.fields.iter().any(|fl| match *fl {
+                Field::UImm { op, .. }
+                | Field::SImm { op, .. }
+                | Field::ScaledUImm { op, .. }
+                | Field::ScaledSImm { op, .. } => op as usize == i,
+                _ => false,
+            })
+    })
+}
+
+/// The unscaled-offset (simm9) sibling of a scaled-offset load/store. The
+/// assembler encodes a written offset the scaled uimm12 form cannot represent
+/// through the sibling when simm9 can; the encoder does the same after the
+/// scaled form's fields reject.
+fn unscaled_sibling(mnem: &str) -> Option<&'static str> {
+    Some(match mnem {
+        "ldr" => "ldur",
+        "ldrb" => "ldurb",
+        "ldrh" => "ldurh",
+        "ldrsb" => "ldursb",
+        "ldrsh" => "ldursh",
+        "ldrsw" => "ldursw",
+        "str" => "stur",
+        "strb" => "sturb",
+        "strh" => "sturh",
+        "prfm" => "prfum",
+        _ => return None,
+    })
+}
+
+/// Encode one A64 instruction to its 32-bit word. Operand order is the written
+/// (assembly) order. `OptLsl` slots may be omitted by the caller (a missing
+/// trailing shift defaults to 0). An operand list the hand-written forms
+/// reject is the generated catalog's, whose error is kept only when it
+/// rejects too.
+pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
+    if let Some((base, size, q)) = apple_arrangement(mnemonic) {
+        return encode_apple(base, size, q, ops);
+    }
+    if let Some(n) = ops.iter().find_map(|o| match o {
+        Opnd::VBare(n) => Some(*n),
+        _ => None,
+    }) {
+        return Err(alloc::format!(
+            "inline asm: `v{n}` takes an arrangement (`v{n}.4s`) or a view (`s{n}`, `d{n}`, `q{n}`)"
+        ));
+    }
+    encode_written(mnemonic, ops).or_else(|e| encode_catalog(mnemonic, ops).map_err(|_| e))
+}
+
+/// The base and arrangement of an Apple-syntax mnemonic `base.T`, such as
+/// `add.4s`: the arrangement its bare vector registers take.
+pub(crate) fn apple_arrangement(mnemonic: &str) -> Option<(&str, u8, bool)> {
+    let (base, arr) = mnemonic.rsplit_once('.')?;
+    let (size, q) = match arr {
+        "8b" => (0, false),
+        "16b" => (0, true),
+        "4h" => (1, false),
+        "8h" => (1, true),
+        "2s" => (2, false),
+        "4s" => (2, true),
+        "1d" => (3, false),
+        "2d" => (3, true),
+        _ => return None,
+    };
+    Some((base, size, q))
+}
+
+/// `base.T` of the Apple syntax: each bare `vN` is `vN.T`, or, in a 128-bit
+/// arrangement, the `qN` a form takes there, as LLVM matches one
+/// (`sha256h.4s v0, v1, v2` is `sha256h q0, q1, v2.4s`).
+fn encode_apple(base: &str, size: u8, q: bool, ops: &[Opnd]) -> Result<u32, String> {
+    let bare: alloc::vec::Vec<usize> = (0..ops.len())
+        .filter(|&i| matches!(ops[i], Opnd::VBare(_)))
+        .collect();
+    let views = if q { 1u32 << bare.len() } else { 1 };
+    let mut first_err = None;
+    for pick in 0..views {
+        let mut v = ops.to_vec();
+        for (k, &i) in bare.iter().enumerate() {
+            let Opnd::VBare(num) = ops[i] else { continue };
+            v[i] = match pick >> k & 1 {
+                0 => Opnd::VecReg { num, size, q },
+                _ => Opnd::QReg(num),
+            };
+        }
+        match encode(base, &v) {
+            Ok(w) => return Ok(w),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    Err(first_err.unwrap_or_default())
+}
+
+/// The hand-written forms, ahead of the catalog.
+fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
+    // The add/sub immediate field is unsigned, so a negative immediate
+    // encodes as the opposite operation on the negated value: `cmp x0, #-16`
+    // assembles as `cmn x0, #16`. The immediate is last, or last before an
+    // explicit `lsl`.
+    if let Some(opposite) = match mnemonic {
+        "add" => Some("sub"),
+        "sub" => Some("add"),
+        "adds" => Some("subs"),
+        "subs" => Some("adds"),
+        "cmp" => Some("cmn"),
+        _ => None,
+    } && let Some(at) = ops
+        .iter()
+        .rposition(|o| !matches!(o, Opnd::Lsl(_)))
+        .filter(|&i| matches!(ops[i], Opnd::Imm(v) if v < 0))
+        && let Opnd::Imm(v) = ops[at]
+        && let Some(neg) = v.checked_neg()
+    {
+        let mut swapped = ops.to_vec();
+        swapped[at] = Opnd::Imm(neg);
+        return encode(opposite, &swapped);
+    }
+    // A written `sp` is only ever a catalog form's business: the bespoke
+    // arms below all encode register 31 as the zero register, so routing an sp
+    // operand past them would silently drop the stack pointer.
+    if ops.iter().any(|o| matches!(o, Opnd::Reg { sp: true, .. })) {
+        return encode_catalog(mnemonic, ops);
+    }
+    if let Some(word) = encode_sve_state(mnemonic, ops) {
+        return word;
+    }
+    // `mov Zd.T, #imm` is `dup` of an 8-bit immediate, else `dupm` of a
+    // logical one.
+    if mnemonic == "mov"
+        && let [Opnd::ZReg { .. }, Opnd::Imm(_), ..] = ops
+    {
+        return encode_catalog("dup", ops).or_else(|e| encode_catalog("dupm", ops).map_err(|_| e));
+    }
+    if ops.iter().any(|o| {
+        matches!(
+            o,
+            Opnd::ZReg { .. } | Opnd::PReg { .. } | Opnd::PRegQ { .. }
+        )
+    }) {
+        return encode_catalog(mnemonic, ops);
+    }
+    // System-register move: `mrs Xt, <sysreg>` / `msr <sysreg>, Xt`. The
+    // register is always 64-bit; the 16-bit `op0:op1:CRn:CRm:op2` field sits at
+    // bit 5, with the L bit (read/write) fixed by the base word.
+    if mnemonic == "mrs" || mnemonic == "msr" {
+        return match (mnemonic, ops) {
+            ("mrs", [Opnd::Reg { num, .. }, Opnd::SysReg(f)]) => Ok(sysreg_move(true, *num, *f)),
+            ("msr", [Opnd::SysReg(f), Opnd::Reg { num, .. }]) => Ok(sysreg_move(false, *num, *f)),
+            _ => Err(String::from("inline asm: bad mrs/msr operands")),
+        };
+    }
+    // The element moves' `mov` spellings: `mov Wd, Vn.S[i]` and `mov Xd,
+    // Vn.D[i]` are umov, of a word or doubleword alone; `mov Vd.T[i], Rn` and
+    // `mov Vd.T[i], Vn.T[j]` are ins; `mov Bd|Hd|Sd|Dd, Vn.T[i]` is the
+    // scalar dup.
+    if mnemonic == "mov" {
+        match *ops {
+            [Opnd::Reg { .. }, Opnd::VecElem { size: 2 | 3, .. }] => {
+                return encode_catalog("umov", ops);
+            }
+            [
+                Opnd::VecElem { .. },
+                Opnd::Reg { .. } | Opnd::VecElem { .. },
+            ] => {
+                return encode_catalog("ins", ops);
+            }
+            [
+                Opnd::VScalar { .. } | Opnd::VReg { .. },
+                Opnd::VecElem { .. },
+            ] => {
+                return encode_catalog("dup", ops);
+            }
+            _ => {}
+        }
+    }
+    // System operation: `dc`/`ic`/`tlbi`/`at`/`sys <op>{, Xt}`. The op is a base
+    // word; the Rt field takes the register operand or xzr (31) when absent.
+    if let "dc" | "ic" | "tlbi" | "at" | "sys" = mnemonic {
+        let (base, rt) = match ops {
+            [Opnd::SysOp(b)] => (*b, 31u32),
+            [Opnd::SysOp(b), Opnd::Reg { num, .. }] => (*b, *num as u32),
+            _ => return Err(String::from("inline asm: bad sys-op operands")),
+        };
+        return Ok(base | (rt & 31));
+    }
+    // `uxtw Xd, Wn`: the 32-bit `orr Wd, wzr, Wn`, whose W-register write
+    // zeroes the upper half. Unlike uxtb / uxth there is no ubfm form, since
+    // the widening is the register write itself.
+    if mnemonic == "uxtw"
+        && let [
+            Opnd::Reg {
+                num: rd,
+                is64: true,
+                ..
+            },
+            Opnd::Reg {
+                num: rn,
+                is64: false,
+                ..
+            },
+        ] = *ops
+    {
+        let w = |num| Opnd::Reg {
+            num,
+            is64: false,
+            sp: false,
+        };
+        return encode_catalog("orr", &[w(rd), w(31), w(rn)]);
+    }
+    // `mov` is an alias whose expansion is value-dependent, so the generator
+    // omits it. A register move is `orr Rd, xzr, Rm`; a small immediate is
+    // `movz Rd, #imm`. The width comes from the resolved destination register.
+    // The `mov Rd, sp` / `mov sp, Rd` stack-pointer forms are rewritten to
+    // `add ..., #0` earlier (the parser, which can tell `sp` from `xzr`).
+    if mnemonic == "mov" {
+        // `mov Vd.T, Vn.T` is the vector ORR alias (byte arrangements).
+        if let [
+            Opnd::VecReg { num: rd, size, q },
+            Opnd::VecReg {
+                num: rn,
+                size: s1,
+                q: q1,
+            },
+        ] = *ops
+        {
+            // Any arrangement names the register's bytes, as LLVM accepts it.
+            if size != s1 || q != q1 || size > 3 {
+                return Err(String::from("inline asm: vector mov arrangements differ"));
+            }
+            let src = Opnd::VecReg {
+                num: rn,
+                size: 0,
+                q,
+            };
+            let dst = Opnd::VecReg {
+                num: rd,
+                size: 0,
+                q,
+            };
+            return encode_catalog("orr", &[dst, src, src]);
+        }
+        match *ops {
+            [
+                Opnd::Reg { num: rd, is64, .. },
+                Opnd::Reg {
+                    num: rm, is64: m64, ..
+                },
+            ] => {
+                if is64 != m64 {
+                    return Err(String::from("inline asm: mov registers differ in width"));
+                }
+                let r = |num| Opnd::Reg {
+                    num,
+                    is64,
+                    sp: false,
+                };
+                return encode_catalog("orr", &[r(rd), r(31), r(rm)]);
+            }
+            [dst @ Opnd::Reg { is64, .. }, Opnd::Imm(v)] => return encode_mov_imm(dst, is64, v),
+            _ => return Err(String::from("inline asm: bad mov operands")),
+        }
+    }
+    // `ror Rd, Rn, #n` is the immediate alias of `extr Rd, Rn, Rn, #n`; the
+    // register form (`rorv`) is in the catalog under the same mnemonic.
+    if mnemonic == "ror"
+        && let [dst, src @ Opnd::Reg { .. }, imm @ Opnd::Imm(_)] = *ops
+    {
+        return encode_catalog("extr", &[dst, src, src, imm]);
+    }
+    encode_catalog(mnemonic, ops)
+}
+
+/// `mov Rd, #imm`: the move alias the value admits, in the order the
+/// architecture prefers -- a 16-bit chunk (`movz`), the complement of one
+/// (`movn`), then a bitmask immediate (`orr Rd, ZR, #imm`).
+fn encode_mov_imm(dst: Opnd, is64: bool, v: i64) -> Result<u32, String> {
+    let width = if is64 { 64u32 } else { 32 };
+    let value = if is64 { v as u64 } else { v as u32 as u64 };
+    let chunk =
+        |x: u64| -> Option<u32> { (0..width / 16).find(|hw| x & !(0xFFFFu64 << (hw * 16)) == 0) };
+    for (mnem, x) in [
+        ("movz", value),
+        ("movn", !value & (u64::MAX >> (64 - width))),
+    ] {
+        if let Some(hw) = chunk(x) {
+            let imm = Opnd::Imm(((x >> (hw * 16)) & 0xFFFF) as i64);
+            return encode_catalog(mnem, &[dst, imm, Opnd::Lsl(hw * 16)]);
+        }
+    }
+    if encode_logical_imm(value, is64).is_some() {
+        let zr = Opnd::Reg {
+            num: 31,
+            is64,
+            sp: false,
+        };
+        return encode_catalog("orr", &[dst, zr, Opnd::Imm(v)]);
+    }
+    Err(String::from(
+        "inline asm: mov immediate is not a move-wide or bitmask immediate",
+    ))
+}
+
+/// Look the operand shape up in the generated catalog and pack it. A form
+/// only matches when every written `sp` lands in a slot its `sp` mask marks,
+/// which is what selects the extended-register add/sub over the shifted one.
+/// The extended-register forms are tried second: an operand list that both
+/// can express (no `sp`, no written extend) takes the shifted encoding, as the
+/// assembler does.
+fn encode_catalog(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
+    // The catalog is sorted by mnemonic (enforced by the generator and the
+    // `catalog_is_sorted` test): binary-search to the mnemonic's run of forms.
+    let forms = super::isa_a64_table::FORMS;
+    let start = forms.partition_point(|f| f.mnemonic < mnemonic);
+    let mut sp_rejected = false;
+    for extended in [false, true] {
+        for f in &forms[start..] {
+            if f.mnemonic != mnemonic {
+                break;
+            }
+            if f.ops.contains(&A64Op::OptExt) != extended {
+                continue;
+            }
+            // Match, allowing trailing optional slots to be absent.
+            let required = f
+                .ops
+                .iter()
+                .filter(|o| {
+                    !matches!(
+                        o,
+                        A64Op::OptLsl
+                            | A64Op::OptModShift
+                            | A64Op::OptShift
+                            | A64Op::OptExt
+                            | A64Op::OptPattern
+                            | A64Op::OptMul
+                    )
+                })
+                .count();
+            if ops.len() < required || ops.len() > f.ops.len() {
+                continue;
+            }
+            if !f
+                .ops
+                .iter()
+                .zip(ops.iter())
+                .all(|(&p, &o)| op_matches(p, o))
+                || !mem_offsets_consumed(f, ops)
+                || !sizes_agree(f, ops)
+            {
+                continue;
+            }
+            if !sp_slots_allowed(f, ops) {
+                sp_rejected = true;
+                continue;
+            }
+            return match pack(f, ops) {
+                // An offset the scaled uimm12 field rejects may still have the
+                // sibling's unscaled simm9 encoding; keep the scaled form's
+                // error when the sibling rejects too.
+                Err(e) => match unscaled_sibling(mnemonic) {
+                    Some(sib) => encode(sib, ops).map_err(|_| e),
+                    None => Err(e),
+                },
+                ok => ok,
+            };
+        }
+    }
+    if sp_rejected {
+        return Err(format!(
+            "inline asm: `{mnemonic}` reads register 31 as the zero register here, not sp"
+        ));
+    }
+    Err(format!(
+        "inline asm: no A64 encoding for `{mnemonic}` with these operands"
+    ))
+}
+
+/// The SVE and SME forms over vector, predicate and ZA operands, which the
+/// instruction database the catalog is generated from does not carry: LDR
+/// and STR of a vector or predicate register at a vector-length-scaled
+/// offset, the FFR moves and `pfalse` (Arm ARM C8.2), and SME `rdsvl` and
+/// LDR/STR of a ZA array vector. `None` for any other mnemonic or shape.
+fn encode_sve_state(mnemonic: &str, ops: &[Opnd]) -> Option<Result<u32, String>> {
+    // A base-only reference is offset 0.
+    let vl_mem = |o: Opnd| match o {
+        Opnd::Mem {
+            base,
+            off: 0,
+            pre: false,
+        } => Some((base, 0)),
+        Opnd::MemVl { base, off } => Some((base, off)),
+        _ => None,
+    };
+    let store = mnemonic == "str";
+    // The 9-bit signed offset splits into bits 21:16 and 12:10.
+    let scaled = |word: u32, rt: u8, m: Opnd| match vl_mem(m) {
+        Some((rn, off)) if (-256..=255).contains(&off) => {
+            let imm9 = off as u32 & 0x1FF;
+            Ok(word | (imm9 >> 3) << 16 | (imm9 & 7) << 10 | u32::from(rn) << 5 | u32::from(rt))
+        }
+        _ => Err(format!(
+            "inline asm: `{mnemonic}` needs `[Xn|SP{{, #-256..255, mul vl}}]`"
+        )),
+    };
+    Some(match (mnemonic, ops) {
+        ("ldr" | "str", &[Opnd::ZReg { num, size: None }, m]) => {
+            scaled(if store { 0xE580_4000 } else { 0x8580_4000 }, num, m)
+        }
+        ("ldr" | "str", &[Opnd::PReg { num, size: None }, m]) => {
+            scaled(if store { 0xE580_0000 } else { 0x8580_0000 }, num, m)
+        }
+        // The vector offset is repeated in the address, 0..15 both.
+        ("ldr" | "str", &[Opnd::ZaVec { select, off }, m]) => match vl_mem(m) {
+            Some((rn, at))
+                if (12..=15).contains(&select) && (0..=15).contains(&off) && at == off =>
+            {
+                let word = if store { 0xE120_0000 } else { 0xE100_0000 };
+                Ok(word | u32::from(select - 12) << 13 | u32::from(rn) << 5 | off as u32)
+            }
+            _ => Err(format!(
+                "inline asm: `{mnemonic}` needs `za[w12..w15, #off], [Xn|SP{{, #off, mul vl}}]`, off 0..15"
+            )),
+        },
+        ("rdffr", &[Opnd::PReg { num, size: Some(0) }]) => Ok(0x2519_F000 | u32::from(num)),
+        ("pfalse", &[Opnd::PReg { num, size: Some(0) }]) => Ok(0x2518_E400 | u32::from(num)),
+        ("wrffr", &[Opnd::PReg { num, size: Some(0) }]) => Ok(0x2528_9000 | u32::from(num) << 5),
+        (
+            "rdsvl",
+            &[
+                Opnd::Reg {
+                    num, is64: true, ..
+                },
+                Opnd::Imm(v),
+            ],
+        ) => {
+            if (-32..=31).contains(&v) {
+                Ok(0x04BF_5800 | (v as u32 & 63) << 5 | u32::from(num))
+            } else {
+                Err(format!(
+                    "inline asm: `rdsvl` multiplier {v} outside -32..31"
+                ))
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Every operand written as `sp`/`wsp` must land in a slot the form encodes as
+/// the stack pointer.
+fn sp_slots_allowed(f: &Form, ops: &[Opnd]) -> bool {
+    ops.iter().enumerate().all(|(i, o)| match *o {
+        Opnd::Reg { sp: true, .. } => f.sp & (1 << i) != 0,
+        _ => true,
+    })
+}
+
+fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
+    let mut word = f.base;
+    for field in f.fields {
+        match *field {
+            Field::Reg { op, shift } => {
+                word |= (reg(ops[op as usize])? as u32 & 31) << shift;
+            }
+            Field::AddSubImm { op, shift_op } => {
+                let v = imm_or_off(ops[op as usize])?;
+                let written = match ops.get(shift_op as usize) {
+                    None => None,
+                    Some(Opnd::Lsl(n @ (0 | 12))) => Some(*n == 12),
+                    Some(_) => {
+                        return Err(String::from(
+                            "inline asm: add/sub immediate shift must be lsl #0 or #12",
+                        ));
+                    }
+                };
+                let (v, sh) = match written {
+                    Some(sh) => (v, sh),
+                    None if (0..=0xFFF).contains(&v) => (v, false),
+                    None if v > 0 && v & 0xFFF == 0 && v >> 12 <= 0xFFF => (v >> 12, true),
+                    None => {
+                        return Err(String::from("inline asm: immediate out of 12-bit range"));
+                    }
+                };
+                if !(0..=0xFFF).contains(&v) {
+                    return Err(String::from("inline asm: immediate out of 12-bit range"));
+                }
+                word |= ((v as u32) << 10) | (u32::from(sh) << 22);
+            }
+            Field::UImm { op, shift, width } => {
+                let v = imm_or_off(ops[op as usize])?;
+                let mask = (1u64 << width) - 1;
+                if (v as u64) & !mask != 0 {
+                    return Err(format!("inline asm: immediate out of {width}-bit range"));
+                }
+                word |= ((v as u32) & mask as u32) << shift;
+            }
+            Field::SImm { op, shift, width } => {
+                let v = imm_or_off(ops[op as usize])?;
+                let lo = -(1i64 << (width - 1));
+                let hi = (1i64 << (width - 1)) - 1;
+                if v < lo || v > hi {
+                    return Err(format!(
+                        "inline asm: signed immediate out of {width}-bit range"
+                    ));
+                }
+                let mask = (1u64 << width) - 1;
+                word |= (((v as u64) & mask) as u32) << shift;
+            }
+            Field::ScaledUImm {
+                op,
+                shift,
+                width,
+                scale,
+            } => {
+                let v = imm_or_off(ops[op as usize])?;
+                let scale = scale as i64;
+                if v < 0 || v % scale != 0 {
+                    return Err(format!(
+                        "inline asm: offset must be a non-negative multiple of {scale}"
+                    ));
+                }
+                let f = v / scale;
+                let mask = (1u64 << width) - 1;
+                if (f as u64) & !mask != 0 {
+                    return Err(format!(
+                        "inline asm: scaled immediate out of {width}-bit range"
+                    ));
+                }
+                word |= ((f as u32) & mask as u32) << shift;
+            }
+            Field::ScaledSImm {
+                op,
+                shift,
+                width,
+                scale,
+            } => {
+                let v = imm_or_off(ops[op as usize])?;
+                let scale = scale as i64;
+                if v % scale != 0 {
+                    return Err(format!("inline asm: offset must be a multiple of {scale}"));
+                }
+                let q = v / scale;
+                let bound = 1i64 << (width - 1);
+                if q < -bound || q >= bound {
+                    return Err(format!(
+                        "inline asm: scaled offset out of the signed {width}-bit range"
+                    ));
+                }
+                let mask = (1u64 << width) - 1;
+                word |= (((q as u64) & mask) as u32) << shift;
+            }
+            Field::MemRegIdx { op, sl2 } => {
+                let Opnd::MemReg {
+                    index,
+                    option,
+                    shift,
+                    ..
+                } = ops[op as usize]
+                else {
+                    return Err(String::from(
+                        "inline asm: register-offset memory operand expected",
+                    ));
+                };
+                let s = match shift {
+                    None => 0u32,
+                    Some(0) if sl2 > 0 => 0,
+                    Some(a) if a == sl2 => 1,
+                    Some(_) => {
+                        return Err(String::from(
+                            "inline asm: register-offset shift must match the access size",
+                        ));
+                    }
+                };
+                word |= ((index as u32) << 16) | ((option as u32) << 13) | (s << 12);
+            }
+            Field::LogicalImm { op, is64 } => {
+                let v = imm(ops[op as usize])? as u64;
+                let enc = encode_logical_imm(v, is64)
+                    .ok_or_else(|| String::from("inline asm: not a logical immediate"))?;
+                word |= enc << 10;
+            }
+            Field::LogicalImmNot { op, is64 } => {
+                let v = imm(ops[op as usize])? as u64;
+                let mask = if is64 { u64::MAX } else { 0xFFFF_FFFF };
+                let enc = encode_logical_imm(!v & mask, is64)
+                    .ok_or_else(|| String::from("inline asm: not a logical immediate"))?;
+                word |= enc << 10;
+            }
+            Field::MovImm { op } => {
+                let v = imm(ops[op as usize])?;
+                if !(0..=0xFFFF).contains(&v) {
+                    return Err(String::from("inline asm: move-wide immediate out of range"));
+                }
+                word |= (v as u32) << 5;
+            }
+            Field::MovHw { op } => {
+                let s = match ops.get(op as usize) {
+                    Some(Opnd::Lsl(s)) => *s,
+                    None => 0,
+                    _ => return Err(String::from("inline asm: expected lsl shift")),
+                };
+                if s % 16 != 0 {
+                    return Err(String::from(
+                        "inline asm: move-wide shift not a multiple of 16",
+                    ));
+                }
+                word |= (s / 16) << 21;
+            }
+            Field::LslAlias { op, is64 } => {
+                let n = imm(ops[op as usize])? as u32;
+                let width = if is64 { 64 } else { 32 };
+                if n >= width {
+                    return Err(String::from("inline asm: shift amount out of range"));
+                }
+                let immr = (width - n) % width;
+                let imms = width - 1 - n;
+                word |= (immr << 16) | (imms << 10);
+            }
+            Field::ShrAlias { op } => {
+                let n = imm(ops[op as usize])? as u32;
+                word |= (n & 63) << 16;
+            }
+            Field::Cond { op, inv } => {
+                let c = cond(ops[op as usize])?;
+                let c = if inv {
+                    if c >= 14 {
+                        return Err(String::from(
+                            "inline asm: al/nv condition is invalid for this alias",
+                        ));
+                    }
+                    c ^ 1
+                } else {
+                    c
+                };
+                word |= ((c as u32) & 15) << 12;
+            }
+            Field::Shift { op, is64, ror } => {
+                let (kind, amount) = match ops.get(op as usize) {
+                    None => (0u8, 0u32),
+                    Some(Opnd::Lsl(n)) => (0, *n),
+                    Some(Opnd::Shift { kind, amount }) => (*kind, *amount as u32),
+                    Some(_) => return Err(String::from("inline asm: shift operand expected")),
+                };
+                if kind == 3 && !ror {
+                    return Err(String::from(
+                        "inline asm: ror is not a valid shift for this instruction",
+                    ));
+                }
+                if amount >= if is64 { 64 } else { 32 } {
+                    return Err(String::from("inline asm: shift amount out of range"));
+                }
+                word |= ((kind as u32) << 22) | (amount << 10);
+            }
+            Field::Extend { op, rm, is64 } => {
+                let ident = if is64 { 3u8 } else { 2 };
+                let (option, amount) = match ops.get(op as usize) {
+                    None => (ident, 0u8),
+                    Some(Opnd::Lsl(n)) => (ident, u8::try_from(*n).unwrap_or(u8::MAX)),
+                    Some(Opnd::Extend { option, amount }) => (*option, *amount),
+                    Some(_) => return Err(String::from("inline asm: extend operand expected")),
+                };
+                if amount > 4 {
+                    return Err(String::from("inline asm: extend amount out of range"));
+                }
+                // The option fixes the extended register's width: the
+                // doubleword extends (uxtx/sxtx) take an X register, the
+                // narrowing ones a W. A 32-bit instruction extends from W
+                // whatever the option.
+                let want64 = is64 && (option & 3) == 3;
+                match ops.get(rm as usize) {
+                    Some(Opnd::Reg { is64: w, .. }) if *w == want64 => {}
+                    Some(Opnd::Reg { .. }) => {
+                        return Err(String::from(
+                            "inline asm: extended register width does not match the extend",
+                        ));
+                    }
+                    _ => return Err(String::from("inline asm: extended register expected")),
+                }
+                word |= ((option as u32) << 13) | ((amount as u32) << 10);
+            }
+            Field::ZLow { op, shift, width } => {
+                let num = reg(ops[op as usize])?;
+                if num >> width != 0 {
+                    return Err(format!(
+                        "inline asm: the indexed register must be number 0 to {}",
+                        (1 << width) - 1
+                    ));
+                }
+                word |= u32::from(num) << shift;
+            }
+            Field::SvePattern { .. }
+            | Field::SveMul { .. }
+            | Field::PLow { .. }
+            | Field::PredMerge { .. }
+            | Field::SveSize { .. }
+            | Field::SveShiftImm { .. }
+            | Field::SveLogicalImm { .. }
+            | Field::SveFpPair { .. }
+            | Field::SveSizeAgree { .. }
+            | Field::SveDupIndex { .. }
+            | Field::SveMemVl { .. }
+            | Field::SveZMem { .. }
+            | Field::SveZMemReg { .. }
+            | Field::SveMemReg { .. }
+            | Field::SveImm8 { .. } => word |= pack_sve(*field, ops)?,
+            Field::SameReg { op, first } => {
+                if reg(ops[op as usize])? != reg(ops[first as usize])? {
+                    return Err(format!(
+                        "inline asm: operand {} must be the same register as operand {}",
+                        op + 1,
+                        first + 1
+                    ));
+                }
+            }
+            Field::VecSize { .. }
+            | Field::VecShiftImm { .. }
+            | Field::VecEsize { .. }
+            | Field::ModImm { .. }
+            | Field::ElemIndexIs { .. }
+            | Field::ImmIs { .. }
+            | Field::ImmIsElems { .. }
+            | Field::FBitsScale { .. }
+            | Field::Bitfield { .. }
+            | Field::Distinct { .. }
+            | Field::NoZr { .. }
+            | Field::RegPair { .. }
+            | Field::VfpImm8Split { .. } => word |= pack_simd(*field, ops)?,
+            Field::VfpImm8 { op, shift } => {
+                let Opnd::FpImm(code) = ops[op as usize] else {
+                    return Err(String::from(
+                        "inline asm: an 8-bit floating-point constant expected",
+                    ));
+                };
+                word |= u32::from(code) << shift;
+            }
+            Field::SveIndex {
+                op,
+                lo,
+                lo_w,
+                hi,
+                hi_w,
+            } => {
+                let (Opnd::ZElem { index, .. }
+                | Opnd::VecElem { index, .. }
+                | Opnd::VecListLane { index, .. }) = ops[op as usize]
+                else {
+                    return Err(String::from("inline asm: an indexed vector expected"));
+                };
+                let index = u32::from(index);
+                if index >> (lo_w + hi_w) != 0 {
+                    return Err(format!(
+                        "inline asm: the index must be 0 to {}",
+                        (1 << (lo_w + hi_w)) - 1
+                    ));
+                }
+                word |= (index & ((1 << lo_w) - 1)) << lo | (index >> lo_w) << hi;
+            }
+            Field::SplitImm {
+                op,
+                lo,
+                lo_w,
+                hi,
+                hi_w,
+            } => {
+                let v = imm(ops[op as usize])?;
+                if !(0..1 << (lo_w + hi_w)).contains(&v) {
+                    return Err(format!(
+                        "inline asm: immediate out of range 0 to {}",
+                        (1 << (lo_w + hi_w)) - 1
+                    ));
+                }
+                let v = v as u32;
+                word |= (v & ((1 << lo_w) - 1)) << lo | (v >> lo_w) << hi;
+            }
+        }
+    }
+    Ok(word)
+}
+
+/// The SVE fields of [`pack`]: the bits they place, or the rule the
+/// operands break.
+fn pack_sve(field: Field, ops: &[Opnd]) -> Result<u32, String> {
+    let mut word = 0u32;
+    match field {
+        Field::SvePattern { op, shift } => {
+            let p = match ops.get(op as usize) {
+                None => 31,
+                Some(Opnd::SvePattern(p)) => *p,
+                Some(_) => return Err(String::from("inline asm: SVE pattern expected")),
+            };
+            word |= (p as u32 & 31) << shift;
+        }
+        Field::SveMul { op, shift } => {
+            let m = match ops.get(op as usize) {
+                None => 1,
+                Some(Opnd::SveMul(m)) => *m,
+                Some(_) => return Err(String::from("inline asm: `mul #imm` expected")),
+            };
+            if !(1..=16).contains(&m) {
+                return Err(String::from("inline asm: multiplier out of range 1 to 16"));
+            }
+            word |= ((m - 1) as u32) << shift;
+        }
+        Field::PLow { op, shift } => {
+            let num = reg(ops[op as usize])?;
+            if num > 7 {
+                return Err(String::from(
+                    "inline asm: the governing predicate must be p0 to p7",
+                ));
+            }
+            word |= u32::from(num) << shift;
+        }
+        Field::PredMerge { op, shift } => {
+            if let Opnd::PRegQ { merge: true, .. } = ops[op as usize] {
+                word |= 1 << shift;
+            }
+        }
+        Field::SveSize { a, b, shift, sizes } => {
+            // `sizes_agree` admitted the form.
+            word |= sve_size_code(a, b, sizes, ops).unwrap_or(0) << shift;
+        }
+        Field::SveShiftImm {
+            op,
+            zop,
+            left,
+            lo,
+            hi,
+        } => {
+            let esize = 8i64 << sve_size(1 << zop, ops).unwrap_or(0);
+            let shift = imm(ops[op as usize])?;
+            let range = if left { 0..esize } else { 1..esize + 1 };
+            if !range.contains(&shift) {
+                return Err(format!(
+                    "inline asm: the shift must be {} to {}",
+                    range.start,
+                    range.end - 1
+                ));
+            }
+            let v = if left {
+                esize + shift
+            } else {
+                2 * esize - shift
+            } as u32;
+            word |= (v & 31) << lo | (v >> 5) << hi;
+        }
+        Field::SveLogicalImm { op, zop, invert } => {
+            let bits = 8u32 << sve_size(1 << zop, ops).unwrap_or(0);
+            let v = imm(ops[op as usize])?;
+            let fits = bits == 64 || matches!(v >> bits, 0 | -1);
+            let mut rep = if bits == 64 {
+                v as u64
+            } else {
+                v as u64 & ((1 << bits) - 1)
+            };
+            let mut width = bits;
+            while width < 64 {
+                rep |= rep << width;
+                width *= 2;
+            }
+            let enc = encode_logical_imm(if invert { !rep } else { rep }, true)
+                .filter(|_| fits)
+                .ok_or_else(|| String::from("inline asm: not a logical immediate"))?;
+            word |= enc << 5;
+        }
+        Field::SveFpPair {
+            op,
+            shift,
+            zero,
+            one,
+        } => {
+            let code = match ops[op as usize] {
+                Opnd::FpImm(c) => c,
+                _ => 0xFF,
+            };
+            if code != zero && code != one {
+                return Err(String::from(
+                    "inline asm: the floating-point immediate is not one of the form's two",
+                ));
+            }
+            word |= u32::from(code == one) << shift;
+        }
+        Field::SveSizeAgree { .. } => {}
+        Field::SveDupIndex { op, lo, hi } => {
+            let Opnd::ZElem { size, index, .. } = ops[op as usize] else {
+                return Err(String::from("inline asm: an indexed vector expected"));
+            };
+            if u32::from(index) >= 64 >> size {
+                return Err(format!(
+                    "inline asm: the index must be 0 to {}",
+                    (64 >> size) - 1
+                ));
+            }
+            let v = u32::from(index) << (size + 1) | 1 << size;
+            word |= (v & 31) << lo | (v >> 5) << hi;
+        }
+        Field::SveMemVl { op, shift, scale } => {
+            let (base, off) = match ops[op as usize] {
+                Opnd::MemVl { base, off } => (base, off),
+                Opnd::Mem { base, .. } => (base, 0),
+                _ => return Err(String::from("inline asm: SVE address expected")),
+            };
+            let scale = i64::from(scale);
+            if off % scale != 0 || !(-8..=7).contains(&(off / scale)) {
+                return Err(format!(
+                    "inline asm: the offset must be a multiple of {scale} from {} to {} vector lengths",
+                    -8 * scale,
+                    7 * scale
+                ));
+            }
+            word |= u32::from(base) << 5 | ((off / scale) as u32 & 0xF) << shift;
+        }
+        Field::SveZMem { op, msz } => {
+            let Opnd::ZMem { base, off, .. } = ops[op as usize] else {
+                return Err(String::from("inline asm: a vector base expected"));
+            };
+            let scale = 1i64 << msz;
+            if off % scale != 0 || !(0..=31).contains(&(off / scale)) {
+                return Err(format!(
+                    "inline asm: the offset must be a multiple of {scale} from 0 to {}",
+                    31 * scale
+                ));
+            }
+            word |= u32::from(base) << 5 | ((off / scale) as u32) << 16;
+        }
+        Field::SveZMemReg { op, msz, xs } => {
+            let Opnd::ZMemReg {
+                base,
+                index,
+                ext,
+                amount,
+                ..
+            } = ops[op as usize]
+            else {
+                return Err(String::from("inline asm: a vector index expected"));
+            };
+            if amount.is_some_and(|a| a != msz) {
+                return Err(format!("inline asm: the index shift must be #{msz}"));
+            }
+            word |= u32::from(base) << 5 | u32::from(index) << 16 | u32::from(ext == 3) << xs;
+        }
+        Field::SveMemReg { op, msz, xzr } => {
+            let Opnd::MemReg {
+                base,
+                index,
+                option: 3,
+                shift,
+            } = ops[op as usize]
+            else {
+                return Err(String::from("inline asm: SVE index must be `lsl`"));
+            };
+            if shift.unwrap_or(0) != msz || (index == 31 && !xzr) {
+                return Err(format!(
+                    "inline asm: SVE index must be an X register shifted by lsl #{msz}"
+                ));
+            }
+            word |= u32::from(base) << 5 | u32::from(index) << 16;
+        }
+        Field::SveImm8 {
+            op,
+            shift_op,
+            signed,
+            zop,
+        } => {
+            let v = imm(ops[op as usize])?;
+            let byte = matches!(ops[zop as usize], Opnd::ZReg { size: Some(0), .. });
+            let fits = |v: i64| {
+                if signed {
+                    (-128..=127).contains(&v)
+                } else {
+                    (0..=255).contains(&v)
+                }
+            };
+            let sh = match ops.get(shift_op as usize) {
+                None => !fits(v) && v & 0xFF == 0 && fits(v >> 8),
+                Some(Opnd::Lsl(0)) => false,
+                Some(Opnd::Lsl(8)) => true,
+                Some(_) => {
+                    return Err(String::from(
+                        "inline asm: the SVE immediate shift must be lsl #0 or #8",
+                    ));
+                }
+            };
+            let v = if sh && ops.get(shift_op as usize).is_none() {
+                v >> 8
+            } else {
+                v
+            };
+            if !fits(v) || (sh && byte) {
+                return Err(String::from("inline asm: SVE immediate out of range"));
+            }
+            word |= ((v as u32 & 0xFF) << 5) | (u32::from(sh) << 13);
+        }
+        _ => {}
+    }
+    Ok(word)
+}
+
+/// The SIMD&FP and register-constraint fields of [`pack`]: the bits they
+/// place, or the rule the operands break.
+fn pack_simd(field: Field, ops: &[Opnd]) -> Result<u32, String> {
+    let mut word = 0u32;
+    match field {
+        Field::VecSize {
+            a, b, shift, width, ..
+        } => {
+            // `sizes_agree` admitted the form.
+            let size = vec_size(a, b, ops).unwrap_or(0);
+            if width > 0 {
+                word |= u32::from(size - if width == 1 { 2 } else { 0 }) << shift;
+            }
+        }
+        Field::VecEsize { vop } => {
+            word |= (8u32 << elem_size(ops[vop as usize]).unwrap_or(0)) << 16;
+        }
+        Field::ImmIsElems { op, vop, count } => {
+            let value = i64::from(count) << elem_size(ops[vop as usize]).unwrap_or(0);
+            if imm(ops[op as usize])? != value {
+                return Err(format!("inline asm: the immediate must be #{value}"));
+            }
+        }
+        Field::Distinct { a } => {
+            let regs: alloc::vec::Vec<u8> = (0..ops.len())
+                .filter(|&i| a >> i & 1 != 0)
+                .map(|i| reg(ops[i]))
+                .collect::<Result<_, _>>()?;
+            if (1..regs.len()).any(|k| regs[..k].contains(&regs[k])) {
+                return Err(String::from(
+                    "inline asm: the operands must be distinct registers",
+                ));
+            }
+        }
+        Field::RegPair { op } => {
+            let (first, second) = (reg(ops[op as usize])?, reg(ops[op as usize + 1])?);
+            if first % 2 != 0 || second != first + 1 {
+                return Err(String::from(
+                    "inline asm: a register pair is an even register and its successor",
+                ));
+            }
+        }
+        Field::NoZr { a } => {
+            for i in (0..ops.len()).filter(|&i| a >> i & 1 != 0) {
+                if reg(ops[i])? == 31 {
+                    return Err(String::from(
+                        "inline asm: a 64-bit integer register is needed here",
+                    ));
+                }
+            }
+        }
+        Field::Bitfield { op, insert, wide } => {
+            let (lsb, width) = (imm(ops[op as usize])?, imm(ops[op as usize + 1])?);
+            let size = if wide { 64 } else { 32 };
+            if lsb < 0 || width < 1 || lsb >= size || lsb + width > size {
+                return Err(String::from("inline asm: bitfield lsb/width out of range"));
+            }
+            let (immr, imms) = if insert {
+                ((size - lsb) % size, width - 1)
+            } else {
+                (lsb, lsb + width - 1)
+            };
+            word |= (immr as u32) << 16 | (imms as u32) << 10;
+        }
+        Field::FBitsScale { op, max } => {
+            let fbits = imm(ops[op as usize])?;
+            if !(1..=i64::from(max)).contains(&fbits) {
+                return Err(format!("inline asm: the fraction bits must be 1 to {max}"));
+            }
+            word |= ((64 - fbits) as u32) << 10;
+        }
+        Field::ElemIndexIs { op, index } => {
+            if !matches!(ops[op as usize], Opnd::VecElem { index: i, .. } if i == index) {
+                return Err(format!("inline asm: the element index must be {index}"));
+            }
+        }
+        Field::ModImm {
+            op,
+            shift_op,
+            vop,
+            kind,
+        } => {
+            let size = elem_size(ops[vop as usize]).unwrap_or(0);
+            word |= mod_imm(
+                kind,
+                size,
+                imm(ops[op as usize])?,
+                ops.get(shift_op as usize),
+            )?;
+        }
+        Field::ImmIs { op, value } => {
+            if imm(ops[op as usize])? != i64::from(value) {
+                return Err(format!("inline asm: the immediate must be #{value}"));
+            }
+        }
+        Field::VecShiftImm { op, vop, left } => {
+            let esize = 8i64 << elem_size(ops[vop as usize]).unwrap_or(0);
+            let shift = imm(ops[op as usize])?;
+            let range = if left { 0..esize } else { 1..esize + 1 };
+            if !range.contains(&shift) {
+                return Err(format!(
+                    "inline asm: the shift must be {} to {}",
+                    range.start,
+                    range.end - 1
+                ));
+            }
+            word |= (if left {
+                esize + shift
+            } else {
+                2 * esize - shift
+            } as u32)
+                << 16;
+        }
+        Field::VfpImm8Split { op } => {
+            let Opnd::FpImm(code) = ops[op as usize] else {
+                return Err(String::from(
+                    "inline asm: an 8-bit floating-point constant expected",
+                ));
+            };
+            word |= u32::from(code >> 5) << 16 | u32::from(code & 31) << 5;
+        }
+        _ => {}
+    }
+    Ok(word)
+}
+
+/// The element size of the operands in `mask`, when they all have one and
+/// it is the same.
+fn sve_size(mask: u8, ops: &[Opnd]) -> Option<u8> {
+    let mut size = None;
+    for (_, o) in ops.iter().enumerate().filter(|(i, _)| mask >> i & 1 != 0) {
+        let s = match *o {
+            Opnd::ZReg { size: Some(s), .. }
+            | Opnd::PReg { size: Some(s), .. }
+            | Opnd::ZElem { size: s, .. } => s,
+            _ => return None,
+        };
+        if size.is_some_and(|z| z != s) {
+            return None;
+        }
+        size = Some(s);
+    }
+    size
+}
+
+/// The size field value of an [`Field::SveSize`] for the operands.
+fn sve_size_code(a: u8, b: u8, sizes: [u8; 4], ops: &[Opnd]) -> Option<u32> {
+    let sa = sve_size(a, ops)?;
+    let sb = if b == 0 { 0 } else { sve_size(b, ops)? };
+    let code = sa | sb << 4;
+    sizes.iter().position(|&s| s == code).map(|k| k as u32)
+}
+
+/// A form with an element size admits the operands when their sizes agree
+/// and are among the form's.
+fn sizes_agree(f: &Form, ops: &[Opnd]) -> bool {
+    f.fields.iter().all(|fl| match *fl {
+        Field::SveSize { a, b, sizes, .. } => sve_size_code(a, b, sizes, ops).is_some(),
+        Field::SveSizeAgree { a, sizes } => sve_size(a, ops).is_some_and(|s| sizes >> s & 1 != 0),
+        Field::VecSize { a, b, sizes, .. } => {
+            vec_size(a, b, ops).is_some_and(|s| sizes >> s & 1 != 0)
+        }
+        _ => true,
+    })
+}
+
+/// The element size log2 the SIMD vector slots in the mask `a` agree on,
+/// those in `b` being one size wider.
+fn vec_size(a: u8, b: u8, ops: &[Opnd]) -> Option<u8> {
+    let mut size = None;
+    for (i, o) in ops.iter().enumerate() {
+        let wider = u8::from(b >> i & 1 != 0);
+        if a >> i & 1 == 0 && wider == 0 {
+            continue;
+        }
+        let (Opnd::VecReg { size: s, .. } | Opnd::VecList { size: s, .. }) = *o else {
+            return None;
+        };
+        let s = s.checked_sub(wider)?;
+        if size.is_some_and(|k| k != s) {
+            return None;
+        }
+        size = Some(s);
+    }
+    size
+}
+
+/// The op, cmode and abc:defgh bits of a SIMD modified immediate of `kind`
+/// (0 movi, 1 mvni, 2 orr, 3 bic) at element size `size`: an 8-bit value
+/// shifted left (`lsl`) or with ones shifted in (`msl`, the word moves), or
+/// for the 64-bit movi a byte mask whose each 0xFF byte is one bit.
+fn mod_imm(kind: u8, size: u8, imm: i64, shift: Option<&Opnd>) -> Result<u32, String> {
+    let (logical, inverse) = (kind >= 2, kind & 1 != 0);
+    let (msl, amount) = match shift {
+        None => (false, 0),
+        Some(Opnd::Lsl(s)) => (false, *s),
+        Some(Opnd::Msl(s)) => (true, *s),
+        Some(_) => {
+            return Err(String::from(
+                "inline asm: a modified immediate's shift expected",
+            ));
+        }
+    };
+    let split = |v: u32| (v >> 5) << 16 | (v & 0x1F) << 5;
+    if size == 3 {
+        if kind != 0 || amount != 0 || msl {
+            return Err(String::from(
+                "inline asm: the 64-bit modified immediate is movi's alone, unshifted",
+            ));
+        }
+        let mut bits = 0u32;
+        for (k, byte) in imm.to_le_bytes().into_iter().enumerate() {
+            match byte {
+                0 => {}
+                0xFF => bits |= 1 << k,
+                _ => {
+                    return Err(String::from(
+                        "inline asm: a 64-bit movi immediate's bytes are 0x00 or 0xFF",
+                    ));
+                }
+            }
+        }
+        return Ok(1 << 29 | 0b1110 << 12 | split(bits));
+    }
+    if !(0..=0xFF).contains(&imm) || (inverse && !logical && size == 0) {
+        return Err(String::from("inline asm: bad SIMD modified immediate"));
+    }
+    let cmode = match (logical, size, msl, amount) {
+        (false, 0, false, 0) => 0b1110,
+        (false, 1, false, 0 | 8) => 0b1000 | (amount / 8) << 1,
+        (false, 2, false, 0 | 8 | 16 | 24) => (amount / 8) << 1,
+        (false, 2, true, 8 | 16) => 0b1100 | (amount / 16),
+        (true, 1, false, 0 | 8) => 0b1001 | (amount / 8) << 1,
+        (true, 2, false, 0 | 8 | 16 | 24) => 0b0001 | (amount / 8) << 1,
+        _ => {
+            return Err(String::from(
+                "inline asm: invalid shift or arrangement for this SIMD immediate",
+            ));
+        }
+    };
+    Ok(u32::from(inverse) << 29 | cmode << 12 | split(imm as u32))
+}
+
+/// The element size log2 of a vector or scalar SIMD&FP operand.
+fn elem_size(o: Opnd) -> Option<u8> {
+    match o {
+        Opnd::VecReg { size, .. } | Opnd::VScalar { size, .. } | Opnd::VecList { size, .. } => {
+            Some(size)
+        }
+        Opnd::VReg { is_d, .. } => Some(2 + u8::from(is_d)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -43,7 +43,6 @@ Disassembly of section .text:
                	incq	%rax
                	incq	%rcx
                	movsbq	(%rax), %rdx
-               	nopl	(%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
                	movsbq	(%rax), %rax
@@ -57,8 +56,7 @@ Disassembly of section .text:
                	retq
                	shlq	$0x4, %r8
                	leaq	(%r9,%r8), %rax
-               	movl	(%rax), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, (%rax)
                	jne	<addr>
                	leaq	<rip>, %rsi
                	xorl	%r8d, %r8d
@@ -83,15 +81,13 @@ Disassembly of section .text:
                	cmpl	%ecx, %eax
                	je	<addr>
                	incq	%r8
-               	nopl	(%rax)
                	cmpl	$0x2, %r8d
                	jl	<addr>
                	movl	$0x2, %eax
                	retq
                	shlq	$0x4, %r8
                	leaq	(%r9,%r8), %rax
-               	movl	(%rax), %eax
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, (%rax)
                	jne	<addr>
                	xorl	%eax, %eax
                	retq

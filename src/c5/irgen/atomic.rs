@@ -5,29 +5,8 @@ use super::access::{load_kind_for, load_place, store_kind_for, store_place};
 use super::bitfield::{extract_bitfield, merge_into_bitfield};
 use super::types::{is_float_ty, is_floating_scalar, type_size_bytes};
 use super::*;
+use crate::badc_codegen::types::pointee_ty;
 use crate::c5::ast::expr_ty;
-use crate::c5::compiler::types::pointee_ty;
-
-/// The zero-extending integer load of `width` bytes, the access an
-/// `Inst::AtomicLoad` performs.
-pub(super) fn int_load_kind(width: u8) -> LoadKind {
-    match width {
-        1 => LoadKind::U8,
-        2 => LoadKind::U16,
-        4 => LoadKind::U32,
-        _ => LoadKind::I64,
-    }
-}
-
-/// The integer store of `width` bytes.
-pub(super) fn int_store_kind(width: u8) -> StoreKind {
-    match width {
-        1 => StoreKind::I8,
-        2 => StoreKind::I16,
-        4 => StoreKind::I32,
-        _ => StoreKind::I64,
-    }
-}
 
 impl<'a> Walker<'a> {
     /// Lower a C11 7.17 atomic operation to `Inst::AtomicLoad`,
@@ -60,6 +39,7 @@ impl<'a> Walker<'a> {
         if matches!(kind, AtomicKind::LoadInto | AtomicKind::StoreFrom)
             && !matches!(width, 1 | 2 | 4 | 8)
             && !self.target.is_windows()
+            && !self.target.is_wasm()
         {
             let obj = self.walk_expr_rvalue(b, args[0])?;
             let other = self.walk_expr_rvalue(b, args[1])?;
@@ -108,12 +88,12 @@ impl<'a> Walker<'a> {
             AtomicKind::LoadInto => {
                 let value = b.atomic_load(addr, width, order);
                 let ret = self.walk_expr_rvalue(b, args[1])?;
-                b.store(ret, value, int_store_kind(width));
+                b.store(ret, value, StoreKind::int_of_width(width));
                 Ok(b.imm(0))
             }
             AtomicKind::StoreFrom => {
                 let val_addr = self.walk_expr_rvalue(b, args[1])?;
-                let value = b.load(val_addr, int_load_kind(width));
+                let value = b.load(val_addr, LoadKind::int_of_width(width));
                 b.atomic_store(addr, value, width, order);
                 Ok(b.imm(0))
             }
@@ -176,7 +156,10 @@ impl<'a> Walker<'a> {
                 // `*expected` alone on a match.
                 let float = is_floating_scalar(elem_ty);
                 let (lk, sk) = if float {
-                    (int_load_kind(width), int_store_kind(width))
+                    (
+                        LoadKind::int_of_width(width),
+                        StoreKind::int_of_width(width),
+                    )
                 } else {
                     (load_kind, store_kind)
                 };
@@ -385,7 +368,7 @@ impl<'a> Walker<'a> {
         next: impl Fn(&mut SsaBuilder, ValueId) -> ValueId,
     ) -> ValueId {
         let slot = b.alloc_synthetic_local();
-        let first = b.load(addr, int_load_kind(width));
+        let first = b.load(addr, LoadKind::int_of_width(width));
         let seen_at = b.local_addr(slot);
         b.store(seen_at, first, StoreKind::I64);
         let (retry, done) = (b.new_block(), b.new_block());
@@ -484,13 +467,13 @@ impl<'a> Walker<'a> {
         src_ty: i64,
         to_ty: i64,
     ) -> ValueId {
-        if is_floating_scalar(to_ty) || is_struct_ty(to_ty) {
+        if is_floating_scalar(to_ty) || is_struct_value_ty(to_ty) {
             return v;
         }
         let target_size = type_size_bytes(to_ty, self.target);
         let source_size = type_size_bytes(src_ty, self.target);
         // A 32-bit pointer converts to a wider integer as its 32 bits.
-        if crate::c5::compiler::types::is_ptr32_ty(src_ty)
+        if crate::badc_codegen::types::is_ptr32_ty(src_ty)
             && !is_pointer_ty(to_ty)
             && target_size >= 8
         {
@@ -499,8 +482,10 @@ impl<'a> Walker<'a> {
         if target_size == 0 || target_size >= 8 {
             return v;
         }
-        let source_unsigned = is_unsigned_ty(src_ty);
-        let target_unsigned = is_unsigned_ty(to_ty);
+        let source_unsigned = is_unsigned_ty(src_ty)
+            || (is_pointer_ty(src_ty) && !crate::badc_codegen::types::is_ptr32_ty(src_ty));
+        let target_unsigned = is_unsigned_ty(to_ty)
+            || (is_pointer_ty(to_ty) && !crate::badc_codegen::types::is_ptr32_ty(to_ty));
         if target_unsigned {
             let mask: i64 = match target_size {
                 1 => 0xff,
@@ -537,7 +522,7 @@ impl<'a> Walker<'a> {
         let slot = b.alloc_synthetic_local();
         let slot_addr = b.local_addr(slot);
         b.store(slot_addr, value, store_kind_for(elem_ty, self.target));
-        b.load(slot_addr, int_load_kind(width))
+        b.load(slot_addr, LoadKind::int_of_width(width))
     }
 
     /// The value of type `elem_ty` the zero-extended bits of an atomic
@@ -556,7 +541,7 @@ impl<'a> Walker<'a> {
         let width = type_size_bytes(elem_ty, self.target) as u8;
         let slot = b.alloc_synthetic_local();
         let slot_addr = b.local_addr(slot);
-        b.store(slot_addr, bits, int_store_kind(width));
+        b.store(slot_addr, bits, StoreKind::int_of_width(width));
         b.load(slot_addr, load_kind_for(elem_ty, self.target))
     }
 
@@ -767,7 +752,7 @@ impl RmwPlace {
     }
 
     /// [`Self::store`] of a value whose overflow is undefined when `nsw`,
-    /// which a local slot records (see [`Inst::StoreLocal`](crate::c5::ir::Inst::StoreLocal)).
+    /// which a local slot records (see [`Inst::StoreLocal`](crate::badc_codegen::ir::Inst::StoreLocal)).
     pub(super) fn store_marked(
         &self,
         b: &mut SsaBuilder,

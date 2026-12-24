@@ -1,0 +1,323 @@
+(-1.0 / 0.0: f32): i32: i32 | harec run time 0xffffffff80000000, badc 0x0
+(-1.0 / 0.0: f32): int: int | harec run time 0xffffffff80000000, badc 0x0
+(-1.0 / 0.0: f32): size: size | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f32): u64: u64 | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f32): uintptr: uintptr | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f64): i32: i32 | harec run time 0xffffffff80000000, badc 0x0
+(-1.0 / 0.0: f64): int: int | harec run time 0xffffffff80000000, badc 0x0
+(-1.0 / 0.0: f64): size: size | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f64): u64: u64 | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f64): uintptr: uintptr | harec def 0x8000000000000000, badc 0x0
+(-1.0: f32): e: e | harec def 0xff, badc 0x0
+(-1.0: f32): size: size | harec def 0xffffffffffffffff, badc 0x0
+(-1.0: f32): u16: u16 | harec def 0xffff, badc 0x0
+(-1.0: f32): u32: u32 | harec def 0xffffffff, badc 0x0
+(-1.0: f32): u64: u64 | harec def 0xffffffffffffffff, badc 0x0
+(-1.0: f32): u8: u8 | harec def 0xff, badc 0x0
+(-1.0: f32): uint: uint | harec def 0xffffffff, badc 0x0
+(-1.0: f32): uintptr: uintptr | harec def 0xffffffffffffffff, badc 0x0
+(-1.0: f64): e: e | harec def 0xff, badc 0x0
+(-1.0: f64): size: size | harec def 0xffffffffffffffff, badc 0x0
+(-1.0: f64): u16: u16 | harec def 0xffff, badc 0x0
+(-1.0: f64): u32: u32 | harec def 0xffffffff, badc 0x0
+(-1.0: f64): u64: u64 | harec def 0xffffffffffffffff, badc 0x0
+(-1.0: f64): u8: u8 | harec def 0xff, badc 0x0
+(-1.0: f64): uint: uint | harec def 0xffffffff, badc 0x0
+(-1.0: f64): uintptr: uintptr | harec def 0xffffffffffffffff, badc 0x0
+(-1: i16) << 0: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) << 1: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) << 31: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) << 32: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) << 63: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) << 64: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) << 8: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) >> 0: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) >> 1: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) >> 31: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) >> 32: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) >> 63: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) >> 64: i16 | harec refuses the constant and accepts the run-time form
+(-1: i16) >> 8: i16 | harec refuses the constant and accepts the run-time form
+(-1: i32) << (-1: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << (-1: i32): i32 | harec run time 0xffffffff80000000, badc 0xffffffffffffffff
+(-1: i32) << (1: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << (32: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << (64: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << (8: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << 0: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << 1: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << 31: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << 32: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << 63: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << 64: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) << 8: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> (-1: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> (-1: i32): i32 | harec run time 0xffffffffffffffff, badc 0xfffffffffffffffe
+(-1: i32) >> (1: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> (32: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> (64: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> (8: i32): i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> 0: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> 1: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> 31: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> 32: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> 63: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> 64: i32 | harec refuses the constant and accepts the run-time form
+(-1: i32) >> 8: i32 | harec refuses the constant and accepts the run-time form
+(-1: i64) << (-1: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << (-1: i32): i64 | harec run time 0x8000000000000000, badc 0xffffffffffffffff
+(-1: i64) << (1: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << (32: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << (64: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << (8: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << 0: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << 1: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << 31: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << 32: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << 63: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << 64: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) << 8: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> (-1: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> (-1: i32): i64 | harec run time 0xffffffffffffffff, badc 0xfffffffffffffffe
+(-1: i64) >> (1: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> (32: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> (64: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> (8: i32): i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> 0: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> 1: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> 31: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> 32: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> 63: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> 64: i64 | harec refuses the constant and accepts the run-time form
+(-1: i64) >> 8: i64 | harec refuses the constant and accepts the run-time form
+(-1: i8) << 0: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) << 1: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) << 31: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) << 32: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) << 63: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) << 64: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) << 8: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) >> 0: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) >> 1: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) >> 31: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) >> 32: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) >> 63: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) >> 64: i8 | harec refuses the constant and accepts the run-time form
+(-1: i8) >> 8: i8 | harec refuses the constant and accepts the run-time form
+(-1: int) << 0: int | harec refuses the constant and accepts the run-time form
+(-1: int) << 1: int | harec refuses the constant and accepts the run-time form
+(-1: int) << 31: int | harec refuses the constant and accepts the run-time form
+(-1: int) << 32: int | harec refuses the constant and accepts the run-time form
+(-1: int) << 63: int | harec refuses the constant and accepts the run-time form
+(-1: int) << 64: int | harec refuses the constant and accepts the run-time form
+(-1: int) << 8: int | harec refuses the constant and accepts the run-time form
+(-1: int) >> 0: int | harec refuses the constant and accepts the run-time form
+(-1: int) >> 1: int | harec refuses the constant and accepts the run-time form
+(-1: int) >> 31: int | harec refuses the constant and accepts the run-time form
+(-1: int) >> 32: int | harec refuses the constant and accepts the run-time form
+(-1: int) >> 63: int | harec refuses the constant and accepts the run-time form
+(-1: int) >> 64: int | harec refuses the constant and accepts the run-time form
+(-1: int) >> 8: int | harec refuses the constant and accepts the run-time form
+(1.0 / 0.0: f32): i32: i32 | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f32): int: int | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f32): size: size | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f32): u64: u64 | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f32): uintptr: uintptr | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): i32: i32 | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): int: int | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): size: size | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): u64: u64 | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): uintptr: uintptr | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0e19: f64): e: e | harec def 0xff, badc 0x0
+(1.0e19: f64): e: e | harec run time 0xff, badc 0x0
+(1.0e19: f64): i32: i32 | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0e19: f64): int: int | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0e19: f64): size: size | harec def 0x7fffffffffffffff, badc 0x8ac7230489e80000
+(1.0e19: f64): u16: u16 | harec def 0xffff, badc 0x0
+(1.0e19: f64): u16: u16 | harec run time 0xffff, badc 0x0
+(1.0e19: f64): u32: u32 | harec def 0xffffffff, badc 0x89e80000
+(1.0e19: f64): u32: u32 | harec run time 0xffffffff, badc 0x89e80000
+(1.0e19: f64): u64: u64 | harec def 0x7fffffffffffffff, badc 0x8ac7230489e80000
+(1.0e19: f64): u8: u8 | harec def 0xff, badc 0x0
+(1.0e19: f64): u8: u8 | harec run time 0xff, badc 0x0
+(1.0e19: f64): uint: uint | harec def 0xffffffff, badc 0x89e80000
+(1.0e19: f64): uint: uint | harec run time 0xffffffff, badc 0x89e80000
+(1.0e19: f64): uintptr: uintptr | harec def 0x7fffffffffffffff, badc 0x8ac7230489e80000
+(1.7976931348623157e308: f64): i32: i32 | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.7976931348623157e308: f64): int: int | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.7976931348623157e308: f64): size: size | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.7976931348623157e308: f64): u64: u64 | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.7976931348623157e308: f64): uintptr: uintptr | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(127: i8) << 0: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) << 1: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) << 31: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) << 32: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) << 63: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) << 64: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) << 8: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) >> 0: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) >> 1: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) >> 31: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) >> 32: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) >> 63: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) >> 64: i8 | harec refuses the constant and accepts the run-time form
+(127: i8) >> 8: i8 | harec refuses the constant and accepts the run-time form
+(1: u16) << (32: u8): u16 | harec def 0x0, badc 0x1
+(1: u16) << 32: u16 | harec def 0x0, badc 0x1
+(1: u16) >> (32: u8): u16 | harec def 0x0, badc 0x1
+(1: u16) >> 32: u16 | harec def 0x0, badc 0x1
+(1: u32) << (32: u8): u32 | harec def 0x0, badc 0x1
+(1: u32) << (63: u8): u32 | harec def 0x0, badc 0x80000000
+(1: u32) << 32: u32 | harec def 0x0, badc 0x1
+(1: u32) << 63: u32 | harec def 0x0, badc 0x80000000
+(1: u32) >> (32: u8): u32 | harec def 0x0, badc 0x1
+(1: u32) >> 32: u32 | harec def 0x0, badc 0x1
+(1: u8) << (32: u8): u8 | harec def 0x0, badc 0x1
+(1: u8) << 32: u8 | harec def 0x0, badc 0x1
+(1: u8) >> (32: u8): u8 | harec def 0x0, badc 0x1
+(1: u8) >> 32: u8 | harec def 0x0, badc 0x1
+(1: uint) << (32: u8): uint | harec def 0x0, badc 0x1
+(1: uint) << (63: u8): uint | harec def 0x0, badc 0x80000000
+(1: uint) << 32: uint | harec def 0x0, badc 0x1
+(1: uint) << 63: uint | harec def 0x0, badc 0x80000000
+(1: uint) >> (32: u8): uint | harec def 0x0, badc 0x1
+(1: uint) >> 32: uint | harec def 0x0, badc 0x1
+(2147483647: i32) << (-1: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << (-1: i32): i32 | harec run time 0xffffffff80000000, badc 0x3fffffff
+(2147483647: i32) << (1: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << (32: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << (64: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << (8: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << 0: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << 1: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << 31: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << 32: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << 63: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << 64: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) << 8: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> (-1: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> (-1: i32): i32 | harec run time 0x0, badc 0xfffffffffffffffe
+(2147483647: i32) >> (1: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> (32: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> (64: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> (8: i32): i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> 0: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> 1: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> 31: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> 32: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> 63: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> 64: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: i32) >> 8: i32 | harec refuses the constant and accepts the run-time form
+(2147483647: int) << 0: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) << 1: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) << 31: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) << 32: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) << 63: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) << 64: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) << 8: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) >> 0: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) >> 1: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) >> 31: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) >> 32: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) >> 63: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) >> 64: int | harec refuses the constant and accepts the run-time form
+(2147483647: int) >> 8: int | harec refuses the constant and accepts the run-time form
+(255: u8) << (32: u8): u8 | harec def 0x0, badc 0xff
+(255: u8) << 32: u8 | harec def 0x0, badc 0xff
+(255: u8) >> (32: u8): u8 | harec def 0x0, badc 0xff
+(255: u8) >> 32: u8 | harec def 0x0, badc 0xff
+(3.4028234e38: f32): i32: i32 | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(3.4028234e38: f32): int: int | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(3.4028234e38: f32): size: size | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(3.4028234e38: f32): u64: u64 | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(3.4028234e38: f32): uintptr: uintptr | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(32767: i16) << 0: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) << 1: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) << 31: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) << 32: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) << 63: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) << 64: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) << 8: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) >> 0: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) >> 1: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) >> 31: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) >> 32: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) >> 63: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) >> 64: i16 | harec refuses the constant and accepts the run-time form
+(32767: i16) >> 8: i16 | harec refuses the constant and accepts the run-time form
+(4294967295: u32) << (32: u8): u32 | harec def 0x0, badc 0xffffffff
+(4294967295: u32) << (63: u8): u32 | harec def 0x0, badc 0x80000000
+(4294967295: u32) << 32: u32 | harec def 0x0, badc 0xffffffff
+(4294967295: u32) << 63: u32 | harec def 0x0, badc 0x80000000
+(4294967295: u32) >> (32: u8): u32 | harec def 0x0, badc 0xffffffff
+(4294967295: u32) >> (63: u8): u32 | harec def 0x0, badc 0x1
+(4294967295: u32) >> 32: u32 | harec def 0x0, badc 0xffffffff
+(4294967295: u32) >> 63: u32 | harec def 0x0, badc 0x1
+(4294967295: uint) << (32: u8): uint | harec def 0x0, badc 0xffffffff
+(4294967295: uint) << (63: u8): uint | harec def 0x0, badc 0x80000000
+(4294967295: uint) << 32: uint | harec def 0x0, badc 0xffffffff
+(4294967295: uint) << 63: uint | harec def 0x0, badc 0x80000000
+(4294967295: uint) >> (32: u8): uint | harec def 0x0, badc 0xffffffff
+(4294967295: uint) >> (63: u8): uint | harec def 0x0, badc 0x1
+(4294967295: uint) >> 32: uint | harec def 0x0, badc 0xffffffff
+(4294967295: uint) >> 63: uint | harec def 0x0, badc 0x1
+(65535: u16) << (32: u8): u16 | harec def 0x0, badc 0xffff
+(65535: u16) << 32: u16 | harec def 0x0, badc 0xffff
+(65535: u16) >> (32: u8): u16 | harec def 0x0, badc 0xffff
+(65535: u16) >> 32: u16 | harec def 0x0, badc 0xffff
+(9223372036854775807: i64) << (-1: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << (-1: i32): i64 | harec run time 0x8000000000000000, badc 0x3fffffffffffffff
+(9223372036854775807: i64) << (1: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << (32: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << (64: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << (8: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << 0: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << 1: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << 31: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << 32: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << 63: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << 64: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) << 8: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> (-1: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> (-1: i32): i64 | harec run time 0x0, badc 0xfffffffffffffffe
+(9223372036854775807: i64) >> (1: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> (32: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> (64: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> (8: i32): i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> 0: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> 1: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> 31: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> 32: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> 63: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> 64: i64 | harec refuses the constant and accepts the run-time form
+(9223372036854775807: i64) >> 8: i64 | harec refuses the constant and accepts the run-time form
+(e::B: e) << (32: u8): e | harec def 0x0, badc 0x1
+(e::B: e) << 32: e | harec def 0x0, badc 0x1
+(e::B: e) >> (32: u8): e | harec def 0x0, badc 0x1
+(e::B: e) >> 32: e | harec def 0x0, badc 0x1
+(e::C: e) << (32: u8): e | harec def 0x0, badc 0xff
+(e::C: e) << 32: e | harec def 0x0, badc 0xff
+(e::C: e) >> (32: u8): e | harec def 0x0, badc 0xff
+(e::C: e) >> 32: e | harec def 0x0, badc 0xff
+1.0e300: i32: i32 | harec run time 0x7fffffff, badc 0xffffffffffffffff
+1.0e300: int: int | harec run time 0x7fffffff, badc 0xffffffffffffffff
+1.0e300: size: size | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+1.0e300: u64: u64 | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+1.0e300: uintptr: uintptr | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+2147483648: e: e | harec refuses the constant and refuses the run-time form
+2147483648: i16: i16 | harec refuses the constant and refuses the run-time form
+2147483648: i32: i32 | harec refuses the constant and refuses the run-time form
+2147483648: i8: i8 | harec refuses the constant and refuses the run-time form
+2147483648: int: int | harec refuses the constant and refuses the run-time form
+2147483648: u16: u16 | harec refuses the constant and refuses the run-time form
+2147483648: u8: u8 | harec refuses the constant and refuses the run-time form
+255: i8: i8 | harec refuses the constant and refuses the run-time form
+9223372036854775807: e: e | harec refuses the constant and refuses the run-time form
+9223372036854775807: i16: i16 | harec refuses the constant and refuses the run-time form
+9223372036854775807: i32: i32 | harec refuses the constant and refuses the run-time form
+9223372036854775807: i8: i8 | harec refuses the constant and refuses the run-time form
+9223372036854775807: int: int | harec refuses the constant and refuses the run-time form
+9223372036854775807: u16: u16 | harec refuses the constant and refuses the run-time form
+9223372036854775807: u32: u32 | harec refuses the constant and refuses the run-time form
+9223372036854775807: u8: u8 | harec refuses the constant and refuses the run-time form
+9223372036854775807: uint: uint | harec refuses the constant and refuses the run-time form

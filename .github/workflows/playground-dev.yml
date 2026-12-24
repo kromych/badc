@@ -1,0 +1,56 @@
+name: playground-dev
+
+# Builds the playground of the branch last pushed; pages.yml publishes it at
+# badc.dev/playground-dev. Only a push to this repository starts it: a fork's
+# code would run on the site's origin. It holds no permission to publish.
+
+on:
+  push:
+    branches-ignore: [master, gh-pages]
+    paths:
+      - playground/**
+      - src/**
+      - libc/**
+      - tools/libplayground/**
+      - build.rs
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/playground-dev.yml
+      - .github/actions/aynid/**
+
+permissions:
+  contents: read
+
+# There is one development playground, so a newer push replaces a running build.
+concurrency:
+  group: playground-dev
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'kromych/badc'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: build the playground's module
+        run: |
+          sudo apt-get install -y --no-install-recommends binaryen
+          python3 playground/build.py
+      - name: add DOOM
+        uses: ./.github/actions/aynid
+        with:
+          ref: wasm32-playground
+          token: ${{ github.token }}
+      - name: stage the development page
+        run: >-
+          python3 playground/stage_dev.py _dev
+          --branch "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playground-dev
+          path: _dev
+          if-no-files-found: error

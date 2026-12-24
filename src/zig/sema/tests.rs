@@ -1,0 +1,584 @@
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::badc_codegen::target::Target;
+use crate::zig::hir::HirProgram;
+use crate::zig::types::TypeId;
+use crate::zig::{BuildMode, FileId, LineMap, SemaConfig, SourceFile, ZigError, analyze, parse};
+
+extern crate std;
+
+pub(super) fn analyze_source(src: &str) -> Result<HirProgram, Vec<ZigError>> {
+    let file = SourceFile {
+        name: "main".into(),
+        path: "main.zig".into(),
+        sub_path: "main.zig".into(),
+        ast: parse(src)?,
+        line_map: LineMap::new(src),
+    };
+    analyze(vec![file], config())
+}
+
+fn config() -> SemaConfig {
+    SemaConfig {
+        target: Target::host(),
+        test_mode: false,
+        test_filter: None,
+        build_mode: BuildMode::Debug,
+        named_modules: BTreeMap::new(),
+        module_deps: BTreeMap::new(),
+        file_modules: BTreeMap::new(),
+        relative_imports: BTreeMap::new(),
+        embedded_files: BTreeMap::new(),
+        embed_loader: None,
+        main_module: None,
+        upstream_std: false,
+    }
+}
+
+/// A program analyzes into its functions: an exported one under its own
+/// name, an internal one under a name of the unit's own.
+#[test]
+fn a_program_analyzes_into_its_functions() {
+    let hir = analyze_source(
+        "fn add(a: u32, b: u32) u32 { return a + b; }\n\
+         export fn g() u32 { return add(1, 2); }",
+    )
+    .expect("analyze");
+    let fns: Vec<_> = (hir.fns.iter())
+        .map(|f| (f.name.as_str(), f.link_name == f.name, f.is_exported))
+        .collect();
+    assert_eq!(fns, [("g", true, true), ("add", false, false)]);
+}
+
+/// Inputs that once overflowed the stack or panicked end in a diagnostic:
+/// a prototype with no body, a function whose type names itself, and
+/// comptime recursion with no base case or past the nesting bound.
+#[test]
+fn inputs_that_ended_the_compiler_are_diagnosed() {
+    let cases = [
+        (
+            "fn f(x: u32) u32;\nexport fn g() u32 { return f(1); }",
+            "non-extern function has no body",
+        ),
+        (
+            "fn bar(x: u16) bar { _ = x; return undefined; }\nexport fn g() void { _ = bar(1); }",
+            "dependency loop: the type of `bar` names `bar`",
+        ),
+        (
+            "fn Foo(comptime T: type) Foo(T) { return struct { x: T }; }\n\
+             export fn g() void { const t = Foo(u32){ .x = 1 }; _ = t; }",
+            "comptime calls nest deeper than 1000 levels",
+        ),
+        (
+            "fn F(comptime n: usize) usize { return if (n == 0) 0 else 1 + F(n - 1); }\n\
+             export fn g() usize { @setEvalBranchQuota(2000000); return comptime F(100000); }",
+            "comptime calls nest deeper than 1000 levels",
+        ),
+        (
+            "export fn g() void { asm (\"nop\"); }",
+            "assembly expression with no output must be marked volatile",
+        ),
+        (
+            "fn spin(x: u32) u32 { return s: switch (x) { else => |v| continue :s v + 1 }; }\n\
+             export fn g() u32 { return comptime spin(0); }",
+            "comptime evaluation exceeded branch quota",
+        ),
+    ];
+    // The driver's reservation: a debug build's comptime frames are past the
+    // 64 MiB a release build needs at the nesting bound.
+    let run = move || {
+        for (src, want) in cases {
+            let errs = analyze_source(src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(want)),
+                "{src}: {errs:?}"
+            );
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(1 << 30).spawn(run);
+    thread
+        .expect("spawn")
+        .join()
+        .expect("no case ends the compiler");
+}
+
+/// `@embedFile` reads the contents the graph holds for the embedding file
+/// and the path written there; a path it holds none for is an error.
+#[test]
+fn an_embedded_file_is_found_by_its_embedding_file() {
+    let src = "const data = @embedFile(\"data.bin\");\n\
+               comptime { if (data.len != 3 or data[2] != 'c') @compileError(\"contents\"); }";
+    let analyze_with = |embedded: BTreeMap<(FileId, String), Vec<u8>>| {
+        let file = SourceFile {
+            name: "main".into(),
+            path: "main.zig".into(),
+            sub_path: "main.zig".into(),
+            ast: parse(src).expect("parse"),
+            line_map: LineMap::new(src),
+        };
+        let mut config = config();
+        config.embedded_files = embedded;
+        analyze(vec![file], config)
+    };
+    let mut embedded = BTreeMap::new();
+    embedded.insert((FileId(0), "data.bin".into()), b"abc".to_vec());
+    analyze_with(embedded).expect("embedded");
+    let mut elsewhere = BTreeMap::new();
+    elsewhere.insert((FileId(1), "data.bin".into()), b"abc".to_vec());
+    let errs = analyze_with(elsewhere).expect_err("not embedded from this file");
+    assert_eq!(errs[0].message, "cannot embed `data.bin`: no such file");
+}
+
+/// A file raises the errors AstGen finds in it once analysis imports it,
+/// as Zig generates a file's code then.
+#[test]
+fn a_file_raises_its_astgen_errors_once_imported() {
+    let file = |name: &str, src: &str| SourceFile {
+        name: name.into(),
+        path: name.into(),
+        sub_path: name.into(),
+        ast: parse(src).expect("parse"),
+        line_map: LineMap::new(src),
+    };
+    let analyze_root = |root: &str| {
+        let other = file("other.zig", "const u100 = 1;\npub const x = 2;\n");
+        let mut config = config();
+        (config.relative_imports).insert((FileId(0), "other.zig".into()), FileId(1));
+        config.file_modules.insert(FileId(1), FileId(0));
+        analyze(vec![file("main.zig", root), other], config)
+    };
+    analyze_root("export fn f() u32 { return 1; }").expect("not imported");
+    let uses = "const o = @import(\"other.zig\");\nexport fn f() u32 { return o.x; }";
+    let errs = analyze_root(uses).expect_err("imported");
+    assert_eq!(errs[0].message, "name shadows primitive 'u100'");
+    assert_eq!(errs[0].file.as_deref(), Some("other.zig"));
+}
+
+/// A known index or count must fit before it selects an element, sizes
+/// a type or controls a loop. Truncating the value may leave a valid index.
+#[test]
+fn indices_and_counts_coerce_to_their_operand_type() {
+    for (stmt, ty) in [
+        ("_ = a[i];", "usize"),
+        ("_ = &a[i];", "usize"),
+        ("var b = a; b[i] = 2;", "usize"),
+        ("_ = .{1,2,3,4,5,6}[i];", "usize"),
+        ("_ = a[i..];", "usize"),
+        ("_ = a[0..i];", "usize"),
+        ("for (i..i) |_| {}", "usize"),
+        ("for (0..i) |_| {}", "usize"),
+        ("_ = [i]u8;", "usize"),
+        ("_ = @Int(.unsigned, i);", "u16"),
+        ("var b: u8 align(i) = 0; _ = &b;", "u29"),
+        ("_ = @Vector(i, u8);", "u32"),
+        ("@setEvalBranchQuota(i);", "u32"),
+    ] {
+        for block in ["comptime", "export fn f() void"] {
+            for (decl, val) in [
+                (
+                    "u128 = (1 << 127) + 5",
+                    "170141183460469231731687303715884105733",
+                ),
+                ("i64 = -1", "-1"),
+                ("u128 = 4", ""),
+            ] {
+                let src = format!(
+                    "const a = [_]u8{{1,2,3,4,5,6}}; const i: {decl}; {block} {{ {stmt} }}"
+                );
+                let res = analyze_source(&src);
+                if val.is_empty() {
+                    res.unwrap_or_else(|e| panic!("{src}: {e:?}"));
+                } else {
+                    let errs = res.expect_err(&src);
+                    let want = format!("type `{ty}` cannot represent integer value `{val}`");
+                    assert!(
+                        errs.iter().any(|e| e.message.contains(&want)),
+                        "{src}: {errs:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A comptime pointer retains its element type, qualifiers and sentinel.
+#[test]
+fn pointer_coercions_at_comptime_follow_the_runtime_rules() {
+    let src = "fn h(_: u16) void {} comptime { const p: *const fn(u8) void = h; _ = p; }";
+    let errs = analyze_source(src).expect_err(src);
+    assert_eq!(
+        errs[0].message,
+        "expected type `*const fn (u8) void`, found `*const fn (u16) void`"
+    );
+    for dst in ["[*:0]const u8", "[]const u16", "*[3]u8"] {
+        for block in ["comptime", "export fn f() void"] {
+            let src =
+                format!("{block} {{ const a = [_]u8{{1,2,3}}; const p: {dst} = &a; _ = p; }}");
+            let errs = analyze_source(&src).expect_err(&src);
+            assert!(
+                errs.iter().any(|e| e.message.contains("expected type")),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+    analyze_source("comptime { const a = [_:0]u8{1,2,3}; const p: [*:0]const u8 = &a; _ = p; }")
+        .unwrap();
+}
+
+#[test]
+fn builtin_operands_use_their_result_types() {
+    for (body, dst, src) in [
+        ("const x: @Vector(2,u8) = @splat(u); _ = x;", "u8", "u16"),
+        ("var x: [4]u8 = undefined; @memset(&x,u);", "u8", "u16"),
+        (
+            "var x: u8 = 0; @atomicStore(u8,&x,u,.seq_cst);",
+            "u8",
+            "u16",
+        ),
+        (
+            "_ = @mulAdd(f32,@as(f64,@floatFromInt(u)),1.0,2.0);",
+            "f32",
+            "f64",
+        ),
+        ("_ = @errorFromInt(@as(u32,u));", "u16", "u32"),
+        (
+            "var x: [4]u8 = undefined; const p: [*]u8 = &x; _ = p + @as(u128,u);",
+            "usize",
+            "u128",
+        ),
+    ] {
+        let program = format!("export fn f(u: u16) void {{ {body} }}");
+        let errs = analyze_source(&program).expect_err(&program);
+        let want = format!("expected type `{dst}`, found `{src}`");
+        assert!(
+            errs.iter().any(|e| e.message == want),
+            "{program}: {errs:?}"
+        );
+    }
+}
+
+/// An integer value outside its type is an error wherever it is known: in
+/// a coercion, in comptime arithmetic and in a comptime shift.
+#[test]
+fn integer_values_outside_their_type_are_diagnosed() {
+    let cases = [
+        (
+            "export fn f() u32 { const a: u8 = 300; return a; }",
+            "type `u8` cannot represent integer value `300`",
+        ),
+        (
+            "const c: u4 = 16; export fn f() u8 { return c; }",
+            "type `u4` cannot represent integer value `16`",
+        ),
+        (
+            "export fn f(x: u8) u8 { return x + 256; }",
+            "type `u8` cannot represent integer value `256`",
+        ),
+        (
+            "const a: u8 = 200; export fn f() u8 { return comptime a + a; }",
+            "overflow of integer type `u8`",
+        ),
+        (
+            "const b: i8 = -100; export fn f() i8 { return comptime b - 100; }",
+            "overflow of integer type `i8`",
+        ),
+        (
+            "const m: i8 = -128; export fn f() i8 { return comptime m / -1; }",
+            "overflow of integer type `i8`",
+        ),
+        (
+            "const a: u8 = 200; export fn f() u8 { return comptime a << 8; }",
+            "type `u3` cannot represent integer value `8`",
+        ),
+    ];
+    for (src, want) in cases {
+        let errs = analyze_source(src).expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+    for ok in [
+        "export fn f() i8 { const m: i8 = -128; return m; }",
+        "const a: u8 = 200; export fn f() u8 { return comptime a +% a; }",
+        "export fn f() u128 { return 0xffee_0000_0000_0000_0000_0000_0000_0001; }",
+    ] {
+        analyze_source(ok).unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+    }
+}
+
+/// Each namespace is scanned once it exists: its comptime blocks run, its
+/// exported functions are analyzed, and in test mode its tests join the suite.
+#[test]
+fn every_namespace_runs_its_comptime_blocks_exports_and_tests() {
+    let src = "const S = struct {\n\
+                   export fn inner() u32 { return 1; }\n\
+                   test \"nested\" {}\n\
+                   const T = struct { comptime { if (false) @compileError(\"x\"); } test \"deeper\" {} };\n\
+                   comptime { _ = T; }\n\
+               };\n\
+               comptime { _ = S; }\n\
+               test \"top\" {}";
+    let hir = analyze_source(src).expect("analyze");
+    assert!(hir.fns.iter().any(|f| f.name == "inner" && f.is_exported));
+    let file = SourceFile {
+        name: "main".into(),
+        path: "main.zig".into(),
+        sub_path: "main.zig".into(),
+        ast: parse(src).expect("parse"),
+        line_map: LineMap::new(src),
+    };
+    let mut config = config();
+    config.test_mode = true;
+    let hir = analyze(vec![file], config).expect("analyze tests");
+    let mut names: Vec<_> = hir.tests.iter().map(|t| t.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["deeper", "nested", "top"]);
+    let errs = analyze_source(
+        "const S = struct { comptime { @compileError(\"ran\"); } };\ncomptime { _ = S; }",
+    )
+    .expect_err("nested comptime block");
+    assert_eq!(errs[0].message, "ran");
+}
+
+/// Each analysis unit has its own branch quota: two declarations whose
+/// evaluations together take more steps than one may are both analyzed.
+#[test]
+fn each_declaration_evaluates_under_its_own_branch_quota() {
+    let src = "fn spin(n: u32) u32 { var i: u32 = 0; while (i < n) : (i += 1) {} return i; }\n\
+               const a = spin(300_000);\n\
+               const b = spin(300_001);\n\
+               export fn g() u32 { return a + b; }";
+    analyze_source(src).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+/// `@export` gives a function or a variable its name in the object, with
+/// the binding, visibility, and section of its options; the section of a
+/// further name is the definition's.
+#[test]
+fn export_names_a_function_or_variable_with_its_options() {
+    let hir = analyze_source(
+        "fn f() callconv(.c) u32 { return 1; }\n\
+         fn g() callconv(.c) u32 { return 2; }\n\
+         var v: u32 = 4;\n\
+         comptime {\n\
+             @export(&f, .{ .name = \"f_strong\" });\n\
+             @export(&g, .{ .name = \"g_weak\", .linkage = .weak, .visibility = .hidden });\n\
+             @export(&v, .{ .name = \"v\", .section = \"vsec\", .visibility = .protected });\n\
+             @export(&v, .{ .name = \"v_also\", .linkage = .weak });\n\
+         }",
+    )
+    .expect("analyze");
+    use crate::zig::hir::{HirSymbolOptions, HirVisibility};
+    let sym = |weak, visibility, section: Option<&str>| HirSymbolOptions {
+        weak,
+        visibility,
+        section: section.map(alloc::string::String::from),
+        dll_import: false,
+    };
+    let fns: Vec<_> = (hir.fns.iter())
+        .map(|f| (f.link_name.as_str(), f.is_exported, f.sym.clone()))
+        .collect();
+    let def = HirVisibility::Default;
+    assert_eq!(
+        fns,
+        [
+            ("f_strong", true, sym(false, def, None)),
+            ("g_weak", true, sym(true, HirVisibility::Hidden, None)),
+        ]
+    );
+    let g = hir.globals.iter().find(|g| g.name == "v").expect("v");
+    let protected = sym(false, HirVisibility::Protected, Some("vsec"));
+    assert_eq!((g.link_name.as_str(), &g.sym), ("v", &protected));
+    let alias = (hir.export_aliases.iter()).map(|a| (a.name.as_str(), a.sym.clone()));
+    assert_eq!(
+        alias.collect::<Vec<_>>(),
+        [("v_also", sym(true, def, None))]
+    );
+}
+
+/// A type's comptime-only answer is kept once every container it reaches has
+/// its final fields, so a later query of it walks nothing.
+#[test]
+fn a_comptime_only_answer_is_kept_for_a_resolved_type() {
+    let hir = analyze_source(
+        "const Inner = struct { a: u32, t: [2]u8 };\n\
+         const Outer = struct { inner: Inner, n: u64 };\n\
+         fn take(o: Outer) u64 { return o.n + o.inner.a; }\n\
+         export fn g() u64 {\n\
+             var o: Outer = .{ .inner = .{ .a = 1, .t = .{ 2, 3 } }, .n = 4 };\n\
+             _ = &o;\n\
+             return take(o);\n\
+         }",
+    )
+    .expect("analyze");
+    let types = &hir.types;
+    let named = |name: &str| {
+        (0..types.len() as u32)
+            .map(TypeId)
+            .find(|&t| types.type_name(t) == name)
+    };
+    let outer = named("main.Outer").expect("no type main.Outer");
+    assert_eq!(types.comptime_only_final(outer), Some(false));
+}
+
+/// A function body's `@enumFromInt` checks a comptime-known operand against
+/// the tag type and, on an exhaustive enum, the declared values.
+#[test]
+fn enum_from_int_checks_known_operands_in_a_function() {
+    for (decl, value, want) in [
+        (
+            "enum(u8) { a = 0, b = 9 }",
+            "@as(u8, 3)",
+            "has no tag with value `3`",
+        ),
+        (
+            "enum(i8) { a = -2, b = 9 }",
+            "-3",
+            "has no tag with value `-3`",
+        ),
+        (
+            "enum(u128) { a = 1 << 127, b = 9 }",
+            "(1 << 127) + 3",
+            "has no tag with value `170141183460469231731687303715884105731`",
+        ),
+        (
+            "enum(i8) { a, _ }",
+            "-129",
+            "out of range of non-exhaustive enum",
+        ),
+    ] {
+        let src = format!(
+            "const E = {decl}; export fn f() u8 {{ const e: E = @enumFromInt({value}); \
+             return @intFromBool(e == .a); }}"
+        );
+        let errs = analyze_source(&src).expect_err(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+    let src = "const E = enum(u8) { a, b = 9 }; const N = enum(u8) { a, _ };\n\
+               export fn f(n: u8) u8 {const e: E = @enumFromInt(n); const b: N = @enumFromInt(3);\n\
+               return @intFromBool(e == @as(E, @enumFromInt(9))) + @intFromEnum(b); }";
+    analyze_source(src).expect(src);
+}
+
+/// Enum and tagged union tag values are values of the tag type: an explicit
+/// one is coerced to it, an implicit one is the previous plus one, and no
+/// value is taken twice. `@intFromEnum` and `@enumFromInt` read them exactly.
+#[test]
+fn tag_values_are_values_of_the_tag_type() {
+    for src in [
+        "const E = enum(u128) { a = (1 << 127) + 1, b, c = 3 };\n\
+         comptime { if (@intFromEnum(E.b) != (1 << 127) + 2) @compileError(\"b\"); }",
+        "const U = union(enum(u128)) { a: u8 = (1 << 127) + 1, b: u16 };\n\
+         comptime { if (@intFromEnum(@as(U, .{ .b = 0 })) != (1 << 127) + 2) @compileError(\"b\"); }",
+        "const E = enum(i128) { a = -(1 << 127), b };\n\
+         comptime { if (@intFromEnum(E.b) != -(1 << 127) + 1) @compileError(\"b\"); }",
+        "const E = enum(u128) { a = (1 << 128) - 2, b };\n\
+         comptime { if (@intFromEnum(E.b) != (1 << 128) - 1) @compileError(\"b\"); }",
+        "const E = enum(u128) { a = (1 << 127) + 1, b = 3 };\n\
+         comptime { if (@as(E, @enumFromInt((1 << 127) + 1)) != E.a) @compileError(\"a\"); }",
+        "const E = enum(u8) { a, b, _ };\n\
+         comptime { if (@intFromEnum(@as(E, @enumFromInt(200))) != 200) @compileError(\"e\"); }",
+        "const E = enum(u257) { a = ~@as(u257, 0) - 1, b, c = 0 };\n\
+         comptime { if (@intFromEnum(E.b) != ~@as(u257, 0)) @compileError(\"b\"); }\n\
+         comptime { if (@as(E, @enumFromInt(0)) != E.c) @compileError(\"c\"); }",
+        "const U = union(enum(u257)) { a: u8 = ~@as(u257, 0), b: u16 = 0 };\n\
+         comptime { if (@intFromEnum(@as(U, .{ .a = 1 })) != ~@as(u257, 0)) @compileError(\"a\"); }",
+    ] {
+        if let Err(errs) = analyze_source(src) {
+            panic!(
+                "{src}: {:?}",
+                errs.iter().map(|e| &e.message).collect::<Vec<_>>()
+            );
+        }
+    }
+    let big = "340282366920938463463374607431768211456";
+    let e128 = "const E = enum(u128) { a = (1 << 127) + 1, b = 3 };";
+    for (src, want) in [
+        (
+            "const E = enum(u8) { a = 255, b };",
+            "enum tag value `256` too large for type `u8`",
+        ),
+        (
+            "const E = enum(u128) { a = (1 << 128) - 1, b };",
+            &*format!("enum tag value `{big}` too large for type `u128`"),
+        ),
+        (
+            "const E = enum(u8) { a = 300 };",
+            "type `u8` cannot represent integer value `300`",
+        ),
+        (
+            "const E = enum(u8) { a, b = 0 };",
+            "enum tag value `0` for field `b` already taken",
+        ),
+        (
+            "const E = enum(u128) { a = 1 << 127, b = 1 << 127 };",
+            "enum tag value `170141183460469231731687303715884105728` for field `b` already taken",
+        ),
+        (
+            "const E = union(enum(u8)) { a: u8 = 255, b: u16 };",
+            "enum tag value `256` too large for type `u8`",
+        ),
+        (
+            &*format!("{e128} comptime {{ _ = @as(E, @enumFromInt(4)); }}"),
+            "enum `main.E` has no tag with value `4`",
+        ),
+        (
+            "const E = enum(u8) { a, b, _ }; comptime { _ = @as(E, @enumFromInt(300)); }",
+            "int value `300` out of range of non-exhaustive enum `main.E`",
+        ),
+        (
+            &*format!("{e128} comptime {{ const x: i128 = @intFromEnum(E.a); _ = x; }}"),
+            "type `i128` cannot represent integer value `170141183460469231731687303715884105729`",
+        ),
+        (
+            "const E = enum(u257) { a = ~@as(u257, 0), b };",
+            "enum tag value \
+             `231584178474632390847141970017375815706539969331281128078915168015826259279872` \
+             too large for type `u257`",
+        ),
+        (
+            "const E = enum(u257) { a = ~@as(u257, 0), b = 0, c = (1 << 257) - 1 };",
+            "enum tag value \
+             `231584178474632390847141970017375815706539969331281128078915168015826259279871` \
+             for field `c` already taken",
+        ),
+        (
+            "const E = enum(u8) { a = undefined };",
+            "use of undefined value here causes illegal behavior",
+        ),
+    ] {
+        let src = format!("{src}\ncomptime {{ _ = @as(E, undefined); }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert!(errs.iter().any(|e| e.message == want), "{src}: {errs:?}");
+    }
+}
+
+/// A union reached only through a pointer is resolved where a value of it is
+/// loaded, so a `switch` on the load captures each payload with its type.
+#[test]
+fn a_union_behind_a_pointer_is_resolved_at_its_load() {
+    let src = "const U = union(enum) { sdata: i64, udata: u64, rnglistx: u64 };\n\
+               fn off(v: *const U, base: usize) usize {\n\
+                   return switch (v.*) {\n\
+                       .udata => |o| o,\n\
+                       .rnglistx => |idx| base + 4 * idx,\n\
+                       else => 0,\n\
+                   };\n\
+               }\n\
+               export fn entry(p: [*]const *const U, base: usize) usize {\n\
+                   return off(p[0], base);\n\
+               }";
+    if let Err(errs) = analyze_source(src) {
+        panic!(
+            "{:?}",
+            errs.iter().map(|e| e.message.as_str()).collect::<Vec<_>>()
+        );
+    }
+}

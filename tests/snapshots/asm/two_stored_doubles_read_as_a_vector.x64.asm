@@ -458,7 +458,6 @@ Disassembly of section .text:
                	jmp	<addr>
                	addsd	%xmm0, %xmm1
                	incq	%rax
-               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x8d, %eax
                	jge	<addr>
                	leaq	0x18(%rsp), %rcx
@@ -469,6 +468,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	jne	<addr>
                	xorps	%xmm0, %xmm0
+               	nop
                	jmp	<addr>
                	movsd	%xmm1, 0x8(%rsp)
                	leaq	0x18(%rsp), %rdi

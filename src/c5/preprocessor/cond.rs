@@ -3,9 +3,9 @@ use super::builtins;
 use super::directive::header_name;
 use super::include::IncludeForm;
 use super::text::{literal_prefix_len, pp_number_len, skip_literal, strip_c_comments};
-use crate::c5::codegen::Target;
-use crate::c5::diag::Code;
-use crate::c5::error::C5Error;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::target::Target;
 use crate::c5::ident::{self, Dollar};
 use crate::c5::lexer::{Ucn, decode_utf8, encode_utf8, scan_ucn};
 use alloc::format;
@@ -20,7 +20,7 @@ impl Preprocessor {
     /// through the substitution unexpanded for the parser.
     pub(super) fn expand_for_if(&self, expr: &str, line_no: usize, filename: &str) -> String {
         let out = scan_operators(expr, |s, i, out| {
-            resolve_has_operator(s, i, self.target, self.dollar(), out)
+            self.resolve_check(s, i, out)
                 .or_else(|| self.resolve_has_include(s, i, filename, line_no, out))
                 .or_else(|| self.resolve_has_embed(s, i, filename, line_no, out))
         });
@@ -29,9 +29,65 @@ impl Preprocessor {
         // and can carry comments the expression tokenizer would trip on.
         // `strip_c_comments` keeps string and char literals intact.
         let substituted = self.substitute_condition(&out, filename, line_no);
-        // Resolve any `__has_builtin` / `__has_attribute` that a macro
-        // alias expanded into; the pre-pass above handled the literal ones.
-        replace_has_operators(&strip_c_comments(&substituted), self.target, self.dollar())
+        // Resolve any feature-check operator that a macro alias expanded
+        // into; the pre-pass above handled the literal ones.
+        let stripped = strip_c_comments(&substituted);
+        scan_operators(&stripped, |s, i, out| self.resolve_check(s, i, out))
+    }
+
+    /// The operand of the unit's feature-check operator `name`, `None`
+    /// when `name` is not one.
+    pub(super) fn check_operator(&self, name: &str) -> Option<Operand> {
+        #[cfg(feature = "zig")]
+        if let Some(aro) = &self.aro {
+            return aro.operator(name);
+        }
+        match name {
+            "__has_builtin" | "__has_attribute" | "__has_feature" | "__has_extension" => {
+                Some(Operand::Name)
+            }
+            "__has_c_attribute" => Some(Operand::Attribute),
+            _ => None,
+        }
+    }
+
+    /// The value of the feature-check operator `op` for `operand`.
+    pub(super) fn check_value(&self, op: &str, operand: &str) -> u32 {
+        #[cfg(feature = "zig")]
+        if let Some(aro) = &self.aro {
+            return aro.evaluate(op, operand);
+        }
+        let known = match op {
+            "__has_builtin" => builtins::has_builtin(operand, self.target),
+            "__has_feature" | "__has_extension" => {
+                let extension = op == "__has_extension";
+                let who = match self.target.binary_format()
+                    == crate::badc_codegen::target::BinaryFormat::MachO
+                {
+                    true => builtins::BADC | builtins::BADC_DARWIN,
+                    false => builtins::BADC,
+                };
+                builtins::has_feature(operand, self.std.0, who, extension)
+            }
+            "__has_c_attribute" => return c_attribute(operand, self.target),
+            _ => has_attribute(operand, self.target),
+        };
+        known as u32
+    }
+
+    /// Resolve a feature-check operator at `i`, appending its value to
+    /// `out`. Returns the index just past the call, or `None` when no
+    /// operator call starts there.
+    fn resolve_check(&self, s: &str, i: usize, out: &mut String) -> Option<usize> {
+        let (bytes, dollar) = (s.as_bytes(), self.dollar());
+        if bytes[i] != b'_' || ident::char_ends_at(bytes, i, dollar) {
+            return None;
+        }
+        let end = i + ident::ident_len(bytes, i, dollar);
+        let op = &s[i..end];
+        let (operand, next) = check_operand(s, end, self.check_operator(op)?, dollar)?;
+        out.push_str(&self.check_value(op, &operand).to_string());
+        Some(next)
     }
 
     /// Resolve a `__has_include` / `__has_include_next` at `i`,
@@ -1144,16 +1200,6 @@ impl<'a> IfExprParser<'a> {
     }
 }
 
-/// Replace every `__has_builtin(NAME)` / `__has_attribute(NAME)` in `s`
-/// with `1` or `0`. Run after macro substitution as well as before, so a
-/// header that reaches the operator through a macro alias
-/// (`#define ALIAS __has_attribute`) still resolves.
-pub(super) fn replace_has_operators(s: &str, target: Target, dollar: Dollar) -> String {
-    scan_operators(s, |s, i, out| {
-        resolve_has_operator(s, i, target, dollar, out)
-    })
-}
-
 /// Walk `s`, offering each byte position to `resolve`, which appends its
 /// replacement and reports where the scan resumes. Positions it declines
 /// pass through; a non-ASCII run copies as one slice, so no code point is
@@ -1200,31 +1246,61 @@ fn skip_ws(bytes: &[u8], mut from: usize) -> usize {
     from
 }
 
-/// Parse `kw ( NAME )` at `at`: the keyword, optional white space, the
-/// operand, and the closing `)`. Returns the operand and the index just
-/// past the call.
-fn operator_operand<'a>(
-    s: &'a str,
-    at: usize,
-    kw: &str,
-    dollar: Dollar,
-) -> Option<(&'a str, usize)> {
+/// The operand form of a feature-check operator. badc's own operators
+/// take a name; Aro's take the others too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "zig"), allow(dead_code))]
+pub enum Operand {
+    /// One identifier, keywords included.
+    Name,
+    /// An attribute name, `vendor::` scoped or not.
+    Attribute,
+    /// String literals spelling a `-W` option.
+    Warning,
+    /// Any one token.
+    Token,
+}
+
+/// Parse the parenthesized operand of the form `form` that starts at
+/// `at`, past the operator name. Returns its text -- an attribute as
+/// `vendor::name`, string literals as their joined contents -- and the
+/// index just past the `)`.
+fn check_operand(s: &str, at: usize, form: Operand, dollar: Dollar) -> Option<(String, usize)> {
     let bytes = s.as_bytes();
-    let after = keyword_end(bytes, at, kw, dollar)?;
-    let skip_ws = |j: usize| skip_ws(bytes, j);
-    let mut j = skip_ws(after);
+    let mut j = skip_ws(bytes, at);
     if bytes.get(j) != Some(&b'(') {
         return None;
     }
-    j = skip_ws(j + 1);
-    let name_start = j;
-    j += ident::ident_len(bytes, j, dollar);
-    let name = &s[name_start..j];
-    if name.is_empty() {
-        return None;
+    j = skip_ws(bytes, j + 1);
+    let name = |j: usize| Some(j + ident::ident_len(bytes, j, dollar)).filter(|&end| end > j);
+    let mut text = String::new();
+    match form {
+        Operand::Name | Operand::Attribute => {
+            let end = name(j)?;
+            text.push_str(&s[j..end]);
+            j = skip_ws(bytes, end);
+            if form == Operand::Attribute && s[j..].starts_with("::") {
+                j = skip_ws(bytes, j + 2);
+                let end = name(j)?;
+                text.push_str("::");
+                text.push_str(&s[j..end]);
+                j = skip_ws(bytes, end);
+            }
+        }
+        Operand::Warning => {
+            while bytes.get(j) == Some(&b'"') {
+                let end = j + 1 + bytes[j + 1..].iter().position(|&b| b == b'"')?;
+                text.push_str(&s[j + 1..end]);
+                j = skip_ws(bytes, end + 1);
+            }
+        }
+        Operand::Token => {
+            let end = j + bytes[j..].iter().position(|&b| b == b')')?;
+            text.push_str(s[j..end].trim_end());
+            j = end;
+        }
     }
-    j = skip_ws(j);
-    (bytes.get(j) == Some(&b')')).then_some((name, j + 1))
+    (bytes.get(j) == Some(&b')')).then_some((text, j + 1))
 }
 
 /// Match `kw ( operand )` at `at`, the operand running to the balancing
@@ -1264,42 +1340,59 @@ pub(super) fn balanced_operand<'a>(
     None
 }
 
-/// The `#if` operators whose identifier operand is resolved textually,
-/// before and after macro substitution.
-type HasOperator = (&'static str, fn(&str, Target) -> bool);
-
-const HAS_OPERATORS: [HasOperator; 2] = [
-    ("__has_builtin", builtins::has_builtin),
-    ("__has_attribute", has_attribute),
+/// The attributes only clang spells, as `clang::`; the last three on the
+/// WebAssembly targets alone.
+const CLANG_ATTRIBUTES: [&str; 6] = [
+    "availability",
+    "unavailable",
+    "address_space",
+    "import_module",
+    "import_name",
+    "export_name",
 ];
 
-/// Resolve a `__has_*` operator at `i`, appending `1` or `0` to `out`.
-/// Returns the index just past the call, or `None` when no operator
-/// starts there.
-fn resolve_has_operator(
-    s: &str,
-    i: usize,
-    target: Target,
-    dollar: Dollar,
-    out: &mut String,
-) -> Option<usize> {
-    for (op, is_known) in HAS_OPERATORS {
-        if let Some((name, next)) = operator_operand(s, i, op, dollar) {
-            out.push_str(if is_known(name, target) { "1" } else { "0" });
-            return Some(next);
-        }
+/// `__has_c_attribute(NAME)` on `target` (C23 6.10.1): 202311 for a
+/// standard attribute the parser applies or accepts, as gcc gives it; for a
+/// `gnu::` name what `__has_attribute` reports; for a `clang::` name 1 where
+/// clang has it; else 0.
+pub(super) fn c_attribute(operand: &str, target: Target) -> u32 {
+    fn bare(n: &str) -> &str {
+        let n = n.trim();
+        let core = n.strip_prefix("__").and_then(|c| c.strip_suffix("__"));
+        core.filter(|c| !c.is_empty()).unwrap_or(n)
     }
-    None
+    let Some((vendor, name)) = operand.split_once("::") else {
+        let standard = [
+            "deprecated",
+            "fallthrough",
+            "maybe_unused",
+            "noreturn",
+            "_Noreturn",
+        ];
+        return if standard.contains(&bare(operand)) {
+            202311
+        } else {
+            0
+        };
+    };
+    let name = bare(name);
+    let clang = CLANG_ATTRIBUTES.iter().position(|&c| c == name);
+    let known = match bare(vendor) {
+        "gnu" => clang.is_none() && has_attribute(name, target),
+        "clang" => clang.is_some_and(|i| i < 3 || target.is_wasm()),
+        _ => false,
+    };
+    known as u32
 }
 
 /// `__has_attribute(NAME)` on `target`: `dllimport` / `dllexport` are known
-/// on the PE targets only.
+/// on the PE targets only, and `availability` on Darwin's, as GCC has them.
 pub(super) fn has_attribute(name: &str, target: Target) -> bool {
+    use crate::badc_codegen::target::BinaryFormat;
     use crate::c5::attr::{Attr, gnu_attribute};
     match gnu_attribute(name) {
-        Some(Attr::Dllimport | Attr::Dllexport) => {
-            target.binary_format() == crate::c5::codegen::BinaryFormat::Pe
-        }
+        Some(Attr::Dllimport | Attr::Dllexport) => target.binary_format() == BinaryFormat::Pe,
+        Some(Attr::Availability) => target.binary_format() == BinaryFormat::MachO,
         found => found.is_some(),
     }
 }

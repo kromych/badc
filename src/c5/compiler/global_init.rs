@@ -8,17 +8,18 @@
 //! split, the slot width, which relocation list a slot's address
 //! constant joins, and the type-mismatch warning.
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 
-use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::initializer::{InitElemReloc, InitLeaf};
-use super::types::{is_pointer_ty, strip_unsigned};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{is_pointer_ty, strip_unsigned};
 
 /// A value's type and the function type it leads to, with its depth.
-type TypedFn = (i64, (crate::c5::symbol::FnType, i64));
+type TypedFn = (i64, (crate::badc_codegen::symbol::FnType, i64));
 
 impl Compiler {
     /// True when the cast under the cursor applies to a
@@ -152,8 +153,8 @@ impl Compiler {
     pub(super) fn check_designator_initializer(
         &mut self,
         var_ty: i64,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
-        at: super::Site,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<bool, C5Error> {
         if target_fn.is_none() {
             return Ok(false);
@@ -189,7 +190,7 @@ impl Compiler {
         let t = &self.symbols[idx];
         t.block_extern_active
             || t.is_extern_decl
-                && t.linkage == crate::c5::symbol::Linkage::External
+                && t.linkage == crate::badc_codegen::symbol::Linkage::External
                 && !t.has_initializer
     }
 
@@ -226,7 +227,7 @@ impl Compiler {
         }
         if self.names_extern_object(target_idx) {
             let name = self.symbols[target_idx].link_name().into();
-            let reloc = crate::c5::program::ExternDataReloc {
+            let reloc = crate::badc_codegen::program::ExternDataReloc {
                 data_offset: var_offset as u64,
                 symbol_name: name,
                 // The symbol's own `val` is a parse-time tentative slot
@@ -241,17 +242,19 @@ impl Compiler {
             return Ok(());
         }
         let bytes = (target_offset as u64).to_le_bytes();
-        let reloc = crate::c5::program::DataReloc {
+        let pw = self.target.ptr_width_bytes();
+        let reloc = crate::badc_codegen::program::DataReloc {
             data_offset: var_offset as u64,
             target_offset: target_offset as u64,
             target_anchor: self.symbols[target_idx].val as u64,
             target_sym: Some(target_idx as u32),
         };
         if is_thread_local {
-            self.tls_data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+            self.tls_data[var_offset as usize..var_offset as usize + pw]
+                .copy_from_slice(&bytes[..pw]);
             self.tls_data_relocs.push(reloc);
         } else {
-            self.data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+            self.data[var_offset as usize..var_offset as usize + pw].copy_from_slice(&bytes[..pw]);
             self.data_relocs.push(reloc);
         }
         Ok(())
@@ -285,18 +288,19 @@ impl Compiler {
         self.tls_data[at..at + width].copy_from_slice(&bits.to_le_bytes()[..width]);
         self.note_tls_init(off, width);
         match kept {
-            InitElemReloc::None | InitElemReloc::Float64Bits => {}
+            InitElemReloc::None | InitElemReloc::FloatBits => {}
             InitElemReloc::Data(src_sym) => match src_sym {
                 Some(sym_idx) => self.emit_addr_reloc(off, sym_idx, value as i64, true)?,
                 // A string literal owns no symbol; the target is its own
                 // staged offset in `data`.
                 None => {
-                    self.tls_data_relocs.push(crate::c5::program::DataReloc {
-                        data_offset: off as u64,
-                        target_offset: value as u64,
-                        target_anchor: value as u64,
-                        target_sym: None,
-                    });
+                    self.tls_data_relocs
+                        .push(crate::badc_codegen::program::DataReloc {
+                            data_offset: off as u64,
+                            target_offset: value as u64,
+                            target_anchor: value as u64,
+                            target_sym: None,
+                        });
                 }
             },
             InitElemReloc::Code(sym_idx) => {
@@ -329,7 +333,7 @@ impl Compiler {
         var_ty: i64,
         var_offset: i64,
         is_thread_local: bool,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
     ) -> Result<(), C5Error> {
         // A block-scope `const` scalar object folds into a static
         // object's initializer (6.6p10). No-op at file scope.
@@ -346,7 +350,7 @@ impl Compiler {
         var_ty: i64,
         var_offset: i64,
         is_thread_local: bool,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
     ) -> Result<(), C5Error> {
         let at = self.site();
         // C11 6.5.1.1 generic selection as a static initializer element:
@@ -372,7 +376,7 @@ impl Compiler {
         }
         // A 32-bit pointer holding an address takes a 32-bit relocation,
         // which the data writers do not emit. TODO: `IMAGE_REL_*_ADDR32`.
-        if super::types::is_ptr32_ty(var_ty) {
+        if crate::badc_codegen::types::is_ptr32_ty(var_ty) {
             let cp = self.mark_parse();
             let leaf = self.parse_constant_init_value();
             if let Ok(InitLeaf { reloc, .. }) = leaf
@@ -396,7 +400,7 @@ impl Compiler {
             match self.parse_constant_init_value() {
                 Ok(InitLeaf {
                     value, reloc, ty, ..
-                }) if !matches!(reloc, InitElemReloc::None | InitElemReloc::Float64Bits)
+                }) if !matches!(reloc, InitElemReloc::None | InitElemReloc::FloatBits)
                     && self.at_initializer_end() =>
                 {
                     if !fn_checked {
@@ -446,6 +450,7 @@ impl Compiler {
             && self.id_ends_initializer()?
         {
             let mut sym_idx = self.lex.curr_id_idx;
+            self.warn_deprecated_use(sym_idx);
             if self.symbols[sym_idx].class == Token::Sys as i64 {
                 sym_idx = self.ensure_sys_trampoline_sym(sym_idx);
             }
@@ -474,11 +479,14 @@ impl Compiler {
                 };
             }
             let bytes = (ent_pc as u64).to_le_bytes();
+            let pw = self.target.ptr_width_bytes();
             if is_thread_local {
-                self.tls_data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
-                self.note_tls_init(var_offset, 8);
+                self.tls_data[var_offset as usize..var_offset as usize + pw]
+                    .copy_from_slice(&bytes[..pw]);
+                self.note_tls_init(var_offset, pw);
             } else {
-                self.data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+                self.data[var_offset as usize..var_offset as usize + pw]
+                    .copy_from_slice(&bytes[..pw]);
                 self.note_init_reloc(var_offset as usize);
             }
             self.push_code_reloc(is_thread_local, var_offset as u64, sym_idx, ent_pc);
@@ -500,7 +508,7 @@ impl Compiler {
             // symbol itself, so the addend is zero.
             let target_offset = self.symbols[target_idx].val;
             if is_thread_local {
-                self.note_tls_init(var_offset, 8);
+                self.note_tls_init(var_offset, self.target.ptr_width_bytes());
             }
             self.emit_addr_reloc(var_offset, target_idx, target_offset, is_thread_local)?;
             return Ok(());
@@ -523,7 +531,7 @@ impl Compiler {
             {
                 self.check_constant_init_conversion(var_ty, target_fn, a.ty, (false, false), at)?;
                 if is_thread_local {
-                    self.note_tls_init(var_offset, 8);
+                    self.note_tls_init(var_offset, self.target.ptr_width_bytes());
                 }
                 self.emit_addr_reloc(var_offset, a.sym_idx, a.off, is_thread_local)?;
                 return Ok(());
@@ -545,19 +553,21 @@ impl Compiler {
                 self.rewind_parse(cp);
             } else {
                 let bytes = (addr as u64).to_le_bytes();
-                let reloc = crate::c5::program::DataReloc {
+                let pw = self.target.ptr_width_bytes();
+                let reloc = crate::badc_codegen::program::DataReloc {
                     data_offset: var_offset as u64,
                     target_offset: addr as u64,
                     target_anchor: addr as u64,
                     target_sym: None,
                 };
                 if is_thread_local {
-                    self.tls_data[var_offset as usize..var_offset as usize + 8]
-                        .copy_from_slice(&bytes);
-                    self.note_tls_init(var_offset, 8);
+                    self.tls_data[var_offset as usize..var_offset as usize + pw]
+                        .copy_from_slice(&bytes[..pw]);
+                    self.note_tls_init(var_offset, pw);
                     self.tls_data_relocs.push(reloc);
                 } else {
-                    self.data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+                    self.data[var_offset as usize..var_offset as usize + pw]
+                        .copy_from_slice(&bytes[..pw]);
                     self.note_init_reloc(var_offset as usize);
                     self.data_relocs.push(reloc);
                 }
@@ -605,10 +615,10 @@ impl Compiler {
     pub(super) fn check_constant_init_conversion(
         &mut self,
         var_ty: i64,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
         init_ty: i64,
         flags: (bool, bool),
-        at: super::Site,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<(), C5Error> {
         let what = ("initializer", "declared", "init");
         let (declared, init) = ((var_ty, target_fn), (init_ty, &None));
@@ -626,7 +636,7 @@ impl Compiler {
         var_ty: i64,
         var_offset: i64,
         is_thread_local: bool,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
     ) -> Result<bool, C5Error> {
         let pre_paren = self.lex.snapshot();
         self.next()?;
@@ -685,8 +695,8 @@ impl Compiler {
         var_ty: i64,
         var_offset: i64,
         is_thread_local: bool,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
-        at: super::Site,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<(), C5Error> {
         // A floating destination takes the f64 folder: the integer
         // constant evaluator does not fold arithmetic on float
@@ -715,28 +725,30 @@ impl Compiler {
         // offset is the symbol's own address: a const-expr addend is not
         // scaled by the pointee size here, so it stays rejected rather than
         // stored at a wrong offset.
+        let pw = self.target.ptr_width_bytes();
         if let ConstVal::Addr(a) = cv
             && let Some(sym_idx) = a.root.sym()
             && a.value == self.symbols[sym_idx].val
             && !var_is_float
-            && self.size_of_type(var_ty) == 8
+            && self.size_of_type(var_ty) >= pw
         {
             if matches!(a.root, super::const_expr::ConstRoot::Code(_)) {
                 self.symbols[sym_idx].binding.was_referenced = true;
                 let ent_pc = self.symbols[sym_idx].val;
                 let bytes = (ent_pc as u64).to_le_bytes();
                 if is_thread_local {
-                    self.tls_data[var_offset as usize..var_offset as usize + 8]
-                        .copy_from_slice(&bytes);
-                    self.note_tls_init(var_offset, 8);
+                    self.tls_data[var_offset as usize..var_offset as usize + pw]
+                        .copy_from_slice(&bytes[..pw]);
+                    self.note_tls_init(var_offset, pw);
                 } else {
-                    self.data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+                    self.data[var_offset as usize..var_offset as usize + pw]
+                        .copy_from_slice(&bytes[..pw]);
                     self.note_init_reloc(var_offset as usize);
                 }
                 self.push_code_reloc(is_thread_local, var_offset as u64, sym_idx, ent_pc);
             } else {
                 if is_thread_local {
-                    self.note_tls_init(var_offset, 8);
+                    self.note_tls_init(var_offset, pw);
                 }
                 self.emit_addr_reloc(var_offset, sym_idx, a.value, is_thread_local)?;
             }
@@ -759,8 +771,8 @@ impl Compiler {
                 cv
             };
             self.to_storage_bits(
-                cv.as_float().to_bits() as i128,
-                InitElemReloc::Float64Bits,
+                cv.as_f128().to_bits() as i128,
+                InitElemReloc::FloatBits,
                 var_ty,
             )
         } else {

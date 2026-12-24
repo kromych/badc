@@ -29,8 +29,8 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
-               	stur	x0, [x29, #-0x8]
-               	ldur	x1, [x29, #-0x8]
+               	str	x0, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	blr	x1

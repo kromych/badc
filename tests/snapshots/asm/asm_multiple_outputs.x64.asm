@@ -35,23 +35,19 @@ Disassembly of section .text:
                	retq
 
 <four>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	movl	%edi, %esi
                	movl	%esi, %eax
                	leal	0x1(%rax), %ebx
                	leal	0x2(%rax), %ecx
                	leal	0x3(%rax), %edx
-               	imulq	$0x3e8, %rax, %rax      # imm = 0x3E8
-               	imulq	$0x64, %rbx, %rsi
-               	addq	%rsi, %rax
-               	imulq	$0xa, %rcx, %rcx
-               	addq	%rcx, %rax
-               	addq	%rdx, %rax
+               	imull	$0x3e8, %eax, %eax      # imm = 0x3E8
+               	imull	$0x64, %ebx, %esi
+               	addl	%esi, %eax
+               	imull	$0xa, %ecx, %ecx
+               	addl	%ecx, %eax
+               	addl	%edx, %eax
                	popq	%rbx
-               	leave
                	retq
 
 <dead>:
@@ -97,56 +93,55 @@ Disassembly of section .text:
                	retq
 
 <across>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
                	subq	$0x18, %rsp
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
                	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%r8, %r15
-               	movq	%rcx, %r14
-               	movq	%rdx, %r13
-               	movq	%rsi, %r12
-               	movq	%rbx, %rdi
+               	movq	%r8, %r13
+               	movq	%rcx, %r15
+               	movq	%rdx, %r14
+               	movq	%rsi, %rbp
+               	callq	<addr>
+               	movq	%rax, %r12
+               	movq	%rbp, %rdi
                	callq	<addr>
                	movq	%rax, 0x38(%rsp)
-               	movq	%r12, %rdi
-               	callq	<addr>
-               	movq	%rax, 0x30(%rsp)
-               	movq	%r13, %rdi
-               	callq	<addr>
-               	movq	%rax, %r13
                	movq	%r14, %rdi
                	callq	<addr>
                	movq	%rax, %r14
                	movq	%r15, %rdi
                	callq	<addr>
                	movq	%rax, %r15
+               	movq	%r13, %rdi
+               	callq	<addr>
+               	movq	%rax, %r13
                	movq	%rbx, %r10
-               	movq	%r12, %r11
+               	movq	%rbp, %r11
                	leaq	(%r10,%r11), %rbx
                	subq	%r11, %r10
-               	movq	%r10, %r12
+               	movq	%r10, %rbp
                	movq	%rbx, %rdi
                	callq	<addr>
-               	movq	0x38(%rsp), %rcx
-               	addq	0x30(%rsp), %rcx
-               	addq	%r13, %rcx
+               	movq	%r12, %rcx
+               	addq	0x38(%rsp), %rcx
                	addq	%r14, %rcx
                	addq	%r15, %rcx
+               	addq	%r13, %rcx
                	leaq	(%rbx,%rbx,2), %rdx
                	addq	%rdx, %rcx
-               	addq	%r12, %rcx
+               	addq	%rbp, %rcx
                	addq	%rcx, %rax
                	popq	%rbx
+               	popq	%rbp
                	popq	%r12
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
+               	addq	$0x18, %rsp
                	retq
 
 <main>:
@@ -192,8 +187,7 @@ Disassembly of section .text:
                	callq	<addr>
                	testl	%eax, %eax
                	je	<addr>
-               	movq	0x20(%rsp), %rax
-               	cmpq	$0x9, %rax
+               	cmpq	$0x9, 0x20(%rsp)
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x38, %rsp
@@ -205,11 +199,9 @@ Disassembly of section .text:
                	callq	<addr>
                	testl	%eax, %eax
                	jne	<addr>
-               	movq	0x20(%rsp), %rax
-               	cmpq	$0x9, %rax
+               	cmpq	$0x9, 0x20(%rsp)
                	jne	<addr>
-               	movq	0x28(%rsp), %rax
-               	cmpq	$0x9, %rax
+               	cmpq	$0x9, 0x28(%rsp)
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x38, %rsp

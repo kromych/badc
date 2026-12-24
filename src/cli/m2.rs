@@ -1,28 +1,35 @@
 use std::collections::BTreeSet;
-use std::io::{IsTerminal, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use badc::m2::{
     CompilationUnit, Dialect, LineMap, ParseError, ParseOptions, STDLIB_UNIT, TypedProgram,
-    UnitKind, analyze_modules_with_external, is_stdlib_module, lower_to_program_named,
-    parse_with_options, resolve_stdlib_modules_opt, stdlib::collect_unit_imports,
+    UnitKind, analyze_modules_for_target, is_stdlib_module, lower_to_program_named,
+    parse_with_options, resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
 };
 use badc::{
     BinaryFormat, Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options,
-    jit_run_with_sources, parse_native_elf,
+    parse_native_elf,
 };
 
 use super::args::Cli;
-use super::diag::{colorize_diagnostic, eprint_diagnostic, eprint_error, rendered};
+use super::diag::{
+    color_diagnostics, colorize_diagnostic, eprint_diagnostic, eprint_diagnostics, eprint_error,
+    rendered,
+};
 use super::inputs::{Inputs, LinkInput, StdinSource};
 use super::options::Mode;
 use super::output::write_output;
 
-fn read_source_text(path: &Path) -> Result<String, std::io::Error> {
-    let bytes = std::fs::read(path)?;
-    match String::from_utf8(bytes) {
-        Ok(s) => Ok(s),
-        Err(e) => Ok(e.into_bytes().into_iter().map(char::from).collect()),
+/// The text diagnostics quote from a source: the source when it is UTF-8,
+/// else its bytes with each one above 0x7F shown as `?`, so offsets match.
+fn display_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes
+            .iter()
+            .map(|&b| if b.is_ascii() { char::from(b) } else { '?' })
+            .collect(),
     }
 }
 
@@ -156,19 +163,27 @@ struct LoadedUnit {
     unit: CompilationUnit,
 }
 
-/// Each error against the loaded unit its span names; the bundled
-/// library's and unknown units' against `fallback`.
-fn print_m2_unit_errors(errors: &[ParseError], units: &[&LoadedUnit], fallback: &str) {
-    let tty = std::io::stderr().is_terminal();
+/// Print each diagnostic against the loaded unit its span names, the
+/// bundled library's and unknown units' against `fallback`, at the level
+/// the `-W` options give its code; `Err` when one is an error.
+fn report_m2_diagnostics(
+    cli: &Cli,
+    diagnostics: &[ParseError],
+    units: &[&LoadedUnit],
+    fallback: &str,
+) -> Result<(), ()> {
     let empty = LineMap::new("");
-    for err in errors {
-        let diag = match units.iter().find(|u| u.unit.span.unit == err.span.unit) {
+    let located = |err: &ParseError| {
+        let level = cli.front.diag.level(err.kind.diag_code());
+        let mut diag = match units.iter().find(|u| u.unit.span.unit == err.span.unit) {
             Some(u) => err.to_diagnostic(&u.path, &u.source, &u.line_map),
             None if err.span.unit == STDLIB_UNIT => err.to_diagnostic("<stdlib>", "", &empty),
             None => err.to_diagnostic(fallback, "", &empty),
         };
-        eprintln!("{}", rendered(&diag, tty));
-    }
+        diag.level = level;
+        (level != badc::diag::Level::Ignore).then_some(diag)
+    };
+    eprint_diagnostics(&diagnostics.iter().filter_map(located).collect::<Vec<_>>())
 }
 
 /// The number the next loaded unit's spans carry; 0 is left to parses that
@@ -179,16 +194,18 @@ fn next_unit_number() -> u32 {
 }
 
 fn print_m2_errors(errors: &[ParseError], file: &str, source: &str, line_map: &LineMap) {
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     for err in errors {
         let diag = err.to_diagnostic(file, source, line_map);
         eprintln!("{}", rendered(&diag, tty));
     }
 }
 
-fn load_and_parse(path: &str, source: String, opts: &ParseOptions) -> LoadedUnit {
-    let line_map = LineMap::new(&source);
-    match parse_with_options(&source, opts.clone().with_unit(next_unit_number())) {
+/// Parse a source file's bytes: each byte between a string literal's quotes is one CHAR.
+fn load_and_parse(path: &str, bytes: Vec<u8>, opts: &ParseOptions) -> LoadedUnit {
+    let line_map = LineMap::new(&bytes);
+    let source = display_text(&bytes);
+    match parse_with_options(&bytes, opts.clone().with_unit(next_unit_number())) {
         Ok(unit) => LoadedUnit {
             path: path.to_string(),
             source,
@@ -311,9 +328,9 @@ fn refuse_unsupported(cli: &Cli, inputs: &Inputs, part: &Partition) {
         );
     }
     if cli.compile_only {
-        if !inputs.archives.is_empty() || cli.link.lib_names().next().is_some() {
+        if !inputs.archives.is_empty() || cli.link.names_libraries() {
             eprintln!(
-                "badc: -c is incompatible with archive inputs / -l flags \
+                "badc: -c is incompatible with archive inputs / -l and -framework flags \
                  (object emit doesn't involve linking)"
             );
             std::process::exit(1);
@@ -367,8 +384,8 @@ fn search_dirs(cli: &Cli, m2_sources: &[String]) -> Vec<PathBuf> {
     dirs
 }
 
-fn read_or_exit(path: &Path) -> String {
-    match read_source_text(path) {
+fn read_or_exit(path: &Path) -> Vec<u8> {
+    match std::fs::read(path) {
         Ok(s) => s,
         Err(e) => fail(format!(
             "badc: error: cannot read `{}`: {e}",
@@ -383,8 +400,6 @@ struct Loaded {
     defs: Vec<LoadedUnit>,
     impls: Vec<LoadedUnit>,
     main: Option<LoadedUnit>,
-    /// Modules whose implementation is compiled separately (`-c`).
-    external: BTreeSet<String>,
 }
 
 fn load_units(
@@ -397,13 +412,12 @@ fn load_units(
         defs: Vec::new(),
         impls: Vec::new(),
         main: None,
-        external: BTreeSet::new(),
     };
     let mut mains: Vec<LoadedUnit> = Vec::new();
     let mut import_queue: Vec<String> = Vec::new();
     for src_path in m2_sources {
         let contents = if src_path == "-" {
-            stdin.read()
+            stdin.read().into_bytes()
         } else {
             read_or_exit(Path::new(src_path))
         };
@@ -481,7 +495,6 @@ fn load_imported(
             && let Some(imp_path) = find_module_file(dirs, &mod_name, false)
         {
             if cli.compile_only {
-                loaded.external.insert(mod_name.clone());
                 continue;
             }
             let path_str = imp_path.to_string_lossy().into_owned();
@@ -503,7 +516,7 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
     let (std_defs, std_impls) = if cli.front.m2_no_stdlib {
         (Vec::new(), Vec::new())
     } else {
-        match resolve_stdlib_modules_opt(&raw_defs, &raw_impls, main_unit) {
+        match resolve_stdlib_modules_for_target(&raw_defs, &raw_impls, main_unit, cli.target) {
             Ok(pair) => pair,
             Err(errs) => {
                 print_m2_errors(&errs, "<stdlib>", "", &LineMap::new(""));
@@ -517,22 +530,18 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
     let impl_refs: Vec<&CompilationUnit> = (std_impls.iter())
         .chain(loaded.impls.iter().map(|u| &u.unit))
         .collect();
-    match analyze_modules_with_external(
-        &def_refs,
-        &impl_refs,
-        main_unit,
-        &loaded.external,
-        cli.target,
+    let analyzed = analyze_modules_for_target(&def_refs, &impl_refs, main_unit, cli.target);
+    let units: Vec<&LoadedUnit> = (loaded.main.iter())
+        .chain(loaded.impls.iter())
+        .chain(loaded.defs.iter())
+        .collect();
+    let diagnostics = analyzed.as_ref().map_or_else(|e| e, |t| &t.warnings);
+    match (
+        report_m2_diagnostics(cli, diagnostics, &units, primary_path),
+        analyzed,
     ) {
-        Ok(t) => t,
-        Err(errs) => {
-            let units: Vec<&LoadedUnit> = (loaded.main.iter())
-                .chain(loaded.impls.iter())
-                .chain(loaded.defs.iter())
-                .collect();
-            print_m2_unit_errors(&errs, &units, primary_path);
-            std::process::exit(1);
-        }
+        (Ok(()), Ok(t)) => t,
+        _ => std::process::exit(1),
     }
 }
 
@@ -555,6 +564,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         && !cli.syntax_only
         && !cli.compile_only
         && !part.has_mixed()
+        && !cli.link.no_entry
         && !matches!(cli.mode, Mode::SharedLibrary | Mode::BuildArchive)
     {
         fail(
@@ -580,8 +590,9 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         .map(|u| (u.unit.span.unit, u.path.clone()))
         .collect();
     use badc::Subsystem as S;
-    let hosted =
-        !cli.freestanding && matches!(cli.link.subsystem, None | Some(S::Console | S::Windows));
+    let hosted = !cli.freestanding
+        && (!cli.target.is_wasm() || cli.target.is_wasi())
+        && matches!(cli.link.subsystem, None | Some(S::Console | S::Windows));
     let checks = !cli.front.m2_no_checks;
     let mut program = lower_to_program_named(&typed, cli.target, checks, hosted, &names);
     let units: Vec<&LoadedUnit> = (loaded.main.iter())
@@ -591,13 +602,15 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     match badc::m2::link_pragmas(units.iter().map(|u| &u.unit)) {
         Ok(libs) => program.default_libs = libs,
         Err(errs) => {
-            print_m2_unit_errors(&errs, &units, &primary_path);
+            let _ = report_m2_diagnostics(&cli, &errs, &units, &primary_path);
             std::process::exit(1);
         }
     }
     let main_path = loaded.main.as_ref().map(|m| m.path.as_str());
     if matches!(cli.mode, Mode::Interp | Mode::Jit) {
-        run_in_process(cli, inputs, stdin, program, part, &primary_path, main_path);
+        super::native_link::refuse_in_process_wasm_target(&cli);
+        let exec = run_in_process(cli, inputs, stdin, program, part, &primary_path, main_path);
+        return super::hand_off(exec);
     }
     if cli.compile_only {
         return write_relocatable(&cli, inputs, stdin, program, part, &primary_path);
@@ -606,9 +619,6 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         return write_archive(&cli, inputs, stdin, program, part, &primary_path);
     }
     if matches!(cli.mode, Mode::NativeExecutable | Mode::SharedLibrary) {
-        let placed = cli.exec_form().placed() && cli.target.binary_format() == BinaryFormat::Elf;
-        let shared = cli.mode == Mode::SharedLibrary;
-        let m2_obj = emit_m2_object(&cli, &program, &primary_path, shared, !placed);
         let default_stem = remap_inputs_for_link(
             &mut inputs,
             part.other,
@@ -617,6 +627,21 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
             &primary_path,
         );
         let stem = Some(default_stem.as_str());
+        if cli.target.is_wasm() {
+            let bytes = emit_m2_wasm_bytes(&cli, &program);
+            super::native_link::link_wasm_bytes_with_prebuilt(
+                &cli,
+                inputs,
+                stdin,
+                &bytes,
+                &primary_path,
+                stem,
+            );
+            return;
+        }
+        let placed = cli.exec_form().placed() && cli.target.binary_format() == BinaryFormat::Elf;
+        let shared = cli.mode == Mode::SharedLibrary;
+        let m2_obj = emit_m2_object(&cli, &program, &primary_path, shared, !placed);
         super::native_link::link_image_with_prebuilt(&cli, inputs, stdin, vec![m2_obj], stem);
         return;
     }
@@ -637,7 +662,7 @@ fn run_in_process(
     part: Partition,
     primary_path: &str,
     main_path: Option<&str>,
-) -> ! {
+) -> super::Exec {
     let argv0 = main_path
         .map(String::from)
         .or_else(|| part.other.first().cloned())
@@ -647,7 +672,7 @@ fn run_in_process(
         prog_args.extend(cli.positional[inputs.prog_args_start..].iter().cloned());
     }
     if cli.mode == Mode::Jit && (part.has_objects_or_archives || part.has_asm) {
-        run_jit_linked(
+        return run_jit_linked(
             cli,
             inputs,
             stdin,
@@ -661,7 +686,7 @@ fn run_in_process(
     }
     let mut progs = vec![program];
     progs.extend(compile_c_for_run(&cli, stdin, &part.other));
-    let (mut primary, mut extras) = split_entry(progs);
+    let (mut primary, mut extras, ahead) = split_entry(progs);
     if cli.mode == Mode::Jit {
         for (name, path) in jit_dylibs(&inputs) {
             primary.add_runtime_dylib(name.clone(), path.clone());
@@ -680,7 +705,7 @@ fn run_in_process(
     };
     let sources = OnDemandSources::new(target, base.with_defines(defines))
         .with_required(cli.link.required.clone())
-        .with_programs(extras);
+        .with_programs(extras, ahead);
     if cli.mode == Mode::Interp {
         run_vm(&cli, primary, &sources, prog_args)
     }
@@ -697,7 +722,7 @@ fn run_macro(cli: &Cli) -> &'static str {
 
 /// Each C source of an in-process run, compiled to a program of its own.
 fn compile_c_for_run(cli: &Cli, stdin: &StdinSource, paths: &[String]) -> Vec<badc::Program> {
-    let stderr_is_tty = std::io::stderr().is_terminal();
+    let stderr_is_tty = color_diagnostics();
     let mut progs = Vec::with_capacity(paths.len());
     for c_path in paths {
         let contents = if c_path == "-" {
@@ -743,7 +768,7 @@ fn compile_c_for_run(cli: &Cli, stdin: &StdinSource, paths: &[String]) -> Vec<ba
 }
 
 /// The one program defining `main`, and the others.
-fn split_entry(progs: Vec<badc::Program>) -> (badc::Program, Vec<badc::Program>) {
+fn split_entry(progs: Vec<badc::Program>) -> (badc::Program, Vec<badc::Program>, usize) {
     let mut entry = None;
     let mut extras = Vec::new();
     for p in progs {
@@ -752,13 +777,13 @@ fn split_entry(progs: Vec<badc::Program>) -> (badc::Program, Vec<badc::Program>)
         } else if entry.is_some() {
             fail("badc: error: multiple main() definitions across C and Modula-2 inputs");
         } else {
-            entry = Some(p);
+            entry = Some((p, extras.len()));
         }
     }
-    let Some(entry) = entry else {
+    let Some((entry, ahead)) = entry else {
         fail("badc: error: no main() entry point defined across C and Modula-2 inputs");
     };
-    (entry, extras)
+    (entry, extras, ahead)
 }
 
 /// The shared libraries a `--jit` run opens, each under a name of its own;
@@ -789,6 +814,9 @@ fn run_vm(cli: &Cli, primary: badc::Program, sources: &OnDemandSources, args: Ve
     if cli.trace {
         vm = vm.with_trace();
     }
+    if cli.codegen.dump_ssa {
+        eprint!("{}", vm.ssa_dump());
+    }
     match vm.run() {
         Ok(res) => {
             use std::io::Write;
@@ -800,7 +828,12 @@ fn run_vm(cli: &Cli, primary: badc::Program, sources: &OnDemandSources, args: Ve
     }
 }
 
-fn run_jit(cli: &Cli, primary: &badc::Program, sources: &OnDemandSources, args: &[String]) -> ! {
+fn run_jit(
+    cli: &Cli,
+    primary: &badc::Program,
+    sources: &OnDemandSources,
+    args: &[String],
+) -> super::Exec {
     let mut jit_opts = NativeOptions::new()
         .with_inline_cap(cli.codegen.inline_cap)
         .with_diag(cli.front.diag.clone());
@@ -813,14 +846,11 @@ fn run_jit(cli: &Cli, primary: &badc::Program, sources: &OnDemandSources, args: 
     if cli.front.optimize {
         jit_opts = jit_opts.with_optimize();
     }
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     let mut report = |d: &badc::diag::Diagnostic| {
         eprintln!("{}", rendered(d, tty));
     };
-    match jit_run_with_sources(primary, args, jit_opts, sources, &mut report) {
-        Ok(code) => std::process::exit(code),
-        Err(e) => fail(e),
-    }
+    super::jit_exec(primary, args, jit_opts, sources, &mut report)
 }
 
 /// `-c` / `-S`: the program's relocatable object or listing, then each C
@@ -900,6 +930,23 @@ fn write_archive(
     super::objects::build_archive_with_prebuilt(cli, &inputs, stdin, member);
 }
 
+fn emit_m2_wasm_bytes(cli: &Cli, program: &badc::Program) -> Vec<u8> {
+    let mut reloc_opts =
+        cli.codegen
+            .relocatable_options(cli.front.optimize, false, &cli.front.diag);
+    reloc_opts.dump_ssa = cli.codegen.dump_ssa;
+    if cli.codegen.verify_ssa {
+        reloc_opts = reloc_opts.with_verify_ssa();
+    }
+    match emit_native_with_options(program, cli.target, reloc_opts) {
+        Ok(b) => b,
+        Err(e) => {
+            eprint_error("badc: ", &e);
+            std::process::exit(1);
+        }
+    }
+}
+
 fn emit_m2_object(
     cli: &Cli,
     program: &badc::Program,
@@ -933,6 +980,7 @@ fn emit_m2_object(
         }
     };
     obj.source = source_name.to_string();
+    obj.undefined_notes = program.undefined_notes();
     obj
 }
 
@@ -976,7 +1024,7 @@ fn run_jit_linked(
     non_m2_sources: Vec<String>,
     old_to_new: &[Option<usize>],
     prog_args: &[String],
-) -> ! {
+) -> super::Exec {
     let m2_obj = emit_m2_object(&cli, &program, primary_path, true, true);
     let default_stem = remap_inputs_for_link(
         &mut inputs,

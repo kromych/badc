@@ -19,14 +19,13 @@ Disassembly of section .text:
                	sub	sp, sp, #0x20
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	stur	x1, [x29, #-0x20]
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
-               	stur	x3, [x29, #-0x18]
-               	stur	x1, [x29, #-0x10]
+               	stp	x1, x3, [sp]
+               	str	x1, [sp, #0x10]
                	mov	x4, #0x5                // =5
-               	stur	w4, [x29, #-0x8]
-               	sub	x2, x29, #0x20
+               	str	w4, [sp, #0x18]
+               	mov	x2, sp
                	mov	x0, #0x4                // =4
                	ldaddal	x0, x5, [x2]
                	cmp	x5, x1
@@ -69,7 +68,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x2, x29, #0x18
+               	add	x2, sp, #0x8
                	mov	x6, #0x48               // =72
                	ldaddal	x6, x16, [x2]
                	ldar	x2, [x2]
@@ -80,7 +79,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x2, x29, #0x8
+               	add	x2, sp, #0x18
                	mov	x3, #0x2                // =2
                	ldaddal	w3, w3, [x2]
                	cmp	w3, #0x5
@@ -97,9 +96,9 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x2, x29, #0x10
+               	add	x2, sp, #0x10
                	ldaddal	x0, x16, [x2]
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp, #0x10]
                	sub	x0, x0, x1
                	cmp	x0, #0x4
                	b.eq	<addr>
@@ -107,7 +106,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	mov	x1, #0x4                // =4
                	ldaddal	x1, x16, [x0]
                	ldar	x0, [x0]

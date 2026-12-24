@@ -1,1 +1,1 @@
-{"name": "C + Assembly Linked (main.c + fast.S)", "mode": "build", "flags": "-O -Wall", "order": 31}
+{"name": "C + Assembly Linked (main.c + fast.S)", "group": ["Cross-platform"], "mode": "build", "flags": "-O -Wall", "order": 31}

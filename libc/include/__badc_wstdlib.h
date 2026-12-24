@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #ifdef _WIN32
 
 #include <corecrt.h>
@@ -37,9 +39,9 @@ errno_t _i64tow_s(long long _Value, wchar_t *_Buffer, size_t _BufferCount, int _
 #pragma binding(msvcrt::_ui64tow_s, "_ui64tow_s")
 errno_t _ui64tow_s(unsigned long long _Value, wchar_t *_Buffer, size_t _BufferCount, int _Radix);
 
-double wcstod(const wchar_t *_String, wchar_t **_EndPtr);
-float wcstof(const wchar_t *_String, wchar_t **_EndPtr);
-long double wcstold(const wchar_t *_String, wchar_t **_EndPtr);
+double wcstod(const wchar_t *_String, wchar_t **_EndPtr) __BADC_CRT(wcstod);
+float wcstof(const wchar_t *_String, wchar_t **_EndPtr) __BADC_CRT(wcstof);
+long double wcstold(const wchar_t *_String, wchar_t **_EndPtr) __BADC_CRT(wcstold);
 #pragma binding(msvcrt::wcstol, "wcstol")
 long wcstol(const wchar_t *_String, wchar_t **_EndPtr, int _Radix);
 #pragma binding(msvcrt::wcstoul, "wcstoul")
@@ -57,7 +59,7 @@ unsigned long long _wcstoui64(const wchar_t *_String, wchar_t **_EndPtr, int _Ra
 double _wcstod_l(const wchar_t *_String, wchar_t **_EndPtr, _locale_t _Locale);
 #pragma binding(msvcrt::_wcstold_l, "_wcstod_l")
 long double _wcstold_l(const wchar_t *_String, wchar_t **_EndPtr, _locale_t _Locale);
-float _wcstof_l(const wchar_t *_String, wchar_t **_EndPtr, _locale_t _Locale);
+float _wcstof_l(const wchar_t *_String, wchar_t **_EndPtr, _locale_t _Locale) __BADC_CRT(_wcstof_l);
 #pragma binding(msvcrt::_wcstol_l, "_wcstol_l")
 long _wcstol_l(const wchar_t *_String, wchar_t **_EndPtr, int _Radix, _locale_t _Locale);
 #pragma binding(msvcrt::_wcstoul_l, "_wcstoul_l")

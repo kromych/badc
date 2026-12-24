@@ -4,14 +4,38 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#161922" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-S2vLOikyjr4zv2x88D0LZTJNjty5NfsMVhrsW6vvzF4='; style-src 'self' 'unsafe-inline'; worker-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
-  <title>badc playground</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-S2vLOikyjr4zv2x88D0LZTJNjty5NfsMVhrsW6vvzF4='; style-src 'self' 'unsafe-inline'; worker-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* https://openrouter.ai https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <title>badc playground: C, C3, Fortran, Hare, Modula-2, and Zig in the browser</title>
+  <meta name="description" content="Compile, run, debug, and disassemble C, C3, Fortran, Hare, Modula-2, and Zig in the browser with badc, compilers over one optimizing backend built to WebAssembly, and build executables for Linux, macOS, and Windows." />
+  <link rel="canonical" href="https://badc.dev/playground/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="badc" />
+  <meta property="og:title" content="badc playground: C, C3, Hare, Modula-2, Fortran, and Zig in the browser" />
+  <meta property="og:description" content="Compile, run, debug, and disassemble C, C3, Fortran, Hare, Modula-2, and Zig in the browser with badc, compilers over one optimizing backend built to WebAssembly, and build executables for Linux, macOS, and Windows." />
+  <meta property="og:url" content="https://badc.dev/playground/" />
+  <meta name="twitter:card" content="summary" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "badc playground",
+      "url": "https://badc.dev/playground/",
+      "description": "Compile, run, debug, and disassemble C, C3, Fortran, Hare, Modula-2, and Zig in the browser with badc, compilers over one optimizing backend built to WebAssembly, and build executables for Linux, macOS, and Windows.",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Any",
+      "browserRequirements": "Requires WebAssembly",
+      "keywords": "online C compiler, C3 playground, Hare playground, Modula-2 online compiler, Fortran online compiler, Zig playground",
+      "isAccessibleForFree": true,
+      "isPartOf": { "@type": "WebSite", "name": "badc", "url": "https://badc.dev/" }
+    }
+  </script>
   <script>
     if (!location.pathname.endsWith("/") && !/\.html?$/i.test(location.pathname)) {
       location.replace(location.pathname + "/" + location.search + location.hash);
     }
   </script>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23161b22'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-weight='700' font-size='16' fill='%2358a6ff'%3Ebc%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -21,10 +45,28 @@
         <a class="logo" href="https://badc.dev" target="_blank" rel="noopener noreferrer" title="badc.dev">badc</a>
         <span class="subtitle">playground</span>
         <a id="version-badge" class="badge badge-muted badge-link" target="_blank" rel="noopener noreferrer">loading wasm&hellip;</a>
-        <label class="select-wrap" title="Load a sample program">
-          <span class="select-label">Example</span>
-          <select id="example-select"></select>
-        </label>
+        <span id="mcp-badge" class="badge badge-ok hidden" title="This page is served by the playground's MCP server and shares its state">MCP</span>
+        <div id="example-picker" class="select-wrap example-picker" title="Load a sample program">
+          <span id="example-picker-label" class="select-label">Example</span>
+          <button
+            id="example-select"
+            type="button"
+            class="example-trigger"
+            aria-haspopup="tree"
+            aria-expanded="false"
+            aria-controls="example-menu"
+            aria-labelledby="example-picker-label example-trigger-text"
+          >
+            <span id="example-trigger-text" class="example-trigger-text is-placeholder">Choose&hellip;</span>
+            <span class="example-caret" aria-hidden="true">&#9662;</span>
+          </button>
+          <div
+            id="example-menu"
+            class="example-menu hidden"
+            role="tree"
+            aria-labelledby="example-picker-label"
+          ></div>
+        </div>
       </div>
 
       <div class="controls">
@@ -54,6 +96,26 @@
           CLI <span id="cli-count" class="cli-count hidden"></span>
         </button>
 
+        <button id="ai-toggle-btn" type="button" class="btn btn-ghost" aria-expanded="false" aria-controls="ai-panel" title="Show or hide AI coding assistant (local AI or your own API key)">
+          AI <span id="ai-status-dot" class="ai-dot" aria-hidden="true"></span>
+        </button>
+
+        <div id="theme-picker" class="theme-picker">
+          <button id="theme-btn" type="button" class="btn btn-ghost btn-settings theme-btn" data-icon="system" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" aria-label="Color scheme: System" title="Color scheme: System">
+            <svg class="icon icon-system" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" fill-rule="evenodd" d="M2 4H22V17H2Z M4 6V15H20V6Z M11 17H13V19H11Z M8 19H16V21H8Z"/></svg>
+            <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M16.5 12A4.5 4.5 0 1 0 7.5 12A4.5 4.5 0 1 0 16.5 12Z M19 11 L22.5 11 L22.5 13 L19 13 Z M17.66 16.24 L20.13 18.72 L18.72 20.13 L16.24 17.66 Z M13 19 L13 22.5 L11 22.5 L11 19 Z M7.76 17.66 L5.28 20.13 L3.87 18.72 L6.34 16.24 Z M5 13 L1.5 13 L1.5 11 L5 11 Z M6.34 7.76 L3.87 5.28 L5.28 3.87 L7.76 6.34 Z M11 5 L11 1.5 L13 1.5 L13 5 Z M16.24 6.34 L18.72 3.87 L20.13 5.28 L17.66 7.76 Z"/></svg>
+            <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M21 12.79A9 9 0 1 1 11.21 3A7 7 0 0 0 21 12.79Z"/></svg>
+          </button>
+          <div id="theme-menu" class="theme-menu hidden" role="menu" aria-label="Color scheme">
+            <button type="button" class="theme-item" role="menuitemradio" aria-checked="false" tabindex="-1" data-theme-choice="system"><span class="theme-check" aria-hidden="true">&#10003;</span>System</button>
+            <button type="button" class="theme-item" role="menuitemradio" aria-checked="false" tabindex="-1" data-theme-choice="light"><span class="theme-check" aria-hidden="true">&#10003;</span>Light</button>
+            <button type="button" class="theme-item" role="menuitemradio" aria-checked="false" tabindex="-1" data-theme-choice="dark"><span class="theme-check" aria-hidden="true">&#10003;</span>Dark</button>
+            <button id="theme-item-named" type="button" class="theme-item hidden" role="menuitemradio" aria-checked="false" tabindex="-1"><span class="theme-check" aria-hidden="true">&#10003;</span><span id="theme-item-named-label"></span></button>
+            <div class="theme-separator" role="separator"></div>
+            <button id="theme-item-more" type="button" class="theme-item" role="menuitem" tabindex="-1"><span class="theme-check" aria-hidden="true"></span>More schemes&hellip;</button>
+          </div>
+        </div>
+
         <button id="settings-btn" type="button" class="btn btn-ghost btn-settings" aria-haspopup="dialog" aria-label="Settings" title="Settings: color scheme, scale, editor font, run time limit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" fill-rule="evenodd" d="M19.83 9.58 L22.29 9.91 L22.29 14.09 L19.83 14.42 L19.25 15.83 L20.75 17.80 L17.80 20.75 L15.83 19.25 L14.42 19.83 L14.09 22.29 L9.91 22.29 L9.58 19.83 L8.17 19.25 L6.20 20.75 L3.25 17.80 L4.75 15.83 L4.17 14.42 L1.71 14.09 L1.71 9.91 L4.17 9.58 L4.75 8.17 L3.25 6.20 L6.20 3.25 L8.17 4.75 L9.58 4.17 L9.91 1.71 L14.09 1.71 L14.42 4.17 L15.83 4.75 L17.80 3.25 L20.75 6.20 L19.25 8.17 Z M15.20 12.00 A3.2 3.2 0 1 0 8.80 12.00 A3.2 3.2 0 1 0 15.20 12.00 Z"/></svg></button>
         <button id="help-btn" class="btn btn-ghost" title="Shortcuts, CLI flags, and code signing guide">Help</button>
         <button id="about-btn" class="btn btn-ghost" title="About badc playground">About</button>
@@ -72,6 +134,15 @@
       <button id="share-save-project-btn" type="button" class="btn btn-sm btn-primary hidden" title="Save this shared snippet as a local project">Save as Project</button>
       <button id="share-copy-btn" type="button" class="btn btn-sm btn-secondary">Copy</button>
       <button id="share-close-btn" type="button" class="btn btn-sm btn-ghost" aria-label="Close share bar">&times;</button>
+    </section>
+
+    <section id="example-bar" class="sharebar example-bar hidden" aria-label="Source and licenses of the example"></section>
+
+    <section id="unopened-bar" class="sharebar hidden" aria-label="Saved projects that did not open">
+      <span id="unopened-status" class="unopened-status" role="status"></span>
+      <button id="unopened-download-btn" type="button" class="btn btn-sm btn-primary">Download</button>
+      <button id="unopened-delete-btn" type="button" class="btn btn-sm btn-danger hidden" title="Delete these projects from this browser">Delete</button>
+      <button id="unopened-close-btn" type="button" class="btn btn-sm btn-ghost" aria-label="Hide until the next visit">&times;</button>
     </section>
 
     <section class="configbar" aria-label="Compilation settings">
@@ -116,7 +187,7 @@
         <label class="select-wrap" title="Choose whether to execute, inspect assembly/SSA/preprocessor, or build a downloadable binary">
           <span class="select-label">Output</span>
           <select id="output-select">
-            <option value="run">Run (SSA Interpreter)</option>
+            <option value="run">Run</option>
             <option value="debug">Debug (SSA Debugger)</option>
             <option value="asm">Assembly (-S)</option>
             <option value="ssa">SSA IR (--dump-ssa)</option>
@@ -231,12 +302,14 @@
                 <label class="lang-radio"><input type="radio" name="lang" value="hare" /><span>Hare</span></label>
                 <label class="lang-radio"><input type="radio" name="lang" value="modula2" /><span>Modula-2</span></label>
                 <label class="lang-radio"><input type="radio" name="lang" value="c3" /><span>C3</span></label>
+                <label class="lang-radio"><input type="radio" name="lang" value="zig" /><span>Zig</span></label>
+                <label class="lang-radio"><input type="radio" name="lang" value="fortran" /><span>Fortran</span></label>
                 <label class="lang-radio"><input type="radio" name="lang" value="asm" /><span>Asm</span></label>
               </div>
-              <span id="size-meter" class="size-meter" title="Maximum source size is 32768 UTF-8 bytes (32 KiB)">0 / 32768 B</span>
+              <span id="size-meter" class="size-meter"></span>
             </div>
           </div>
-          <span id="editor-notice" class="pane-hint">Ctrl/Cmd+Enter to execute &middot; 32 KiB max</span>
+          <span id="editor-notice" class="pane-hint">Ctrl/Cmd+Enter to execute</span>
         </div>
         <div class="filebar" aria-label="Project files">
           <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div>
@@ -249,13 +322,13 @@
               spellcheck="false"
               autocomplete="off"
               autocapitalize="off"
-              placeholder="helper.c, util.h, fast.S"
+              placeholder="helper.c, util.zig, mod.f90, fast.S"
               aria-label="New filename"
             />
             <button id="new-file-ok" type="button" class="btn btn-sm btn-primary">Add</button>
             <button id="new-file-cancel" type="button" class="btn btn-sm btn-ghost" aria-label="Cancel">&times;</button>
           </div>
-          <button id="add-file-btn" type="button" class="btn btn-sm btn-ghost file-add-btn" title="Add a file (.c, .h, .s, .S) to compile or #include">+ File</button>
+          <button id="add-file-btn" type="button" class="btn btn-sm btn-ghost file-add-btn" title="Add a file (.c, .h, .zig, .f90, .f, .c3, .ha, .mod, .s, .S) to the project">+ File</button>
           <button id="bp-toggle-btn" type="button" class="btn btn-sm btn-ghost" aria-pressed="false" aria-keyshortcuts="F9" title="Toggle a breakpoint on the cursor's line (F9)"><span class="btn-icon dbg-dot-icon" aria-hidden="true">&#9679;</span> Breakpoint</button>
         </div>
         <div id="editor-readonly-bar" class="editor-readonly-bar hidden" role="status">
@@ -333,22 +406,46 @@
             <div id="shared-run-gate" class="shared-run-gate hidden" role="region" aria-label="Shared code execution confirmation">
               <div class="shared-run-gate-text">
                 <strong>Shared code paused before execution</strong>
-                <span>This snippet came from a share link and was not run automatically. Review the code first, run it in the sandboxed interpreter, or inspect <strong>Asm</strong> / <strong>SSA</strong> passively.</span>
+                <span>This snippet came from a share link and was not run automatically. Review the code first, run it in the browser's sandbox, or inspect <strong>Asm</strong> / <strong>SSA</strong> passively.</span>
               </div>
               <div class="shared-run-gate-actions">
                 <button id="shared-run-btn" type="button" class="btn btn-primary btn-sm">&#9654; Run shared code</button>
                 <button id="shared-inspect-asm-btn" type="button" class="btn btn-secondary btn-sm">Inspect Asm</button>
               </div>
             </div>
+            <div id="run-download" class="info-banner hidden">
+              <span id="run-download-text"></span>
+              <progress id="run-download-bar" aria-labelledby="run-download-text" value="0" max="1"></progress>
+            </div>
             <div id="run-note" class="info-banner hidden"></div>
             <div id="run-error" class="error-banner hidden"></div>
+            <section id="gfx-stage" class="gfx-stage hidden" aria-label="Graphics canvas">
+              <div class="gfx-toolbar">
+                <div class="gfx-meta">
+                  <strong id="gfx-title" class="gfx-title">Canvas</strong>
+                  <span id="gfx-info" class="gfx-info"></span>
+                  <span id="gfx-esc-hint" class="gfx-esc-hint"><kbd>Esc</kbd> leaves the canvas</span>
+                </div>
+                <div class="gfx-actions">
+                  <button id="gfx-pause-btn" type="button" class="btn btn-xs btn-secondary hidden" title="Pause or resume animation">Pause</button>
+                  <button id="gfx-step-btn" type="button" class="btn btn-xs btn-secondary hidden" title="Advance one animation frame while paused">Step</button>
+                  <button id="gfx-scale-btn" type="button" class="btn btn-xs btn-ghost" title="Toggle Fit to pane vs 1:1 native pixels">Fit</button>
+                  <button id="gfx-full-btn" type="button" class="btn btn-xs btn-ghost" title="Toggle fullscreen">Fullscreen</button>
+                  <button id="gfx-save-btn" type="button" class="btn btn-xs btn-ghost" title="Save current canvas frame as PNG">PNG</button>
+                </div>
+              </div>
+              <div id="gfx-viewport" class="gfx-viewport">
+                <canvas id="gfx-canvas" class="gfx-canvas" width="640" height="480" tabindex="0" role="img" aria-label="Program graphics output" aria-describedby="gfx-esc-hint"></canvas>
+              </div>
+              <div id="gfx-controls" class="gfx-controls hidden" aria-label="Program controls"></div>
+            </section>
             <pre id="stdout-pre" class="output-pre"></pre>
             <div id="stderr-section" class="stderr-section hidden">
               <div class="section-label">stderr</div>
               <pre id="stderr-pre" class="output-pre stderr-pre"></pre>
             </div>
             <div id="run-empty" class="empty-state">
-              Click <strong>Run</strong> (or press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Enter</kbd>) to execute in the in-browser SSA interpreter, or use the <strong>Output</strong> dropdown for Assembly, SSA IR, or native Binary builds.
+              Click <strong>Run</strong> (or press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Enter</kbd>) to execute it in the browser, as WebAssembly or in the SSA interpreter, or use the <strong>Output</strong> dropdown for Assembly, SSA IR, or native Binary builds.
             </div>
           </div>
 
@@ -445,6 +542,16 @@
                   <div id="dbg-out-empty" class="dbg-empty">(no output yet)</div>
                 </div>
               </section>
+
+              <section id="dbg-gfx-card" class="dbg-card dbg-gfx-card hidden" aria-label="Graphics preview">
+                <div class="dbg-card-head">
+                  <span class="dbg-card-title">Canvas</span>
+                  <span id="dbg-gfx-info" class="dbg-card-meta"></span>
+                </div>
+                <div class="dbg-card-body dbg-gfx-body">
+                  <canvas id="dbg-gfx-canvas" class="gfx-canvas dbg-gfx-canvas" width="320" height="240" role="img" aria-label="Debugger graphics preview"></canvas>
+                </div>
+              </section>
             </div>
           </div>
 
@@ -520,6 +627,163 @@
           <ul id="diag-list" class="diag-list"></ul>
         </div>
       </section>
+
+      <aside id="ai-panel" class="pane pane-ai hidden" aria-label="AI coding assistant">
+        <div class="pane-header ai-header">
+          <div class="ai-header-left">
+            <span class="pane-title">AI Assistant</span>
+            <span id="ai-mode-badge" class="badge badge-muted">Setup needed</span>
+          </div>
+          <div class="ai-header-actions">
+            <button id="ai-setup-toggle-btn" type="button" class="btn btn-xs btn-ghost" aria-expanded="true" aria-controls="ai-setup">Setup</button>
+            <button id="ai-clear-btn" type="button" class="btn btn-xs btn-ghost" title="Clear conversation">Clear</button>
+            <button id="ai-close-btn" type="button" class="btn btn-xs btn-ghost" aria-label="Close AI assistant">&times;</button>
+          </div>
+        </div>
+
+        <div id="ai-telemetry" class="ai-telemetry" aria-label="Model switcher and live telemetry">
+          <div class="ai-telemetry-top">
+            <button
+              id="ai-quick-model"
+              type="button"
+              class="ai-quick-model"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-controls="ai-quick-model-menu"
+              aria-label="Active AI preset or model"
+              title="Switch active AI preset or model"
+            >
+              <span id="ai-quick-model-text" class="ai-quick-model-text">No model selected</span>
+              <span class="ai-quick-model-caret" aria-hidden="true">&#9662;</span>
+            </button>
+            <div class="ai-telemetry-actions">
+              <button id="ai-replay-btn" type="button" class="btn btn-xs btn-ghost hidden" title="Restore pre-edit snapshot and re-run last prompt with the selected model">&#8635; Replay</button>
+              <button id="ai-bench-toggle-btn" type="button" class="btn btn-xs btn-ghost" aria-expanded="false" aria-controls="ai-bench-panel" title="Compare speed and badc verification across models in this session">Bench</button>
+            </div>
+            <div id="ai-quick-model-menu" class="ai-model-menu hidden" role="dialog" aria-label="Switch AI preset or model"></div>
+          </div>
+          <div id="ai-hud-stats" class="ai-hud-stats hidden">
+            <span class="ai-hud-cell" title="Generation throughput (tok/s)"><span class="ai-hud-k">Gen</span><strong id="ai-hud-gen" class="ai-hud-v">&mdash;</strong></span>
+            <span class="ai-hud-cell" title="Prompt processing / prefill throughput (tok/s)"><span class="ai-hud-k">PP</span><strong id="ai-hud-prompt" class="ai-hud-v">&mdash;</strong></span>
+            <span class="ai-hud-cell" title="Time to first token"><span class="ai-hud-k">TTFT</span><strong id="ai-hud-ttft" class="ai-hud-v">&mdash;</strong></span>
+            <span id="ai-hud-verify" class="ai-hud-verify" title="Objective badc compiler/runtime verification">&mdash;</span>
+          </div>
+        </div>
+
+        <div id="ai-bench-panel" class="ai-bench-panel hidden" aria-label="Session benchmark scoreboard">
+          <div class="ai-bench-head">
+            <span id="ai-bench-title" class="ai-bench-title">Session benchmark</span>
+            <div class="ai-bench-actions">
+              <button id="ai-bench-copy-md" type="button" class="btn btn-xs btn-secondary" title="Copy Markdown comparison table">Copy MD</button>
+              <button id="ai-bench-copy-json" type="button" class="btn btn-xs btn-ghost" title="Copy raw JSON benchmark runs">JSON</button>
+              <button id="ai-bench-clear" type="button" class="btn btn-xs btn-ghost" title="Clear recorded runs">Clear</button>
+            </div>
+          </div>
+          <div id="ai-bench-body" class="ai-bench-body">
+            <div class="ai-bench-empty">Run prompts across models to compare tok/s, TTFT, and badc pass/fail side by side.</div>
+          </div>
+        </div>
+
+        <div id="ai-setup" class="ai-setup">
+          <div class="ai-presets-section">
+            <div class="ai-presets-head">
+              <label class="ai-field-label" for="ai-preset-select">Saved presets</label>
+              <div class="ai-presets-actions">
+                <button id="ai-preset-save-btn" type="button" class="btn btn-xs btn-secondary hidden" title="Update selected preset with current settings">Save</button>
+                <button id="ai-preset-new-btn" type="button" class="btn btn-xs btn-secondary" aria-expanded="false" aria-controls="ai-preset-form" title="Save current AI setup as a reusable preset">Save as&hellip;</button>
+                <button id="ai-preset-delete-btn" type="button" class="btn btn-xs btn-ghost" title="Delete selected preset" disabled>Delete</button>
+              </div>
+            </div>
+            <div class="settings-select-wrap">
+              <select id="ai-preset-select" class="ai-control"></select>
+            </div>
+            <div id="ai-preset-form" class="ai-preset-form hidden">
+              <input id="ai-preset-name-input" class="ai-control" type="text" maxlength="48" spellcheck="false" autocomplete="off" placeholder="Preset name (e.g. Ollama Qwen3 30B)" aria-label="Preset name" />
+              <button id="ai-preset-confirm-btn" type="button" class="btn btn-xs btn-primary">Save</button>
+              <button id="ai-preset-cancel-btn" type="button" class="btn btn-xs btn-ghost">Cancel</button>
+            </div>
+          </div>
+          <div class="ai-setup-grid">
+            <label class="ai-field">
+              <span class="ai-field-label">Provider</span>
+              <div class="settings-select-wrap">
+                <select id="ai-provider-select" class="ai-control"></select>
+              </div>
+            </label>
+            <label class="ai-field">
+              <span class="ai-field-label">Endpoint</span>
+              <input id="ai-endpoint-input" class="ai-control ai-mono" type="url" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:11434/v1" />
+            </label>
+            <div class="ai-field">
+              <label class="ai-field-label" for="ai-model-input">Model</label>
+              <div class="ai-inline-row">
+                <input id="ai-model-input" class="ai-control ai-mono" type="text" list="ai-model-list" spellcheck="false" autocomplete="off" placeholder="qwen2.5-coder:7b" />
+                <datalist id="ai-model-list"></datalist>
+                <button id="ai-fetch-models-btn" type="button" class="btn btn-xs btn-secondary" title="Query available models from this endpoint">Fetch</button>
+              </div>
+            </div>
+            <div id="ai-key-wrap" class="ai-field">
+              <div class="ai-field-head">
+                <label id="ai-key-label" class="ai-field-label" for="ai-key-input">API key</label>
+                <label class="ai-check-inline" title="Store key in sessionStorage until this browser tab closes; unchecked keeps key strictly in RAM">
+                  <input id="ai-remember-key" type="checkbox" />
+                  <span>Keep for tab</span>
+                </label>
+              </div>
+              <input id="ai-key-input" class="ai-control ai-mono" type="password" autocomplete="off" spellcheck="false" placeholder="sk-..." />
+              <button id="ai-pkce-btn" type="button" class="btn btn-xs btn-secondary ai-pkce-btn hidden">Sign in with OpenRouter (OAuth)</button>
+            </div>
+          </div>
+
+          <div class="ai-setup-opts">
+            <label class="ai-check-inline" title="Let the assistant read/edit project files and run badc in WebAssembly">
+              <input id="ai-tools-check" type="checkbox" checked />
+              <span>Allow file &amp; compile tools</span>
+            </label>
+            <label class="ai-check-inline" title="Include active files, flags, and latest compiler diagnostics with each prompt">
+              <input id="ai-context-check" type="checkbox" checked />
+              <span>Send project context</span>
+            </label>
+          </div>
+
+          <div class="ai-setup-foot">
+            <button id="ai-test-btn" type="button" class="btn btn-xs btn-secondary">Test connection</button>
+            <span class="ai-privacy-note">Sent from this browser to the endpoint, only on Send, Fetch, Test or sign-in</span>
+          </div>
+          <div id="ai-cors-hint" class="ai-cors-hint hidden"></div>
+          <div id="ai-test-status" class="ai-test-status hidden" role="status"></div>
+        </div>
+
+        <div id="ai-messages" class="ai-messages" role="log" aria-live="polite">
+          <div id="ai-empty" class="ai-empty">
+            <p class="ai-empty-title">Bring your own local or cloud AI</p>
+            <p class="ai-empty-desc">
+              Connect directly from your browser to <strong>Ollama</strong>, <strong>LM Studio</strong>, <strong>OpenRouter</strong>, <strong>OpenAI</strong>, <strong>Anthropic</strong>, or <strong>Gemini</strong>. With tools enabled, the assistant edits files and verifies them with <code>badc</code> in WebAssembly.
+            </p>
+            <div class="ai-quick-chips">
+              <button type="button" class="ai-quick-chip" data-prompt="Explain what this program does, including any target-specific pragmas or ABI details.">Explain code</button>
+              <button type="button" class="ai-quick-chip" data-prompt="Inspect the project and latest diagnostics, fix any compiler errors or warnings, and compile to verify it succeeds cleanly.">Fix errors &amp; warnings</button>
+              <button type="button" class="ai-quick-chip" data-prompt="Optimize this program and inspect the generated assembly with compile_or_run(mode='asm').">Optimize &amp; check asm</button>
+              <button type="button" class="ai-quick-chip" data-prompt="Add concise self-tests covering edge cases and run them with badc to verify exit code 0.">Add tests &amp; run</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="ai-composer">
+          <textarea
+            id="ai-input"
+            class="ai-input"
+            rows="2"
+            placeholder="Ask about your code, or tell AI to edit &amp; compile&hellip;"
+            aria-label="Prompt for AI assistant"
+          ></textarea>
+          <div class="ai-composer-actions">
+            <span class="ai-composer-hint">Shift+Enter for newline</span>
+            <button id="ai-stop-btn" type="button" class="btn btn-xs btn-danger hidden">&#9632; Stop</button>
+            <button id="ai-send-btn" type="button" class="btn btn-xs btn-primary">Send</button>
+          </div>
+        </div>
+      </aside>
     </main>
     <div id="dbg-announce" class="sr-only" role="status"></div>
   </div>
@@ -536,6 +800,23 @@
     <div class="modal-foot">
       <button id="dbg-confirm-cancel" type="button" class="btn btn-ghost" data-close-dialog>Keep Debugging</button>
       <button id="dbg-confirm-ok" type="button" class="btn btn-danger">End Session</button>
+    </div>
+  </dialog>
+
+  <dialog id="clear-data-dialog" class="modal modal-sm" aria-labelledby="clear-data-title">
+    <div class="modal-head">
+      <h2 id="clear-data-title">Clear saved data?</h2>
+      <button type="button" class="btn btn-sm btn-ghost modal-close" data-close-dialog aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-note">This deletes the playground's data in this browser:</p>
+      <ul id="clear-data-list" class="saved-data-list"></ul>
+      <p id="clear-data-mcp" class="modal-note hidden">This page is served by the playground's MCP server, which keeps the projects, the breakpoints, the signing identity, and the color scheme, interface scale, editor font size, and time limit in its memory: they are not deleted and return when the page reloads.</p>
+      <p class="modal-note">Other playground tabs of this browser keep what they show and save it again when it changes. This cannot be undone; the page reloads with the defaults.</p>
+    </div>
+    <div class="modal-foot">
+      <button id="clear-data-cancel" type="button" class="btn btn-ghost" data-close-dialog>Cancel</button>
+      <button id="clear-data-ok" type="button" class="btn btn-danger">Delete and Reload</button>
     </div>
   </dialog>
 
@@ -598,14 +879,16 @@
       <h3>Controls &amp; Output Modes</h3>
       <ul>
         <li><strong>Platform:</strong> Selects target OS, ABI, bundled headers, and machine code (<code>linux-x64</code>, <code>linux-aarch64</code>, <code>macos-aarch64</code>, <code>windows-x64</code>, <code>windows-arm64</code>).</li>
-        <li><strong>Output:</strong> Switch between <em>Run (SSA Interpreter)</em>, <em>Debug (SSA Debugger)</em>, <em>Assembly (-S)</em>, <em>SSA IR (--dump-ssa)</em>, <em>Preprocess (-E)</em>, and <em>Download Binary</em>.</li>
+        <li><strong>Output:</strong> Switch between <em>Run</em> (as WebAssembly or in the SSA interpreter, as Settings has it), <em>Debug (SSA Debugger)</em>, <em>Assembly (-S)</em>, <em>SSA IR (--dump-ssa)</em>, <em>Preprocess (-E)</em>, and <em>Download Binary</em>.</li>
         <li><strong>Debugger:</strong> Click any line number in the gutter to set breakpoints across files. Starting <em>Debug</em> runs to the first breakpoint (or pauses at the entry of <code>main</code> when no breakpoints are set). Inspect call stack frames, parameters, locals, globals, structs, bitfields, arrays, C-strings, and dereferenceable pointers, or inspect live stack and variables after a runtime fault.</li>
         <li><strong>Binary:</strong> Choose Executable, Shared Library (<code>.so</code>/<code>.dylib</code>/<code>.dll</code>), Relocatable Object (<code>.o</code>), Windows GUI (<code>.exe</code>), Kernel Driver (<code>.sys</code>), NT Native (<code>.exe</code>), UEFI (<code>.efi</code>/<code>.rom</code>), Freestanding ELF, or macOS Bundle (<code>.bundle</code>).</li>
         <li><strong>Starters &amp; Projects:</strong> On first visit (or while holding an unmodified starter), switching Platform or Binary loads a matching compiling starter. Use the <strong>Project</strong> bar to create, rename, switch, or delete named multi-file projects persisted in <code>localStorage</code> (~5 MiB per origin), export a project via <strong>JSON &darr;</strong> (<code>Shift+click</code> to back up all projects) or <strong>ZIP &darr;</strong>, and restore via <strong>Import</strong> (<code>.json</code> or <code>.zip</code>).</li>
-        <li><strong>Multi-file Compilation &amp; Linking:</strong> Click <strong>+ File</strong> to add <code>.c</code>, <code>.h</code>, <code>.s</code>, or preprocessed <code>.S</code> files (double-click a tab to rename). <code>#include "local.h"</code> resolves project headers automatically; multi-file C projects execute directly in the SSA interpreter (<strong>Run</strong>), and mixed C + Assembly projects compile and link into native ELF / Mach-O / PE32+ binaries (or merged <code>.o</code> via relocatable link).</li>
-        <li><strong>Languages:</strong> A file's extension picks its compiler: C (<code>.c</code>), assembly (<code>.s</code>, <code>.S</code>, <code>.asm</code>), and badc's frontends for Modula-2 (<code>.mod</code>, <code>.def</code>, <code>.m2</code>, <code>.mi</code>), Hare (<code>.ha</code>) and C3 (<code>.c3</code>, <code>.c3i</code>). A language's files compile together into one program, which runs, lists, and links like a C unit. Hare's standard library is not bundled: Hare programs call the C library through <code>@symbol</code> declarations.</li>
+        <li><strong>Multi-file Compilation &amp; Linking:</strong> Click <strong>+ File</strong> to add <code>.c</code>, <code>.h</code>, <code>.zig</code>, <code>.f90</code>, <code>.f</code>, <code>.c3</code>, <code>.ha</code>, <code>.mod</code>, <code>.def</code>, <code>.s</code>, or preprocessed <code>.S</code> files (double-click a tab to rename). Local includes and imports resolve across project files; multi-file projects execute directly in the SSA interpreter (<strong>Run</strong>) and debugger, and mixed source + Assembly projects compile and link into native ELF / Mach-O / PE32+ binaries (or merged <code>.o</code> via relocatable link).</li>
+        <li><strong>Languages:</strong> A file's extension picks its compiler: C (<code>.c</code>), assembly (<code>.s</code>, <code>.S</code>, <code>.asm</code>), and badc's frontends for Modula-2 (<code>.mod</code>, <code>.def</code>, <code>.m2</code>, <code>.mi</code>), Hare (<code>.ha</code>), C3 (<code>.c3</code>, <code>.c3i</code>), Zig (<code>.zig</code>) and Fortran 90 (<code>.f90</code>, <code>.f95</code>, <code>.f03</code>, <code>.f08</code>, <code>.f</code>, <code>.for</code>, <code>.f77</code>, <code>.ftn</code>; uppercase extensions run the preprocessor). A language's files compile together into one program, which runs, lists, and links like a C unit. Hare's standard library is not bundled: Hare programs call the C library through <code>@symbol</code> declarations.</li>
+        <li><strong>Color scheme</strong> (the button left of Settings, showing a monitor for <em>System</em>, a sun for a light scheme, and a moon for a dark one): <em>System</em>, <em>Light</em>, or <em>Dark</em>; <em>More schemes</em> opens Settings.</li>
         <li><strong>Settings</strong> (&#9881;&#xFE0E;): the color scheme (<em>System</em> follows the device's light or dark appearance and its increased-contrast setting), the interface scale, the editor's font and size, and the time limit for a compile or a run; they are kept in this browser.</li>
-        <li><strong>Source &harr; Assembly Line Tracking:</strong> In <em>Assembly (-S)</em> mode, compiled instructions are color-linked to their originating C lines across files (hover or click either pane to highlight/jump; toggle with <strong>Lines</strong>). Tracking clears immediately when you edit a file until the next compile.</li>
+        <li><strong>Source &harr; Assembly Line Tracking:</strong> In <em>Assembly (-S)</em> and <em>SSA IR</em> modes, compiled instructions are color-linked to their originating source lines across files (hover or click either pane to highlight/jump; toggle with <strong>Lines</strong>). Tracking clears immediately when you edit a file until the next compile.</li>
+        <li><strong>AI Assistant (opt-in):</strong> <strong>AI</strong> opens a panel that sends your prompts from this browser to a model server on this computer (<strong>Ollama</strong>, <strong>LM Studio</strong>, <strong>llama.cpp</strong>, or another OpenAI-compatible server) or to a provider with your own key (<strong>OpenRouter</strong>, by key or sign-in, <strong>OpenAI</strong>, <strong>Anthropic</strong>, <strong>Gemini</strong>). Nothing is sent until you send a prompt, fetch the models, test the connection, or sign in; with <em>Send project context</em> each prompt carries the project's files, up to 24,000 characters. A key stays in the page's memory, or in <code>sessionStorage</code> for the tab with <em>Keep for tab</em>, and never in a share link. With tools enabled, the assistant edits files, runs <code>badc</code> to check them, and <strong>Undo AI Edits</strong> restores the project.</li>
       </ul>
 
       <h3>Code Signing (macOS &amp; Windows/UEFI)</h3>
@@ -628,13 +911,17 @@
       <p class="modal-code-list">
         <code>--m2-dialect=iso|pim|gm2-iso|gm2-pim</code> <code>--m2-no-checks</code>
         <code>--c3-no-checks</code>
+        <code>--zig-test</code> <code>--zig-mode=debug|release-safe|release-fast|release-small</code>
+        <code>-ffree-form</code> <code>-ffixed-form</code>
+        <code>-fdefault-real-8</code> <code>-fdefault-integer-8</code>
+        <code>-fimplicit-none</code> <code>-cpp</code>
       </p>
 
       <h3>Sharing &amp; Limits</h3>
       <p>
         Click <strong>Share</strong> to encode your code and settings into a compressed URL hash (<code>#v1z=...</code>).
         Shared links in <em>Run</em> mode pause before executing so you can review untrusted code first (or inspect <em>Asm</em>/<em>SSA</em> passively).
-        Source code is capped at <strong>32 KiB (32768 UTF-8 bytes)</strong>, and the worker is stopped after the time limit set in <strong>Settings</strong> (<strong>10 s</strong> unless changed; use <strong>Stop</strong> to abort immediately).
+        A saved project, or a link that carries its source, holds at most <strong id="help-saved-limit"></strong>, and a compile takes at most <strong id="help-project-limit"></strong>; the worker is stopped after the time limit set in <strong>Settings</strong> (<strong>20 s</strong> unless changed; use <strong>Stop</strong> to abort immediately).
       </p>
     </div>
     <div class="modal-foot">
@@ -653,81 +940,89 @@
         <legend>Appearance</legend>
         <div class="settings-field">
           <label for="set-theme">Color scheme</label>
-          <select id="set-theme" class="settings-control" aria-describedby="set-theme-hint" autofocus>
-            <option value="system">System</option>
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-            <optgroup label="Schemes">
-              <option value="dracula">Dracula</option>
-              <option value="github-dark">GitHub Dark</option>
-              <option value="github-light">GitHub Light</option>
-              <option value="gruvbox-dark">Gruvbox Dark</option>
-              <option value="gruvbox-light">Gruvbox Light</option>
-              <option value="monokai">Monokai</option>
-              <option value="nord">Nord</option>
-              <option value="one-dark">One Dark</option>
-              <option value="solarized-dark">Solarized Dark</option>
-              <option value="solarized-light">Solarized Light</option>
-              <option value="tokyo-night">Tokyo Night</option>
-            </optgroup>
-            <optgroup label="High contrast">
-              <option value="high-contrast-dark">High contrast dark</option>
-              <option value="high-contrast-light">High contrast light</option>
-            </optgroup>
-          </select>
+          <div class="settings-select-wrap">
+            <select id="set-theme" class="settings-control" aria-describedby="set-theme-hint" autofocus>
+              <option value="system">System</option>
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+              <optgroup label="Schemes">
+                <option value="dracula">Dracula</option>
+                <option value="github-dark">GitHub Dark</option>
+                <option value="github-light">GitHub Light</option>
+                <option value="gruvbox-dark">Gruvbox Dark</option>
+                <option value="gruvbox-light">Gruvbox Light</option>
+                <option value="monokai">Monokai</option>
+                <option value="nord">Nord</option>
+                <option value="one-dark">One Dark</option>
+                <option value="solarized-dark">Solarized Dark</option>
+                <option value="solarized-light">Solarized Light</option>
+                <option value="tokyo-night">Tokyo Night</option>
+              </optgroup>
+              <optgroup label="High contrast">
+                <option value="high-contrast-dark">High contrast dark</option>
+                <option value="high-contrast-light">High contrast light</option>
+              </optgroup>
+            </select>
+          </div>
           <p id="set-theme-hint" class="settings-hint">System follows the device's light or dark appearance, and its increased-contrast setting picks a high-contrast scheme.</p>
         </div>
         <div class="settings-field">
           <label for="set-ui-scale">Interface scale</label>
-          <select id="set-ui-scale" class="settings-control">
-            <option value="0.9">90%</option>
-            <option value="1">100%</option>
-            <option value="1.15">115%</option>
-            <option value="1.3">130%</option>
-            <option value="1.5">150%</option>
-          </select>
+          <div class="settings-select-wrap">
+            <select id="set-ui-scale" class="settings-control">
+              <option value="0.9">90%</option>
+              <option value="1">100%</option>
+              <option value="1.15">115%</option>
+              <option value="1.3">130%</option>
+              <option value="1.5">150%</option>
+            </select>
+          </div>
         </div>
       </fieldset>
       <fieldset class="settings-group">
         <legend>Editor</legend>
         <div class="settings-field">
           <label for="set-editor-font">Font</label>
-          <select id="set-editor-font" class="settings-control" aria-describedby="set-editor-font-hint">
-            <option value="system">System default</option>
-            <optgroup label="macOS">
-              <option value="sf-mono" data-stack='"SF Mono", SFMono-Regular, ui-monospace, Menlo, monospace'>SF Mono</option>
-              <option value="menlo" data-stack="Menlo, Monaco, ui-monospace, monospace">Menlo</option>
-            </optgroup>
-            <optgroup label="Windows">
-              <option value="cascadia-mono" data-stack='"Cascadia Mono", "Cascadia Code", Consolas, monospace'>Cascadia Mono</option>
-              <option value="consolas" data-stack='Consolas, "Lucida Console", "Courier New", monospace'>Consolas</option>
-            </optgroup>
-            <optgroup label="Linux">
-              <option value="dejavu-sans-mono" data-stack='"DejaVu Sans Mono", "Bitstream Vera Sans Mono", "Liberation Mono", monospace'>DejaVu Sans Mono</option>
-              <option value="liberation-mono" data-stack='"Liberation Mono", Cousine, "DejaVu Sans Mono", monospace'>Liberation Mono</option>
-              <option value="noto-sans-mono" data-stack='"Noto Sans Mono", "Droid Sans Mono", "DejaVu Sans Mono", monospace'>Noto Sans Mono</option>
-            </optgroup>
-            <optgroup label="Generic">
-              <option value="ui-monospace" data-stack="ui-monospace, monospace">ui-monospace</option>
-              <option value="monospace" data-stack="monospace">monospace</option>
-            </optgroup>
-          </select>
+          <div class="settings-select-wrap">
+            <select id="set-editor-font" class="settings-control" aria-describedby="set-editor-font-hint">
+              <option value="system">System default</option>
+              <optgroup label="macOS">
+                <option value="sf-mono" data-stack='"SF Mono", SFMono-Regular, ui-monospace, Menlo, monospace'>SF Mono</option>
+                <option value="menlo" data-stack="Menlo, Monaco, ui-monospace, monospace">Menlo</option>
+              </optgroup>
+              <optgroup label="Windows">
+                <option value="cascadia-mono" data-stack='"Cascadia Mono", "Cascadia Code", Consolas, monospace'>Cascadia Mono</option>
+                <option value="consolas" data-stack='Consolas, "Lucida Console", "Courier New", monospace'>Consolas</option>
+              </optgroup>
+              <optgroup label="Linux">
+                <option value="dejavu-sans-mono" data-stack='"DejaVu Sans Mono", "Bitstream Vera Sans Mono", "Liberation Mono", monospace'>DejaVu Sans Mono</option>
+                <option value="liberation-mono" data-stack='"Liberation Mono", Cousine, "DejaVu Sans Mono", monospace'>Liberation Mono</option>
+                <option value="noto-sans-mono" data-stack='"Noto Sans Mono", "Droid Sans Mono", "DejaVu Sans Mono", monospace'>Noto Sans Mono</option>
+              </optgroup>
+              <optgroup label="Generic">
+                <option value="ui-monospace" data-stack="ui-monospace, monospace">ui-monospace</option>
+                <option value="monospace" data-stack="monospace">monospace</option>
+              </optgroup>
+            </select>
+          </div>
           <p id="set-editor-font-hint" class="settings-hint">A font this device lacks falls back to the next one in its list, and finally to the browser's monospace font.</p>
         </div>
         <div class="settings-field">
           <label for="set-editor-size">Font size</label>
-          <select id="set-editor-size" class="settings-control">
-            <option value="11">11 px</option>
-            <option value="12">12 px</option>
-            <option value="13">13 px</option>
-            <option value="14">14 px</option>
-            <option value="15">15 px</option>
-            <option value="16">16 px</option>
-            <option value="18">18 px</option>
-            <option value="20">20 px</option>
-            <option value="22">22 px</option>
-            <option value="24">24 px</option>
-          </select>
+          <div class="settings-select-wrap">
+            <select id="set-editor-size" class="settings-control">
+              <option value="11">11 px</option>
+              <option value="12">12 px</option>
+              <option value="13">13 px</option>
+              <option value="14">14 px</option>
+              <option value="15">15 px</option>
+              <option value="16">16 px</option>
+              <option value="18">18 px</option>
+              <option value="20">20 px</option>
+              <option value="22">22 px</option>
+              <option value="24">24 px</option>
+            </select>
+          </div>
         </div>
       </fieldset>
       <fieldset class="settings-group">
@@ -735,7 +1030,26 @@
         <div class="settings-field">
           <label for="set-run-timeout">Time limit (seconds)</label>
           <input id="set-run-timeout" class="settings-control" type="number" min="1" max="120" step="1" inputmode="numeric" aria-describedby="set-run-timeout-hint" />
-          <p id="set-run-timeout-hint" class="settings-hint">The worker compiling or running a program is stopped after this many seconds, from 1 to 120.</p>
+          <p id="set-run-timeout-hint" class="settings-hint">The worker compiling or running a program is stopped after this many seconds, from 1 to 120. A graphics program is timed anew for each frame.</p>
+        </div>
+        <div class="settings-field">
+          <label for="set-run-engine">Run programs</label>
+          <div class="settings-select-wrap">
+            <select id="set-run-engine" class="settings-control" aria-describedby="set-run-engine-hint">
+              <option value="auto">Automatic</option>
+              <option value="wasm">As WebAssembly</option>
+              <option value="interp">In the interpreter</option>
+            </select>
+          </div>
+          <p id="set-run-engine-hint" class="settings-hint">Automatic runs a program as WebAssembly for wasm32-wasi, where long and pointers have 32 bits, and in the interpreter when its flags or its code need that. The debugger always uses the interpreter.</p>
+        </div>
+      </fieldset>
+      <fieldset class="settings-group">
+        <legend>Saved data</legend>
+        <div class="settings-field">
+          <p class="settings-hint">This browser keeps for the playground:</p>
+          <ul id="saved-data-list" class="saved-data-list"></ul>
+          <button id="clear-data-btn" type="button" class="btn btn-danger saved-data-clear" aria-haspopup="dialog">Clear saved data</button>
         </div>
       </fieldset>
     </div>
@@ -753,10 +1067,12 @@
     </div>
     <div class="modal-body modal-prose">
       <p>
-        <strong>badc playground</strong> is a zero-backend, client-side C17/C23, Modula-2, Hare and C3 compiler, SSA interpreter,
-        assembly explorer, and cross-platform native binary builder running
-        <a href="https://github.com/kromych/badc" target="_blank" rel="noopener noreferrer"><code>badc</code></a>
-        compiled to WebAssembly (<code>wasm32-unknown-unknown</code>).
+        <strong>badc playground</strong> runs
+        <a href="https://github.com/kromych/badc" target="_blank" rel="noopener noreferrer"><code>badc</code></a>,
+        compilers for C, C3, Fortran, Hare, Modula-2, and Zig that share one optimizing
+        backend, compiled to WebAssembly (<code>wasm32-unknown-unknown</code>) and running
+        entirely in your browser: compile, run as WebAssembly or in the SSA interpreter, debug, read the
+        assembly and SSA, and build native executables for Linux, macOS, and Windows.
       </p>
       <dl class="about-facts">
         <div>
@@ -765,11 +1081,11 @@
         </div>
         <div>
           <dt>Execution</dt>
-          <dd>In-browser Web Worker (multi-TU SSA VM + native ELF / Mach-O / PE32+ compiler &amp; linker)</dd>
+          <dd>In a Web Worker: programs compiled to WebAssembly; the SSA interpreter for the debugger, and for runs that need it; the native backends, assembler, and linker for ELF, Mach-O, and PE32+ builds</dd>
         </div>
         <div>
           <dt>Languages</dt>
-          <dd>C &amp; Asm, and Modula-2 (ISO, PIM, gm2), Hare 0.26 and C3 through badc's frontends</dd>
+          <dd>C (C17, with the older standards and much of the newer ones) and assembly, C3, Fortran 90 and FORTRAN 77 fixed form, Hare 0.26.3, Modula-2 (ISO, PIM, gm2), and Zig, one front end each over the shared backend</dd>
         </div>
         <div>
           <dt>Privacy</dt>

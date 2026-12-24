@@ -24,14 +24,16 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::asm;
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::token::{Tok, Token, Ty};
+use super::super::attr::Attr;
+use super::super::token::{Tok, Token};
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::diag::Category;
-use super::types::{
+use crate::badc_codegen::asm;
+use crate::badc_codegen::diag::{Code, Site};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     format_type, integer_promote, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
     narrow_const_int, strip_unsigned, struct_ptr_depth, unqualified_version_ty, unsigned_ty,
 };
@@ -51,6 +53,10 @@ pub(super) struct CleanupVar {
     fn_ty: i64,
     fn_binding: super::emit::CalleeBinding,
 }
+
+/// At a block item the attributes precede the token that distinguishes a
+/// declaration from a statement (C23 6.8).
+pub(super) type StmtAttrs = Vec<(&'static str, Attr, Site)>;
 
 /// What a jump out of a scope runs: a cleanup variable's function, or the
 /// `__finally` block, if any, of the `__try` statement whose body the scope
@@ -89,7 +95,7 @@ pub(super) struct SwitchLabels {
 /// A binding a block-scope declaration hides, restored at the block's exit.
 pub(super) struct BlockShadow {
     pub(super) idx: usize,
-    outer: crate::c5::symbol::ScopedBinding,
+    outer: crate::badc_codegen::symbol::ScopedBinding,
 }
 
 /// The fields of a name's slot that make it a function entity.
@@ -99,7 +105,7 @@ pub(super) struct FnEntity {
     pub(super) type_: i64,
     pub(super) incomplete_enum_tag: Option<u32>,
     pub(super) val: i64,
-    pub(super) fn_type: crate::c5::symbol::FnType,
+    pub(super) fn_type: crate::badc_codegen::symbol::FnType,
     pub(super) lineage: (i64, i64),
     pub(super) is_extern_decl: bool,
     pub(super) asm_name: Option<alloc::string::String>,
@@ -111,16 +117,16 @@ impl BlockShadow {
         self.outer.complete_enum(c);
     }
 
-    pub(super) fn outer(&self) -> &crate::c5::symbol::ScopedBinding {
+    pub(super) fn outer(&self) -> &crate::badc_codegen::symbol::ScopedBinding {
         &self.outer
     }
 
-    pub(super) fn outer_mut(&mut self) -> &mut crate::c5::symbol::ScopedBinding {
+    pub(super) fn outer_mut(&mut self) -> &mut crate::badc_codegen::symbol::ScopedBinding {
         &mut self.outer
     }
 }
 
-impl crate::c5::symbol::ScopedBinding {
+impl crate::badc_codegen::symbol::ScopedBinding {
     /// Rewrite the binding's types an enum definition completes.
     pub(super) fn complete_enum(&mut self, c: &super::enum_decl::EnumCompletion) {
         c.ty(&mut self.type_, &mut self.incomplete_enum_tag);
@@ -202,17 +208,17 @@ impl Compiler {
     /// `vla_slots`: a local has no frame cell of its own and takes `fp_slot`
     /// 0, an SVE parameter keeps the pointer slot its symbol holds.
     pub(super) fn local_var_info(
-        sym: &crate::c5::symbol::Symbol,
+        sym: &crate::badc_codegen::symbol::Symbol,
         function_bc_pc: u64,
         is_parameter: bool,
         scope_end_line: u32,
-    ) -> Option<crate::c5::program::VariableInfo> {
+    ) -> Option<crate::badc_codegen::program::VariableInfo> {
         let fp_slot = if sym.is_vla && !is_parameter {
             0
         } else {
             sym.val
         };
-        let mut v = crate::c5::program::VariableInfo::new(
+        let mut v = crate::badc_codegen::program::VariableInfo::new(
             function_bc_pc,
             sym.name.clone(),
             sym.type_,
@@ -284,7 +290,7 @@ impl Compiler {
         let sym = &self.symbols[idx];
         let addressed = sym.binding.address_escaped
             || sym.array_size != 0
-            || super::types::is_struct_value_ty(sym.type_);
+            || crate::badc_codegen::types::is_struct_value_ty(sym.type_);
         (sym.class == Token::Loc as i64 && sym.val < 0 && !sym.is_vla && addressed)
             .then_some(sym.val)
     }
@@ -300,7 +306,7 @@ impl Compiler {
         let Stmt::Expr(e) = self.ast.stmt(last) else {
             return false;
         };
-        super::types::is_struct_value_ty(self.ast.expr_value_ty(*e))
+        crate::badc_codegen::types::is_struct_value_ty(self.ast.expr_value_ty(*e))
     }
 
     /// `for (init; cond; step) body`. The body is emitted between the
@@ -616,14 +622,14 @@ impl Compiler {
     /// type marks a deliberate integer.
     fn has_boolean_value(&self, e: Option<super::super::ast::ExprId>, ty: i64) -> bool {
         use super::super::ast::Expr;
-        if super::types::is_bool_ty(unqualified_version_ty(ty)) {
+        if crate::badc_codegen::types::is_bool_ty(unqualified_version_ty(ty)) {
             return true;
         }
         let mut e = e;
         while let Some(id) = e {
             match self.ast.expr(id) {
                 Expr::Comma { rhs, .. } => e = Some(*rhs),
-                Expr::Binary { op, .. } => return crate::c5::ir::is_comparison_op(*op),
+                Expr::Binary { op, .. } => return crate::badc_codegen::ir::is_comparison_op(*op),
                 Expr::ShortCircuit { .. } => return true,
                 _ => return false,
             }
@@ -637,7 +643,7 @@ impl Compiler {
     /// empty GNU range, which is dropped with a warning.
     fn case_label_range(
         &mut self,
-        at: super::Site,
+        at: crate::badc_codegen::diag::Site,
         lo: ConstVal,
         hi: Option<ConstVal>,
     ) -> Result<Option<(i128, i128)>, C5Error> {
@@ -742,17 +748,11 @@ impl Compiler {
     /// The attribute-specifier-sequence a block item may lead with, before a
     /// declaration or a statement (C23 6.7.13, 6.8). The item starts from
     /// these alone: none an earlier item or the enclosing definition named.
-    pub(super) fn parse_block_item_attributes(&mut self) -> Result<(), C5Error> {
+    pub(super) fn parse_block_item_attributes(&mut self) -> Result<StmtAttrs, C5Error> {
         self.pending.attrs = super::DeclAttrs::default();
-        if !self.at_fallthrough_statement() {
-            self.skip_attribute_specifiers()?;
-        }
-        Ok(())
-    }
-
-    /// `__attribute__((fallthrough));`, which is a null statement.
-    fn at_fallthrough_statement(&self) -> bool {
-        self.lex.tk == Token::Attribute && self.lex.peek_fallthrough_statement()
+        let mut attrs = Vec::new();
+        self.parse_attribute_specifiers(Some(&mut attrs))?;
+        Ok(attrs)
     }
 
     /// Parse a `typedef` declaration at function/block scope (C99
@@ -856,11 +856,12 @@ impl Compiler {
                 self.pending.parsing_fn_ptr_proto = saved;
                 // An attribute may trail the list (`typedef T f(void) a;`).
                 self.skip_attribute_specifiers()?;
-                let f = crate::c5::symbol::FnType {
+                let f = crate::badc_codegen::symbol::FnType {
                     params: pp.fn_params(),
                     conv: self.pending.attrs.call_conv.unwrap_or_default(),
                     conv_named: self.pending.attrs.call_conv.is_some(),
                     ret,
+                    block: false,
                 };
                 (self.ptr_level(ty), 1i64, Some(f), true)
             } else {
@@ -896,8 +897,9 @@ impl Compiler {
             self.symbols[id_idx].incomplete_enum_tag = base_enum_tag;
             // A declarator-position `transparent_union` binds to the
             // aliased union, as at file scope.
-            if declarator_transparent && super::types::is_struct_value_ty(typedef_ty) {
-                self.mark_transparent_union(super::types::struct_id_of(typedef_ty));
+            if declarator_transparent && crate::badc_codegen::types::is_struct_value_ty(typedef_ty)
+            {
+                self.mark_transparent_union(crate::badc_codegen::types::struct_id_of(typedef_ty));
             }
             // GNU `aligned(N)` type attribute on the alias (its own
             // attribute, else propagated from an aligned typedef base).
@@ -934,6 +936,7 @@ impl Compiler {
             self.symbols[id_idx].is_zero_len_array = td_array < 0 && td_zero_len;
             self.symbols[id_idx].is_function_type = typedef_is_fn_type;
             self.symbols[id_idx].is_void_typedef = declarator_is_bare_void;
+            self.settle_deprecated(Some(id_idx));
             self.symbols[id_idx].fn_ptr_indirection = typedef_fpi;
             self.symbols[id_idx].fn_ptr_ret_indirection =
                 fn_ptr_ret_indirection * i64::from(typedef_fpi > 0);
@@ -1140,13 +1143,13 @@ impl Compiler {
         // The saved binding mirrors the live one so the function-exit
         // `restore_shadowed_symbol` leaves this compiler-generated local
         // a `Loc`, rather than resetting its class to the zero default.
-        let mut temp = crate::c5::symbol::Symbol {
+        let mut temp = crate::badc_codegen::symbol::Symbol {
             class: Token::Loc as i64,
             type_: ty,
             val: slot,
             ..Default::default()
         };
-        temp.outer = crate::c5::symbol::ScopedBinding::of(&temp);
+        temp.outer = crate::badc_codegen::symbol::ScopedBinding::of(&temp);
         self.symbols.push(temp);
         // The symbol index runs a hash array in lockstep with `symbols`;
         // a push without a matching `record` desyncs it and the next
@@ -1308,7 +1311,7 @@ impl Compiler {
                 continue;
             }
             at_block_start = false;
-            self.parse_block_item_attributes()?;
+            let attrs = self.parse_block_item_attributes()?;
             if self.lex.tk == '}' {
                 break;
             }
@@ -1316,9 +1319,7 @@ impl Compiler {
                 // C11 6.7.10 allows `static_assert` anywhere a
                 // declaration may appear -- including block scope.
                 self.parse_static_assert()?;
-            } else if self.lex.tk == Token::Typedef
-                || (self.lex_is_block_decl_start() && !self.at_fallthrough_statement())
-            {
+            } else if self.lex.tk == Token::Typedef || self.lex_is_block_decl_start() {
                 let item_before = self.ast_stmts_snapshot();
                 let vla_before = self.func_vla_decls;
                 // A variably modified typedef stores its array's size.
@@ -1347,7 +1348,7 @@ impl Compiler {
                     .retain(|&(s, _)| s < item_before);
             } else {
                 let item_before = self.ast_stmts_snapshot();
-                self.stmt()?;
+                self.stmt_with_attrs(attrs)?;
                 let item_after = self.ast.stmts.len();
                 let item_id = if item_after > item_before + 1 {
                     self.ast_wrap_stmts_since(item_before)
@@ -1417,7 +1418,7 @@ impl Compiler {
         // that the walker never visits (it iterates the
         // Compound's items, which point at the canonical top-
         // level ids).
-        let block_id = self.ast_wrap_block_items(&top_level_ids);
+        let block_id = self.ast_compound(&top_level_ids);
         let close_pos = self.ast_src_pos();
         self.lex.fp_contract = fp_contract;
         self.lex.fenv_access = fenv_access;
@@ -1543,7 +1544,9 @@ impl Compiler {
     /// statement (GCC manual, "Statements and Declarations in Expressions").
     fn stmt_expr_result_ty(&self, block: super::super::ast::StmtId, value_item: u32) -> i64 {
         self.stmt_expr_value(block, value_item)
-            .map_or(super::types::void_ty(), |e| self.ast.expr_value_ty(e))
+            .map_or(crate::badc_codegen::types::void_ty(), |e| {
+                self.ast.expr_value_ty(e)
+            })
     }
 
     /// The value expression of a statement expression: the expression
@@ -1593,14 +1596,14 @@ impl Compiler {
     /// Shared head of an `asm` statement or a file-scope `asm`
     /// declaration: qualifiers, `(`, and the (concatenated) template
     /// string. Returns the template bytes, their start offset in the
-    /// data section (the caller truncates once done), and whether the
-    /// statement is `asm goto`.
-    pub(super) fn parse_asm_head(&mut self) -> Result<(alloc::vec::Vec<u8>, usize, bool), C5Error> {
+    /// data section (the caller truncates once done), whether the
+    /// statement is `asm goto`, and whether `volatile` was written.
+    pub(super) fn parse_asm_head(
+        &mut self,
+    ) -> Result<(alloc::vec::Vec<u8>, usize, bool, bool), C5Error> {
         self.next()?; // asm / __asm__ / __asm
-        // Optional qualifiers (`volatile` / `__volatile__`, `inline`,
-        // `goto`). No asm statement is elided, so `volatile` adds
-        // nothing; `goto` selects the label-list grammar.
         let mut is_goto = false;
+        let mut is_volatile = false;
         while self.lex.tk == Token::TypeQual
             || self.lex.tk == Token::Inline
             || self.lex.tk == Token::ForceInline
@@ -1608,6 +1611,10 @@ impl Compiler {
         {
             if self.lex.tk == Token::Goto {
                 is_goto = true;
+            } else if self.lex.tk == Token::TypeQual
+                && self.lex_qualifier_bits() & crate::badc_codegen::types::VOLATILE_BIT != 0
+            {
+                is_volatile = true;
             }
             self.next()?;
         }
@@ -1628,7 +1635,7 @@ impl Compiler {
             self.next()?;
         }
         let template: alloc::vec::Vec<u8> = self.data[tstart..].to_vec();
-        Ok((template, tstart, is_goto))
+        Ok((template, tstart, is_goto, is_volatile))
     }
 
     /// Parse a GNU C inline-asm statement. c5 supports the operand-free
@@ -1638,164 +1645,22 @@ impl Compiler {
     /// Operand constraints and other instructions are rejected.
     fn parse_asm_stmt(&mut self) -> Result<(), C5Error> {
         if !cfg!(feature = "inline-asm") {
-            return Err(self.compile_err(Code::UNSUPPORTED, crate::c5::asm::NO_INLINE_ASM));
+            return Err(
+                self.compile_err(Code::UNSUPPORTED, crate::badc_codegen::asm::NO_INLINE_ASM)
+            );
         }
         let at = self.site();
-        let (template, tstart, is_goto) = self.parse_asm_head()?;
+        let (template, tstart, is_goto, is_volatile) = self.parse_asm_head()?;
         // `asm goto` takes the general extended-asm path directly: the
         // operand-free template shortcuts below have no label grammar.
         if is_goto {
             self.truncate_data(tstart);
-            return self.parse_extended_asm(template, true, at);
+            return self.parse_extended_asm(template, true, true, at);
         }
         // A naked function's templates are assembled as written.
         if self.current_func_attrs.is_naked {
             self.truncate_data(tstart);
-            return self.parse_extended_asm(template, false, at);
-        }
-        // The x87 FPU control-word forms carry exactly one memory operand.
-        // Detect them from the template before the operand-rejection loop.
-        // Collapse interior whitespace runs to a single space so templates
-        // that differ only in spacing (`"sidt  %0"` vs `"sidt %0"`) match one
-        // canonical form.
-        let tmpl_lc: alloc::string::String = {
-            let raw = core::str::from_utf8(&template)
-                .unwrap_or("")
-                .trim()
-                .trim_end_matches(';')
-                .trim()
-                .to_ascii_lowercase();
-            let mut s = alloc::string::String::with_capacity(raw.len());
-            let mut prev_space = false;
-            for ch in raw.chars() {
-                if ch.is_ascii_whitespace() {
-                    if !prev_space {
-                        s.push(' ');
-                    }
-                    prev_space = true;
-                } else {
-                    s.push(ch);
-                    prev_space = false;
-                }
-            }
-            s
-        };
-        // Single-operand forms whose intrinsic takes the operand's *address*
-        // (memory / register-held destination or source object).
-        let by_addr_kind = match tmpl_lc.as_str() {
-            "fnstcw %0" => Some(super::super::op::Intrinsic::X87StoreControlWord),
-            "fldcw %0" => Some(super::super::op::Intrinsic::X87LoadControlWord),
-            "fxsave %0" => Some(super::super::op::Intrinsic::X86FxSave),
-            "fxrstor %0" => Some(super::super::op::Intrinsic::X86FxRestore),
-            "sgdt %0" => Some(super::super::op::Intrinsic::X86Sgdt),
-            "sidt %0" => Some(super::super::op::Intrinsic::X86Sidt),
-            "sldt %0" => Some(super::super::op::Intrinsic::X86Sldt),
-            "str %0" => Some(super::super::op::Intrinsic::X86Str),
-            "lgdt %0" => Some(super::super::op::Intrinsic::X86Lgdt),
-            "lidt %0" => Some(super::super::op::Intrinsic::X86Lidt),
-            "lldtw %0" => Some(super::super::op::Intrinsic::X86Lldt),
-            _ => None,
-        };
-        if let Some(kind) = by_addr_kind {
-            self.truncate_data(tstart);
-            return self.parse_single_operand_asm(kind, true);
-        }
-        // `clflush (%0)`: the `"r"(ptr)` operand value is itself the address.
-        if tmpl_lc == "clflush (%0)" {
-            self.truncate_data(tstart);
-            return self.parse_single_operand_asm(super::super::op::Intrinsic::X86Clflush, false);
-        }
-        // `divq %4` -- x86-64 unsigned 128/64 division (the `udiv_qrnnd`
-        // assembly-macro shape) with register-tied operands.
-        if tmpl_lc == "divq %4" {
-            self.truncate_data(tstart);
-            return self.parse_divq_asm();
-        }
-        // AArch64 cache maintenance + barriers. Match the
-        // whitespace-free template so tabs / spaces are
-        // irrelevant; each maps to a fixed-encoding intrinsic.
-        {
-            use super::super::op::Intrinsic as I;
-            let tmpl_ws: alloc::string::String =
-                tmpl_lc.chars().filter(|c| !c.is_whitespace()).collect();
-            let reg_op = match tmpl_ws.as_str() {
-                "mrs%0,ctr_el0" => Some((I::AArch64ReadCacheType, true)),
-                "dccvau,%0" => Some((I::AArch64DcCvau, false)),
-                "icivau,%0" => Some((I::AArch64IcIvau, false)),
-                _ => None,
-            };
-            if let Some((kind, is_output)) = reg_op {
-                self.truncate_data(tstart);
-                return self.parse_aarch64_reg_asm(kind, is_output);
-            }
-            let barrier = match tmpl_ws.as_str() {
-                "dsbish" => Some(I::AArch64DsbIsh),
-                "isb" => Some(I::AArch64Isb),
-                _ => None,
-            };
-            if let Some(kind) = barrier {
-                self.truncate_data(tstart);
-                return self.parse_aarch64_barrier_asm(kind);
-            }
-            // AArch64 128-bit atomic RMW: the `ldaxp`/`stlxp` exclusive-pair
-            // retry loop inline asm uses for `Int128` atomics (no native
-            // 128-bit CAS through gcc 10). All four shapes share the
-            // load / store / retry skeleton; the inner op selects the kind.
-            if tmpl_ws.starts_with("0:ldaxp%[oldl],%[oldh],%[mem]")
-                && tmpl_ws.contains("stlxp%w[tmp],")
-                && tmpl_ws.contains(",%[mem]")
-                && tmpl_ws.contains("cbnz%w[tmp],0b")
-            {
-                let kind = if tmpl_ws.contains("ccmp%[oldh],%[cmph],#0,eq") {
-                    I::Atomic128CmpXchg
-                } else if tmpl_ws.contains("and%[tmpl],%[oldl],%[newl]") {
-                    I::Atomic128FetchAnd
-                } else if tmpl_ws.contains("orr%[tmpl],%[oldl],%[newl]") {
-                    I::Atomic128FetchOr
-                } else {
-                    I::Atomic128Xchg
-                };
-                self.truncate_data(tstart);
-                return self.parse_atomic128_asm(kind);
-            }
-            // AArch64 128-bit atomic load / store: the plain `ldp`/`stp`
-            // forms and the pre-LSE2 `ldxp`/`stxp` exclusive-pair loops used
-            // when there is no native 16-byte atomic access. Same operand
-            // grammar as the RMW shapes; the template selects the kind.
-            let ldst_kind = if tmpl_ws == "ldp%[l],%[h],%[mem]" || tmpl_ws == "ldp%0,%1,%2" {
-                // Named form, and the positional form used by the aligned
-                // 128-bit load-extract (`ldp %0, %1, %2` with two `=r`
-                // outputs and an `"m"` input) -- both load a register pair.
-                Some(I::Atomic128Load)
-            } else if tmpl_ws == "stp%[l],%[h],%[mem]" || tmpl_ws == "stp%0,%1,%2" {
-                Some(I::Atomic128Store)
-            } else if tmpl_ws.starts_with("0:ldxp%[l],%[h],%[mem]")
-                && tmpl_ws.contains("stxp%w[tmp],%[l],%[h],%[mem]")
-                && tmpl_ws.contains("cbnz%w[tmp],0b")
-            {
-                Some(I::Atomic128LoadEx)
-            } else if tmpl_ws.starts_with("0:ldxp%[t1],%[t2],%[mem]")
-                && tmpl_ws.contains("stxp%w[t1],%[l],%[h],%[mem]")
-                && tmpl_ws.contains("cbnz%w[t1],0b")
-            {
-                Some(I::Atomic128StoreEx)
-            } else if tmpl_ws.starts_with("0:ldxp%[l],%[h],%[mem]")
-                && tmpl_ws.contains("bic%[l],%[l],%[ml]")
-                && tmpl_ws.contains("bic%[h],%[h],%[mh]")
-                && tmpl_ws.contains("orr%[l],%[l],%[vl]")
-                && tmpl_ws.contains("orr%[h],%[h],%[vh]")
-                && tmpl_ws.contains("stxp%w[f],%[l],%[h],%[mem]")
-                && tmpl_ws.contains("cbnz%w[f],0b")
-            {
-                // Masked 128-bit store-insert: `*mem = (*mem & ~msk) | val`.
-                Some(I::Atomic128StoreInsert)
-            } else {
-                None
-            };
-            if let Some(kind) = ldst_kind {
-                self.truncate_data(tstart);
-                return self.parse_atomic128_asm(kind);
-            }
+            return self.parse_extended_asm(template, false, true, at);
         }
         // An empty template is a compiler barrier: `__asm__("")`, or the
         // no-unroll / clobber idiom `__asm__("" :: "r"(p))`. It encodes
@@ -1809,9 +1674,11 @@ impl Compiler {
         // whitespace and `;` so every spelling maps to the relax hint. It
         // carries no operand (only an optional `"memory"` clobber), so it
         // is recognized before the general operand parser.
-        let compact: alloc::string::String = tmpl_lc
+        let compact: alloc::string::String = core::str::from_utf8(&template)
+            .unwrap_or("")
             .chars()
             .filter(|c| !c.is_whitespace() && *c != ';')
+            .map(|c| c.to_ascii_lowercase())
             .collect();
         if compact == "pause" || compact == "yield" || compact == "repnop" {
             self.skip_asm_operand_region()?;
@@ -1821,7 +1688,7 @@ impl Compiler {
             let pos = self.ast_src_pos();
             let id = self.ast.push_expr(
                 super::super::ast::Expr::Intrinsic {
-                    kind: super::super::op::Intrinsic::CpuRelax as i64,
+                    kind: crate::badc_codegen::op::Intrinsic::CpuRelax as i64,
                     args: alloc::vec::Vec::new(),
                     ty: Ty::Int as i64,
                 },
@@ -1836,7 +1703,7 @@ impl Compiler {
         // are dropped from the data section; the parsed block references
         // its operand expressions by AST id.
         self.truncate_data(tstart);
-        self.parse_extended_asm(template, false, at)
+        self.parse_extended_asm(template, false, is_volatile, at)
     }
 
     /// Consume the `: outputs : inputs : clobbers` region and the
@@ -1876,11 +1743,19 @@ impl Compiler {
         &mut self,
         template: alloc::vec::Vec<u8>,
         is_goto: bool,
-        at: super::Site,
+        is_volatile: bool,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<(), C5Error> {
         use super::super::ast::{AsmBlockAst, Expr};
-        use super::super::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
-        use super::types::{Segment, segment_of_object_ty};
+        use crate::badc_codegen::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
+        use crate::badc_codegen::types::{Segment, segment_of_object_ty};
+        if self.target.is_wasm() && !template.trim_ascii().is_empty() {
+            return Err(self.compile_err_at(
+                Code::UNSUPPORTED,
+                at.line,
+                "non-empty inline assembly is not supported for WebAssembly",
+            ));
+        }
         let mut operands: alloc::vec::Vec<AsmOperand> = alloc::vec::Vec::new();
         let mut operand_names: alloc::vec::Vec<Option<alloc::string::String>> =
             alloc::vec::Vec::new();
@@ -1991,7 +1866,7 @@ impl Compiler {
                 continue;
             }
             let is_output = section == 1;
-            let is_x86 = !self.target.is_aarch64();
+            let is_x86 = self.target.is_x86_64();
             let Some((constraint, is_rw)) =
                 asm::parse_asm_constraint(cstr, is_output, n_outputs, is_x86)
             else {
@@ -2023,14 +1898,14 @@ impl Compiler {
                 (true, Some(Segment::Fs)) => AsmSeg::Fs,
                 _ => AsmSeg::None,
             };
-            let volatile_object = super::types::is_volatile_object_ty(self.ty);
+            let volatile_object = crate::badc_codegen::types::is_volatile_object_ty(self.ty);
             let op_ty = asm::AsmOperandType {
                 size: self.size_of_type(self.ty) as u64,
-                floating: super::types::is_floating_scalar(self.ty),
-                scalar: super::types::is_floating_scalar(self.ty)
-                    || super::types::is_integer_scalar_ty(self.ty)
-                    || super::types::is_pointer_ty(self.ty),
-                vector: super::types::is_vector_ty(&self.structs, self.ty),
+                floating: crate::badc_codegen::types::is_floating_scalar(self.ty),
+                scalar: crate::badc_codegen::types::is_floating_scalar(self.ty)
+                    || crate::badc_codegen::types::is_integer_scalar_ty(self.ty)
+                    || crate::badc_codegen::types::is_pointer_ty(self.ty),
+                vector: crate::badc_codegen::types::is_vector_ty(&self.structs, self.ty),
             };
             let (width, scalar_fp) = match asm::asm_operand_width(self.target, cstr, class, op_ty) {
                 Ok(w) => w,
@@ -2044,10 +1919,20 @@ impl Compiler {
             // the GNU-documented purpose of a local register variable.
             // TODO: the aarch64 asm surface is pattern-matched, not
             // constraint-based; pinning applies there once it is.
+            let simd_reg = if let AsmConstraint::Fp = constraint
+                && let Some(Expr::Ident { sym, .. }) = self.ast_acc.map(|a| self.ast.expr(a))
+                && self.symbols[*sym as usize].class == Token::Loc as i64
+                && let Some(crate::badc_codegen::symbol::AsmRegister::Simd(r)) =
+                    self.symbols[*sym as usize].asm_register
+            {
+                Some(r)
+            } else {
+                None
+            };
             let constraint = if let AsmConstraint::Reg = constraint
                 && let Some(Expr::Ident { sym, .. }) = self.ast_acc.map(|a| self.ast.expr(a))
                 && self.symbols[*sym as usize].class == Token::Loc as i64
-                && let Some(crate::c5::symbol::AsmRegister::Gp(r)) =
+                && let Some(crate::badc_codegen::symbol::AsmRegister::Gp(r)) =
                     self.symbols[*sym as usize].asm_register
             {
                 // A register variable with storage keeps its slot; the
@@ -2108,7 +1993,7 @@ impl Compiler {
                 && matches!(class, AsmConstraint::Fp)
                 && !is_output
                 && width == 8
-                && super::types::is_vector_ty(&self.structs, self.ty)
+                && crate::badc_codegen::types::is_vector_ty(&self.structs, self.ty)
             {
                 self.ast_node(Expr::Cast {
                     child: e,
@@ -2120,7 +2005,10 @@ impl Compiler {
             operand_exprs.push(e);
             operand_names.push(op_name);
             let early_clobber = asm::asm_early_clobber(cstr);
-            let fp_limit = asm::asm_fp_limit(self.target, constraint, cstr);
+            let fp_regs = simd_reg.map_or_else(
+                || asm::asm_fp_regs(self.target, constraint, cstr),
+                |r| 1 << r,
+            );
             operands.push(AsmOperand {
                 constraint,
                 is_output: stores_back,
@@ -2132,7 +2020,7 @@ impl Compiler {
                 value: scalar_fp && !stores_back,
                 volatile_object,
                 early_clobber,
-                fp_limit,
+                fp_regs,
             });
             if is_output {
                 n_outputs += 1;
@@ -2173,6 +2061,7 @@ impl Compiler {
             clobber_fp_regs: clobbers.fp_regs,
             clobber_memory: clobbers.memory,
             basic,
+            volatile: is_volatile || is_goto || basic || n_outputs == 0,
         };
         // A declared stack-pointer change is a warning, not an error.
         if clobbers_sp || sp_outputs.iter().any(|&i| block.names_operand(i)) {
@@ -2387,7 +2276,7 @@ impl Compiler {
     /// A register variable with storage is not reported here; it keeps
     /// its slot and is pinned through `AsmConstraint::Fixed`.
     fn asm_operand_bound_register(&mut self) -> Result<Option<u8>, C5Error> {
-        use crate::c5::symbol::AsmRegister as R;
+        use crate::badc_codegen::symbol::AsmRegister as R;
         if self.lex.tk != Token::Id {
             return Ok(None);
         }
@@ -2409,7 +2298,7 @@ impl Compiler {
         if !bare {
             return Ok(None);
         }
-        if self.target.is_aarch64() {
+        if !self.target.is_x86_64() {
             // TODO: the aarch64 asm surface is pattern-matched rather
             // than constraint-based, so a bound operand cannot be
             // resolved there yet. Reject instead of mis-encoding.
@@ -2424,7 +2313,7 @@ impl Compiler {
             Some(R::FramePointer) => "rbp",
             _ => return Ok(None),
         };
-        Ok(super::super::codegen::x86_64::asm::reg_by_name(name).map(|(r, _)| r))
+        Ok(crate::badc_codegen::x86_64::asm::reg_by_name(name).map(|(r, _)| r))
     }
 
     /// Check the token at `pos` in an asm operand list; return the next position.
@@ -2454,467 +2343,30 @@ impl Compiler {
         Err(self.compile_err(Code::ASM_SYNTAX, text))
     }
 
-    /// The single-memory-operand asm forms (`fnstcw`/`fldcw`, `fxsave`,
-    /// `sgdt`/`sidt`/`lgdt`/`lidt`/`sldt`/`str`, `clflush`). Each parses one
-    /// `(operand)`; the intrinsic receives an address. When `by_address` is
-    /// set the operand is a memory / register-held object and the op takes its
-    /// address (the `m`/`=m`/`=r`/`=g` forms); otherwise the operand value is
-    /// itself the address (`clflush`'s `"r"(ptr)` with a `(%0)` reference).
-    /// Any constraint text is ignored.
-    fn parse_single_operand_asm(
-        &mut self,
-        kind: super::super::op::Intrinsic,
-        by_address: bool,
-    ) -> Result<(), C5Error> {
-        // Skip the colons and constraint strings up to the `(operand)`.
-        while self.lex.tk != '(' as i64 && self.lex.tk != ')' as i64 {
-            if self.lex.tk == ':' as i64 || self.lex.tk == ',' as i64 || self.lex.tk == '"' as i64 {
-                self.next()?;
-            } else {
-                return Err(
-                    self.compile_err(Code::UNSUPPORTED, "unsupported single-operand asm operand")
-                );
-            }
-        }
-        if self.lex.tk != '(' as i64 {
-            return Err(
-                self.compile_err(Code::ASM_SYNTAX, "single-operand asm expects one operand")
-            );
-        }
-        self.next()?; // consume '('
-        self.ast_psh();
-        self.expr_or_void(Token::Assign as i64)?;
-        self.reject_void_value(self.ty)?;
-        if by_address {
-            self.ty = self.ptr_level(self.ty);
-            self.ast_apply_unary(super::super::ast::UnOp::AddrOf);
-        }
-        let addr_id = self.ast_acc.take();
-        self.consume(b')', "`)` expected after asm operand")?;
-        // Consume any remaining `: inputs : clobbers` up to the close.
-        self.skip_to("`asm` statement", |tk| tk == ')')?;
-        self.next()?; // consume ')'
-        self.consume(b';', "`;` expected after `asm(...)`")?;
-        let Some(addr) = addr_id else {
-            return Err(self.compile_err(Code::ASM_SYNTAX, "single-operand asm operand missing"));
-        };
-        self.mark_emit_other();
-        self.ty = Ty::Int as i64;
-        let pos = self.ast_src_pos();
-        let id = self.ast.push_expr(
-            super::super::ast::Expr::Intrinsic {
-                kind: kind as i64,
-                args: alloc::vec![addr],
-                ty: Ty::Int as i64,
-            },
-            pos,
-        );
-        self.ast_acc = Some(id);
-        let _ = self.ast_emit_expr_stmt();
-        Ok(())
-    }
-
-    /// Parse `asm("divq %4" : "=a"(q), "=d"(*r) : "0"(n0), "1"(n1),
-    /// "rm"(d))` (the `udiv_qrnnd` assembly-macro shape) into an
-    /// `Intrinsic::Divq128`. The template mnemonic was already consumed.
-    /// `"=a"` names the quotient output, `"=d"` the remainder output; the
-    /// matching inputs `"0"` / `"1"` are the dividend's low / high halves
-    /// and the remaining input is the divisor.
-    fn parse_divq_asm(&mut self) -> Result<(), C5Error> {
-        use super::super::ast::{Expr, UnOp};
-        let mut q_addr = None;
-        let mut rem_addr = None;
-        let mut n0 = None;
-        let mut n1 = None;
-        let mut divisor = None;
-        let mut section: u8 = 0;
-        let data_base = self.data.len();
-        let mut list_pos = AsmListPos::SectionStart;
-        while self.lex.tk != ')' {
-            list_pos = self.asm_list_position(list_pos, data_base)?;
-            if self.lex.tk == ':' {
-                section += 1;
-                self.next()?;
-                continue;
-            }
-            if self.lex.tk == ',' {
-                self.next()?;
-                continue;
-            }
-            if self.lex.tk != '"' {
-                self.truncate_data(data_base);
-                return Err(self.compile_err(Code::UNSUPPORTED, "unsupported divq asm syntax"));
-            }
-            let cstart = self.lex.ival as usize;
-            let (letter, digit) = {
-                let cbytes = &self.data[cstart..];
-                let letter = cbytes
-                    .iter()
-                    .rev()
-                    .find(|b| b.is_ascii_alphabetic())
-                    .copied();
-                let digit = if letter.is_none() {
-                    cbytes
-                        .iter()
-                        .find(|b| b.is_ascii_digit())
-                        .map(|b| (b - b'0') as usize)
-                } else {
-                    None
-                };
-                (letter, digit)
-            };
-            self.next()?; // consume the constraint string
-            self.truncate_data(cstart);
-            if section >= 3 {
-                continue; // clobbers carry no operand
-            }
-            if self.lex.tk != '(' {
-                self.truncate_data(data_base);
-                return Err(
-                    self.compile_err(Code::ASM_SYNTAX, "divq: `(` expected after constraint")
-                );
-            }
-            self.next()?; // consume `(`
-            self.expr(Token::Assign as i64)?;
-            if section == 1 {
-                // Output: take the destination's address.
-                self.ty = self.ptr_level(self.ty);
-                self.ast_apply_unary(UnOp::AddrOf);
-                match letter {
-                    Some(b'a') => q_addr = self.ast_acc.take(),
-                    Some(b'd') => rem_addr = self.ast_acc.take(),
-                    _ => {
-                        self.truncate_data(data_base);
-                        return Err(self
-                            .compile_err(Code::ASM_SYNTAX, "divq: outputs must be `=a` and `=d`"));
-                    }
-                }
-            } else {
-                let v = self.ast_acc.take();
-                match digit {
-                    Some(0) => n0 = v, // matches the `=a` (rax) output
-                    Some(1) => n1 = v, // matches the `=d` (rdx) output
-                    _ => divisor = v,  // `rm` / `r` divisor
-                }
-            }
-            if self.lex.tk != ')' {
-                self.truncate_data(data_base);
-                return Err(
-                    self.compile_err(Code::ASM_SYNTAX, "divq: `)` expected after asm operand")
-                );
-            }
-            self.next()?; // consume the operand's `)`
-        }
-        self.asm_list_position(list_pos, data_base)?;
-        self.next()?; // consume the outer `)`
-        self.consume(b';', "`;` expected after `asm(...)`")?;
-        self.truncate_data(data_base);
-
-        let (q, rem, n0, n1, d) = match (q_addr, rem_addr, n0, n1, divisor) {
-            (Some(q), Some(rem), Some(n0), Some(n1), Some(d)) => (q, rem, n0, n1, d),
-            _ => {
-                return Err(self.compile_err(
-                    Code::ASM_SYNTAX,
-                    "divq requires `=a`,`=d` outputs and `0`,`1`,`rm` inputs",
-                ));
-            }
-        };
-        self.mark_emit_other();
-        self.ty = Ty::Int as i64;
-        let pos = self.ast_src_pos();
-        let id = self.ast.push_expr(
-            Expr::Intrinsic {
-                kind: super::super::op::Intrinsic::Divq128 as i64,
-                args: alloc::vec![q, rem, n0, n1, d],
-                ty: Ty::Int as i64,
-            },
-            pos,
-        );
-        self.ast_acc = Some(id);
-        let _ = self.ast_emit_expr_stmt();
-        Ok(())
-    }
-
-    /// Parse the operand lists of the AArch64 128-bit atomic inline asm --
-    /// the `ldaxp`/`stlxp` RMW shapes and the `ldp`/`stp`, `ldxp`/`stxp`
-    /// load / store shapes. Named operands (`[name] "constraint"(expr)`)
-    /// are mapped by name and section, not position, since the layout
-    /// differs across shapes: `mem`'s memory operand yields the object
-    /// pointer; a register operand in the output section is a result lvalue
-    /// (its address is taken), one in the input section is a value;
-    /// `tmp`/`tmpl`/`tmph`/`t1`/`t2` are asm scratch with no C effect. The
-    /// intrinsic args are `[ptr, out-addrs..., in-values...]`. On entry the
-    /// template is consumed and the cursor is at the first `:`.
-    fn parse_atomic128_asm(&mut self, kind: super::super::op::Intrinsic) -> Result<(), C5Error> {
-        use super::super::ast::Expr;
-        use super::super::op::Intrinsic as I;
-        // Role of a named operand, decided from its `[name]` spelling.
-        enum Role {
-            Mem,     // the 128-bit object, via a memory constraint
-            Scratch, // asm-only temporary, no C effect
-            Reg,     // register operand: address if output, value if input
-        }
-        let mut ptr = None;
-        let mut out_addrs: alloc::vec::Vec<super::super::ast::ExprId> = alloc::vec::Vec::new();
-        let mut in_vals: alloc::vec::Vec<super::super::ast::ExprId> = alloc::vec::Vec::new();
-        let mut section: u8 = 0;
-        let data_base = self.data.len();
-        let mut list_pos = AsmListPos::SectionStart;
-        while self.lex.tk != ')' {
-            list_pos = self.asm_list_position(list_pos, data_base)?;
-            if self.lex.tk == ':' {
-                section += 1;
-                self.next()?;
-                continue;
-            }
-            if self.lex.tk == ',' {
-                self.next()?;
-                continue;
-            }
-            // A named operand: `[name]` precedes the constraint. Classify
-            // by the identifier spelling before advancing past it.
-            let mut role = Role::Reg;
-            if self.lex.tk == Token::Brak {
-                self.next()?; // `[`
-                if self.lex.tk != Token::Id {
-                    self.truncate_data(data_base);
-                    return Err(self.compile_err(
-                        Code::ASM_SYNTAX,
-                        "128-bit atomic asm: operand name expected",
-                    ));
-                }
-                role = match self.symbols[self.lex.curr_id_idx].name.as_str() {
-                    "mem" => Role::Mem,
-                    "tmp" | "tmpl" | "tmph" | "t1" | "t2" => Role::Scratch,
-                    _ => Role::Reg,
-                };
-                self.next()?; // name
-                self.consume(b']', "`]` expected after asm operand name")?;
-            }
-            if self.lex.tk != '"' {
-                self.truncate_data(data_base);
-                return Err(
-                    self.compile_err(Code::UNSUPPORTED, "unsupported 128-bit atomic asm operand")
-                );
-            }
-            let cstart = self.lex.ival as usize;
-            self.next()?; // consume the constraint string
-            // Classify an unnamed operand by its constraint: a memory
-            // constraint (`"m"` / `"+m"`) names the 128-bit object, matching
-            // the `[mem]` role the named-operand shapes use. Register
-            // constraints (`"r"` / `"=r"`) carry no `m`, so the positional
-            // `ldp %0, %1, %2` shape resolves its `"m"(*ptr)` input correctly.
-            if matches!(role, Role::Reg) && self.data[cstart..].contains(&b'm') {
-                role = Role::Mem;
-            }
-            self.truncate_data(cstart);
-            // The masked store-insert has no C output: its section-1 register
-            // operands (`[f]`, `[l]`, `[h]`) are asm scratch, unlike the load
-            // shapes whose section-1 `[l]`/`[h]` are result lvalues.
-            if matches!(kind, I::Atomic128StoreInsert) && matches!(role, Role::Reg) && section == 1
-            {
-                role = Role::Scratch;
-            }
-            // Clobbers (fourth section on) are bare strings with no operand.
-            if section >= 3 {
-                continue;
-            }
-            if self.lex.tk != '(' {
-                self.truncate_data(data_base);
-                return Err(self.compile_err(
-                    Code::ASM_SYNTAX,
-                    "128-bit atomic asm: `(` expected after constraint",
-                ));
-            }
-            self.next()?; // `(`
-            let decayed = self.parse_asm_operand_expr()?;
-            match role {
-                // `"m"(*ptr)` / `"+m"(*ptr)`: &*ptr is the object pointer.
-                Role::Mem => {
-                    let what = "128-bit atomic asm: memory operand is not directly addressable";
-                    self.asm_operand_address(decayed, true, data_base, what)?;
-                    ptr = self.ast_acc.take();
-                }
-                Role::Scratch => {
-                    let _ = self.ast_acc.take();
-                }
-                // Output register: the loaded half is stored to this lvalue.
-                Role::Reg if section == 1 => {
-                    let what = "128-bit atomic asm: output operand must be an lvalue";
-                    self.asm_operand_address(decayed, false, data_base, what)?;
-                    match self.ast_acc.take() {
-                        Some(id) => out_addrs.push(id),
-                        None => {
-                            self.truncate_data(data_base);
-                            return Err(self.compile_err(
-                                Code::ASM_SYNTAX,
-                                "128-bit atomic asm: empty output operand",
-                            ));
-                        }
-                    }
-                }
-                // Input register: its value feeds the sequence.
-                Role::Reg => match self.ast_acc.take() {
-                    Some(id) => in_vals.push(id),
-                    None => {
-                        self.truncate_data(data_base);
-                        return Err(self.compile_err(
-                            Code::ASM_SYNTAX,
-                            "128-bit atomic asm: empty input operand",
-                        ));
-                    }
-                },
-            }
-            if self.lex.tk != ')' {
-                self.truncate_data(data_base);
-                return Err(self.compile_err(
-                    Code::ASM_SYNTAX,
-                    "128-bit atomic asm: `)` expected after operand",
-                ));
-            }
-            self.next()?; // operand `)`
-        }
-        self.asm_list_position(list_pos, data_base)?;
-        self.next()?; // outer `)`
-        self.consume(b';', "`;` expected after `asm(...)`")?;
-
-        // Expected result-address and input-value counts per shape.
-        let (want_out, want_in) = match kind {
-            I::Atomic128CmpXchg => (2, 4),
-            I::Atomic128Xchg | I::Atomic128FetchAnd | I::Atomic128FetchOr => (2, 2),
-            I::Atomic128Load | I::Atomic128LoadEx => (2, 0),
-            I::Atomic128Store | I::Atomic128StoreEx => (0, 2),
-            // Masked store-insert: ptr + (vl, vh, ml, mh); no result address.
-            I::Atomic128StoreInsert => (0, 4),
-            _ => (0, 0),
-        };
-        let ptr = match ptr {
-            Some(p) => p,
-            None => {
-                return Err(
-                    self.compile_err(Code::ASM_SYNTAX, "128-bit atomic asm: missing mem operand")
-                );
-            }
-        };
-        if out_addrs.len() != want_out || in_vals.len() != want_in {
-            return Err(self.compile_err(
-                Code::ASM_SYNTAX,
-                "128-bit atomic asm: unexpected operand count",
-            ));
-        }
-        let mut args = alloc::vec::Vec::with_capacity(1 + want_out + want_in);
-        args.push(ptr);
-        args.extend_from_slice(&out_addrs);
-        args.extend_from_slice(&in_vals);
-
-        self.mark_emit_other();
-        self.ty = Ty::Int as i64;
-        let pos = self.ast_src_pos();
-        let id = self.ast.push_expr(
-            Expr::Intrinsic {
-                kind: kind as i64,
-                args,
-                ty: Ty::Int as i64,
-            },
-            pos,
-        );
-        self.ast_acc = Some(id);
-        let _ = self.ast_emit_expr_stmt();
-        Ok(())
-    }
-
-    /// `asm volatile("mrs %0, ctr_el0" : "=r"(out))`, `asm volatile("dc
-    /// cvau, %0" :: "r"(p) : "memory")`, or the `ic ivau` form -- one
-    /// register operand. An output (`is_output`) contributes the
-    /// destination's address (the read is stored through it); an input
-    /// contributes its value. The template was consumed; the cursor is at
-    /// the first `:`.
-    fn parse_aarch64_reg_asm(
-        &mut self,
-        kind: super::super::op::Intrinsic,
-        is_output: bool,
-    ) -> Result<(), C5Error> {
-        use super::super::ast::{Expr, UnOp};
-        // Skip the colons and constraint strings up to the `(operand)`.
-        while self.lex.tk != '(' as i64 && self.lex.tk != ')' as i64 {
-            if self.lex.tk == ':' as i64 || self.lex.tk == ',' as i64 || self.lex.tk == '"' as i64 {
-                self.next()?;
-            } else {
-                return Err(self.compile_err(Code::UNSUPPORTED, "unsupported aarch64 asm operand"));
-            }
-        }
-        if self.lex.tk != '(' as i64 {
-            return Err(
-                self.compile_err(Code::ASM_SYNTAX, "aarch64 asm expects one register operand")
-            );
-        }
-        self.next()?; // consume '('
-        self.expr(Token::Assign as i64)?;
-        if is_output {
-            // The read is stored through the output operand's address.
-            self.ty = self.ptr_level(self.ty);
-            self.ast_apply_unary(UnOp::AddrOf);
-        }
-        let arg_id = self.ast_acc.take();
-        self.consume(b')', "`)` expected after aarch64 asm operand")?;
-        // Consume any remaining `: inputs : clobbers` up to the close.
-        self.skip_to("`asm` statement", |tk| tk == ')')?;
-        self.next()?; // consume ')'
-        self.consume(b';', "`;` expected after `asm(...)`")?;
-        let Some(arg) = arg_id else {
-            return Err(self.compile_err(Code::ASM_SYNTAX, "aarch64 asm operand missing"));
-        };
-        self.mark_emit_other();
-        self.ty = Ty::Int as i64;
-        let pos = self.ast_src_pos();
-        let id = self.ast.push_expr(
-            Expr::Intrinsic {
-                kind: kind as i64,
-                args: alloc::vec![arg],
-                ty: Ty::Int as i64,
-            },
-            pos,
-        );
-        self.ast_acc = Some(id);
-        let _ = self.ast_emit_expr_stmt();
-        Ok(())
-    }
-
-    /// `asm volatile("dsb ish" ::: "memory")` / `asm volatile("isb" :::
-    /// "memory")` -- a barrier with clobbers but no in/out operands. Consume
-    /// the operand region and emit the fixed intrinsic. The template was
-    /// consumed; the cursor is at the first `:` (or `)`).
-    fn parse_aarch64_barrier_asm(
-        &mut self,
-        kind: super::super::op::Intrinsic,
-    ) -> Result<(), C5Error> {
-        // A barrier carries no in/out operand; a `(` would introduce one.
-        self.skip_to("`asm` statement", |tk| tk == ')' || tk == '(')?;
-        if self.lex.tk == '(' {
-            return Err(self.compile_err(Code::ASM_SYNTAX, "aarch64 barrier asm takes no operands"));
-        }
-        self.next()?; // consume ')'
-        self.consume(b';', "`;` expected after `asm(...)`")?;
-        self.mark_emit_other();
-        self.ty = Ty::Int as i64;
-        let pos = self.ast_src_pos();
-        let id = self.ast.push_expr(
-            super::super::ast::Expr::Intrinsic {
-                kind: kind as i64,
-                args: alloc::vec::Vec::new(),
-                ty: Ty::Int as i64,
-            },
-            pos,
-        );
-        self.ast_acc = Some(id);
-        let _ = self.ast_emit_expr_stmt();
-        Ok(())
-    }
-
     pub(super) fn stmt(&mut self) -> Result<(), C5Error> {
+        let mut attrs = Vec::new();
+        if self.at_attribute_specifier() {
+            let saved = core::mem::take(&mut self.pending.attrs);
+            let parsed = self.parse_attribute_specifiers(Some(&mut attrs));
+            self.pending.attrs = saved;
+            parsed?;
+        }
+        self.stmt_with_attrs(attrs)
+    }
+
+    pub(super) fn stmt_with_attrs(&mut self, attrs: StmtAttrs) -> Result<(), C5Error> {
+        let mut fallthrough = false;
+        for (name, attr, site) in attrs {
+            if attr == Attr::Fallthrough && self.lex.tk == ';' {
+                fallthrough = true;
+            } else {
+                let text = format!("`{name}` attribute ignored on a statement");
+                self.warn_at(Code::ATTRIBUTES, site, text);
+            }
+        }
         let decays = self.register_decays.len();
         let outer = self.stmt_start.replace(self.lex.tok_start() as u32);
-        let r = self.with_nesting("statement", |c| c.stmt_inner());
+        let r = self.with_nesting("statement", |c| c.stmt_inner(fallthrough));
         self.stmt_start = outer;
         r?;
         self.check_register_decays(decays)
@@ -2946,7 +2398,7 @@ impl Compiler {
                 if !is_void_ty(self.ty) {
                     // Lowered, the value is evaluated and discarded
                     // like a void-typed operand.
-                    let got = super::types::format_type(self.ty, &self.structs);
+                    let got = crate::badc_codegen::types::format_type(self.ty, &self.structs);
                     self.report_at(
                         Code::RETURN_MISMATCH,
                         at,
@@ -2992,8 +2444,8 @@ impl Compiler {
                 if let Some(m) = Self::type_warning(&self.structs, ret_ty, self.ty, false, lax)
                     .filter(|_| !int128_from_scalar)
                 {
-                    let want = super::types::format_type(ret_ty, &self.structs);
-                    let got = super::types::format_type(self.ty, &self.structs);
+                    let want = crate::badc_codegen::types::format_type(ret_ty, &self.structs);
+                    let got = crate::badc_codegen::types::format_type(self.ty, &self.structs);
                     let text = format!("{} in return (declared={want}, returned={got})", m.reason);
                     if m.no_conversion {
                         return Err(self.compile_err_at(Code::INCOMPATIBLE_TYPES, at.line, text));
@@ -3048,7 +2500,7 @@ impl Compiler {
                 self.convert_assign_rhs(ret_ty);
                 return_value = self.ast_acc;
                 if let (Some(attr), Some(value)) = (self.current_func_returns_nonnull, return_value)
-                    && super::types::is_pointer_ty(ret_ty)
+                    && crate::badc_codegen::types::is_pointer_ty(ret_ty)
                 {
                     let pos = at
                         .offset
@@ -3113,7 +2565,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn stmt_inner(&mut self) -> Result<(), C5Error> {
+    fn stmt_inner(&mut self, fallthrough: bool) -> Result<(), C5Error> {
         // The return lineage captured for a postfix indirect call never
         // spans a statement, so it cannot reach an unrelated call.
         self.pending.indirect_callee_ret_fn_ptr = 0;
@@ -3124,14 +2576,9 @@ impl Compiler {
         // load an assignment lvalue needs.
         self.pending.fn_ptr_chain_depth = -1;
         self.pending.fn_ptr_depth_is_array_elem = false;
-        // GNU statement attributes: an attribute specifier at statement
-        // position appertains to the statement that follows, and
-        // `__attribute__((fallthrough));` is a null statement, which
-        // -Wimplicit-fallthrough takes as the annotation. The others are
-        // discarded by paren balance (`skip_attribute_specifiers` writes
-        // `pending` state that belongs to a declaration).
-        if self.at_fallthrough_statement() {
-            self.skip_to("attribute", |tk| tk == ';')?;
+        // A `fallthrough` null statement is the annotation
+        // -Wimplicit-fallthrough takes.
+        if fallthrough {
             self.next()?;
             let pos = self.ast_src_pos();
             let mark = self
@@ -3139,16 +2586,6 @@ impl Compiler {
                 .push_stmt(super::super::ast::Stmt::Compound(Vec::new()), pos);
             self.fallthrough_marks.insert(mark);
             return Ok(());
-        }
-        while self.lex.tk == Token::Attribute {
-            self.next()?; // the attribute keyword
-            if self.lex.tk != '(' {
-                return Err(
-                    self.compile_err(Code::SYNTAX, "`(` expected after attribute specifier")
-                );
-            }
-            self.next()?; // the opening `(`
-            self.skip_balanced_parens_after_open()?;
         }
         if self.lex.tk == Token::Id && self.lex.peek_after_whitespace(b':') {
             let name = self.resolve_label_name(self.lex.curr_id_idx);
@@ -3308,6 +2745,7 @@ impl Compiler {
             // Block-scope `const` scalar objects fold to their recorded
             // initializer values here, another form of constant expression
             // C99 6.6p10 lets an implementation accept.
+            let from = self.zig.is_some().then(|| self.lex.snapshot());
             let lo = self.parse_constant_folding_const_objects()?;
             // GNU case range `case lo ... hi:` (C extension): the label
             // covers every value in [lo, hi].
@@ -3317,6 +2755,8 @@ impl Compiler {
             } else {
                 None
             };
+            let values = (lo.as_i128(), hi.map(|h| h.as_i128()));
+            let spelled = from.and_then(|f| self.zig_case_label(f, values));
             self.consume(b':', "expected colon after case")?;
             self.check_switch_label(at.line)?;
             let range = self.case_label_range(at, lo, hi)?;
@@ -3340,7 +2780,10 @@ impl Compiler {
             }
             let body_s = self.ast_wrap_stmts_since(body_before);
             if let Some((lo, hi)) = range {
-                self.ast_emit_case(lo, hi, body_s);
+                let id = self.ast_emit_case(lo, hi, body_s);
+                if let Some(s) = spelled {
+                    self.ast.case_labels.insert(id, s);
+                }
             }
         } else if self.lex.tk == Token::Default {
             let line = self.lex.line;
@@ -3489,7 +2932,7 @@ impl Compiler {
     pub(super) fn accept_declarator_separator(&mut self) -> Result<(), C5Error> {
         if self.lex.tk == ',' {
             self.next()?;
-        } else if self.lex.tk != ';' && self.lex.tk != '}' && self.lex.tk != 0 {
+        } else if self.lex.tk != ';' {
             return Err(self.compile_err(
                 Code::SYNTAX,
                 alloc::format!(

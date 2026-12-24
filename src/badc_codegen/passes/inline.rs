@@ -1,0 +1,1981 @@
+//! Function inlining over the SSA tier.
+//!
+//! Runs under `-O` after `ssa_mem2reg`, so the candidate filter sees
+//! the promoted form: dead cell loads / stores are gone and the
+//! callee reads its parameters via `ParamRef`. Substitutes eligible
+//! `Inst::Call` sites with the callee's body. A callee is eligible when:
+//!
+//! * caller and callee bodies remain in the same translation unit;
+//! * callee's body emits at most `body_cap` instructions -- the
+//!   `--inline-cap=N` knob (default 64) for a size-driven candidate, a
+//!   multiple of it for one the source marked `inline` -- counted over
+//!   the code the emit issues -- live values plus per-block branches,
+//!   not the arena (`emitted_inst_count`), and including what the
+//!   callee's own calls will splice into it (`inlined_inst_counts`),
+//!   which is what a site pays;
+//! * callee runs none of the `va_start` family, so a variadic one reads
+//!   only its named parameters;
+//! * callee returns: one declared `_Noreturn`, or whose body no path
+//!   returns from, stays out of line unless the request is mandatory;
+//! * neither the site nor a call in the callee's body is a required tail
+//!   call;
+//! * callee's body contains no `TailExt` and no aggregate-returning
+//!   nested call. A `LocalAddr` naming a frame slot is admitted only where the splice
+//!   has somewhere to send it: a register-passed struct parameter's slot
+//!   relocates into the caller's frame and the prefix copies the argument
+//!   into it, the slot a return delivers through redirects to the
+//!   caller's object, and the reloc path relocates a callee's own slots
+//!   and frame-kept parameter cells into the caller's frame.
+//!
+//! A single-block callee whose frame slots need no relocation is
+//! substituted in place: each callee `Inst` is rewritten into the caller's
+//! value space, `ParamRef(i)` mapping to the i-th call argument, the
+//! `Inst::Call` is removed, and the callee's `Return(v)` value replaces
+//! every later reference to the call's `ValueId`. Any other callee goes
+//! through `splice_sites`, which splits the caller's block at the call,
+//! appends the callee's blocks after the caller's, relocates its frame
+//! slots into the caller's frame and joins its returns; one rebuild of
+//! the caller takes every site a round accepts.
+
+use crate::badc_codegen::ir::CallOperands;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec;
+use alloc::vec::Vec;
+use arg_pack::ArgPack;
+
+use crate::badc_codegen::Abi;
+use crate::badc_codegen::abi_classify::{AggClass, classify_aggregate};
+use crate::badc_codegen::diag::{Code, Level, Sink};
+use crate::badc_codegen::ir::{
+    AsmConstraint, BinOp, Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind,
+    Terminator, ValueId,
+};
+use crate::badc_codegen::simd;
+use crate::badc_codegen::ssa::emit_common::ExternFnTarget;
+use crate::badc_codegen::ssa::operands::for_each_operand;
+use crate::badc_codegen::ssa::tape::Rebuild;
+
+mod arg_pack;
+mod eligibility;
+mod splice;
+
+use eligibility::{
+    candidacy, forwarded_param_cells, in_block_mask, is_inline_candidate, materialized_param_cells,
+    relocated_param_cells,
+};
+pub(super) use splice::*;
+
+/// Whether `func` holds an argument pack, which only an inlined copy resolves.
+pub(crate) fn holds_arg_pack(func: &FunctionSsa) -> bool {
+    arg_pack::reads(func).is_some()
+}
+
+/// Outer candidacy fixpoint cap: re-evaluating candidacy after each
+/// substitution pass lets a helper that became a leaf inline on the
+/// next round. A 3-level call chain reaches the bottom in 3 rounds, so
+/// this bounds the chain depth that fully collapses.
+const INLINE_FIXPOINT_ITERS: usize = 8;
+
+/// Per-call-step cap on multi-block splices into one caller, bounding
+/// expansion when a caller has many distinct multi-block call sites.
+const MAX_MULTI_BLOCK_SPLICE_STEPS: usize = 64;
+
+/// Multiple of the body-size cap a callee the source marked `inline` is
+/// measured against. C99 6.7.4 makes the specifier a suggestion, so it
+/// raises the bound rather than removing it: an unbounded marked body is
+/// re-expanded at every site across the candidacy fixpoint, and a caller
+/// absorbing a chain of them reaches several times the size gcc emits
+/// from the same source. The two populations take separate bounds: a
+/// single-function limit for a marked body and a lower automatic one for
+/// a size-driven candidate. A mandatory (`always_inline`) request carries
+/// no size bound.
+const MARKED_CAP_FACTOR: usize = 2;
+
+/// Body-size bound for `func`: `cap` for a size-driven candidate,
+/// `MARKED_CAP_FACTOR` times it for one the source marked `inline`, and
+/// none for a mandatory (`always_inline`) request.
+fn body_cap(func: &FunctionSsa, cap: u32) -> usize {
+    if func.is_always_inline {
+        usize::MAX
+    } else if func.is_inline {
+        (cap as usize).saturating_mul(MARKED_CAP_FACTOR)
+    } else {
+        cap as usize
+    }
+}
+
+/// Instructions splices may add to a caller before it stops absorbing
+/// size-driven candidates. The per-callee body cap bounds each inlined
+/// fragment, but across the candidacy fixpoint many small fragments
+/// otherwise compound into a function that is large in both code and
+/// stack frame. Once a caller has grown by this much only callees the
+/// source explicitly marked `inline` are still inlined into it; a caller
+/// that is large on its own still absorbs small helpers up to it.
+const CALLER_INST_BUDGET: usize = 2048;
+
+/// Body-size bound for a function only one call site reaches. Its
+/// out-of-line copy is dead once that site is spliced, so the unit shrinks
+/// by it; the bound limits how far a caller grows by absorbing such
+/// callees.
+const CALLED_ONCE_CAP: u32 = 512;
+
+/// Body-size bound for a non-escaping internal function reached by 2..=4 call
+/// sites that pass distinct compile-time constants to at least one parameter,
+/// unlocking per-site specialization that out-of-line IPSCCP cannot perform.
+const SPECIALIZED_CAP: u32 = 192;
+const SPECIALIZED_MAX_SITES: usize = 4;
+
+/// Local-slot count past which a *self-recursive* caller stops absorbing
+/// size-driven candidates. A recursive frame is paid once per recursion
+/// level, so inlining that inflates it multiplies stack use by the depth
+/// and can overflow a small (firmware / kernel) stack. The threshold is
+/// well above the frame a leaf helper contributes -- a recursion that
+/// only inlines a swap / partition-sized body stays small and is
+/// unaffected -- but far below the runaway growth an inline fixpoint can
+/// otherwise reach. Each slot is 8 bytes, so this caps the inlined-frame
+/// growth at 256 bytes.
+const RECURSIVE_FRAME_SLOTS: i64 = 32;
+
+/// Local-slot count (2 KiB) a caller's frame must exceed -- together with
+/// `FRAME_GROWTH_FACTOR` times its pre-inline size -- before the round
+/// offers it only candidates whose splice adds no frame slot. A pre-filter
+/// on the candidate set; the per-splice bounds below decide each splice.
+const CALLER_FRAME_SLOTS: i64 = 256;
+
+/// Relative growth bound for the caller frame gate.
+const FRAME_GROWTH_FACTOR: i64 = 4;
+
+/// Local slots (one 4 KiB page, at 8 bytes per slot) splices may add to a
+/// caller's frame to absorb size-driven callees. Each splice is charged
+/// the slots it adds -- none when it reuses a shared region (see
+/// `CallerRegions`) -- so a caller whose own frame is large still absorbs
+/// helpers whose slots it already holds or that add little.
+/// The `CALLER_FRAME_SLOTS` / `FRAME_GROWTH_FACTOR` pair is relative, so a
+/// caller that already declares a large frame may still multiply it, and
+/// neither bounds the frame itself; a frame that spans a page costs a
+/// noticeable fraction of the smallest stacks a target runs on (16 KiB
+/// for a kernel-mode thread), which is worth paying for a mandatory
+/// (`always_inline`) request and not for a size-driven candidate.
+///
+/// Checked per splice rather than per round: a splice exposes the callee's
+/// own call sites, so the sites a round will absorb cannot be counted
+/// before it runs. The bound is on the slots the splice relocates -- the
+/// allocator's spill and save regions sit outside it and are not
+/// predictable here -- so a frame can still end slightly past a page.
+/// What keeps that safe is the probing prologue, not this bound.
+const CALLER_FRAME_ABS_SLOTS: i64 = 512;
+
+/// gcc's `large-stack-frame` and `large-stack-frame-growth`: an optional
+/// splice, a plain `inline` hint included, that takes the caller's frame
+/// past both is refused.
+#[derive(Clone, Copy)]
+pub(crate) struct StackGrowth {
+    /// Bytes.
+    frame: i64,
+    /// Percent over the caller's own frame.
+    growth: i64,
+}
+
+/// The bounds of the optional splices: the body cap (`--inline-cap`) and
+/// the stack growth; and whether slot coalescing repacks the caller's frame
+/// by lifetime after the pass (`-O`), which decides where splices put their
+/// locals ([`CallerRegions`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) cap: u32,
+    pub(crate) stack: StackGrowth,
+    pub(crate) repacked: bool,
+    /// A callee marked `inline` stays a candidate past a caller's code
+    /// budget. Unset, only an `always_inline` one does: a later run takes
+    /// callees another pass shrank, which the source asked nothing of.
+    pub(crate) marked_past_budget: bool,
+}
+
+impl StackGrowth {
+    pub(crate) const DEFAULT: Self = Self {
+        frame: 256,
+        growth: 1000,
+    };
+    /// `-fconserve-stack`.
+    pub(crate) const CONSERVE: Self = Self {
+        frame: 100,
+        growth: 400,
+    };
+
+    /// Whether a frame of `cells` exceeds both bounds over a caller whose
+    /// own frame is `own` cells.
+    fn exceeded(self, cells: i64, own: i64) -> bool {
+        cells * 8 > self.frame && cells > own + own * self.growth / 100
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RegionKey {
+    Pool,
+    Callee(usize),
+}
+
+/// Frame regions recorded for one caller, persisting across the candidacy
+/// fixpoint: a splice places the callee's relocated locals (own slots plus
+/// materialized parameter cells) into a recorded region instead of
+/// appending a fresh one per call site, so N sites cost one region.
+///
+/// Where slot coalescing repacks the frame after the pass and may share its
+/// storage (`slot_coalesce::shares_storage`), the records size the frame
+/// budget alone and every splice appends slots of its own: a slot is one
+/// object to `mem2reg` and `sroa`, so splices sharing it would each keep the
+/// others' objects in memory whenever one escapes, and the repack shares
+/// the storage of splices whose lifetimes are disjoint anyway.
+///
+/// A region may back at most one live activation: the spliced objects'
+/// lifetimes end when the inlined body exits (C99 6.2.4p2), so a non-UB
+/// access happens only from inside that splice's own blocks, and a second
+/// activation can nest inside the first only when a later fixpoint round
+/// splices a body into those blocks -- which requires an `Inst::Call`
+/// there (`CallExt` / `CallIndirect` sites are never spliced). A call-free
+/// body therefore never contains another splice and every call-free splice
+/// shares the one `pool` region; a call-bearing callee can nest an
+/// activation of itself only through a call cycle, so one off every cycle
+/// (`call_graph_sccs`) reuses a single per-callee region across its
+/// sites, and a cycle member appends per site.
+/// Where a spliced body's relocated locals may live: the caller's region
+/// records plus the two sets that force a fresh region per site -- callees
+/// on a call cycle, and functions that can reach stack-pointer asm.
+struct SlotPlacement<'a> {
+    regions: &'a mut CallerRegions,
+    cyclic: &'a BTreeSet<usize>,
+    sp_tainted: &'a BTreeSet<usize>,
+    /// The caller's frame before this pass spliced into it.
+    orig_locals: i64,
+    /// The cells of that frame its live instructions name.
+    own_cells: i64,
+    /// The stack-growth bounds of an optional splice.
+    stack: StackGrowth,
+    /// The component of each function on a call cycle.
+    cycle_of: &'a BTreeMap<usize, usize>,
+    /// Per component, the optional splices of its members the caller
+    /// may still take.
+    cycle_budget: &'a mut BTreeMap<usize, usize>,
+    /// The widest vector one load or store moves: 32 bytes on x86-64.
+    whole_vector: u32,
+    /// Instructions the caller's optional splices may still add, when a
+    /// run holds them to [`CALLER_INST_BUDGET`] splice by splice.
+    room: Option<usize>,
+}
+
+impl SlotPlacement<'_> {
+    /// Whether an optional splice of `callee` fits the caller's budget for
+    /// its call cycle: as many splices as the caller made calls into the
+    /// cycle before the pass, so a spliced member's own call back into
+    /// the cycle stays a call and the recursion is never unrolled.
+    fn cycle_open(&self, callee: usize) -> bool {
+        self.cycle_of
+            .get(&callee)
+            .is_none_or(|c| self.cycle_budget.get(c).is_some_and(|&n| n > 0))
+    }
+
+    fn spend_cycle(&mut self, callee: usize) {
+        if let Some(c) = self.cycle_of.get(&callee)
+            && let Some(n) = self.cycle_budget.get_mut(c)
+        {
+            *n = n.saturating_sub(1);
+        }
+    }
+}
+
+#[derive(Default)]
+struct CallerRegions {
+    /// Shared region for call-free bodies: `(base, size)` slot-magnitude
+    /// record occupying offsets `-(base + 1) ..= -(base + size)`.
+    pool: Option<(i64, i64)>,
+    /// One region per call-bearing off-cycle callee, keyed by ent_pc.
+    per_callee: BTreeMap<usize, Option<(i64, i64)>>,
+    /// Splices append slots of their own, the records describing the
+    /// frame as shared regions would lay it out.
+    fresh: bool,
+    /// Cells the splices hold past that layout.
+    appended: i64,
+}
+
+/// Which region record backs a splice of `callee` into the caller at
+/// `caller_pc`, or `None` when the site must append its own. A cycle
+/// member appends, and so does any splice whose caller or callee can come
+/// to execute stack-pointer asm (`sp_asm_reachers`): a stack switch lets a
+/// spliced activation stay live -- suspended mid-body on another stack --
+/// while the caller proceeds to further sites, so no two sites may share.
+/// An indirect call constrains neither set. The stack-pointer guard
+/// covers asm the caller can come to execute on its own frame -- asm
+/// acquired by inlining, which moves bodies along `Inst::Call` edges --
+/// and an indirect call site is never spliced, so its target's asm can
+/// never run on the caller's frame; at run time the target executes in a
+/// frame of its own, as a `CallExt` target does. Nesting is not at issue
+/// either: a splice site is always an `Inst::Call`, and re-entering the
+/// caller through the pointer activates a fresh frame with fresh
+/// regions. (A returns-twice target would fork one frame's control, but
+/// accessing the setjmp family other than through its macro name is
+/// undefined, C99 7.13.1.1p5.) Read by the splice and by the frame
+/// budget, which charges an appending callee once per site.
+/// `region_key` for the splice of `callee` at a site passing `call_args`
+/// in `caller_insts`: a copy that may gain a direct call through the
+/// devirt sweep must not share the pool (see `splice_may_gain_direct_call`).
+fn splice_region_key(
+    caller_pc: usize,
+    callee: &FunctionSsa,
+    cyclic: &BTreeSet<usize>,
+    sp_tainted: &BTreeSet<usize>,
+    call_args: &[ValueId],
+    caller_insts: &[Inst],
+) -> Option<RegionKey> {
+    region_key(caller_pc, callee, cyclic, sp_tainted).map(|k| {
+        if matches!(k, RegionKey::Pool)
+            && splice_may_gain_direct_call(callee, call_args, caller_insts)
+        {
+            RegionKey::Callee(callee.ent_pc)
+        } else {
+            k
+        }
+    })
+}
+
+fn region_key(
+    caller_pc: usize,
+    callee: &FunctionSsa,
+    cyclic: &BTreeSet<usize>,
+    sp_tainted: &BTreeSet<usize>,
+) -> Option<RegionKey> {
+    let sp = sp_tainted.contains(&caller_pc) || sp_tainted.contains(&callee.ent_pc);
+    if sp || cyclic.contains(&callee.ent_pc) {
+        None
+    } else if callee.over_aligned.is_empty()
+        && !callee.insts.iter().any(|i| matches!(i, Inst::Call { .. }))
+    {
+        // A callee with over-aligned slots keeps a per-callee record even when
+        // call-free: the pool overlays different callees' slots, and a slot
+        // that is a region member for one callee and plain (or differently
+        // sized) storage for another cannot share bytes.
+        Some(RegionKey::Pool)
+    } else {
+        Some(RegionKey::Callee(callee.ent_pc))
+    }
+}
+
+/// True when the spliced copy may contain a `CallIndirect` the devirt
+/// sweep (`devirtualize_indirect_calls`) later turns into a direct
+/// `Call`: its target is an `ImmCode` in the callee's own body, or a
+/// parameter whose argument at this site defines one. Pool safety rests
+/// on pool copies never holding an `Inst::Call` -- nothing is ever
+/// spliced into them, so no activation nests -- so such a copy takes
+/// the callee's own record instead (`region_key` callers downgrade).
+/// Mirrors the sweep's one-level target match.
+fn splice_may_gain_direct_call(
+    callee: &FunctionSsa,
+    call_args: &[ValueId],
+    caller_insts: &[Inst],
+) -> bool {
+    callee.insts.iter().any(|i| {
+        let Inst::CallIndirect { target, .. } = i else {
+            return false;
+        };
+        match callee.insts.get(*target as usize) {
+            Some(Inst::ImmCode(_)) => true,
+            Some(Inst::ParamRef { idx, .. }) => call_args
+                .get(*idx as usize)
+                .and_then(|&a| caller_insts.get(a as usize))
+                .is_some_and(|ai| matches!(ai, Inst::ImmCode(_))),
+            _ => false,
+        }
+    })
+}
+
+impl CallerRegions {
+    /// Slot-magnitude base for a splice needing `needed` slots given the
+    /// caller's current locals count. Reuses the keyed record when it
+    /// fits, grows it in place while it is still the top of the locals
+    /// region, and otherwise opens a fresh region at the top (a stale
+    /// record's sites keep their baked offsets). The caller then sets
+    /// `locals = locals.max(base + needed)`; records never overlap each
+    /// other or the caller's own slots because every record is carved at
+    /// the top of the locals region current at its creation.
+    /// Slots `place` adds to a frame of `locals` for the same request.
+    fn growth(&self, key: Option<RegionKey>, needed: i64, locals: i64) -> i64 {
+        let rec = match key {
+            None => None,
+            Some(RegionKey::Pool) => self.pool,
+            Some(RegionKey::Callee(pc)) => self.per_callee.get(&pc).copied().flatten(),
+        };
+        match rec {
+            Some((_, size)) if needed <= size => 0,
+            Some((base, size)) if base + size == locals => needed - size,
+            _ => needed,
+        }
+    }
+
+    fn new(repacked: bool) -> Self {
+        Self {
+            fresh: repacked,
+            ..Self::default()
+        }
+    }
+
+    /// The caller's frame of `locals` cells as the records lay it out.
+    fn pooled_locals(&self, locals: i64) -> i64 {
+        locals - self.appended
+    }
+
+    /// Slot-magnitude base of the splice's `needed` slots in a frame of
+    /// `locals`: the record's region, or fresh slots on top of the frame.
+    fn place(&mut self, key: Option<RegionKey>, needed: i64, locals: i64) -> i64 {
+        if !self.fresh || key.is_none() {
+            return self.place_pooled(key, needed, locals);
+        }
+        let pooled = self.pooled_locals(locals);
+        let grows = self.growth(key, needed, pooled);
+        self.place_pooled(key, needed, pooled);
+        self.appended += needed - grows;
+        locals
+    }
+
+    fn place_pooled(&mut self, key: Option<RegionKey>, needed: i64, locals: i64) -> i64 {
+        let rec: &mut Option<(i64, i64)> = match key {
+            None => return locals,
+            Some(RegionKey::Pool) => &mut self.pool,
+            Some(RegionKey::Callee(pc)) => self.per_callee.entry(pc).or_default(),
+        };
+        match rec {
+            Some((base, size)) if needed <= *size => *base,
+            Some((base, size)) if *base + *size == locals => {
+                *size = needed;
+                *base
+            }
+            _ => {
+                *rec = Some((locals, needed));
+                locals
+            }
+        }
+    }
+}
+
+/// Strongly connected components of the unit's `Inst::Call` graph.
+/// Inlining replaces a call with the callee's own calls -- all existing
+/// edges of the callee -- so the graph's transitive closure never grows
+/// and a decomposition taken on the pre-inline bodies stays sound for
+/// the whole fixpoint. Iterative Tarjan.
+struct CallGraphSccs {
+    /// Component id per `funcs` index, in Tarjan completion order: an
+    /// edge leaving a component always reaches a lower id, so ascending
+    /// id order visits callees before callers.
+    comp: Vec<usize>,
+    /// ent_pc of every function on a call cycle (a non-singleton
+    /// component or a self edge).
+    cyclic: BTreeSet<usize>,
+}
+
+fn call_graph_sccs(funcs: &[FunctionSsa]) -> CallGraphSccs {
+    let n = funcs.len();
+    let idx_of: BTreeMap<usize, usize> = funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.ent_pc, i))
+        .collect();
+    let succ: Vec<Vec<usize>> = funcs
+        .iter()
+        .map(|f| {
+            let mut out: Vec<usize> = f
+                .insts
+                .iter()
+                .filter_map(|i| match i {
+                    Inst::Call { target_pc, .. } => idx_of.get(target_pc).copied(),
+                    _ => None,
+                })
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        })
+        .collect();
+    let mut index = vec![usize::MAX; n];
+    let mut low = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next_index = 0usize;
+    let mut comp = vec![usize::MAX; n];
+    let mut next_comp = 0usize;
+    let mut members = BTreeSet::new();
+    for root in 0..n {
+        if index[root] != usize::MAX {
+            continue;
+        }
+        let mut work: Vec<(usize, usize)> = vec![(root, 0)];
+        while let Some((v, ci)) = work.pop() {
+            if ci == 0 {
+                index[v] = next_index;
+                low[v] = next_index;
+                next_index += 1;
+                stack.push(v);
+                on_stack[v] = true;
+            }
+            let mut resumed = false;
+            let mut i = ci;
+            while let Some(&w) = succ[v].get(i) {
+                i += 1;
+                if index[w] == usize::MAX {
+                    work.push((v, i));
+                    work.push((w, 0));
+                    resumed = true;
+                    break;
+                }
+                if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+            }
+            if resumed {
+                continue;
+            }
+            if low[v] == index[v] {
+                let mut scc: Vec<usize> = Vec::new();
+                loop {
+                    let w = stack.pop().unwrap();
+                    on_stack[w] = false;
+                    scc.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                let cyclic_scc = scc.len() > 1 || succ[v].contains(&v);
+                for m in scc {
+                    comp[m] = next_comp;
+                    if cyclic_scc {
+                        members.insert(funcs[m].ent_pc);
+                    }
+                }
+                next_comp += 1;
+            }
+            if let Some(&(p, _)) = work.last() {
+                low[p] = low[p].min(low[v]);
+            }
+        }
+    }
+    CallGraphSccs {
+        comp,
+        cyclic: members,
+    }
+}
+
+/// Rewrite each `Inst::CallIndirect` whose target value is an
+/// `Inst::ImmCode` of a function defined in this unit into the direct
+/// `Inst::Call`, keeping the argument list and return metadata; the
+/// emit then issues a direct call and the site becomes an inline
+/// candidate on the next candidacy round. Inlining a higher-order
+/// wrapper is what produces these pairs: the callee's `ImmCode`
+/// argument lands next to the wrapper's `CallIndirect`.
+///
+/// A site is skipped when the rewrite could change behavior or an
+/// invariant this run relies on:
+///
+/// * the `ImmCode` payload names no function of this unit (an
+///   undefined callee's placeholder ent_pc), or it carries an
+///   `extern_imm_code_refs` entry whose symbol `code_syms` does not
+///   resolve to that same ent_pc -- the walker records the entry for
+///   any symbol whose value was 0, which is a defined function at
+///   ent_pc 0 as often as an unresolved reference, and only the
+///   symbol table tells them apart;
+/// * the pointer's declared variadic-ness disagrees with the callee's
+///   (`is_variadic` drives the direct call's argument placement);
+/// * the target can reach stack-pointer asm (`sp_asm_reachers`
+///   propagates over direct edges only, so an admitted edge must not
+///   lead there);
+/// * the edge would close a direct-call cycle (`call_graph_sccs`
+///   likewise assumes the direct graph gains no cycle mid-run);
+/// * the target reaches a callee with a shared region record in this
+///   caller (`CallerRegions::per_callee`). The record's sharing rests
+///   on same-callee copies never nesting, and every copy enclosing
+///   this site carries such a record if it holds any slots; inlining
+///   the devirtualized call could otherwise re-splice an enclosing
+///   copy's callee inside itself, re-activating its record's slots.
+///
+/// The `ImmCode` keeps its definition; with no use left it is
+/// dead-pure and the emit drops it.
+fn devirtualize_indirect_calls(
+    funcs: &mut [FunctionSsa],
+    sp_tainted: &BTreeSet<usize>,
+    regions: &BTreeMap<usize, CallerRegions>,
+    code_syms: &BTreeMap<u32, usize>,
+    extern_fns: &BTreeMap<usize, ExternFnTarget>,
+) -> Vec<usize> {
+    let idx_of: BTreeMap<usize, usize> = funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.ent_pc, i))
+        .collect();
+    let variadic: BTreeMap<usize, bool> = funcs.iter().map(|f| (f.ent_pc, f.is_variadic)).collect();
+    let conv: BTreeMap<usize, crate::badc_codegen::target::CallConv> =
+        funcs.iter().map(|f| (f.ent_pc, f.conv)).collect();
+    // Direct-call adjacency by function index, extended as rewrites land
+    // so every reachability check runs against the current graph.
+    let mut succ: Vec<BTreeSet<usize>> = funcs
+        .iter()
+        .map(|f| {
+            f.insts
+                .iter()
+                .filter_map(|i| match i {
+                    Inst::Call { target_pc, .. } => idx_of.get(target_pc).copied(),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let reach_set = |succ: &[BTreeSet<usize>], from: usize| -> Vec<bool> {
+        let mut seen = vec![false; succ.len()];
+        let mut work = vec![from];
+        while let Some(v) = work.pop() {
+            if core::mem::replace(&mut seen[v], true) {
+                continue;
+            }
+            work.extend(succ[v].iter().copied().filter(|&w| !seen[w]));
+        }
+        seen
+    };
+    let mut changed: Vec<usize> = Vec::new();
+    for fi in 0..funcs.len() {
+        let ref_sym: BTreeMap<u32, u32> = funcs[fi].extern_imm_code_refs.iter().copied().collect();
+        let recorded: Vec<usize> = regions
+            .get(&funcs[fi].ent_pc)
+            .map(|r| {
+                r.per_callee
+                    .keys()
+                    .filter_map(|pc| idx_of.get(pc).copied())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // `(call inst, target ent_pc, callee index)`; the index is
+        // `None` for an imported target, which adds no in-unit edge.
+        let mut rewrites: Vec<(usize, usize, Option<usize>)> = Vec::new();
+        for (ci, inst) in funcs[fi].insts.iter().enumerate() {
+            let Inst::CallIndirect { target, call } = inst else {
+                continue;
+            };
+            let CallOperands {
+                callee_conv,
+                callee_variadic,
+                ..
+            } = &**call;
+            let Some(Inst::ImmCode(k)) = funcs[fi].insts.get(*target as usize) else {
+                continue;
+            };
+            // A target this unit does not define: the import's own
+            // prototype decides the placement, and its body is not here,
+            // so no cycle or region record constrains the edge. The
+            // direct call takes the placeholder ent_pc, the form the
+            // walker emits for a call to a declared function.
+            if !idx_of.contains_key(k) {
+                let Some(ext) = extern_fns.get(k) else {
+                    continue;
+                };
+                if let Some(sym) = ref_sym.get(target)
+                    && ext.sym != Some(*sym)
+                {
+                    continue;
+                }
+                if ext.is_variadic != *callee_variadic || ext.conv != *callee_conv {
+                    continue;
+                }
+                rewrites.push((ci, *k, None));
+                continue;
+            }
+            if let Some(sym) = ref_sym.get(target)
+                && code_syms.get(sym) != Some(k)
+            {
+                continue;
+            }
+            let Some(&ki) = idx_of.get(k) else { continue };
+            // The pointer's declared prototype has to be the callee's:
+            // the direct call the rewrite produces marshals per the
+            // definition's variadic-ness and calling convention, so a
+            // pointer that disagrees with either would change the call.
+            if variadic[k] != *callee_variadic || conv[k] != *callee_conv || sp_tainted.contains(k)
+            {
+                continue;
+            }
+            let reach = reach_set(&succ, ki);
+            if reach[fi] || recorded.iter().any(|&r| reach[r]) {
+                continue;
+            }
+            rewrites.push((ci, funcs[ki].ent_pc, Some(ki)));
+        }
+        for (ci, target_pc, ki) in rewrites {
+            let taken = core::mem::replace(&mut funcs[fi].insts[ci], Inst::Imm(0));
+            let Inst::CallIndirect { call, .. } = taken else {
+                unreachable!("collected above");
+            };
+            funcs[fi].insts[ci] = Inst::Call { target_pc, call };
+            if let Some(ki) = ki {
+                succ[fi].insert(ki);
+            }
+            if changed.last() != Some(&fi) {
+                changed.push(fi);
+            }
+        }
+    }
+    changed
+}
+
+/// Whether `addr`'s defining instruction is `LocalAddr(slot)`.
+fn addr_is_slot(func: &FunctionSsa, addr: ValueId, slot: i64) -> bool {
+    slot_base_offset(func, addr, slot).is_some()
+}
+
+/// The byte offset from `slot`'s base that `addr` names, when `addr` is
+/// `LocalAddr(slot)` plus constants. A second-eightbyte store of a
+/// two-register return reaches the candidate filter in that unfolded form,
+/// so the result-slot writes must be recognized through it.
+fn slot_base_offset(func: &FunctionSsa, addr: ValueId, slot: i64) -> Option<i64> {
+    let (base, off) = super::byteload::resolve_base_offset(func, addr, 0);
+    matches!(func.insts.get(base as usize), Some(Inst::LocalAddr(s)) if *s == slot).then_some(off)
+}
+
+/// The c5 out-pointer return epilogue: the caller passes the address of
+/// its result object as the hidden first argument, and `return s;` copies
+/// the whole object into it and returns the pointer (`walk_stmt`'s
+/// `returns_struct` path). Splicing keeps the copy's source and its
+/// destination in the same frame, so the redirect below sends the body's
+/// result slot straight to the hidden argument and drops the copy --
+/// exactly what the host-ABI aggregate return does with the call site's
+/// return slot.
+struct OutPtrReturn {
+    /// Callee frame slot holding the returned object.
+    slot: i64,
+    /// Object size in bytes; bounds every write the redirect reproduces.
+    size: i64,
+    /// The whole-object copy the redirect makes a self-copy.
+    copy: ValueId,
+}
+
+/// Recognize [`OutPtrReturn`] in a single-block callee. The declared
+/// return type must be a by-value structure the host-ABI classification
+/// left on this convention, which is what makes the destination the call
+/// site's own result temporary: every such site is the walker's, and it
+/// reserves a fresh object per call. Declines unless the hidden
+/// out-pointer is read exactly once, by the trailing copy that is the
+/// block's last instruction -- any other read could observe the object
+/// before the redirected writes complete, and a write after the copy
+/// would be lost.
+fn out_ptr_return(c: &FunctionSsa) -> Option<OutPtrReturn> {
+    use crate::badc_codegen::types::{is_struct_ty, struct_ptr_depth};
+    if c.ret_agg.is_some() || c.blocks.len() != 1 {
+        return None;
+    }
+    if !c
+        .ret_type_tag
+        .is_some_and(|t| is_struct_ty(t) && struct_ptr_depth(t) == 0)
+    {
+        return None;
+    }
+    let block = &c.blocks[0];
+    let Terminator::Return(Some(rv)) = block.terminator else {
+        return None;
+    };
+    if !matches!(
+        c.insts.get(rv as usize),
+        Some(Inst::LoadLocal {
+            off: 2,
+            disp: 0,
+            kind: LoadKind::I64,
+            volatile: false
+        })
+    ) {
+        return None;
+    }
+    let copy = block
+        .inst_range
+        .clone()
+        .rev()
+        .find(|&i| !c.insts[i as usize].is_lifetime_marker())?;
+    let Some(Inst::Mcpy { dst, src, size, .. }) = c.insts.get(copy as usize) else {
+        return None;
+    };
+    if *dst != rv || *size <= 0 {
+        return None;
+    }
+    let slot = match c.insts.get(*src as usize) {
+        Some(Inst::LocalAddr(s)) if *s < 0 => *s,
+        _ => return None,
+    };
+    // The cell itself must stay the caller's address for the whole body,
+    // and the copy must be the only consumer of the value read out of it.
+    let mut ok = true;
+    for pc in block.inst_range.clone() {
+        if pc == copy {
+            continue;
+        }
+        match &c.insts[pc as usize] {
+            Inst::StoreLocal { off: 2, .. } | Inst::LocalAddr(2) => ok = false,
+            other => for_each_operand(other, |v| {
+                if v == rv {
+                    ok = false;
+                }
+            }),
+        }
+    }
+    ok.then_some(OutPtrReturn {
+        slot,
+        size: *size,
+        copy,
+    })
+}
+
+/// The instruction's kind, without the operand dump its `Debug` carries.
+/// A reason is a bucket; value ids and pcs would make every site its own.
+fn inst_kind(inst: &Inst) -> alloc::string::String {
+    let text = alloc::format!("{inst:?}");
+    let end = text
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(text.len());
+    text[..end].into()
+}
+
+/// Whether a body runs any of the `va_start` family, the only names C99
+/// gives a variadic function for the arguments past its named
+/// parameters. `va_end` and `va_copy` count as well: both take a
+/// `va_list` a `va_start` in the same body produced.
+fn reads_variadic_tail(func: &FunctionSsa) -> bool {
+    use crate::badc_codegen::op::Intrinsic;
+    func.insts.iter().any(|i| {
+        matches!(i, Inst::Intrinsic { kind, .. }
+        if matches!(
+            Intrinsic::from_i64(*kind),
+            Some(Intrinsic::VaStart | Intrinsic::VaArg | Intrinsic::VaEnd | Intrinsic::VaCopy)
+        ))
+    })
+}
+
+/// Per-callee body facts the frame gates and the splice read. Each is
+/// a pure function of the body, so the pass derives them once per
+/// candidate per fixpoint iteration (the candidate bodies are the
+/// iteration's immutable snapshot) instead of per caller and per call
+/// site.
+struct CalleeFacts {
+    /// Parameter cells a splice gives frame slots of its own.
+    relocated: BTreeSet<i64>,
+    /// Cells in `relocated` without a prologue spill; the splice prefix
+    /// synthesizes their initializing store from the call-site argument.
+    materialized: BTreeSet<i64>,
+    /// Parameter cells whose reads resolve to the call-site argument.
+    forwarded: BTreeSet<i64>,
+    /// Frame slots one splice relocates into the caller: the callee's
+    /// own locals plus the parameter cells it keeps in the frame, and
+    /// zero on the flat path, which allocates no caller slot.
+    frame_cost: i64,
+    /// `frame_cost` as [`lasting_cells`] counts it.
+    lasting_cost: i64,
+    /// Routed to the relocating splice (`needs_reloc_splice`).
+    needs_reloc: bool,
+    /// Values the splice reproduces ([`live_inst_mask`]); the rest are
+    /// superseded arena entries no emit issues.
+    live: Vec<bool>,
+    /// [`emitted_inst_count`] of the body.
+    emitted: usize,
+    pack: Option<bool>,
+}
+
+/// Facts keyed by callee entry pc.
+type FactsMap = BTreeMap<usize, CalleeFacts>;
+
+/// One fixpoint iteration's candidate bodies under a single gate
+/// combination, shared by every caller the gates admit. Building the
+/// gated sets once per iteration keeps the pass off callers x
+/// candidates. `build` is the only constructor, so the entry count it
+/// records covers every candidate set the pass holds.
+struct CandidatePool<'a> {
+    map: BTreeMap<usize, &'a FunctionSsa>,
+    /// Entry pcs of candidates whose loops were unrolled, at most two:
+    /// a caller excludes only its own entry, so two settle the query.
+    unrolled: Vec<usize>,
+}
+
+impl<'a> CandidatePool<'a> {
+    fn build(src: &'a [FunctionSsa], keep: impl Fn(&FunctionSsa) -> bool) -> Self {
+        let map: BTreeMap<usize, &'a FunctionSsa> = src
+            .iter()
+            .filter(|c| keep(c))
+            .map(|c| (c.ent_pc, c))
+            .collect();
+        #[cfg(test)]
+        crate::badc_codegen::ssa::thread_state::count(|w| {
+            w.inline_candidate_entries += map.len() as u64
+        });
+        let unrolled = map
+            .iter()
+            .filter(|(_, c)| c.did_unroll)
+            .map(|(&pc, _)| pc)
+            .take(2)
+            .collect();
+        CandidatePool { map, unrolled }
+    }
+
+    fn view(
+        &self,
+        exclude: usize,
+        caller_section: Option<alloc::string::String>,
+    ) -> CandidateSet<'_, 'a> {
+        CandidateSet {
+            pool: self,
+            exclude,
+            caller_section,
+        }
+    }
+}
+
+/// One caller's view of a pool. The caller's own entry is excluded:
+/// splicing a self-recursive call would expand without bound. A
+/// size-driven callee with an explicit section is visible only to
+/// callers placed in the same section: its placement is a contract (a
+/// linker script places by it, a reference check keys on it) that the
+/// splice moves the body out of. A mandatory (`always_inline`) request
+/// overrides it -- such a body is spliced into a caller in any section --
+/// so a call from `.text` never targets a helper in a section the image
+/// discards after startup.
+struct CandidateSet<'p, 'a> {
+    pool: &'p CandidatePool<'a>,
+    exclude: usize,
+    caller_section: Option<alloc::string::String>,
+}
+
+impl<'a> CandidateSet<'_, 'a> {
+    fn get(&self, pc: &usize) -> Option<&&'a FunctionSsa> {
+        if *pc == self.exclude {
+            None
+        } else {
+            self.pool.map.get(pc).filter(|c| {
+                c.is_always_inline || c.section.is_none() || c.section == self.caller_section
+            })
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.pool.map.keys().any(|&pc| pc != self.exclude)
+    }
+
+    fn any_unrolled(&self) -> bool {
+        self.pool.unrolled.iter().any(|&pc| pc != self.exclude)
+    }
+}
+
+/// A splice target: the callee body with the facts derived from it.
+#[derive(Clone, Copy)]
+struct Callee<'a> {
+    body: &'a FunctionSsa,
+    facts: &'a CalleeFacts,
+}
+
+fn callee_facts(callee: &FunctionSsa) -> CalleeFacts {
+    let used = value_use_mask(callee);
+    let materialized = materialized_param_cells(callee, &used);
+    let relocated = relocated_param_cells(callee, &used, &materialized);
+    let forwarded = forwarded_param_cells(callee, &used);
+    let needs_reloc = needs_reloc_splice(callee, &used);
+    // Only the relocating splice moves slots into the caller's frame. A
+    // single-block callee the flat path takes allocates no caller slot:
+    // the candidate filter rejects a body whose own slots the splice
+    // would have to reproduce, and its parameter cells resolve to the
+    // call-site arguments.
+    let frame_cost = if callee.blocks.len() == 1 && !needs_reloc {
+        0
+    } else {
+        callee.locals + relocated.len() as i64
+    };
+    let live = live_inst_mask(callee);
+    let lasting_cost = if frame_cost == 0 {
+        0
+    } else {
+        lasting_cells(callee, &live, needs_param_agg_copy(callee), relocated.len())
+    };
+    CalleeFacts {
+        relocated,
+        materialized,
+        forwarded,
+        frame_cost,
+        lasting_cost,
+        needs_reloc,
+        emitted: emitted_over(callee, &live),
+        live,
+        pack: arg_pack::reads(callee),
+    }
+}
+
+/// Per-value mask of the values an in-block instruction or a terminator
+/// reads.
+fn operand_read_mask(func: &FunctionSsa) -> Vec<bool> {
+    let mut read = vec![false; func.insts.len()];
+    let mut mark = |v: ValueId| {
+        if let Some(r) = read.get_mut(v as usize) {
+            *r = true;
+        }
+    };
+    for blk in &func.blocks {
+        for pc in blk.inst_range.clone() {
+            func.insts[pc as usize].for_each_operand(&mut mark);
+        }
+        blk.terminator.for_each_operand(&mut mark);
+    }
+    read
+}
+
+/// Whether `reads` marks the result of the call at `call_pc` while
+/// `callee` returns no value: the splice would leave that read undefined.
+fn result_read_without_value(reads: &[bool], call_pc: u32, callee: &FunctionSsa) -> bool {
+    reads.get(call_pc as usize).copied().unwrap_or(false)
+        && callee
+            .blocks
+            .iter()
+            .any(|b| matches!(b.terminator, Terminator::Return(None)))
+}
+
+/// Cells `callee`'s live instructions name, less its bound aggregate
+/// parameters and vector slots, plus its relocated parameter cells.
+fn lasting_cells(callee: &FunctionSsa, live: &[bool], param_copy: bool, relocated: usize) -> i64 {
+    let vectors = crate::badc_codegen::ssa::vector_slots::spliced_slots(callee);
+    let params = param_agg_slots(callee);
+    let objects = crate::badc_codegen::ir::ObjectCells::new(&callee.multi_cell_slots);
+    let mut kept: BTreeMap<i64, i64> = BTreeMap::new();
+    for (v, inst) in callee.insts.iter().enumerate() {
+        let off = match *inst {
+            Inst::LocalAddr(off) | Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => {
+                off
+            }
+            Inst::Call { ref call, .. }
+            | Inst::CallIndirect { ref call, .. }
+            | Inst::CallExt { ref call, .. } => call.ret_slot_local,
+            _ => continue,
+        };
+        if !live[v] || off >= 0 {
+            continue;
+        }
+        let (base, cells) = objects.of(off);
+        if !vectors.contains(&base) && (param_copy || !params.contains(&base)) {
+            kept.insert(base, cells);
+        }
+    }
+    kept.values().sum::<i64>() + relocated as i64
+}
+
+/// Per-value "referenced by an operand" mask: instruction operands,
+/// terminator values (Return payload, Bz / Bnz cond), block exit
+/// accumulators, and phi-incoming values all mark their value used.
+fn value_use_mask(func: &FunctionSsa) -> Vec<bool> {
+    let mut used = vec![false; func.insts.len()];
+    let mark = |v: ValueId, used: &mut [bool]| {
+        if v != NO_VALUE && (v as usize) < used.len() {
+            used[v as usize] = true;
+        }
+    };
+    let in_block = in_block_mask(func);
+    // Routed through the exhaustive walker so a new variant cannot
+    // leave its operands out of the mask.
+    for (i, inst) in func.insts.iter().enumerate() {
+        if !in_block[i] {
+            continue;
+        }
+        inst.for_each_operand(|v| mark(v, &mut used));
+    }
+    for blk in &func.blocks {
+        blk.terminator.for_each_operand(|v| mark(v, &mut used));
+    }
+    used
+}
+
+/// Per-value mask of the instructions of `func` that produce code:
+/// those inside a block, less the dead pure ones. A rewriting pass
+/// supersedes a value tree by repointing its consumers and leaves the
+/// old nodes in the arena for the per-arch emit to skip
+/// (`is_dead_pure`), so the arena length is not the body. The size
+/// gates measure this, and the splice reproduces this set rather than
+/// copying a superseded tree at every call site. Worklist-iterated so
+/// such a tree drops whole; linear in values plus operand edges.
+fn live_inst_mask(func: &FunctionSsa) -> Vec<bool> {
+    let in_block = in_block_mask(func);
+    let mut uses = vec![0u32; func.insts.len()];
+    let bump = |uses: &mut [u32], v: ValueId| {
+        if let Some(c) = uses.get_mut(v as usize) {
+            *c += 1;
+        }
+    };
+    for (i, inst) in func.insts.iter().enumerate() {
+        if in_block[i] {
+            inst.for_each_operand(|v| bump(&mut uses, v));
+        }
+    }
+    for blk in &func.blocks {
+        // `Terminator` is `Copy`; the walk over a copy keeps the
+        // exhaustive operand listing rather than a hand-kept match.
+        let mut term = blk.terminator;
+        term.for_each_operand_mut(|v| bump(&mut uses, *v));
+    }
+    let mut live = in_block;
+    let dead = |live: &[bool], uses: &[u32], i: usize| {
+        live[i] && func.is_pure(&func.insts[i]) && uses[i] == 0
+    };
+    let mut work: Vec<usize> = (0..func.insts.len())
+        .filter(|&i| dead(&live, &uses, i))
+        .collect();
+    while let Some(v) = work.pop() {
+        if !dead(&live, &uses, v) {
+            continue;
+        }
+        live[v] = false;
+        func.insts[v].for_each_operand(|o| {
+            if let Some(c) = uses.get_mut(o as usize)
+                && *c > 0
+            {
+                *c -= 1;
+                if *c == 0 {
+                    work.push(o as usize);
+                }
+            }
+        });
+    }
+    live
+}
+
+/// Code the emit issues for `func`: the values of [`live_inst_mask`]
+/// plus one control transfer per block. The arena holds no branches, so
+/// counting values alone under-measures a branchy body by its blocks.
+pub(crate) fn emitted_inst_count(func: &FunctionSsa) -> usize {
+    emitted_over(func, &live_inst_mask(func))
+}
+
+/// Whether folding shrank a direct callee into its [`body_cap`] or brought an
+/// over-budget direct caller back inside [`CALLER_INST_BUDGET`].
+pub(crate) fn direct_call_participant_shrank(
+    funcs: &[FunctionSsa],
+    prev_sizes: &BTreeMap<usize, usize>,
+    baseline: &BTreeMap<usize, usize>,
+    cap: u32,
+) -> bool {
+    let mut callees: BTreeSet<usize> = BTreeSet::new();
+    let mut callers: BTreeSet<usize> = BTreeSet::new();
+    for f in funcs {
+        let mut calls = false;
+        for b in &f.blocks {
+            for pc in b.inst_range.clone() {
+                if let Inst::Call { target_pc, .. } = f.insts[pc as usize] {
+                    callees.insert(target_pc);
+                    calls = true;
+                }
+            }
+        }
+        if calls {
+            callers.insert(f.ent_pc);
+        }
+    }
+    if callees.is_empty() {
+        return false;
+    }
+    funcs.iter().any(|f| {
+        let Some(&prev) = prev_sizes.get(&f.ent_pc) else {
+            return false;
+        };
+        let callee_crossed = callees.contains(&f.ent_pc) && {
+            let bound = body_cap(f, cap);
+            prev > bound && emitted_inst_count(f) <= bound
+        };
+        let caller_crossed = callers.contains(&f.ent_pc) && {
+            let limit = baseline
+                .get(&f.ent_pc)
+                .copied()
+                .unwrap_or(prev)
+                .saturating_add(CALLER_INST_BUDGET);
+            prev > limit && emitted_inst_count(f) <= limit
+        };
+        callee_crossed || caller_crossed
+    })
+}
+
+/// [`emitted_inst_count`] over `func`'s [`live_inst_mask`].
+fn emitted_over(func: &FunctionSsa, live: &[bool]) -> usize {
+    live.iter()
+        .enumerate()
+        .filter(|&(i, &live)| live && !func.insts[i].is_lifetime_marker())
+        .count()
+        + func.blocks.len()
+}
+
+/// [`emitted_inst_count`] of a leaf `func` once the cleanup that follows
+/// this pass has run on it: constants folded into immediates and
+/// displacements, products fused into multiply-adds. The arena still
+/// holds each constant index's chain and the separate multiply and add,
+/// so a leaf measuring over `bound` is measured again on a cleaned copy;
+/// one past four times the bound is not worth the copy. A body that calls
+/// is measured as it stands: splicing it adds its calls' work to the
+/// caller, where a leaf's splice removes the only call.
+fn emitted_after_cleanup(func: &FunctionSsa, bound: usize) -> usize {
+    let n = emitted_inst_count(func);
+    let calls = (func.insts.iter()).any(|i| {
+        matches!(
+            i,
+            Inst::Call { .. } | Inst::CallIndirect { .. } | Inst::CallExt { .. }
+        )
+    });
+    if calls || n <= bound || n > bound.saturating_mul(4) {
+        return n;
+    }
+    let mut copy = [func.clone()];
+    super::constfold::run_one(&mut copy[0]);
+    super::fma::run(&mut copy, false);
+    super::index_fold::run(&mut copy);
+    emitted_inst_count(&copy[0]).min(n)
+}
+
+/// Code the emit issues for each function once this pass has spliced
+/// into it, per `funcs` index.
+///
+/// `emitted_inst_count` measures a body as it stands, where a call this
+/// pass will replace still counts one instruction. A caller pays the
+/// callee's *expanded* body at every site, and the candidacy fixpoint
+/// then expands the copies it just made, so a body measured before its
+/// own calls are spliced under-states what a site costs by the whole
+/// transitive closure. Candidacy weighs the expanded count instead.
+///
+/// The estimate follows the same admission rule the round applies: a
+/// call is expanded when its target passes `shape` and is estimated
+/// within the target's own [`body_cap`]. A call inside a component
+/// counts as one -- a cycle cannot expand away, and the splice declines
+/// it. Components come in ascending id order, which visits callees
+/// first, so one pass settles every count. A body `shape` rejects is
+/// neither admitted nor counted, and its entry stays 0.
+fn inlined_inst_counts(
+    funcs: &[FunctionSsa],
+    shape: &[bool],
+    sccs: &CallGraphSccs,
+    cap: u32,
+) -> Vec<usize> {
+    let idx_of: BTreeMap<usize, usize> = funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.ent_pc, i))
+        .collect();
+    let mut order: Vec<usize> = (0..funcs.len()).collect();
+    order.sort_by_key(|&i| sccs.comp[i]);
+    let mut est = vec![0usize; funcs.len()];
+    let mut admitted = vec![false; funcs.len()];
+    for i in order {
+        if !shape[i] {
+            continue;
+        }
+        let mut n = emitted_after_cleanup(&funcs[i], body_cap(&funcs[i], cap));
+        for inst in &funcs[i].insts {
+            let Inst::Call { target_pc, .. } = inst else {
+                continue;
+            };
+            let Some(&j) = idx_of.get(target_pc) else {
+                continue;
+            };
+            if sccs.comp[j] == sccs.comp[i] || !admitted[j] {
+                continue;
+            }
+            // The call itself goes away, so the site costs the callee's
+            // body less the one instruction it replaces.
+            n = n.saturating_add(est[j].saturating_sub(1));
+        }
+        est[i] = n;
+        admitted[i] = shape[i] && n <= body_cap(&funcs[i], cap);
+    }
+    est
+}
+
+/// Inline eligible callees across every function in `funcs`. A
+/// callee is eligible per `is_inline_candidate`; `cap == 0` disables
+/// the splicing but not the devirtualization sweep. `code_syms` maps
+/// each parser-symbol index defined here as a function to its ent_pc
+/// (see `devirtualize_indirect_calls`). `escaping` names the functions
+/// reachable other than through the `Inst::Call` sites in `funcs`.
+///
+/// `baseline` holds each function's emitted size before the lowering's
+/// first inline run, by entry pc; a function it lacks is entered at its
+/// size now. [`CALLER_INST_BUDGET`] counts from it, so a lowering that
+/// inlines again spends the same budget, not a fresh one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run(
+    funcs: &mut [FunctionSsa],
+    Limits {
+        cap,
+        stack,
+        repacked,
+        marked_past_budget,
+    }: Limits,
+    abi: Abi,
+    code_syms: &BTreeMap<u32, usize>,
+    extern_fns: &BTreeMap<usize, ExternFnTarget>,
+    escaping: &BTreeSet<usize>,
+    baseline: &mut BTreeMap<usize, usize>,
+    sink: &mut Sink,
+) {
+    #[cfg(feature = "codegen_test")]
+    let trace = std::env::var("BADC_LOG_INLINE").is_ok();
+    // Pair up `CallIndirect` sites with the `ImmCode` targets already on
+    // the tape before candidacy is evaluated; the sweep is independent of
+    // the splicing below, so it runs even with inlining disabled.
+    let sp_tainted = crate::badc_codegen::ir::sp_asm_reachers(funcs);
+    devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns);
+    let any_mandatory = funcs.iter().any(|f| f.is_always_inline);
+    if funcs.is_empty() || (cap == 0 && !any_mandatory) {
+        #[cfg(feature = "codegen_test")]
+        if trace {
+            eprintln!(
+                "[inline] short-circuit cap={cap} funcs={n} any_mandatory={m}",
+                n = funcs.len(),
+                m = any_mandatory
+            );
+        }
+        return;
+    }
+    // Pre-inline state driving the frame gates and region reuse: the
+    // per-caller locals snapshot, call-cycle membership, stack-pointer-asm
+    // taint, and the per-caller region records. Both sets stay exact
+    // across the run: splicing only moves bodies along existing edges,
+    // and the devirt sweep admits no edge that reaches stack-pointer asm
+    // or closes a cycle.
+    let orig_locals: Vec<i64> = funcs.iter().map(|f| f.locals).collect();
+    // Each body's lasting cells, and its emitted size where `baseline`
+    // holds none yet, on the backend threads.
+    let sizes = {
+        let baseline = &*baseline;
+        crate::badc_codegen::ssa::pool::map_mut(funcs, |f| {
+            let live = live_inst_mask(f);
+            let emitted = (!baseline.contains_key(&f.ent_pc)).then(|| emitted_over(f, &live));
+            (lasting_cells(f, &live, true, 0), emitted)
+        })
+    };
+    let own_cells: Vec<i64> = sizes.iter().map(|&(cells, _)| cells).collect();
+    let orig_insts: Vec<usize> = (funcs.iter().zip(&sizes))
+        .map(|(f, &(_, emitted))| {
+            *baseline
+                .entry(f.ent_pc)
+                .or_insert_with(|| emitted.unwrap_or_else(|| emitted_inst_count(f)))
+        })
+        .collect();
+    let sccs = call_graph_sccs(funcs);
+    let cyclic = &sccs.cyclic;
+    let mut regions: BTreeMap<usize, CallerRegions> = BTreeMap::new();
+    let cycle_of: BTreeMap<usize, usize> = funcs
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| cyclic.contains(&f.ent_pc))
+        .map(|(i, f)| (f.ent_pc, sccs.comp[i]))
+        .collect();
+    let mut cycle_budgets: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
+    for f in funcs.iter() {
+        let budget = cycle_budgets.entry(f.ent_pc).or_default();
+        for blk in &f.blocks {
+            for pc in blk.inst_range.clone() {
+                if let Inst::Call { target_pc, .. } = &f.insts[pc as usize]
+                    && let Some(&c) = cycle_of.get(target_pc)
+                {
+                    *budget.entry(c).or_default() += 1;
+                }
+            }
+        }
+    }
+    // The size-driven rounds, then the rounds for functions reached by a
+    // single call site (`CALLED_ONCE_CAP`), then internal functions with
+    // 2..=4 call sites passing distinct constant arguments (`SPECIALIZED_CAP`).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Phase {
+        Size,
+        CalledOnce,
+        Specialized,
+    }
+    let size_cap = cap;
+    // Per function, its candidacy at the cap it was judged at, kept while
+    // its body is: a round's splices and devirtualizations clear the
+    // entries of the functions they rewrite.
+    let mut verdicts: Vec<Option<(u32, bool)>> = alloc::vec![None; funcs.len()];
+    for phase in [Phase::Size, Phase::CalledOnce, Phase::Specialized] {
+        let cap = match phase {
+            Phase::Size => size_cap,
+            Phase::CalledOnce => size_cap.max(CALLED_ONCE_CAP),
+            Phase::Specialized => size_cap.max(SPECIALIZED_CAP),
+        };
+        if phase != Phase::Size && size_cap == 0 {
+            break;
+        }
+        // Iterate to a fixed point: each pass re-evaluates candidacy on
+        // the now-substituted function bodies, so a helper that became a
+        // leaf after its own sub-calls were inlined becomes eligible on
+        // the next round. `INLINE_FIXPOINT_ITERS` bounds the depth.
+        for iter in 0..INLINE_FIXPOINT_ITERS {
+            // Pair up `CallIndirect` sites the previous round's splices put
+            // next to an `ImmCode` argument, so the devirtualized call is an
+            // inline candidate this round.
+            if iter > 0 || phase != Phase::Size {
+                for fi in
+                    devirtualize_indirect_calls(funcs, &sp_tainted, &regions, code_syms, extern_fns)
+                {
+                    verdicts[fi] = None;
+                }
+            }
+            let sites = if phase != Phase::Size {
+                call_site_counts(funcs)
+            } else {
+                BTreeMap::new()
+            };
+            let specialized = if phase == Phase::Specialized {
+                distinct_const_arg_callees(funcs)
+            } else {
+                BTreeSet::new()
+            };
+            // The splice reads each callee's pre-iteration body while the
+            // callers are rewritten in place, so the candidates -- and only
+            // they -- are copied; a body no call site can splice is never
+            // read.
+            // Shape and own-size verdict first; the expanded-size estimate
+            // then declines a body whose own calls this pass will splice
+            // into it, which the caller would pay once per site.
+            let phase_ok: Vec<bool> = (funcs.iter())
+                .map(|f| match phase {
+                    Phase::Size => true,
+                    Phase::CalledOnce => {
+                        f.is_internal
+                            && sites.get(&f.ent_pc) == Some(&1)
+                            && !escaping.contains(&f.ent_pc)
+                            && !cyclic.contains(&f.ent_pc)
+                    }
+                    Phase::Specialized => {
+                        f.is_internal
+                            && sites
+                                .get(&f.ent_pc)
+                                .is_some_and(|&n| (2..=SPECIALIZED_MAX_SITES).contains(&n))
+                            && specialized.contains(&f.ent_pc)
+                            && !escaping.contains(&f.ent_pc)
+                            && !cyclic.contains(&f.ent_pc)
+                    }
+                })
+                .collect();
+            // The verdicts this round lacks, found on the backend threads.
+            let mut judged: Vec<(&mut FunctionSsa, bool)> = (funcs.iter_mut().enumerate())
+                .map(|(fi, f)| {
+                    let stale = !matches!(verdicts[fi], Some((at, _)) if at == cap);
+                    (f, phase_ok[fi] && stale)
+                })
+                .collect();
+            let fresh = crate::badc_codegen::ssa::pool::map_mut(&mut judged, |(f, judge)| {
+                (*judge).then(|| is_inline_candidate(f, cap, abi, None))
+            });
+            drop(judged);
+            for (verdict, admitted) in verdicts.iter_mut().zip(fresh) {
+                if let Some(admitted) = admitted {
+                    *verdict = Some((cap, admitted));
+                }
+            }
+            let shape: Vec<bool> = (phase_ok.iter().zip(&verdicts))
+                .map(|(&ok, verdict)| ok && verdict.is_some_and(|(_, admitted)| admitted))
+                .collect();
+            let est = inlined_inst_counts(funcs, &shape, &sccs, cap);
+            let mut bodies: Vec<FunctionSsa> = funcs
+                .iter()
+                .enumerate()
+                .filter(|(i, f)| shape[*i] && est[*i] <= body_cap(f, cap))
+                .map(|(_, f)| f.clone())
+                .collect();
+            if bodies.is_empty() {
+                break;
+            }
+            // The candidate bodies are fixed for this iteration, so their
+            // splice facts are derived once here rather than per caller and
+            // per call site.
+            let found = crate::badc_codegen::ssa::pool::map_mut(&mut bodies, |c| callee_facts(c));
+            let facts: FactsMap = (bodies.iter().map(|c| c.ent_pc)).zip(found).collect();
+            // The two caller gates below are predicates over the candidate
+            // body alone, so each combination they select is one shared pool
+            // rather than a per-caller copy of the candidate map.
+            let marked =
+                |c: &FunctionSsa| c.is_always_inline || (marked_past_budget && c.is_inline);
+            let frame_free =
+                |c: &FunctionSsa| c.is_always_inline || facts[&c.ent_pc].frame_cost == 0;
+            let pools = [
+                CandidatePool::build(&bodies, |_| true),
+                CandidatePool::build(&bodies, marked),
+                CandidatePool::build(&bodies, frame_free),
+                CandidatePool::build(&bodies, |c| marked(c) && frame_free(c)),
+            ];
+            #[cfg(feature = "codegen_test")]
+            if trace {
+                eprintln!(
+                    "[inline] iter={iter} cap={cap} funcs={n} candidates={c}",
+                    n = funcs.len(),
+                    c = pools[0].map.len(),
+                );
+                for (pc, f) in &pools[0].map {
+                    eprintln!(
+                        "[inline] candidate ent_pc={pc} name={n} insts={i}",
+                        n = f.name,
+                        i = f.insts.len()
+                    );
+                }
+            }
+            let mut changed = false;
+            for (fi, caller) in funcs.iter_mut().enumerate() {
+                // A spliced body would take no part of the caller's `__try`
+                // regions; such a caller keeps its calls.
+                if caller.has_seh() {
+                    continue;
+                }
+                // A self-recursive caller's frame is paid once per recursion
+                // level, so inlining that inflates it costs stack in proportion
+                // to the depth -- a per-callee body cap is not enough. Once such
+                // a caller's frame has grown past RECURSIVE_FRAME_SLOTS, keep
+                // only callees the source explicitly marked `inline`; a shallow
+                // recursion that only absorbs a leaf-sized helper stays under
+                // the threshold and is unaffected. A non-recursive caller is
+                // bounded by the cumulative code-growth budget instead, so small
+                // fragments cannot compound across the fixpoint into a function
+                // whose frame overflows a small stack. Both budgets are runtime
+                // stack / code-size heuristics, not a codegen bound: a marked
+                // callee is admitted at any caller size, and the frame it grows
+                // is representable up to the backends' addressable maximum,
+                // which the per-function emit checks and reports.
+                let recursive = caller.insts.iter().any(
+                    |i| matches!(i, Inst::Call { target_pc, .. } if *target_pc == caller.ent_pc),
+                );
+                // The frame as shared regions lay it out ([`CallerRegions`]).
+                let locals = regions
+                    .get(&caller.ent_pc)
+                    .map_or(caller.locals, |r| r.pooled_locals(caller.locals));
+                let only_marked = (recursive && locals > RECURSIVE_FRAME_SLOTS)
+                    || (caller.insts.len() + caller.blocks.len()
+                        > orig_insts[fi] + CALLER_INST_BUDGET
+                        && emitted_inst_count(caller) > orig_insts[fi] + CALLER_INST_BUDGET);
+                // Once a caller's frame has grown past CALLER_FRAME_SLOTS and
+                // multiplied its pre-inline size, keep a mandatory request and
+                // any candidate whose splice relocates no frame slots -- the
+                // gate bounds frame growth, and such a candidate causes none.
+                // The absolute bound is enforced per splice (see
+                // `inline_caller_multi_block`), where the growth is known
+                // exactly.
+                let only_frame_free = locals > CALLER_FRAME_SLOTS
+                    && locals > orig_locals[fi].saturating_mul(FRAME_GROWTH_FACTOR);
+                // Splicing a self-recursive call would expand indefinitely,
+                // so the caller's own entry is excluded from its view.
+                let local = pools[usize::from(only_marked) | (usize::from(only_frame_free) << 1)]
+                    .view(caller.ent_pc, caller.section.clone());
+                // The room below measures the whole caller.
+                if local.is_empty() || !calls_a_candidate(caller, &local) {
+                    continue;
+                }
+                // A caller with phis can inline single-block callees. The
+                // flat splice keeps block ids fixed, so a phi's incoming.0
+                // (a block id) stays valid, and the value-remap fixpoint
+                // converges every phi's incoming value -- including a loop
+                // back-edge whose definition follows the phi in array order.
+                // A computed-goto caller is handled the same way: the flat
+                // splice rebuilds the block array one-to-one, leaving every
+                // block id, `Inst::BlockAddr`, and `computed_goto_targets`
+                // entry valid. Multi-block splicing shifts block ids and
+                // carries each of those reference sets across the shift.
+                // The caller may change below, its candidacy with it.
+                verdicts[fi] = None;
+                let spliced = inline_caller(
+                    caller,
+                    &local,
+                    &facts,
+                    &mut SlotPlacement {
+                        regions: regions.entry(caller.ent_pc).or_insert_with(|| {
+                            CallerRegions::new(
+                                repacked
+                                    && crate::badc_codegen::ssa::slot_coalesce::shares_storage(
+                                        caller,
+                                    ),
+                            )
+                        }),
+                        cyclic,
+                        sp_tainted: &sp_tainted,
+                        orig_locals: orig_locals[fi],
+                        own_cells: own_cells[fi],
+                        stack,
+                        cycle_of: &cycle_of,
+                        cycle_budget: cycle_budgets.entry(caller.ent_pc).or_default(),
+                        whole_vector: if abi.arch == crate::badc_codegen::target::Arch::X86_64 {
+                            32
+                        } else {
+                            16
+                        },
+                        room: (!marked_past_budget).then(|| {
+                            (orig_insts[fi] + CALLER_INST_BUDGET)
+                                .saturating_sub(emitted_inst_count(caller))
+                        }),
+                    },
+                );
+                if spliced {
+                    changed = true;
+                    // The splice relocated the callee's own local slots into
+                    // this caller's frame; mark it so the post-inline mem2reg
+                    // re-run promotes any now-address-free single-width slot.
+                    caller.did_inline = true;
+                    // A spliced callee whose loops were unrolled carries
+                    // constant-offset array accesses into the caller; mark
+                    // the caller so the post-inline scalar promotion scans it.
+                    if local.any_unrolled() {
+                        caller.did_unroll = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+            let _ = iter;
+        }
+    }
+    // Pairs the final round's splices created have had no sweep yet.
+    devirtualize_indirect_calls(funcs, &sp_tainted, &regions, code_syms, extern_fns);
+    // Report each inline request the pass could not honor. The scan
+    // runs only for a row the level resolution leaves reportable; the
+    // detection is factored into `unhonoured_inline` so it is
+    // unit-testable apart from the sink.
+    for request in [Request::Mandatory, Request::Hint] {
+        if sink.level(request.code(), None) == Level::Ignore {
+            continue;
+        }
+        for (i, reason) in unhonoured_inline(funcs, cap, abi, request) {
+            sink.emit(
+                request.code(),
+                None,
+                alloc::format!(
+                    "`{name}` is {request} but was not inlined: {reason}",
+                    name = funcs[i].name,
+                ),
+            );
+        }
+    }
+}
+
+/// Emitted instructions past which a self-recursive body is not spliced
+/// into itself ([`inline_self`]).
+const SELF_INLINE_BODY: usize = 48;
+
+/// Splice rounds [`inline_self`] runs: recursion levels one call covers
+/// beyond its own.
+const SELF_INLINE_DEPTH: usize = 3;
+
+/// Emitted instructions past which [`inline_self`] runs no further round.
+const SELF_INLINE_TOTAL: usize = 240;
+
+/// Multiple of its own size past which [`inline_self`] grows a function no
+/// further: a body with one recursive call left takes its levels, one with
+/// two, whose copies double each round, about one.
+const SELF_INLINE_GROWTH: usize = 4;
+
+/// The most values live across one of the function's own recursive calls.
+fn live_across_self_calls(f: &FunctionSsa) -> usize {
+    use crate::badc_codegen::ssa::{liveness::Liveness, operands};
+    let reads = operands::operands_read(f, &operands::compute_use_counts(f));
+    let ent = f.ent_pc;
+    let own = |i: &Inst| matches!(i, Inst::Call { target_pc, .. } if *target_pc == ent);
+    (Liveness::compute_reading(f, reads)
+        .values_live_after(f, &own)
+        .iter())
+    .map(|(site, live)| live.iter().filter(|&&v| v != *site).count())
+    .max()
+    .unwrap_or(0)
+}
+
+/// Splice a small self-recursive function into its own recursive call
+/// sites, a bounded number of levels deep, so each call does the work of
+/// several recursion levels and pays the call, the return and the frame
+/// once for them. Every round splices the body as it stood before the
+/// first, after tail calls became loops, so a body with one recursive call
+/// left grows by one copy a round; a round whose copies would take the
+/// function past [`SELF_INLINE_TOTAL`] instructions, or past
+/// [`SELF_INLINE_GROWTH`] times its own size, does not run. Each
+/// level adds the values live across a recursive call to those the
+/// innermost call crosses, so the levels stop where those values would
+/// outnumber the `callee_saved` registers and spill.
+pub(crate) fn inline_self(
+    funcs: &mut [FunctionSsa],
+    Limits {
+        cap,
+        stack,
+        repacked,
+        ..
+    }: Limits,
+    abi: Abi,
+    callee_saved: usize,
+) {
+    if cap == 0 {
+        return;
+    }
+    let sp_tainted = crate::badc_codegen::ir::sp_asm_reachers(funcs);
+    let sccs = call_graph_sccs(funcs);
+    let cycle_of: BTreeMap<usize, usize> = funcs
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| sccs.cyclic.contains(&f.ent_pc))
+        .map(|(i, f)| (f.ent_pc, sccs.comp[i]))
+        .collect();
+    let whole_vector = if abi.arch == crate::badc_codegen::target::Arch::X86_64 {
+        32
+    } else {
+        16
+    };
+    // A call whose block returns its result is a tail call, already a
+    // jump, which a splice would only copy.
+    let self_calls = |f: &FunctionSsa| {
+        let live = live_inst_mask(f);
+        (f.blocks.iter())
+            .flat_map(|b| b.inst_range.clone().map(move |v| (b, v)))
+            .filter(|&(b, v)| {
+                live[v as usize]
+                    && matches!(f.insts[v as usize], Inst::Call { target_pc, .. } if target_pc == f.ent_pc)
+                    && !matches!(b.terminator, crate::badc_codegen::ir::Terminator::Return(Some(r)) if r == v)
+            })
+            .count()
+    };
+    // A binary128 or x87 access lowers to a conversion sequence many times
+    // the one instruction the size counts.
+    let extended = |f: &FunctionSsa| {
+        f.insts.iter().any(|i| match i {
+            Inst::Load { kind, .. } | Inst::LoadLocal { kind, .. } => {
+                matches!(kind, LoadKind::F80 | LoadKind::F128)
+            }
+            Inst::Store { kind, .. } | Inst::StoreLocal { kind, .. } => {
+                matches!(kind, StoreKind::F80 | StoreKind::F128)
+            }
+            _ => false,
+        })
+    };
+    for f in funcs.iter_mut() {
+        let body_size = emitted_inst_count(f);
+        // A mandatory request is spliced wherever its call appears, its
+        // own recursive call included, with no level bound.
+        if self_calls(f) == 0
+            || f.is_always_inline
+            || extended(f)
+            || f.has_seh()
+            || f.locals > RECURSIVE_FRAME_SLOTS
+            || body_size > SELF_INLINE_BODY
+            || !candidacy(f, cap, abi, None, true)
+        {
+            continue;
+        }
+        let across = live_across_self_calls(f).max(1);
+        let depth = (callee_saved / across)
+            .saturating_sub(1)
+            .min(SELF_INLINE_DEPTH);
+        if depth == 0 {
+            continue;
+        }
+        let bodies = [f.clone()];
+        let facts: FactsMap = bodies.iter().map(|c| (c.ent_pc, callee_facts(c))).collect();
+        let pool = CandidatePool::build(&bodies, |_| true);
+        let orig_locals = f.locals;
+        let own_cells = lasting_cells(f, &live_inst_mask(f), true, 0);
+        let mut regions = CallerRegions::new(
+            repacked && crate::badc_codegen::ssa::slot_coalesce::shares_storage(f),
+        );
+        for _ in 0..depth {
+            let caller = &mut *f;
+            let sites = self_calls(caller);
+            let grown = emitted_inst_count(caller) + sites * body_size;
+            if sites == 0
+                || regions.pooled_locals(caller.locals) > RECURSIVE_FRAME_SLOTS
+                || grown > SELF_INLINE_TOTAL.min(SELF_INLINE_GROWTH * body_size)
+            {
+                break;
+            }
+            // Each site of the function's own cycle is spliced once a round.
+            let mut cycle_budget: BTreeMap<usize, usize> = BTreeMap::new();
+            if let Some(&k) = cycle_of.get(&caller.ent_pc) {
+                cycle_budget.insert(k, sites);
+            }
+            // No entry pc names nothing, so the view keeps the function's own.
+            let local = pool.view(usize::MAX, caller.section.clone());
+            let spliced = inline_caller(
+                caller,
+                &local,
+                &facts,
+                &mut SlotPlacement {
+                    regions: &mut regions,
+                    cyclic: &sccs.cyclic,
+                    sp_tainted: &sp_tainted,
+                    orig_locals,
+                    own_cells,
+                    stack,
+                    cycle_of: &cycle_of,
+                    cycle_budget: &mut cycle_budget,
+                    whole_vector,
+                    room: None,
+                },
+            );
+            if !spliced {
+                break;
+            }
+            caller.did_inline = true;
+        }
+    }
+}
+
+/// The number of `Inst::Call` sites in `funcs`' blocks per target entry PC.
+fn call_site_counts(funcs: &[FunctionSsa]) -> BTreeMap<usize, usize> {
+    let mut sites: BTreeMap<usize, usize> = BTreeMap::new();
+    for f in funcs {
+        for v in f.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+            if let Inst::Call { target_pc, .. } = f.insts[v as usize] {
+                *sites.entry(target_pc).or_default() += 1;
+            }
+        }
+    }
+    sites
+}
+
+/// Callees where every direct call site passes a compile-time constant
+/// (`Imm` or local `ImmData`) at some parameter position, with at least two
+/// distinct constant values across sites.
+fn distinct_const_arg_callees(funcs: &[FunctionSsa]) -> BTreeSet<usize> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ParamConst {
+        Unseen,
+        One(i64),
+        Distinct,
+        NonConst,
+    }
+    let mut info: BTreeMap<usize, Vec<ParamConst>> = BTreeMap::new();
+    for f in funcs {
+        let foreign_data: BTreeSet<ValueId> =
+            f.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
+        for v in f.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+            let Inst::Call { target_pc, call } = &f.insts[v as usize] else {
+                continue;
+            };
+            let args = &call.args;
+            let entry = info
+                .entry(*target_pc)
+                .or_insert_with(|| vec![ParamConst::Unseen; args.len()]);
+            if entry.len() > args.len() {
+                entry.truncate(args.len());
+            }
+            for (pi, slot) in entry.iter_mut().enumerate() {
+                let a = args[pi];
+                let cval = if a == NO_VALUE {
+                    None
+                } else {
+                    match f.insts[a as usize] {
+                        Inst::Imm(k) => Some(k),
+                        Inst::ImmData(off) if !foreign_data.contains(&a) => Some(off),
+                        _ => None,
+                    }
+                };
+                *slot = match (*slot, cval) {
+                    (ParamConst::NonConst, _) | (_, None) => ParamConst::NonConst,
+                    (ParamConst::Unseen, Some(k)) => ParamConst::One(k),
+                    (ParamConst::One(first), Some(k)) if first != k => ParamConst::Distinct,
+                    (s, Some(_)) => s,
+                };
+            }
+        }
+    }
+    info.into_iter()
+        .filter_map(|(pc, slots)| {
+            slots
+                .into_iter()
+                .any(|s| s == ParamConst::Distinct)
+                .then_some(pc)
+        })
+        .collect()
+}
+
+/// Standalone devirtualization sweep for after the inline run: the
+/// post-inline promotions (mem2reg on spliced callers, sroa) turn
+/// function-pointer cells into `ImmCode` values and expose pairs the
+/// in-run sweeps could not see. No splicing follows, so no region
+/// record constrains the rewrite; the remaining guards are those of
+/// `devirtualize_indirect_calls`.
+pub(crate) fn devirtualize(
+    funcs: &mut [FunctionSsa],
+    code_syms: &BTreeMap<u32, usize>,
+    extern_fns: &BTreeMap<usize, ExternFnTarget>,
+) -> bool {
+    let sp_tainted = crate::badc_codegen::ir::sp_asm_reachers(funcs);
+    !devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns)
+        .is_empty()
+}
+
+/// Which inline request a report covers: `always_inline` /
+/// `__forceinline`, or the plain `inline` specifier.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Mandatory,
+    Hint,
+}
+
+impl Request {
+    const fn code(self) -> Code {
+        match self {
+            Request::Mandatory => Code::ALWAYS_INLINE,
+            Request::Hint => Code::INLINE,
+        }
+    }
+}
+
+impl core::fmt::Display for Request {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Request::Mandatory => "marked always_inline",
+            Request::Hint => "declared inline",
+        })
+    }
+}
+
+/// Return `(index, reason)` for each function carrying `request` that the
+/// pass left with at least one call out of line. An uncalled callee is
+/// omitted -- nothing needed inlining -- as is one whose only remaining
+/// references are address-taken, since no call site paid for it.
+///
+/// The reason is the candidate filter's rejection where the callee's own
+/// shape is what stopped it. A shape the filter admits means a caller-side
+/// gate held the remaining call, and only the callee's explicit section
+/// is recoverable after the fact: the frame and growth gates read the
+/// caller's pre-inline size, which the run has already overwritten.
+fn unhonoured_inline(
+    funcs: &[FunctionSsa],
+    cap: u32,
+    abi: Abi,
+    request: Request,
+) -> Vec<(usize, alloc::string::String)> {
+    // One pass over the tape rather than a scan per reported function:
+    // this runs on every `-O` compile for the mandatory report.
+    let mut first_caller: BTreeMap<usize, usize> = BTreeMap::new();
+    for (gi, g) in funcs.iter().enumerate() {
+        for inst in &g.insts {
+            if let Inst::Call { target_pc, .. } = inst {
+                first_caller.entry(*target_pc).or_insert(gi);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for i in 0..funcs.len() {
+        let want = match request {
+            Request::Mandatory => funcs[i].is_always_inline,
+            Request::Hint => funcs[i].is_inline && !funcs[i].is_always_inline,
+        };
+        if !want {
+            continue;
+        }
+        let Some(caller) = first_caller.get(&funcs[i].ent_pc).map(|&gi| &funcs[gi]) else {
+            continue;
+        };
+        let mut reason = alloc::string::String::new();
+        if is_inline_candidate(&funcs[i], cap, abi, Some(&mut reason)) {
+            use core::fmt::Write;
+            reason.clear();
+            let _ = match &funcs[i].section {
+                Some(s) if funcs[i].section != caller.section => {
+                    write!(reason, "section `{s}` differs from the caller's")
+                }
+                _ => write!(reason, "the call in `{}` was not spliced", caller.name),
+            };
+        }
+        out.push((i, reason));
+    }
+    out
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests;

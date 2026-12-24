@@ -18,10 +18,10 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0xff               // =255
-               	stur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
                	mov	x0, #-0x400             // =-1024
-               	stur	x0, [x29, #-0x10]
-               	ldursw	x0, [x29, #-0x8]
+               	str	x0, [sp]
+               	ldrsw	x0, [sp, #0x8]
                	cls	w0, w0
                	cmp	w0, #0x17
                	b.eq	<addr>
@@ -29,7 +29,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp]
                	cls	x0, x0
                	cmp	w0, #0x35
                	b.eq	<addr>

@@ -19,13 +19,14 @@
 //! abstract-declarator usize::MAX path, the duplicate-parameter
 //! check) in one self-contained place.
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 use alloc::vec::Vec;
 
-use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::decl_base::ImplicitInt;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::Ty;
 
 /// Bundle returned from `parse_function_params` -- keeps the per-param
 /// symbol indices (needed by the function-body binding step) together
@@ -40,7 +41,7 @@ pub(super) struct ParsedParams {
     /// Positions declared through an enum tag that had no definition yet.
     pub(super) enum_tags: Vec<(usize, u32)>,
     /// `FnParams::fn_types`: the parameters that lead to a function.
-    pub(super) fn_types: Vec<(usize, crate::c5::symbol::FnType, i64)>,
+    pub(super) fn_types: Vec<(usize, crate::badc_codegen::symbol::FnType, i64)>,
     /// The array size expressions of the parameters, in declaration order.
     pub(super) sizes: Vec<ParamSize>,
     /// The tags the list declared; a definition's block continues their scope.
@@ -54,6 +55,8 @@ pub(super) struct ParsedParams {
     /// The last named parameter was declared `register`, which C99
     /// 7.15.1.4p4 makes `va_start` on it undefined.
     pub(super) last_register: bool,
+    /// Each parameter's name and the typedef it was spelled through.
+    pub(super) spelled: Vec<super::zig_record::ParamSpelling>,
 }
 
 /// A parameter's array size expression, which a definition evaluates on
@@ -108,8 +111,8 @@ impl ParsedParams {
     }
 
     /// The parameter information the list gives its function type.
-    pub(super) fn fn_params(&self) -> crate::c5::symbol::FnParams {
-        crate::c5::symbol::FnParams {
+    pub(super) fn fn_params(&self) -> crate::badc_codegen::symbol::FnParams {
+        crate::badc_codegen::symbol::FnParams {
             types: self.types.clone(),
             variadic: self.is_variadic,
             prototyped: self.form == ParamForm::Prototype,
@@ -120,7 +123,7 @@ impl ParsedParams {
 
     /// The list of a declarator whose function type a typedef or `typeof`
     /// names: that type's.
-    pub(super) fn of_type(p: crate::c5::symbol::FnParams) -> Self {
+    pub(super) fn of_type(p: crate::badc_codegen::symbol::FnParams) -> Self {
         ParsedParams {
             indices: Vec::new(),
             form: if p.prototyped {
@@ -137,6 +140,7 @@ impl ParsedParams {
             enumerators: Vec::new(),
             unprototyped: None,
             last_register: false,
+            spelled: Vec::new(),
         }
     }
 
@@ -147,7 +151,11 @@ impl ParsedParams {
     }
 
     /// Record the function type parameter `pos` leads to, if any.
-    pub(super) fn note_fn_type(&mut self, pos: usize, f: Option<(crate::c5::symbol::FnType, i64)>) {
+    pub(super) fn note_fn_type(
+        &mut self,
+        pos: usize,
+        f: Option<(crate::badc_codegen::symbol::FnType, i64)>,
+    ) {
         self.fn_types.retain(|(p, ..)| *p != pos);
         self.fn_types.extend(f.map(|(f, d)| (pos, f, d)));
     }
@@ -155,14 +163,14 @@ impl ParsedParams {
 
 /// A parameter's function-pointer carriers: indirection, return lineage and
 /// the function type it leads to.
-type ParamFnCarriers = (i64, i64, Option<crate::c5::symbol::FnType>);
+type ParamFnCarriers = (i64, i64, Option<crate::badc_codegen::symbol::FnType>);
 
 /// The function type a parameter with `carriers` leads to and the pointer
 /// levels above it; an adjusted array adds one (C99 6.7.5.3p7).
 pub(super) fn param_fn_type(
     (depth, _, f): ParamFnCarriers,
     adjusted: bool,
-) -> Option<(crate::c5::symbol::FnType, i64)> {
+) -> Option<(crate::badc_codegen::symbol::FnType, i64)> {
     (depth > 0).then(|| (f.unwrap_or_default(), depth + i64::from(adjusted)))
 }
 
@@ -194,7 +202,7 @@ impl Compiler {
 
     /// Park the parameter of `params` named like the function `fn_idx`, so
     /// the declarator's reads and writes of the function reach the function
-    /// ([`crate::c5::symbol::Symbol::parked_param`]).
+    /// ([`crate::badc_codegen::symbol::Symbol::parked_param`]).
     pub(super) fn park_self_named_param(&mut self, fn_idx: usize, params: &ParsedParams) {
         let s = &mut self.symbols[fn_idx];
         if params.indices.contains(&fn_idx) && !s.parked_param {
@@ -273,6 +281,11 @@ impl Compiler {
         self.tag_scopes.push();
         self.open_param_list_scope();
         let mut r = self.parse_function_params_inner();
+        if let Ok(params) = &r
+            && self.zig.is_some()
+        {
+            self.zig_note_proto(params.fn_params(), &params.spelled);
+        }
         if let Ok(params) = &mut r
             && params.form != ParamForm::Prototype
             && self.in_user_source()
@@ -334,7 +347,7 @@ impl Compiler {
     /// Record a parameter list that declares no prototype (C99 6.7.5.3p14)
     /// for gcc's `-Wstrict-prototypes`, reported with the declaration unless
     /// a cast's type name or a definition takes it back.
-    fn note_unprototyped_list(&mut self, at: super::Site) -> u32 {
+    fn note_unprototyped_list(&mut self, at: crate::badc_codegen::diag::Site) -> u32 {
         let id = self.unprototyped_lists.last().map_or(0, |&(id, ..)| id + 1);
         self.unprototyped_lists
             .push((id, self.lex.file.clone(), at));
@@ -361,6 +374,7 @@ impl Compiler {
         let mut types = Vec::new();
         let mut enum_tags = Vec::new();
         let mut fn_types = Vec::new();
+        let mut spelled = Vec::new();
         let mut is_variadic = false;
         // Each parameter's `register` is its own; the declaration around
         // the list keeps the one it saw.
@@ -462,8 +476,9 @@ impl Compiler {
             // aggregate-backed form, mirroring `parse_declarator`'s
             // leading-`*` epilogue (this loop consumed the `*`s, so the
             // declarator below never sees them). The array is then the
-            // pointee, so the declarator's own derivations do not apply to it.
-            if leading_ptr_count > 0 && self.pending.typedef_base_array_size > 0 {
+            // pointee, so the declarator's own derivations do not apply to
+            // it. An unspecified bound points to the incomplete array.
+            if leading_ptr_count > 0 && self.pending.typedef_base_array_size != 0 {
                 ty = self.ptr_to_array_typedef_ty(base, ty, leading_ptr_count);
                 self.pending.clear_base_array();
             }
@@ -474,7 +489,10 @@ impl Compiler {
             let absorb_fn_type_ptr = self.pending.base_is_function_type && leading_ptr_count > 0;
             if absorb_fn_type_ptr {
                 self.pending.base_is_function_type = false;
-                ty = super::types::absorb_function_level(ty, super::types::ptr_depth_of(base));
+                ty = crate::badc_codegen::types::absorb_function_level(
+                    ty,
+                    crate::badc_codegen::types::ptr_depth_of(base),
+                );
             }
             // A parameter that is a pointer to a function-pointer typedef
             // base (`write_fn *p`) gains one fn-pointer
@@ -519,13 +537,14 @@ impl Compiler {
                     self.ty = ty;
                     enum_tags.extend(base_enum_tag.map(|t| (types.len(), t)));
                     types.push(ty);
+                    spelled.push(unnamed_param(base_spelling, leading_outer_restrict));
                     if !self.parameter_separator()? {
                         break;
                     }
                     continue;
                 }
                 self.require_complete_elements(ty, &dims)?;
-                if self.pending.typedef_base_array_size != 0 && leading_ptr_count == 0 {
+                if self.pending.typedef_base_array_size != 0 {
                     if !dims.is_empty() && self.typedef_base_incomplete() {
                         return Err(self.unknown_size_element_err());
                     }
@@ -547,6 +566,7 @@ impl Compiler {
                 self.ty = ty;
                 enum_tags.extend(base_enum_tag.map(|t| (types.len(), t)));
                 types.push(ty);
+                spelled.push(unnamed_param(base_spelling, leading_outer_restrict));
                 if !self.parameter_separator()? {
                     break;
                 }
@@ -574,20 +594,25 @@ impl Compiler {
             // (`T *op __attribute__((unused))`).
             self.skip_attribute_specifiers()?;
             let param_maybe_unused = self.pending.attrs.maybe_unused;
+            let param_deprecated = self.pending.attrs.deprecated.clone();
+            self.settle_deprecated(None);
+            spelled.push(super::zig_record::ParamSpelling {
+                sym: (param_idx != usize::MAX).then_some(param_idx as u32),
+                spelling: self.decl_spelling(base_spelling),
+            });
             if let Some(&(0, at)) = self.pending.attrs.nonnull.iter().find(|n| n.0 == 0) {
                 self.param_nonnull.push((types.len() as u32 + 1, at));
             }
             // Per C99 6.7.5.3p7, a named array parameter is adjusted to a
             // pointer to its element type, the row of the inner bounds for
             // more than one. The same rule applies when the base type is a
-            // typedef whose alias is an array; its carrier is consulted only
-            // when parse_declarator did not already absorb it into
-            // `array_size` (the declarator carried no brackets). A
-            // pointer-to-array parameter (`Node *p`, leading `*` consumed
-            // above) already has the aggregate-backed tag.
+            // typedef whose alias is an array and no derivation of the
+            // declarator took: bounds absorb it into `array_size`, and a
+            // pointer, leading (`A *p`, consumed above) or grouped
+            // (`A (*p)[2]`), makes the parameter a pointer to it.
             let typedef_array = array_size == 0
                 && self.pending.typedef_base_array_size != 0
-                && leading_ptr_count == 0;
+                && !self.pending.base_array_taken;
             let adjusted = array_size != 0 || typedef_array;
             if adjusted {
                 let dims = if typedef_array {
@@ -655,7 +680,7 @@ impl Compiler {
             // A parameter has automatic storage, which no named address
             // space covers (pointers into one are fine: the qualifier
             // then sits on the pointee).
-            if super::types::segment_of_object_ty(full_ty).is_some() {
+            if crate::badc_codegen::types::segment_of_object_ty(full_ty).is_some() {
                 return Err(self.compile_err(
                     Code::INVALID_DECLARATION,
                     "a named address space requires static storage",
@@ -667,6 +692,7 @@ impl Compiler {
             self.symbols[param_idx].incomplete_enum_tag = base_enum_tag;
             self.symbols[param_idx].binding.decl_spelling = self.decl_spelling(base_spelling);
             self.symbols[param_idx].binding.maybe_unused = param_maybe_unused;
+            self.symbols[param_idx].binding.deprecated = param_deprecated;
             self.symbols[param_idx].binding.register_storage = register;
             self.symbols[param_idx].array_size = 0;
             self.symbols[param_idx].is_zero_len_array = false;
@@ -716,6 +742,7 @@ impl Compiler {
             form,
             enum_tags,
             fn_types,
+            spelled,
             sizes: Vec::new(),
             tags: Vec::new(),
             enumerators: Vec::new(),
@@ -779,5 +806,20 @@ impl Compiler {
                 super::super::token::describe(self.lex.tk)
             ),
         )
+    }
+}
+
+/// An unnamed parameter's spelling: its base type's, and the `restrict` of
+/// its outermost pointer.
+fn unnamed_param(
+    base: crate::badc_codegen::symbol::DeclSpelling,
+    outer_restrict: bool,
+) -> super::zig_record::ParamSpelling {
+    super::zig_record::ParamSpelling {
+        sym: None,
+        spelling: crate::badc_codegen::symbol::DeclSpelling {
+            outer_restrict,
+            ..base
+        },
     }
 }

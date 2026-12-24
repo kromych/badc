@@ -33,14 +33,14 @@ Disassembly of section .text:
                	leaq	(%rsp), %rcx
                	andq	$0x3f, %rcx
                	leaq	0x60(%rsp), %rax
-               	andq	$0x1f, %rax
-               	orq	%rcx, %rax
+               	andl	$0x1f, %eax
+               	orl	%ecx, %eax
                	leaq	0x40(%rsp), %rdx
                	andq	$0x3f, %rdx
-               	orq	%rdx, %rax
+               	orl	%edx, %eax
                	leaq	0x80(%rsp), %rsi
-               	andq	$0x1f, %rsi
-               	orq	%rsi, %rax
+               	andl	$0x1f, %esi
+               	orl	%esi, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x1, %eax

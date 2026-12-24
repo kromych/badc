@@ -47,12 +47,11 @@ Disassembly of section .text:
 
 <reread>:
                	sdiv	x2, x0, x1
-               	mov	x17, #0x3e8             // =1000
-               	mul	x3, x2, x17
-               	msub	x2, x2, x1, x0
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
-               	add	x2, x3, x2
+               	mov	x3, #0x3e8              // =1000
+               	msub	x4, x2, x1, x0
+               	add	x4, x4, x4, lsl #2
+               	lsl	x4, x4, #1
+               	madd	x2, x2, x3, x4
                	add	x0, x2, x0
                	sub	x0, x0, x1
                	ret
@@ -81,16 +80,14 @@ Disassembly of section .text:
                	lsr	x4, x0, #1
                	umulh	x4, x4, x6
                	lsr	x4, x4, #1
-               	mul	x7, x4, x5
-               	sub	x0, x0, x7
+               	msub	x0, x4, x5, x0
                	madd	x3, x0, x2, x3
                	add	x1, x1, #0x1
                	add	x2, x2, #0x1
                	mov	x0, x4
                	cbnz	x0, <addr>
-               	mov	x17, #0x64              // =100
-               	mul	x0, x3, x17
-               	add	x0, x0, x1
+               	mov	x0, #0x64               // =100
+               	madd	x0, x3, x0, x1
                	ret
 
 <chain>:
@@ -98,9 +95,8 @@ Disassembly of section .text:
                	add	x0, x0, x1
                	sdiv	x17, x0, x2
                	msub	x0, x17, x2, x0
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	add	x0, x1, x0
+               	mov	x2, #0x3e8              // =1000
+               	madd	x0, x1, x2, x0
                	ret
 
 <by_const>:
@@ -118,9 +114,8 @@ Disassembly of section .text:
                	smulh	x1, x0, x1
                	asr	x1, x1, #2
                	add	x1, x1, x1, lsr #63
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x3, #0xa                // =10
+               	msub	x0, x1, x3, x0
                	add	x0, x2, x0
                	ret
 

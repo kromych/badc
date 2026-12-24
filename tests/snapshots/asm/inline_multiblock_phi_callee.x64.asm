@@ -141,7 +141,7 @@ Disassembly of section .text:
                	addq	%rdi, %rdx
                	addq	%rdx, %rsi
                	movq	%rax, %rdx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	movq	%rdx, %rdi
                	negq	%rdi
                	testl	%edx, %edx

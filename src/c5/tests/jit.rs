@@ -98,21 +98,12 @@ const PROCESS_WIDE: &str = "a vectored handler is the process's, so it sees the 
 const THREADS: &str = "the JIT unmaps a program once its main returns, while a detached \
     thread may still run its code, and runs main on a thread whose exit runs the \
     destructors main's keys leave set";
-/// TODO(#2334): the JIT runs `main` on a thread of its own.
+/// `badc --jit` runs these as the process's own (`cli_fixture_smoke`).
 #[cfg(not(windows))]
-const MAIN_THREAD: &str = "the JIT runs main on a thread of its own in a process with others";
+const MAIN_THREAD: &str =
+    "an in-process run calls main on a thread of its own in a process with others";
 #[cfg(target_os = "macos")]
-const HOST_GAPS: &[(&str, &str)] = &[
-    (
-        "printf_family_formats_c99_conversions.c",
-        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
-    ),
-    (
-        "printf_sharp_flag_on_infinity_and_nan_keeps_width_sign_and_counts.c",
-        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
-    ),
-    ("pthread_lifecycle.c", MAIN_THREAD),
-];
+const HOST_GAPS: &[(&str, &str)] = &[("pthread_lifecycle.c", MAIN_THREAD)];
 #[cfg(target_os = "linux")]
 const HOST_GAPS: &[(&str, &str)] = &[
     ("pthread_rwlock_spin_barrier_and_attributes.c", MAIN_THREAD),
@@ -190,7 +181,9 @@ impl Drop for Turn {
 }
 
 /// Run the program `src` under [`C_LIBRARY_STATE`] and its own turn: alone
-/// when it sets the process's C library state, else beside the others.
+/// when it sets the process's C library state, else beside the others. A
+/// program that ran alone leaves the C locale, in which each program starts
+/// (C17 7.11.1.1p4).
 pub(super) fn beside_others<R>(src: &str, run: impl FnOnce() -> R) -> R {
     let _turn = Turn::take(src);
     if [
@@ -215,12 +208,53 @@ pub(super) fn beside_others<R>(src: &str, run: impl FnOnce() -> R) -> R {
     .any(|call| src.contains(call))
     {
         let _alone = C_LIBRARY_STATE.write().unwrap_or_else(|e| e.into_inner());
+        let _locale = CLocale;
         #[cfg(unix)]
         super::signals::set_process_mask(&super::signals::Set::empty());
         run()
     } else {
         let _shared = C_LIBRARY_STATE.read().unwrap_or_else(|e| e.into_inner());
         run()
+    }
+}
+
+/// Sets the locale of each C library the programs bind to "C" when dropped.
+struct CLocale;
+
+impl Drop for CLocale {
+    fn drop(&mut self) {
+        use core::ffi::{c_char, c_int};
+        type SetLocale = unsafe extern "C" fn(c_int, *const c_char) -> *mut c_char;
+        #[cfg(unix)]
+        let libraries: [SetLocale; 1] = {
+            unsafe extern "C" {
+                fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
+            }
+            [setlocale]
+        };
+        #[cfg(windows)]
+        let libraries = [c"msvcrt.dll", c"ucrtbase.dll"]
+            .into_iter()
+            .filter_map(|dll| {
+                use core::ffi::c_void;
+                unsafe extern "system" {
+                    fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
+                    fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+                }
+                let module = unsafe { GetModuleHandleA(dll.as_ptr()) };
+                let f = (!module.is_null())
+                    .then(|| unsafe { GetProcAddress(module, c"setlocale".as_ptr()) });
+                // SAFETY: the C library's `setlocale` has this signature.
+                f.filter(|f| !f.is_null())
+                    .map(|f| unsafe { core::mem::transmute::<*mut c_void, SetLocale>(f) })
+            });
+        #[cfg(target_os = "linux")]
+        const LC_ALL: c_int = 6;
+        #[cfg(not(target_os = "linux"))]
+        const LC_ALL: c_int = 0;
+        for setlocale in libraries {
+            unsafe { setlocale(LC_ALL, c"C".as_ptr()) };
+        }
     }
 }
 
@@ -498,7 +532,6 @@ fn jit_exit_native_optimized(src: &str, args: &[&str]) -> i32 {
 /// packed away either way, so the string the kept one reads still prints.
 #[test]
 fn the_jit_builds_a_units_ssa_once() {
-    use crate::c5::codegen::ssa::shadow::SSA_BUILDS;
     let src = "static int unused(void) { return printf(\"%s\", \"dropped\"); }\n\
                static const char *word(int i) { return i ? \"kept\" : \"none\"; }\n\
                int main(int argc, char **argv) { return word(argc)[0] == 'k' ? 42 : 1; }\n";
@@ -506,23 +539,26 @@ fn the_jit_builds_a_units_ssa_once() {
         .compile()
         .expect("compile failed");
     for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
-        let before = SSA_BUILDS.with(|n| n.get());
+        let before = crate::badc_codegen::ssa::thread_state::work().ssa_builds;
         let exit = beside_others(src, || {
             jit_run_with_options(&program, &["once".to_string()], opts, &mut |_| {})
         })
         .expect("jit_run_with_options failed");
         assert_eq!(exit, 42);
-        assert_eq!(SSA_BUILDS.with(|n| n.get()) - before, 1);
+        assert_eq!(
+            crate::badc_codegen::ssa::thread_state::work().ssa_builds - before,
+            1
+        );
     }
 }
 
 // ---- Smoke tests, same shapes as src/c5/tests/native_elf.rs but
 //      driven through the JIT loader. ----
 
-// Release-only (see CLAUDE.md): the call is large and its cost is in the
-// emit, which debug builds do not exercise for parity.
-#[cfg(all(not(debug_assertions), target_arch = "aarch64"))]
+// Release-only: the call is large and its cost is in the emit.
+#[cfg(target_arch = "aarch64")]
 #[test]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn far_stack_arguments_reach_their_slots() {
     let src = super::far_stack_args_source();
     assert_eq!(jit_exit(&src, &["jit-far-stack-args"]), 42);
@@ -535,7 +571,7 @@ fn far_stack_arguments_reach_their_slots() {
 /// Values past the allocator's graph bound share slots only with values
 /// not live beside them, at -O0 and -O. Release-only: the function is
 /// large and its cost is in the allocation.
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 #[test]
 fn crowded_values_keep_their_slots() {
     let src = super::crowded_values_source();
@@ -716,6 +752,19 @@ int main(void) {
     );
 }
 
+/// A program starts in the C locale (C17 7.11.1.1p4) when one run before it
+/// in the test process set another.
+#[test]
+fn a_program_starts_in_the_c_locale_another_left() {
+    let set = "#include <locale.h>\nint main(void) {\n\
+        return !setlocale(LC_ALL, \"C.UTF-8\") && !setlocale(LC_ALL, \"en_US.UTF-8\")\n\
+            && !setlocale(LC_ALL, \".1252\");\n}\n";
+    assert_eq!(jit_exit(set, &[]), 0, "no locale besides C to set");
+    let read = "#include <locale.h>\n#include <string.h>\n\
+        int main(void) { return strcmp(setlocale(LC_ALL, 0), \"C\") != 0; }\n";
+    assert_eq!(jit_exit(read, &[]), 0);
+}
+
 /// A program's exception handlers end with its run: the vectored handlers it
 /// leaves registered are removed and the top-level filter it replaced is
 /// restored as its code is freed, so an exception the process raises later
@@ -751,6 +800,98 @@ fn a_programs_exception_handlers_end_with_its_run() {
     // A panic raises an exception, which the process's vectored handlers see.
     let caught = std::panic::catch_unwind(|| panic!("after the run"));
     assert!(caught.is_err());
+}
+
+/// The system removes a vectored handler without waiting for the calls to
+/// it, and another thread can be in one when the program's run ends: the
+/// program's code is freed once the call has returned.
+#[cfg(windows)]
+#[test]
+fn a_programs_code_outlasts_a_call_to_its_handler() {
+    use crate::badc_backend::RELEASE_WAITS;
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering::SeqCst;
+    unsafe extern "system" {
+        fn CreateEventA(attributes: usize, manual: i32, set: i32, name: usize) -> *mut c_void;
+        fn SetEvent(event: *mut c_void) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn RaiseException(code: u32, flags: u32, count: u32, arguments: usize);
+    }
+    let [added, entered, go] = [(); 3].map(|_| unsafe { CreateEventA(0, 1, 0, 0) });
+    let src = format!(
+        "#include <windows.h>\n\
+        static LONG WINAPI hold(EXCEPTION_POINTERS *e) {{\n\
+            if (e->ExceptionRecord->ExceptionCode != 0xE0002977)\n\
+                return EXCEPTION_CONTINUE_SEARCH;\n\
+            SetEvent((HANDLE){entered:p});\n\
+            WaitForSingleObject((HANDLE){go:p}, INFINITE);\n\
+            return EXCEPTION_CONTINUE_EXECUTION;\n\
+        }}\n\
+        int main(void) {{\n\
+            if (!AddVectoredExceptionHandler(1, hold)) return 1;\n\
+            SetEvent((HANDLE){added:p});\n\
+            WaitForSingleObject((HANDLE){entered:p}, INFINITE);\n\
+            return 0;\n\
+        }}\n"
+    );
+    let alone = C_LIBRARY_STATE.write().unwrap_or_else(|e| e.into_inner());
+    let waits = RELEASE_WAITS.load(SeqCst);
+    let run = std::thread::spawn(move || jit_exit_held(&src, &["jit-handler-call"]));
+    while unsafe { WaitForSingleObject(added, 10) } != 0 {
+        assert!(
+            !run.is_finished(),
+            "the program ended before adding its handler"
+        );
+    }
+    let raise = std::thread::spawn(|| unsafe { RaiseException(0xE000_2977, 0, 0, 0) });
+    while RELEASE_WAITS.load(SeqCst) == waits {
+        assert!(
+            !run.is_finished(),
+            "the run ended with a call to its handler in progress"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    unsafe { SetEvent(go) };
+    raise.join().expect("the raising thread");
+    assert_eq!(run.join().expect("the run"), 0);
+    drop(alone);
+    for event in [added, entered, go] {
+        unsafe { CloseHandle(event) };
+    }
+}
+
+/// A call to a program's vectored handler that ends its thread, as `exit` in
+/// one does, holds back no run's end.
+#[cfg(windows)]
+#[test]
+fn a_handler_call_that_ends_its_thread_holds_back_no_run() {
+    let src = "#include <windows.h>\n#include <stdlib.h>\n\
+        static DWORD owner;\n\
+        static LONG WINAPI leave(EXCEPTION_POINTERS *e) {\n\
+            if (GetCurrentThreadId() != owner) return EXCEPTION_CONTINUE_SEARCH;\n\
+            exit(3);\n\
+        }\n\
+        int main(void) {\n\
+            owner = GetCurrentThreadId();\n\
+            if (!AddVectoredExceptionHandler(1, leave)) return 1;\n\
+            RaiseException(0xE0002978, 0, 0, NULL);\n\
+            return 2;\n\
+        }\n";
+    let run = std::thread::spawn(|| {
+        let _shared = C_LIBRARY_STATE.read().unwrap_or_else(|e| e.into_inner());
+        jit_exit_held(src, &["jit-handler-exit"])
+    });
+    let start = std::time::Instant::now();
+    while !run.is_finished() {
+        let waited = start.elapsed();
+        assert!(
+            waited.as_secs() < 60,
+            "the run has waited {waited:?} for its handler's call"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(run.join().expect("the run"), 3);
 }
 
 /// Inline asm reaches an imported object through its GOT slot, which stands
@@ -1241,6 +1382,27 @@ fn const_scalar_load_folds_to_its_initializer() {
     assert_eq!(jit_exit_native_optimized(src, &["jit-const-scalar"]), 8);
 }
 
+/// A vector built lane by lane from loads and read back lane by lane leaves
+/// its inserts unread: each load is still performed for the scalar reader,
+/// not left to a lane insert that emits nothing.
+#[test]
+fn a_lane_load_whose_insert_is_unread_is_performed() {
+    let src = "typedef float f4 __attribute__((vector_size(16)));\n\
+        static const float in[4] = {1.5f, -2.25f, 3.125f, 0.5f};\n\
+        __attribute__((noinline)) static int lanes(const float *p) {\n\
+            f4 v;\n\
+            v[0] = p[0]; v[1] = p[1]; v[2] = p[2]; v[3] = p[3];\n\
+            return (v[0] == 1.5f) | (v[1] == -2.25f) << 1 | (v[2] == 3.125f) << 2\n\
+                | (v[3] == 0.5f) << 3;\n\
+        }\n\
+        int main(void) { return lanes(in); }\n";
+    assert_eq!(jit_exit(src, &["jit-unread-lane-insert"]), 15);
+    assert_eq!(
+        jit_exit_native_optimized(src, &["jit-unread-lane-insert-O"]),
+        15
+    );
+}
+
 #[test]
 fn return_zero() {
     assert_eq!(jit_exit("int main() { return 0; }", &["jit-ret0"]), 0);
@@ -1335,7 +1497,7 @@ fn while_loop_terminates() {
 #[cfg(feature = "std")]
 fn while_loop_promotes_counter_through_phi_under_phi_promote() {
     use crate::Target;
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let src = r#"
         int main() {
             int i;
@@ -1356,7 +1518,7 @@ fn while_loop_promotes_counter_through_phi_under_phi_promote() {
         let mut funcs =
             produce_ssa_funcs(&program, Target::host(), false, true).expect("produce_ssa_funcs");
         for f in &mut funcs {
-            crate::c5::codegen::ssa::mem2reg::run(f);
+            crate::badc_codegen::ssa::mem2reg::run(f);
         }
         let main = funcs
             .iter()
@@ -1364,15 +1526,15 @@ fn while_loop_promotes_counter_through_phi_under_phi_promote() {
             .expect("main not found");
         main.insts
             .iter()
-            .filter(|i| matches!(i, crate::c5::ir::Inst::Phi { .. }))
+            .filter(|i| matches!(i, crate::badc_codegen::ir::Inst::Phi { .. }))
             .count()
     };
     // Scope the promotion flag to the current test thread so a
     // concurrent test on a different thread is not affected.
     let phis_off =
-        crate::c5::codegen::ssa::mem2reg::with_phi_promote_override(false, count_phis_in_main);
+        crate::badc_codegen::ssa::mem2reg::with_phi_promote_override(false, count_phis_in_main);
     let (phis_on, result) =
-        crate::c5::codegen::ssa::mem2reg::with_phi_promote_override(true, || {
+        crate::badc_codegen::ssa::mem2reg::with_phi_promote_override(true, || {
             (
                 count_phis_in_main(),
                 jit_exit_native_optimized(src, &["jit-phi-promote"]),
@@ -1461,7 +1623,7 @@ fn dead_phi_exit_move_does_not_clobber_return_under_phi_promote() {
             return 0;
         }
     "#;
-    let result = crate::c5::codegen::ssa::mem2reg::with_phi_promote_override(true, || {
+    let result = crate::badc_codegen::ssa::mem2reg::with_phi_promote_override(true, || {
         jit_exit_native_optimized(src, &["jit-dead-phi"])
     });
     assert_eq!(result, 0, "dead-phi exit-move clobbered the return value");
@@ -1485,7 +1647,7 @@ fn phi_predecessor_parallel_copy_handles_reg_spill_conflict() {
     path.push("ssa_call_result_spill.c");
     let src =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(3, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(3, 2, || {
         jit_exit(&src, &["phi-parallel-copy"])
     });
     assert_eq!(
@@ -1525,7 +1687,7 @@ fn spill_slot_beyond_imm12_reach() {
     src.push_str(&format!("  return s == {expected} ? 7 : 0;\n"));
     src.push_str("}\n");
     src.push_str("int main() { return (int)f(); }\n");
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit_native_optimized(&src, &["spill-imm12-reach"])
     });
     assert_eq!(
@@ -1553,7 +1715,7 @@ fn modulo_with_spilled_divisor_under_pressure() {
             return s; // 1 + 3 + 5 = 9
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["mod-spill"])
     });
     assert_eq!(
@@ -1592,7 +1754,7 @@ fn aggregate_parts_under_pressure() {
             return g_sum == 6674 ? 0 : 1;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit_native_optimized(src, &["aggregate-parts-pressure"])
     });
     assert_eq!(
@@ -1622,7 +1784,7 @@ fn fp_param_incoming_reg_clobber_under_pressure() {
             return sum4(1.0f, 2.0, 3.0f, 4.0) == 10.0 ? 0 : 5;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit(src, &["fp-param-incoming-clobber"])
     });
     assert_eq!(
@@ -1660,7 +1822,7 @@ fn indirect_call_spilled_target_under_pressure() {
             return run(&t, a, 5, b, 9) == 3085 ? 0 : 1;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(3, 3, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(3, 3, || {
         jit_exit_native_optimized(src, &["indirect-spill-target"])
     });
     assert_eq!(
@@ -1704,11 +1866,11 @@ fn inline_asm_operands_under_pressure() {
             return asm_sum5(6, 7, 8, 9, 12) == 42 ? 0 : 1;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit(src, &["asm-operands-pressure"])
     });
     assert_eq!(result, 0, "asm operand captured from a shifted spill slot");
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit_native_optimized(src, &["asm-operands-pressure-opt"])
     });
     assert_eq!(
@@ -1753,14 +1915,14 @@ fn register_asm_variable_pinned_to_staging_scratch_neighbor() {
     );
     // Under a 2-register cap the operands spill, so the staging exercises
     // the scratch path that must not reuse the bound register.
-    let capped = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let capped = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit(src, &["reg-asm-scratch-neighbor-cap"])
     });
     assert_eq!(
         capped, 0,
         "bound register not honored under register pressure"
     );
-    let capped_opt = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let capped_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit_native_optimized(src, &["reg-asm-scratch-neighbor-cap-opt"])
     });
     assert_eq!(
@@ -1804,14 +1966,14 @@ fn inline_asm_memory_output_to_local_under_pressure() {
             return asm_store4(6, 7, 8, 9) == 9876 ? 0 : 1;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit(src, &["asm-mem-output-pressure"])
     });
     assert_eq!(
         result, 0,
         "inline-asm memory output captured a corrupt destination address under pressure"
     );
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit_native_optimized(src, &["asm-mem-output-pressure-opt"])
     });
     assert_eq!(
@@ -1839,7 +2001,7 @@ fn division_with_spilled_dividend_under_pressure() {
             return s; // 100+50+33+25+20+16 = 244
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["div-spill"])
     });
     assert_eq!(
@@ -1885,7 +2047,7 @@ fn variadic_va_list_survives_spilled_operands_under_pressure() {
             return sum(3, 11, 22, 33); // 2 * 66 = 132
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["va-spill"])
     });
     assert_eq!(
@@ -1980,7 +2142,7 @@ fn division_with_call_result_divisor_and_spilled_dst_under_pressure() {
             return (int)(acc + g[3]); // 1000/3/3/3/3/3/3 = 1
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit_native_optimized(src, &["div-call-spill"])
     });
     assert_eq!(
@@ -2007,7 +2169,7 @@ fn multiply_by_immediate_with_spilled_result_under_pressure() {
             return s; // 7 * (0+1+2+3+4+5) = 105
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["mul-imm-spill"])
     });
     assert_eq!(
@@ -2042,7 +2204,7 @@ fn and_with_low_32_bit_mask_lowers_without_scratch() {
             return (int)(s & 0xffffffffUL); // 0x44657799
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["and-lo32-mask"])
     });
     assert_eq!(
@@ -2200,7 +2362,7 @@ fn fp_diamond_phi_under_pressure() {
             return (int)t; // 15 + 15 = 30
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(8, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(8, 1, || {
         jit_exit(src, &["fp-diamond"])
     });
     assert_eq!(
@@ -2230,7 +2392,7 @@ fn fp_loop_carried_phi_under_pressure() {
             return (int)sum; // 1.5+2.5+3+4+9 = 20
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(8, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(8, 1, || {
         jit_exit(src, &["fp-loop-acc"])
     });
     assert_eq!(
@@ -2304,14 +2466,14 @@ fn fp_load_into_spill_preserves_live_operand_under_pressure() {
             return (int)r;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["fp-load-spill-operand"])
     });
     assert_eq!(
         result, 22,
         "an FP load into a spill slot staged through a pooled d-register and clobbered a live operand"
     );
-    let result_opt = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit_native_optimized(src, &["fp-load-spill-operand-opt"])
     });
     assert_eq!(
@@ -2360,14 +2522,14 @@ fn mcpy_src_scratch_preserves_live_pointer_under_pressure() {
             return (g_seen == &ctx) ? 42 : 7;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 8, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 8, || {
         jit_exit(src, &["mcpy-src-scratch"])
     });
     assert_eq!(
         result, 42,
         "Mcpy source scratch clobbered a live pointer the allocator parked in rcx"
     );
-    let result_opt = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 8, || {
+    let result_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 8, || {
         jit_exit_native_optimized(src, &["mcpy-src-scratch-opt"])
     });
     assert_eq!(
@@ -2389,7 +2551,7 @@ fn fp_load_f64_into_spill_preserves_live_operand_under_pressure() {
             return (int)r;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["fp-load-f64-spill-operand"])
     });
     assert_eq!(
@@ -2425,14 +2587,14 @@ fn fp_inttofp_cast_into_spill_preserves_live_operand_under_pressure() {
             return (int)(g_phase[2] * -1000.0);
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["fp-inttofp-spill-operand"])
     });
     assert_eq!(
         result, 2748,
         "an IntToFp cast into a spill slot staged through a pooled d-register and clobbered a live operand"
     );
-    let result_opt = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit_native_optimized(src, &["fp-inttofp-spill-operand-opt"])
     });
     assert_eq!(
@@ -2659,6 +2821,62 @@ fn an_asm_label_naming_a_unit_function_binds_to_it() {
     }
 }
 
+/// A declaration whose asm label names an internal definition of the unit
+/// binds to it, as an assembler binds a reference within its file, and the
+/// definition is kept though nothing else names it.
+#[test]
+fn an_asm_label_naming_an_internal_definition_keeps_it() {
+    let src = "static int val __asm__(\"il_val\") = 40;\n\
+               extern int ext __asm__(\"il_val\");\n\
+               static int impl(void) __asm__(\"il_impl\");\n\
+               static int impl(void) { return 2; }\n\
+               extern int proto(void) __asm__(\"il_impl\");\n\
+               int main(void) { return ext + proto() == 42 ? 0 : 1; }\n";
+    if !cfg!(target_os = "macos") {
+        assert_eq!(jit_exit(src, &[]), 0);
+    }
+    #[cfg(feature = "native-emit")]
+    for target in [crate::Target::LinuxAarch64, crate::Target::LinuxX64] {
+        let program = Compiler::with_options(super::with_prelude(src), target, Default::default())
+            .compile()
+            .expect("compile");
+        for optimize in [false, true] {
+            let opts = NativeOptions {
+                optimize,
+                ..NativeOptions::default()
+            };
+            let image = crate::emit_native_with_options(&program, target, opts);
+            assert!(image.is_ok(), "{target:?} -O={optimize}: {:?}", image.err());
+        }
+    }
+}
+
+/// On Mach-O the image defines ld64's `section$start$seg$sect` and
+/// `section$end$seg$sect` for each `seg,sect` section the unit names, and
+/// keeps the section's objects and functions contiguous between them.
+#[cfg(target_os = "macos")]
+#[test]
+fn ld64_section_bounds_enclose_a_named_section() {
+    let src = "__attribute__((used, section(\"__DATA,__mysect\"))) static int a = 1;\n\
+               int gap = 5;\n\
+               __attribute__((used, section(\"__DATA,__mysect\"))) static int b = 2;\n\
+               extern int ds __asm(\"section$start$__DATA$__mysect\");\n\
+               extern int de __asm(\"section$end$__DATA$__mysect\");\n\
+               __attribute__((noinline, section(\"__TEXT,__mytext\"))) int f(void) { return 1; }\n\
+               int h(void) { return gap; }\n\
+               __attribute__((noinline, section(\"__TEXT,__mytext\"))) int g(void) { return 2; }\n\
+               extern char ts __asm(\"section$start$__TEXT$__mytext\");\n\
+               extern char te __asm(\"section$end$__TEXT$__mytext\");\n\
+               int main(void) {\n\
+                   if ((char *)&de - (char *)&ds != 8 || ds + (&ds)[1] != 3) return 1;\n\
+                   char *lo = (char *)f < (char *)g ? (char *)f : (char *)g;\n\
+                   char *hi = (char *)f < (char *)g ? (char *)g : (char *)f;\n\
+                   if (lo != &ts || hi >= &te) return 2;\n\
+                   return f() + g() + h() == 8 ? 0 : 3;\n\
+               }\n";
+    assert_eq!(jit_exit(src, &[]), 0);
+}
+
 /// A program that empties the environment runs in a process of its own, so
 /// the test process keeps the `PATH` the system C driver it starts needs.
 #[test]
@@ -2799,7 +3017,7 @@ fn variable_shift_to_spill_under_pressure() {
             return (int)(r & 0xffu); // 200
         }
     "#;
-    let cap = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(3, 2, || {
+    let cap = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(3, 2, || {
         jit_exit(src, &["shift-spill-cap"])
     });
     assert_eq!(
@@ -2816,7 +3034,7 @@ fn dead_strip_drops_unused_static_function() {
     // references is dropped before codegen. The entry, a called static, and
     // an external function all survive; only the unreferenced static is gone.
     use crate::Target;
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let src = "static int never_called(int x){return x+100;}\n\
                static int helper(int x){return x*2;}\n\
                int used_export(int x){return x-1;}\n\
@@ -2849,7 +3067,7 @@ fn asm_template_leading_token_is_not_a_reference() {
     // does. `8:` covers the mnemonic that leads its statement behind a label.
     // The operand spells the static as the host's assembly does.
     use crate::Target;
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let callee = if cfg!(target_vendor = "apple") {
         "_target"
     } else {
@@ -2886,6 +3104,31 @@ fn jit_resolves_pointer_to_extern_data() {
     let src = "extern char **environ;\n\
                char ***p = &environ;\n\
                int main(void) { return (*p == 0) ? 1 : 0; }\n";
+    assert_eq!(jit_exit(src, &[]), 0);
+}
+
+/// `__dso_handle`, the Itanium C++ ABI's image handle, resolves under the JIT
+/// as a native link defines it: the host executable's Mach-O header on
+/// macOS, where `__cxa_atexit` takes it, the runtime's self-pointing object
+/// on Linux.
+#[cfg(unix)]
+#[test]
+fn jit_defines_dso_handle_as_a_native_link_does() {
+    let src = "extern char __dso_handle;\n\
+               void *slot = &__dso_handle;\n\
+               #ifdef __APPLE__\n\
+               int __cxa_atexit(void (*)(void *), void *, void *);\n\
+               static void bye(void *p) { (void)p; }\n\
+               #endif\n\
+               int main(void) {\n\
+                   if (slot != (void *)&__dso_handle) return 1;\n\
+               #ifdef __APPLE__\n\
+                   if (*(const unsigned *)slot != 0xfeedfacf) return 2;\n\
+                   return __cxa_atexit(bye, 0, &__dso_handle);\n\
+               #else\n\
+                   return *(void **)slot != slot;\n\
+               #endif\n\
+               }\n";
     assert_eq!(jit_exit(src, &[]), 0);
 }
 
@@ -3013,6 +3256,12 @@ fn undefined_extern_object_is_a_link_error() {
         msg.contains("undefined reference to `missing_obj`"),
         "{msg}"
     );
+}
+
+/// [`super::ATEXIT_BY_ADDRESS`]: the JIT serves `atexit` by name.
+#[test]
+fn atexit_is_a_function_under_the_jit() {
+    assert_eq!(jit_exit(super::ATEXIT_BY_ADDRESS, &[]), 0);
 }
 
 /// C99 7.20.4.3p2: `exit` runs the registered atexit handlers, and the
@@ -3275,7 +3524,7 @@ fn a_failed_load_leaves_the_loaded_modules_callable() {
     let add: extern "C" fn(i32, i32) -> i32 =
         unsafe { core::mem::transmute(module.symbol("add").expect("add")) };
     assert_eq!(add(2, 3), 5);
-    crate::c5::codegen::FAIL_ONCE_PLACED.with(|f| f.set(true));
+    crate::badc_backend::FAIL_ONCE_PLACED.with(|f| f.set(true));
     let failed = load("int one(void) { return 1; }");
     assert!(failed.is_err(), "the load was to fail once placed");
     assert_eq!(add(2, 3), 5);

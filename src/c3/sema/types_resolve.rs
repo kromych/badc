@@ -5,7 +5,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Analyzer, has_attr};
+use super::stmt::InitRule;
+use super::{Analyzer, LayoutDeclKind, has_attr};
 use crate::c3::ast::{
     BitstructDecl, EnumDecl, PrimType, StructDecl, StructMember, TypeExpr, TypeExprKind,
 };
@@ -15,6 +16,18 @@ use crate::c3::types::{
     BitFieldInfo, BitstructLayout, ConstVal, EnumLayout, EnumVariantLayout, FieldLayout,
     StructLayout, TypeId, TypeKind, align_up,
 };
+
+/// How to lower an implicit conversion permitted by the type-group rules.
+enum Implicit {
+    Cast,
+    Numeric,
+    Member(u64),
+    ArrayToVector(TypeId, u64),
+    SequenceToSlice(TypeId, u64),
+    PointerToSlice(TypeId, u64),
+    Object(TypeId),
+    Upcast(u64),
+}
 
 impl Analyzer {
     pub(crate) fn resolve_type(&mut self, te: &TypeExpr) -> TypeId {
@@ -67,7 +80,7 @@ impl Analyzer {
                 if self.has_unresolved_typedef(e) {
                     if !self.in_defined_probe {
                         self.pending_array_elem_checks
-                            .push((self.cur_unit_idx, e, te.span));
+                            .push((self.cur_unit_idx, e, te.span, None));
                     }
                 } else if !self.is_valid_array_or_slice_elem(e) {
                     self.fatal_err(
@@ -82,12 +95,8 @@ impl Analyzer {
             }
             TypeExprKind::Array(inner, len_expr) => {
                 let e = self.resolve_type(inner);
-                if self.has_unresolved_typedef(e) {
-                    if !self.in_defined_probe {
-                        self.pending_array_elem_checks
-                            .push((self.cur_unit_idx, e, te.span));
-                    }
-                } else if !self.is_valid_array_or_slice_elem(e) {
+                let unresolved = self.has_unresolved_typedef(e);
+                if !unresolved && !self.is_valid_array_or_slice_elem(e) {
                     self.fatal_err(
                         te.span,
                         format!(
@@ -95,16 +104,10 @@ impl Analyzer {
                             self.types.type_name(e)
                         ),
                     );
-                } else if !self.in_defined_probe
-                    && !self
-                        .unit_external_only
-                        .get(self.cur_unit_idx)
-                        .copied()
-                        .unwrap_or(false)
-                {
-                    self.pending_array_elem_checks
-                        .push((self.cur_unit_idx, e, te.span));
                 }
+                // A field may be a pointer to an array of the enclosing
+                // type. Check the byte limit once its layout is available.
+                let defer_size = !self.layouts_in_progress.is_empty() && !self.in_defined_probe;
                 let len_err_before = self.errors.len();
                 let len = match self.eval_const_int(len_expr) {
                     None => {
@@ -126,6 +129,12 @@ impl Analyzer {
                         self.err(len_expr.span, "An array may not have zero length.");
                         1
                     }
+                    Some(n) if n as u128 > super::validate_types::MAX_TYPE_BYTE_SIZE => {
+                        self.err(te.span, "Type size exceeds maximum allowed size.");
+                        1
+                    }
+                    Some(n) if defer_size => n as u64,
+                    Some(_) if !self.require_layout(e) => 1,
                     Some(n) => {
                         let esz = u128::from(self.types.size_of(e).max(1));
                         if (n as u128).saturating_mul(esz)
@@ -138,6 +147,22 @@ impl Analyzer {
                         }
                     }
                 };
+                if !self.in_defined_probe
+                    && (defer_size
+                        || unresolved
+                        || !self
+                            .unit_external_only
+                            .get(self.cur_unit_idx)
+                            .copied()
+                            .unwrap_or(false))
+                {
+                    self.pending_array_elem_checks.push((
+                        self.cur_unit_idx,
+                        e,
+                        te.span,
+                        defer_size.then_some(len),
+                    ));
+                }
                 self.types.make_array(e, len)
             }
             TypeExprKind::InferredArray(inner) => {
@@ -145,7 +170,7 @@ impl Analyzer {
                 if self.has_unresolved_typedef(e) {
                     if !self.in_defined_probe {
                         self.pending_array_elem_checks
-                            .push((self.cur_unit_idx, e, te.span));
+                            .push((self.cur_unit_idx, e, te.span, None));
                     }
                 } else if !self.is_valid_array_or_slice_elem(e) {
                     self.fatal_err(
@@ -190,6 +215,7 @@ impl Analyzer {
                         self.err(len_expr.span, "A vector may not have a zero width.");
                         1
                     }
+                    Some(_) if !self.require_layout(e) => 1,
                     Some(n) => {
                         let bits = (n as u128)
                             .saturating_mul(u128::from(self.types.size_of(e).max(1)))
@@ -262,22 +288,13 @@ impl Analyzer {
                 }
             }
             TypeExprKind::Typeof(e) => self.resolve_typeof_preserving_fn(e),
-            TypeExprKind::EvalType(e) => {
-                if let Some(ConstVal::String(bytes)) = self.eval_const_expr(e)
-                    && let Ok(name) = core::str::from_utf8(&bytes)
-                {
-                    return self.resolve_type_by_name(name.trim(), te.span);
-                }
-                self.err(te.span, "$evaltype requires a compile-time string");
-                TypeId::INT
-            }
             TypeExprKind::CtTypefrom(e) => {
                 match self.eval_const_expr(e) {
                     Some(ConstVal::Typeid(raw_id)) => {
                         if let Some(tid) = self.find_type_by_stable_id(raw_id) {
                             return tid;
                         }
-                        self.err(te.span, "$typefrom: unknown typeid");
+                        self.err(te.span, "$Typefrom: unknown typeid");
                         return TypeId::INT;
                     }
                     Some(ConstVal::String(bytes)) => {
@@ -289,7 +306,7 @@ impl Analyzer {
                 }
                 self.err(
                     te.span,
-                    "$typefrom requires a compile-time typeid or type name",
+                    "$Typefrom requires a compile-time typeid or type name",
                 );
                 TypeId::INT
             }
@@ -758,6 +775,80 @@ impl Analyzer {
         fallback
     }
 
+    /// Computes the layout of the struct, union, or bitstruct `ty` holds by
+    /// value, through arrays, vectors, and distinct types, if it is not
+    /// computed yet, in the context of its declaration. False when that
+    /// layout is being computed: a member or size of the type needs itself,
+    /// reported at its declaration (c3c sema_decls.c, "Recursive definition").
+    pub(crate) fn require_layout(&mut self, ty: TypeId) -> bool {
+        let mut t = ty;
+        loop {
+            if self.unresolved_typedef_ids.contains(&t) && !self.resolve_layout_decl(t) {
+                return false;
+            }
+            match self.types.get(t).kind {
+                TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } => t = elem,
+                TypeKind::Distinct { inner, .. } | TypeKind::Optional(inner) => t = inner,
+                TypeKind::Struct(_) | TypeKind::Bitstruct(_) => break,
+                _ => return true,
+            }
+        }
+        self.resolve_layout_decl(t)
+    }
+
+    pub(super) fn resolve_layout_decl(&mut self, t: TypeId) -> bool {
+        if !self.types.lacks_layout(t) && !self.unresolved_typedef_ids.contains(&t) {
+            return true;
+        }
+        let Some(ld) = self.layout_decls.remove(&t) else {
+            let open = self.layouts_in_progress.iter_mut().find(|(p, ..)| *p == t);
+            if let Some((_, at, name)) = open
+                && let Some(name) = name.take()
+            {
+                let at = *at;
+                self.err(at, format!("Recursive definition of '{name}'."));
+            }
+            return false;
+        };
+        let (at, name) = match &ld.decl {
+            LayoutDeclKind::Struct(d) => (d.name_span, d.name.clone()),
+            LayoutDeclKind::Bitstruct(d) => (d.name_span, d.name.clone()),
+            LayoutDeclKind::Typedef(d) => (d.span, d.name.clone()),
+        };
+        // A failed alias probe can read a layout whose members still need
+        // other aliases. Retry that declaration with its dependencies in scope.
+        let mark = self.errors.len();
+        let original =
+            (self.probing_alias_at == Some(self.generic_depth)).then(|| self.types.get(t).clone());
+        self.layouts_in_progress.push((t, at, Some(name)));
+        self.in_decl_context(&ld.module, ld.unit, ld.env.as_deref(), |this| {
+            match &ld.decl {
+                LayoutDeclKind::Struct(decl) => {
+                    this.finish_struct_layout(&ld.module, t, decl);
+                    if original.is_none() || this.errors.len() == mark {
+                        this.record_resolved_struct(&ld.module, ld.unit, t, decl);
+                    }
+                }
+                LayoutDeclKind::Bitstruct(decl) => {
+                    this.finish_bitstruct_layout(&ld.module, t, decl)
+                }
+                LayoutDeclKind::Typedef(decl) => this.finish_typedef(&ld.module, t, decl),
+            }
+        });
+        self.layouts_in_progress.pop();
+        if let Some(original) = original
+            && self.errors.len() > mark
+        {
+            self.types.entries[t.index()] = original;
+            if matches!(ld.decl, LayoutDeclKind::Typedef(_)) {
+                self.unresolved_typedef_ids.insert(t);
+            }
+            self.layout_decls.insert(t, ld);
+            return false;
+        }
+        true
+    }
+
     pub(crate) fn finish_struct_layout(&mut self, mname: &str, tid: TypeId, decl: &StructDecl) {
         if !self
             .unit_external_only
@@ -774,16 +865,14 @@ impl Analyzer {
                 }
             }
         }
-        let packed = has_attr(&decl.attrs, "packed");
-        let explicit_align = self.eval_align_attr(&decl.attrs, decl.span);
         let qname = format!("{mname}::{}", decl.name);
         let mut field_tag_lists = Vec::new();
         let mut direct_members = Vec::new();
-        let (fields, size, mut align) = self.layout_member_list(
+        let (fields, size, align) = self.layout_member_list(
             &qname,
             &decl.members,
             decl.is_union,
-            packed,
+            (&decl.attrs, decl.span),
             &mut field_tag_lists,
             &mut direct_members,
         );
@@ -797,14 +886,7 @@ impl Analyzer {
             self.type_tags.insert(tid, stags);
         }
         self.struct_direct_members.insert(tid, direct_members);
-        if let Some(ea) = explicit_align {
-            align = align.max(ea);
-        }
-        let final_size = if packed && explicit_align.is_none() {
-            size
-        } else {
-            align_up(size, align)
-        };
+        let packed = has_attr(&self.expand_attrs(&decl.attrs), "packed");
         self.types.finish_struct(
             tid,
             StructLayout {
@@ -812,23 +894,10 @@ impl Analyzer {
                 is_union: decl.is_union,
                 packed,
                 fields,
-                size: final_size,
+                size,
                 align,
             },
         );
-    }
-
-    pub(super) fn collect_tag_attrs(
-        &mut self,
-        attrs: &[crate::c3::ast::Attribute],
-    ) -> Vec<crate::c3::ast::Attribute> {
-        if attrs.is_empty() {
-            return Vec::new();
-        }
-        self.expand_attrs(attrs)
-            .into_iter()
-            .filter(|a| a.name == "tag")
-            .collect()
     }
 
     fn layout_member_list(
@@ -836,14 +905,14 @@ impl Analyzer {
         parent_qname: &str,
         members: &[StructMember],
         is_union: bool,
-        packed: bool,
-        field_tags_out: &mut Vec<Vec<crate::c3::ast::Attribute>>,
+        (list_attrs, list_span): (&[crate::c3::ast::Attribute], Span),
+        field_tags_out: &mut Vec<super::Tags>,
         direct_out: &mut Vec<super::DirectMemberInfo>,
     ) -> (Vec<FieldLayout>, u64, u64) {
+        let packed = has_attr(&self.expand_attrs(list_attrs), "packed");
+        let explicit_align = self.eval_align_attr(list_attrs, list_span);
         let mut fields = Vec::new();
-        let mut cur_off = 0u64;
-        let mut max_size = 0u64;
-        let mut max_align = 1u64;
+        let mut place = MemberPlacer::new(is_union);
 
         for m in members {
             match m {
@@ -858,22 +927,20 @@ impl Analyzer {
                         continue;
                     }
                     let fty = self.resolve_type(ty);
-                    let fsz = self.types.size_of(fty);
-                    let mut fal = if packed { 1 } else { self.types.align_of(fty) };
-                    if let Some(ea) = self.eval_align_attr(attrs, *span) {
-                        fal = fal.max(ea);
+                    if !self.require_layout(fty) {
+                        continue;
                     }
-                    max_align = max_align.max(fal);
-                    let ftags = self.collect_tag_attrs(attrs);
+                    let fsz = self.types.size_of(fty);
+                    let tal = self.types.align_of(fty);
+                    let fal = match self.eval_align_attr(attrs, *span) {
+                        Some(ea) if is_union => tal.max(ea),
+                        Some(ea) => ea,
+                        None if packed => 1,
+                        None => tal,
+                    };
+                    let ftags = self.check_nested_tags(attrs);
                     for fname in names {
-                        let off = if is_union {
-                            0
-                        } else {
-                            let aligned = align_up(cur_off, fal);
-                            cur_off = aligned.saturating_add(fsz);
-                            aligned
-                        };
-                        max_size = max_size.max(off.saturating_add(fsz));
+                        let off = place.place(fsz, fal);
                         fields.push(FieldLayout {
                             name: fname.clone(),
                             ty: fty,
@@ -897,7 +964,7 @@ impl Analyzer {
                     name,
                     members: sub_m,
                     attrs,
-                    ..
+                    span,
                 } => {
                     if !self.attrs_enabled(attrs) {
                         continue;
@@ -913,23 +980,15 @@ impl Analyzer {
                         &sub_qname,
                         sub_m,
                         *sub_u,
-                        packed,
+                        (attrs, *span),
                         &mut sub_tags,
                         &mut sub_direct,
                     );
-                    let al = if packed { 1 } else { sal };
-                    max_align = max_align.max(al);
-                    let base_off = if is_union {
-                        0
-                    } else {
-                        let aligned = align_up(cur_off, al);
-                        cur_off = aligned.saturating_add(ssz);
-                        aligned
-                    };
-                    max_size = max_size.max(base_off.saturating_add(ssz));
+                    let base_off = place.place(ssz, sal);
+                    let sub_packed = has_attr(&self.expand_attrs(attrs), "packed");
                     let sub_tid =
                         self.types
-                            .alloc_struct_placeholder(sub_qname.clone(), *sub_u, packed);
+                            .alloc_struct_placeholder(sub_qname.clone(), *sub_u, sub_packed);
                     self.anon_sub_types.insert(sub_tid);
                     self.struct_direct_members.insert(sub_tid, sub_direct);
                     for (si, st) in sub_tags.iter().enumerate() {
@@ -942,13 +1001,13 @@ impl Analyzer {
                         StructLayout {
                             name: sub_qname,
                             is_union: *sub_u,
-                            packed,
+                            packed: sub_packed,
                             fields: sub_fields.clone(),
-                            size: align_up(ssz, al),
-                            align: al,
+                            size: ssz,
+                            align: sal,
                         },
                     );
-                    let sub_member_tags = self.collect_tag_attrs(attrs);
+                    let sub_member_tags = self.check_nested_tags(attrs);
                     direct_out.push(super::DirectMemberInfo {
                         name: name.clone().unwrap_or_default(),
                         ty: sub_tid,
@@ -985,23 +1044,18 @@ impl Analyzer {
                         continue;
                     }
                     let bty = self.resolve_type(backing);
+                    if !self.require_layout(bty) {
+                        continue;
+                    }
                     let bsz = self.types.size_of(bty);
-                    let explicit_align = self.eval_align_attr(attrs, *bspan);
+                    let b_align = self.eval_align_attr(attrs, *bspan);
                     let is_be = has_attr(attrs, "bigendian");
-                    let bal = if packed {
-                        1
-                    } else {
-                        explicit_align.unwrap_or_else(|| self.types.align_of(bty))
+                    let bal = match b_align {
+                        Some(ea) => ea,
+                        None if packed => 1,
+                        None => self.types.align_of(bty),
                     };
-                    max_align = max_align.max(bal);
-                    let base_off = if is_union {
-                        0
-                    } else {
-                        let aligned = align_up(cur_off, bal);
-                        cur_off = aligned.saturating_add(bsz);
-                        aligned
-                    };
-                    max_size = max_size.max(base_off.saturating_add(bsz));
+                    let base_off = place.place(bsz, bal);
                     let sub_idx = direct_out.len();
                     let sub_qname = match name {
                         Some(bn) => format!("{parent_qname}.{bn}"),
@@ -1015,10 +1069,10 @@ impl Analyzer {
                             fields: bfl.clone(),
                             is_bigendian: is_be,
                         },
-                        explicit_align,
+                        b_align,
                     );
                     self.anon_sub_types.insert(btid);
-                    let btags = self.collect_tag_attrs(attrs);
+                    let btags = self.check_nested_tags(attrs);
                     direct_out.push(super::DirectMemberInfo {
                         name: name.clone().unwrap_or_default(),
                         ty: btid,
@@ -1050,13 +1104,18 @@ impl Analyzer {
                                     is_bigendian: is_be,
                                 }),
                             });
-                            field_tags_out.push(Vec::new());
+                            field_tags_out.push(super::Tags::default());
                         }
                     }
                 }
             }
         }
-        (fields, max_size, max_align)
+        let align = if packed && is_union {
+            explicit_align.unwrap_or(1)
+        } else {
+            explicit_align.unwrap_or(1).max(place.max_align)
+        };
+        (fields, align_up(place.end, align), align)
     }
 
     pub(crate) fn set_enum_backing_layout(&mut self, mname: &str, tid: TypeId, decl: &EnumDecl) {
@@ -1069,7 +1128,12 @@ impl Analyzer {
         let mut next_val = 0i128;
         for v in &decl.variants {
             let val = if let Some(ref ve) = v.value {
-                self.eval_const_int(ve).unwrap_or(next_val)
+                // The declaration's members are not all in scope yet.
+                // finish_enum_layout checks the initializer in member order.
+                let mark = self.errors.len();
+                let value = self.eval_const_int(ve);
+                self.errors.truncate(mark);
+                value.unwrap_or(next_val)
             } else {
                 next_val
             };
@@ -1080,6 +1144,9 @@ impl Analyzer {
                 const_value: None,
                 assoc_values: Vec::new(),
             });
+        }
+        if !self.require_layout(backing) {
+            return;
         }
         let bsz = self.types.size_of(backing);
         let bal = self.types.align_of(backing);
@@ -1097,12 +1164,22 @@ impl Analyzer {
         };
     }
 
-    pub(crate) fn finish_enum_layout(&mut self, mname: &str, tid: TypeId, decl: &EnumDecl) {
+    /// Lays out the values of enum `tid`, provisionally until `final_`.
+    pub(crate) fn finish_enum_layout(
+        &mut self,
+        mname: &str,
+        tid: TypeId,
+        decl: &EnumDecl,
+        final_: bool,
+    ) {
         let backing = decl
             .backing
             .as_ref()
             .map(|t| self.resolve_type(t))
             .unwrap_or(TypeId::INT);
+        if !self.require_layout(backing) {
+            return;
+        }
         self.validate_enum_decl_rules(tid, decl, backing);
         let assoc_fields: Vec<(String, TypeId)> = decl
             .assoc_params
@@ -1115,54 +1192,63 @@ impl Analyzer {
             self.types.get(self.types.unwrap_distinct(backing)).kind,
             TypeKind::Bitstruct(_)
         );
-        for v in &decl.variants {
-            let (val, const_value) = if decl.is_constset && backing_is_bitstruct {
-                if let Some(ref ve) = v.value
-                    && let Some(raw) = self.eval_const_for_type(ve, backing)
-                {
-                    if let ConstVal::Bytes(ref bytes) = raw
-                        && self.types.is_int(backing)
-                        && bytes.len() <= 16
-                    {
-                        let mut acc = 0u128;
-                        for (bi, &byte) in bytes.iter().enumerate() {
-                            acc |= u128::from(byte) << (bi * 8);
-                        }
-                        (acc as i128, None)
-                    } else {
-                        (next_val, Some(raw))
-                    }
-                } else {
-                    let val = v
-                        .value
-                        .as_ref()
-                        .and_then(|ve| self.eval_const_int(ve))
-                        .unwrap_or(next_val);
-                    (val, None)
+        // A constset value may be a member of the constset itself.
+        let member_rule = InitRule {
+            nonconst: "Expected an constant enum value.",
+            own: decl.is_constset.then_some(tid),
+        };
+        let assoc_rule = InitRule {
+            nonconst: "Associated values must be constant expressions.",
+            own: None,
+        };
+        const FORWARD: &str = "Unable to properly resolve constset value, this can sometimes \
+                               happen in recursive definitions.";
+        // A checked constset value names earlier members only, as in c3c.
+        let in_order = final_ && decl.is_constset;
+        let saved_progress = self.enum_layout_progress;
+        for (idx, v) in decl.variants.iter().enumerate() {
+            if in_order {
+                self.enum_layout_progress = Some((tid, idx));
+                self.enum_forward_read.set(false);
+            }
+            let value = v.value.as_ref().and_then(|ve| {
+                let value = self.enum_const_value(ve, backing, final_, member_rule);
+                if in_order && self.enum_forward_read.get() {
+                    self.err(ve.span, FORWARD);
+                    return None;
                 }
-            } else if decl.is_constset && !self.types.is_int(backing) {
-                let cv = v.value.as_ref().and_then(|ve| {
-                    let raw = self.eval_const_for_type(ve, backing)?;
-                    if let ConstVal::List(ref items) = raw
-                        && let Some(elem_ty) = self.types.slice_elem(backing)
-                        && let Some(gid) = self.alloc_const_slice_backing(items, elem_ty)
-                    {
-                        return Some(ConstVal::GlobalSlice {
-                            gid: gid.0,
-                            len: items.len() as u64,
-                        });
+                value
+            });
+            let (val, const_value) = match value {
+                Some(ConstVal::Bytes(bytes))
+                    if decl.is_constset
+                        && backing_is_bitstruct
+                        && self.types.is_int(backing)
+                        && bytes.len() <= 16 =>
+                {
+                    let mut acc = 0u128;
+                    for (bi, &byte) in bytes.iter().enumerate() {
+                        acc |= u128::from(byte) << (bi * 8);
                     }
-                    Some(raw)
-                });
-                (next_val, cv)
-            } else {
-                let val = if let Some(ref ve) = v.value {
-                    self.eval_const_int(ve).unwrap_or(next_val)
-                } else {
-                    next_val
-                };
-                (val, None)
+                    (acc as i128, None)
+                }
+                Some(raw) if decl.is_constset && backing_is_bitstruct => (next_val, Some(raw)),
+                Some(raw) if decl.is_constset && !self.types.is_int(backing) => (
+                    next_val,
+                    Some(self.const_slice_backing(raw, backing, v.span)),
+                ),
+                Some(ConstVal::Int(n)) => (n, None),
+                Some(ConstVal::Uint(n)) => (n as i128, None),
+                Some(ConstVal::Bool(b)) => (i128::from(b), None),
+                _ => (next_val, None),
             };
+            if in_order
+                && let TypeKind::Enum(el) = &mut self.types.entries[tid.index()].kind
+                && let Some(done) = el.variants.get_mut(idx)
+            {
+                done.value = val;
+                done.const_value = const_value.clone();
+            }
             next_val = match val.checked_add(1) {
                 Some(n) => n,
                 None => {
@@ -1175,23 +1261,14 @@ impl Analyzer {
                 .iter()
                 .enumerate()
                 .map(|(ai, ae)| {
-                    if let Some(&(_, aty)) = assoc_fields.get(ai) {
-                        let raw = self
-                            .eval_const_for_type(ae, aty)
-                            .unwrap_or(ConstVal::Int(0));
-                        if let ConstVal::List(ref items) = raw
-                            && let Some(elem_ty) = self.types.slice_elem(aty)
-                            && let Some(gid) = self.alloc_const_slice_backing(items, elem_ty)
-                        {
-                            return ConstVal::GlobalSlice {
-                                gid: gid.0,
-                                len: items.len() as u64,
-                            };
-                        }
-                        raw
-                    } else {
-                        self.eval_const_expr(ae).unwrap_or(ConstVal::Int(0))
-                    }
+                    let raw = match assoc_fields.get(ai) {
+                        Some(&(_, aty)) => self
+                            .enum_const_value(ae, aty, final_, assoc_rule)
+                            .map(|raw| self.const_slice_backing(raw, aty, ae.span)),
+                        None => self.eval_const_expr(ae),
+                    };
+                    // Reported, or laid out again once declarations are final.
+                    raw.unwrap_or(ConstVal::Int(0))
                 })
                 .collect();
             variants.push(EnumVariantLayout {
@@ -1200,8 +1277,8 @@ impl Analyzer {
                 const_value,
                 assoc_values,
             });
-            // Expose enum variants in const table for `Enum.VARIANT` or unqualified lookup if needed.
         }
+        self.enum_layout_progress = saved_progress;
         let etags = self.collect_tag_attrs(&decl.attrs);
         if !etags.is_empty() {
             self.type_tags.insert(tid, etags);
@@ -1222,6 +1299,19 @@ impl Analyzer {
         };
     }
 
+    /// `raw` of type `ty`, with a slice's elements in an array of their own.
+    fn const_slice_backing(&mut self, raw: ConstVal, ty: TypeId, span: Span) -> ConstVal {
+        if let ConstVal::List(ref items) = raw
+            && let Some(elem_ty) = self.types.slice_elem(ty)
+        {
+            return ConstVal::GlobalSlice {
+                gid: self.alloc_const_slice_backing(items, elem_ty, span).0,
+                len: items.len() as u64,
+            };
+        }
+        raw
+    }
+
     pub(crate) fn resolve_bitstruct_fields(
         &mut self,
         raw: &[crate::c3::ast::BitstructField],
@@ -1232,6 +1322,9 @@ impl Analyzer {
         let mut next_bit: u32 = 0;
         for f in raw {
             let fty = self.resolve_type(&f.ty);
+            if !self.require_layout(fty) {
+                continue;
+            }
             let (lo, width) = if let Some(ref lo_expr) = f.bit_lo {
                 let lo_i = self.eval_const_int(lo_expr).unwrap_or(-1);
                 let hi_i = if let Some(ref hi_expr) = f.bit_hi {
@@ -1287,6 +1380,11 @@ impl Analyzer {
     pub(crate) fn finish_bitstruct_layout(&mut self, mname: &str, tid: TypeId, bs: &BitstructDecl) {
         self.check_type_tag_self_ref(&bs.name, &bs.attrs);
         let backing = self.resolve_type(&bs.backing);
+        let backing = if self.require_layout(backing) {
+            backing
+        } else {
+            TypeId::INT
+        };
         let backing_ok = self.validate_bitstruct_backing(backing, bs.backing.span);
         let fields = if backing_ok {
             let resolved = self.resolve_bitstruct_fields(&bs.fields, backing);
@@ -1305,7 +1403,7 @@ impl Analyzer {
             self.type_tags.insert(tid, btags);
         }
         for (i, f) in bs.fields.iter().enumerate() {
-            let ftags = self.collect_tag_attrs(&f.attrs);
+            let ftags = self.check_nested_tags(&f.attrs);
             if !ftags.is_empty() {
                 self.field_tags.insert((tid, i), ftags);
             }
@@ -1393,11 +1491,69 @@ impl Analyzer {
     }
 
     /// Implicitly coerce `expr` to `target_ty` when permitted by C3 rules.
+    /// The array backing the constant slice `expr`, and its length.
+    pub(crate) fn const_slice_array(expr: &TypedExpr) -> Option<(u32, u64)> {
+        match &expr.kind {
+            TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }) if *gid != u32::MAX => {
+                Some((*gid, *len))
+            }
+            TypedExprKind::BlockExpr { value: Some(v), .. } => Self::const_slice_array(v),
+            _ => None,
+        }
+    }
+
+    /// The constant slice `expr` read as its backing array of type `ty`.
+    fn const_slice_as_array(expr: TypedExpr, ty: TypeId) -> TypedExpr {
+        let kind = match expr.kind {
+            TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(v),
+            } => TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(Box::new(Self::const_slice_as_array(*v, ty))),
+            },
+            TypedExprKind::Const(ConstVal::GlobalSlice { gid, .. }) => {
+                TypedExprKind::Global(crate::c3::hir::GlobalId(gid))
+            }
+            kind => kind,
+        };
+        TypedExpr {
+            kind,
+            ty,
+            span: expr.span,
+        }
+    }
+
+    /// Only declaration initializers and vector operators broadcast a scalar.
+    pub(super) fn coerce_vector_operand(
+        &mut self,
+        expr: TypedExpr,
+        target_ty: TypeId,
+    ) -> TypedExpr {
+        if let Some((elem_ty, _)) = self.types.vector_info(target_ty)
+            && (!self.types.is_aggregate(expr.ty) || self.types.is_int128(expr.ty))
+            && !self.is_diverging_expr(&expr)
+            && self.conversion(expr.ty, target_ty) == super::validate_casts::Conversion::Explicit
+        {
+            let span = expr.span;
+            let scalar = self.coerce_expr(expr, elem_ty);
+            return TypedExpr {
+                kind: TypedExprKind::VectorSplat(Box::new(scalar)),
+                ty: target_ty,
+                span,
+            };
+        }
+        self.coerce_expr(expr, target_ty)
+    }
+
     pub(crate) fn coerce_expr(&mut self, expr: TypedExpr, target_ty: TypeId) -> TypedExpr {
         if expr.ty == target_ty || target_ty == TypeId::VOID {
             return expr;
         }
         let span = expr.span;
+        if let Some(items) = super::untyped_list::untyped_list_items(&expr) {
+            return self.untyped_list_as(items.to_vec(), target_ty, span);
+        }
 
         // Diverging expressions (`BAD~!`, `BAD~!!`, `unreachable()`, `$$trap()`, `@noreturn` calls)
         // coerce to any target type.
@@ -1451,16 +1607,63 @@ impl Analyzer {
             };
         }
 
+        if let TypedExprKind::BytesLit(bytes) = &expr.kind
+            && self.types.ptr_elem(target_ty).is_some_and(|pe| {
+                pe == TypeId::VOID || self.types.int_info(pe).is_some_and(|(b, _)| b == 8)
+            })
+        {
+            return TypedExpr {
+                kind: TypedExprKind::CStringLit(bytes.clone()),
+                ty: target_ty,
+                span,
+            };
+        }
+
+        if !matches!(expr.kind, TypedExprKind::Const(ConstVal::Null))
+            && self.conversion(expr.ty, target_ty) != super::validate_casts::Conversion::Check
+        {
+            self.err(
+                span,
+                format!(
+                    "cannot implicitly convert `{}` to `{}`",
+                    self.canonical_type_qname(expr.ty),
+                    self.canonical_type_qname(target_ty)
+                ),
+            );
+            return expr;
+        }
+
+        // A slice with a known length can also name the exact backing array.
+        if let Some(se) = self.types.slice_elem(expr.ty)
+            && let Some(pe) = self.types.ptr_elem(target_ty)
+            && let Some((ae, n)) = self.types.array_info(pe)
+            && ae == se
+            && self.const_slice_len(&expr) == Some(n)
+        {
+            let from = expr.ty;
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: target_ty,
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+
+        // A constant slice converts to an array of its length, as in c3c.
+        if let Some((_, n)) = self.types.array_info(target_ty)
+            && self.types.slice_elem(expr.ty) == self.types.array_info(target_ty).map(|(e, _)| e)
+            && Self::const_slice_array(&expr).is_some_and(|(_, len)| len == n)
+        {
+            return Self::const_slice_as_array(expr, target_ty);
+        }
+
         // String/bytes literal -> ZString / char* / void*, `typedef String = inline char[]`, or `char[N]` / `ichar[N]`.
         if let TypedExprKind::StringLit(ref bytes) | TypedExprKind::BytesLit(ref bytes) = expr.kind
         {
-            if (matches!(expr.kind, TypedExprKind::StringLit(_))
-                || (matches!(expr.kind, TypedExprKind::BytesLit(_))
-                    && self.types.ptr_elem(target_ty).is_some_and(|pe| {
-                        pe == TypeId::VOID || self.types.int_info(pe).is_some_and(|(b, _)| b == 8)
-                    })))
-                && self.types.is_ptr(target_ty)
-            {
+            if matches!(expr.kind, TypedExprKind::StringLit(_)) && self.types.is_ptr(target_ty) {
                 return TypedExpr {
                     kind: TypedExprKind::CStringLit(bytes.clone()),
                     ty: target_ty,
@@ -1493,41 +1696,6 @@ impl Analyzer {
             }
         }
 
-        // Struct with `inline` member implicitly converts to the inline member's type (recursively).
-        if let Some((off, _)) = self.find_inline_struct_offset(expr.ty, target_ty) {
-            return TypedExpr {
-                kind: TypedExprKind::Field {
-                    base: Box::new(expr),
-                    offset: off,
-                    bitfield: None,
-                },
-                ty: target_ty,
-                span,
-            };
-        }
-
-        // Vector <-> fixed-size Array of identical length & compatible element type, or `bool[<N>]` -> `Int[<N>]`.
-        if let (Some((fe, fl)), Some((te, tl))) = (
-            self.types.vector_info(expr.ty),
-            self.types.array_info(target_ty),
-        ) && fl == tl
-            && (fe == te || self.types.is_inline_distinct_subtype(fe, te))
-        {
-            return self.cast_internal(expr, target_ty);
-        }
-        if let (Some((fe, fl)), Some((te, tl))) = (
-            self.types.array_info(expr.ty),
-            self.types.vector_info(target_ty),
-        ) && fl == tl
-            && (fe == te || self.can_implicitly_convert(fe, te))
-        {
-            if self.types.underlying_repr(fe) == self.types.underlying_repr(te) {
-                return self.cast_internal(expr, target_ty);
-            }
-            let src_vec_ty = self.types.make_vector(fe, fl);
-            let as_vec = self.cast_internal(expr, src_vec_ty);
-            return self.cast_internal(as_vec, target_ty);
-        }
         if let (Some(fe), Some((te, tl))) = (
             self.types.slice_elem(expr.ty),
             self.types.vector_info(target_ty),
@@ -1556,39 +1724,6 @@ impl Analyzer {
                 span,
             };
         }
-        if let (Some((fe, fl)), Some((te, tl))) = (
-            self.types.vector_info(expr.ty),
-            self.types.vector_info(target_ty),
-        ) && fl == tl
-            && self.types.is_bool(self.types.underlying_repr(fe))
-            && self.types.is_int(self.types.underlying_repr(te))
-        {
-            let from = expr.ty;
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from,
-                    to: target_ty,
-                },
-                ty: target_ty,
-                span,
-            };
-        }
-
-        // `Child = inline Parent` implicitly converts to any `inline` typedef ancestor (e.g. `PathPosix -> String`).
-        if self.types.is_inline_distinct_subtype(expr.ty, target_ty) {
-            let from = expr.ty;
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from,
-                    to: target_ty,
-                },
-                ty: target_ty,
-                span,
-            };
-        }
-
         // `@constinit` typedef accepts constant expressions convertible to its underlying type.
         if self.types.is_constinit_distinct(target_ty) && is_const_typed_expr(&expr) {
             let inner = self.types.unwrap_distinct(target_ty);
@@ -1605,21 +1740,6 @@ impl Analyzer {
                     span,
                 };
             }
-        }
-
-        // Reject implicit conversions across non-inline `distinct` boundaries or into any `distinct`.
-        if self.types.is_non_inline_distinct(expr.ty)
-            || matches!(self.types.get(target_ty).kind, TypeKind::Distinct { .. })
-        {
-            self.err(
-                span,
-                format!(
-                    "cannot implicitly convert `{}` to `{}`",
-                    self.types.type_name(expr.ty),
-                    self.types.type_name(target_ty)
-                ),
-            );
-            return expr;
         }
 
         // `null` -> `any` or `Interface` produces `{ ptr: null, typeid: 0 }`.
@@ -1644,165 +1764,110 @@ impl Analyzer {
             };
         }
 
-        // Fixed array `T[N]` (or vector `T[<N>]`) -> slice `T[]` (c3c's `rule_vecarr_to_slice`: only on constant arrays!).
-        if let Some(slice_elem) = self.types.slice_elem(target_ty)
-            && let Some((arr_elem, len)) = self
-                .types
-                .array_info(expr.ty)
-                .or_else(|| self.types.vector_info(expr.ty))
-            && self.types.underlying_repr(arr_elem) == self.types.underlying_repr(slice_elem)
-        {
-            if !self.is_runtime_const_typed_expr(&expr, None) {
-                self.err(
+        let from = expr.ty;
+        match self.implicit_conversion(from, target_ty, true, 0) {
+            Some(Implicit::Cast) => self.cast_internal(expr, target_ty),
+            Some(Implicit::Numeric) => {
+                self.check_implicit_numeric_cast(&expr, target_ty);
+                self.cast_internal(expr, target_ty)
+            }
+            Some(Implicit::Member(offset)) => TypedExpr {
+                kind: TypedExprKind::Field {
+                    base: Box::new(expr),
+                    offset,
+                    bitfield: None,
+                    member: None,
+                },
+                ty: target_ty,
+                span,
+            },
+            Some(Implicit::ArrayToVector(elem, len)) => {
+                let src_vec_ty = self.types.make_vector(elem, len);
+                let as_vec = self.cast_internal(expr, src_vec_ty);
+                self.cast_internal(as_vec, target_ty)
+            }
+            Some(Implicit::SequenceToSlice(slice_elem, len)) => {
+                if !self.is_runtime_const_typed_expr(&expr, None) {
+                    self.err(
                     span,
                     "Conversions from arrays or vectors to slices are only permitted on constant arrays, use `&arr` or `arr[..]` instead.",
                 );
+                }
+                self.coerce_seq_to_slice(expr, slice_elem, len, target_ty, span)
             }
-            return self.coerce_seq_to_slice(expr, slice_elem, len, target_ty, span);
-        }
 
-        // Pointer to fixed array `T[N]*` -> slice `T[]`
-        if let Some(slice_elem) = self.types.slice_elem(target_ty)
-            && let Some(pe) = self.types.ptr_elem(expr.ty)
-            && let Some((arr_elem, len)) = self.types.array_info(pe)
-            && (self.types.underlying_repr(arr_elem) == self.types.underlying_repr(slice_elem)
-                || self.can_ptr_compat_no_align_increase(arr_elem, slice_elem))
-            && self.types.align_of(arr_elem) >= self.types.align_of(slice_elem)
-        {
-            let ptr_ty = self.types.make_ptr(slice_elem);
-            let ptr_expr = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from: ptr_ty,
-                    to: ptr_ty,
-                },
-                ty: ptr_ty,
-                span,
-            };
-            return TypedExpr {
-                kind: TypedExprKind::SliceMake {
-                    ptr: Box::new(ptr_expr),
-                    len: Box::new(TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Uint(u128::from(len))),
-                        ty: TypeId::USZ,
-                        span,
-                    }),
-                },
-                ty: target_ty,
-                span,
-            };
-        }
-
-        // Pointer `T*` -> `any` or `Interface` (`{ ptr, T.typeid }`)
-        if (target_ty == TypeId::ANY || self.types.is_interface(target_ty))
-            && self.types.is_ptr(expr.ty)
-        {
-            let pointee = self.types.ptr_elem(expr.ty).unwrap_or(TypeId::VOID);
-            if self.types.is_interface(target_ty) {
-                if let Err(msg) = self.type_implements_interface(pointee, target_ty) {
-                    self.err(span, msg);
-                } else {
-                    self.used_iface_impls.insert((pointee, target_ty));
+            Some(Implicit::PointerToSlice(slice_elem, len)) => {
+                let ptr_ty = self.types.make_ptr(slice_elem);
+                let ptr_expr = TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(expr),
+                        from,
+                        to: ptr_ty,
+                    },
+                    ty: ptr_ty,
+                    span,
+                };
+                TypedExpr {
+                    kind: TypedExprKind::SliceMake {
+                        ptr: Box::new(ptr_expr),
+                        len: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Uint(u128::from(len))),
+                            ty: TypeId::USZ,
+                            span,
+                        }),
+                    },
+                    ty: target_ty,
+                    span,
                 }
             }
-            let tid_val = self.types.stable_typeid(pointee);
-            let void_ptr = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: expr.ty,
-                    to: TypeId::VOID_PTR,
-                    expr: Box::new(expr),
-                },
-                ty: TypeId::VOID_PTR,
-                span,
-            };
-            return TypedExpr {
-                kind: TypedExprKind::AnyMake {
-                    ptr: Box::new(void_ptr),
-                    typeid: Box::new(TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Typeid(tid_val)),
-                        ty: TypeId::TYPEID,
-                        span,
-                    }),
-                },
-                ty: target_ty,
-                span,
-            };
-        }
 
-        // `Interface` -> `any` or `ChildInterface` -> `ParentInterface` (identical 16-byte layout)
-        if self.types.is_interface(expr.ty)
-            && (target_ty == TypeId::ANY
-                || (self.types.is_interface(target_ty)
-                    && self.types.interface_inherits(expr.ty, target_ty)))
-        {
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: expr.ty,
-                    to: target_ty,
-                    expr: Box::new(expr),
-                },
-                ty: target_ty,
-                span,
-            };
-        }
+            Some(Implicit::Object(pointee)) => {
+                if self.types.is_interface(target_ty) {
+                    if let Err(msg) = self.type_implements_interface(pointee, target_ty) {
+                        self.err(span, msg);
+                    } else {
+                        self.used_iface_impls.insert((pointee, target_ty));
+                    }
+                }
+                let tid_val = self.types.stable_typeid(pointee);
+                let void_ptr = TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        from: expr.ty,
+                        to: TypeId::VOID_PTR,
+                        expr: Box::new(expr),
+                    },
+                    ty: TypeId::VOID_PTR,
+                    span,
+                };
+                TypedExpr {
+                    kind: TypedExprKind::AnyMake {
+                        ptr: Box::new(void_ptr),
+                        typeid: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Typeid(tid_val)),
+                            ty: TypeId::TYPEID,
+                            span,
+                        }),
+                    },
+                    ty: target_ty,
+                    span,
+                }
+            }
 
-        // Scalar -> SIMD vector broadcast (`float[<4>] v = 2.0f;`, `int128[<2>] v = (int128)10;`)
-        if let Some((elem_ty, _)) = self.types.vector_info(target_ty)
-            && (!self.types.is_aggregate(expr.ty) || self.types.is_int128(expr.ty))
-        {
-            let scalar = self.coerce_expr(expr, elem_ty);
-            return TypedExpr {
-                kind: TypedExprKind::VectorSplat(Box::new(scalar)),
-                ty: target_ty,
-                span,
-            };
+            Some(Implicit::Upcast(offset)) => {
+                self.coerce_ptr_inline_upcast(expr, target_ty, offset, span)
+            }
+            None => {
+                self.err(
+                    span,
+                    format!(
+                        "cannot implicitly convert `{}` to `{}`",
+                        self.canonical_type_qname(from),
+                        self.canonical_type_qname(target_ty)
+                    ),
+                );
+                expr
+            }
         }
-
-        // Vector -> Vector element-wise conversion (same lane count and implicitly convertible elements)
-        if let (Some((e1, l1)), Some((e2, l2))) = (
-            self.types.vector_info(expr.ty),
-            self.types.vector_info(target_ty),
-        ) && l1 == l2
-            && self.can_implicitly_convert(e1, e2)
-        {
-            return self.cast_internal(expr, target_ty);
-        }
-
-        // Pointer to derived struct `Child*` -> `Parent*` via `inline` field upcast.
-        if let (Some(c_elem), Some(p_elem)) =
-            (self.types.ptr_elem(expr.ty), self.types.ptr_elem(target_ty))
-            && let Some(off) = self.types.inline_substruct_offset(c_elem, p_elem)
-        {
-            return self.coerce_ptr_inline_upcast(expr, target_ty, off, span);
-        }
-
-        // Strict C3 numeric (`Int` / `Float`) implicit conversions (`rule_widen_narrow` + `rule_int_to_float`).
-        let from = expr.ty;
-        let uf_num = super::validate_casts::unwrap_inline_numeric(&self.types, from);
-        if matches!(
-            self.types.get(uf_num).kind,
-            TypeKind::Int { .. } | TypeKind::Float { .. }
-        ) && matches!(
-            self.types.get(target_ty).kind,
-            TypeKind::Int { .. } | TypeKind::Float { .. }
-        ) {
-            self.check_implicit_numeric_cast(&expr, target_ty);
-            return self.cast_internal(expr, target_ty);
-        }
-
-        // Pointer / bool / inline-distinct conversions.
-        if self.can_implicitly_convert(from, target_ty) {
-            return self.cast_internal(expr, target_ty);
-        }
-        self.err(
-            span,
-            format!(
-                "cannot implicitly convert `{}` to `{}`",
-                self.types.type_name(from),
-                self.types.type_name(target_ty)
-            ),
-        );
-        expr
     }
 
     pub(crate) fn is_diverging_expr(&self, expr: &TypedExpr) -> bool {
@@ -2147,48 +2212,65 @@ impl Analyzer {
     }
 
     pub(crate) fn can_implicitly_convert(&self, from: TypeId, to: TypeId) -> bool {
-        self.can_implicitly_convert_rec(from, to, 0)
+        self.implicit_conversion(from, to, false, 0).is_some()
     }
 
-    fn can_implicitly_convert_rec(&self, from: TypeId, to: TypeId, depth: u32) -> bool {
-        if depth >= 32 {
-            return false;
+    /// Type queries require an unconditional conversion. With a value in hand
+    /// the lowering step can also check narrowing and report missing methods.
+    fn implicit_conversion(
+        &self,
+        from: TypeId,
+        to: TypeId,
+        with_value: bool,
+        depth: usize,
+    ) -> Option<Implicit> {
+        if depth >= self.types.len() {
+            return None;
         }
         if from == to || self.types.is_inline_distinct_subtype(from, to) {
-            return true;
+            return Some(Implicit::Cast);
         }
-        if self.find_inline_struct_offset(from, to).is_some() {
-            return true;
+        if self.conversion(from, to) != super::validate_casts::Conversion::Check {
+            return None;
+        }
+        if let Some((offset, _)) = self.find_inline_struct_offset(from, to) {
+            return Some(Implicit::Member(offset));
         }
         if let (Some((fe, fl)), Some((te, tl))) =
             (self.types.vector_info(from), self.types.array_info(to))
             && fl == tl
             && (fe == te || self.types.is_inline_distinct_subtype(fe, te))
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         if let (Some((fe, fl)), Some((te, tl))) =
             (self.types.array_info(from), self.types.vector_info(to))
             && fl == tl
-            && (fe == te || self.can_implicitly_convert_rec(fe, te, depth + 1))
+            && self.implicit_conversion(fe, te, false, depth + 1).is_some()
         {
-            return true;
+            return Some(
+                if self.types.underlying_repr(fe) == self.types.underlying_repr(te) {
+                    Implicit::Cast
+                } else {
+                    Implicit::ArrayToVector(fe, fl)
+                },
+            );
         }
         if let (Some((fe, fl)), Some((te, tl))) =
             (self.types.vector_info(from), self.types.vector_info(to))
             && fl == tl
             && ((self.types.is_bool(self.types.underlying_repr(fe))
                 && self.types.is_int(self.types.underlying_repr(te)))
-                || self.can_implicitly_convert_rec(fe, te, depth + 1))
+                || self.implicit_conversion(fe, te, false, depth + 1).is_some())
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         // Non-inline `distinct` (`typedef`) types never convert implicitly across boundaries,
         // and no distinct target accepts an implicit conversion from another type.
         if self.types.is_non_inline_distinct(from)
             || matches!(self.types.get(to).kind, TypeKind::Distinct { .. })
         {
-            return false;
+            return None;
         }
         // Optional values must be explicitly unwrapped (`!`, `!!`, `??`, `try`),
         // except `T?` -> `U?` when `T` implicitly converts to `U`.
@@ -2196,29 +2278,30 @@ impl Analyzer {
             if self.types.is_optional(from) && self.types.is_optional(to) {
                 let fi = self.types.unwrap_optional(from);
                 let ti = self.types.unwrap_optional(to);
-                return fi != TypeId::VOID
+                return (fi != TypeId::VOID
                     && ti != TypeId::VOID
-                    && self.can_implicitly_convert_rec(fi, ti, depth + 1);
+                    && self.implicit_conversion(fi, ti, false, depth + 1).is_some())
+                .then_some(Implicit::Cast);
             }
-            return false;
+            return None;
         }
         // Fixed array `T[N]` / vector `T[<N>]` / array pointer `T[N]*` -> slice `T[]`.
         if let Some(se) = self.types.slice_elem(to) {
-            if let Some((ae, _)) = self
+            if let Some((ae, len)) = self
                 .types
                 .array_info(from)
                 .or_else(|| self.types.vector_info(from))
                 && self.types.underlying_repr(ae) == self.types.underlying_repr(se)
             {
-                return true;
+                return Some(Implicit::SequenceToSlice(se, len));
             }
             if let Some(pe) = self.types.ptr_elem(from)
-                && let Some((ae, _)) = self.types.array_info(pe)
+                && let Some((ae, len)) = self.types.array_info(pe)
                 && (self.types.underlying_repr(ae) == self.types.underlying_repr(se)
                     || self.can_ptr_compat_no_align_increase(ae, se))
                 && self.types.align_of(ae) >= self.types.align_of(se)
             {
-                return true;
+                return Some(Implicit::PointerToSlice(se, len));
             }
         }
         // Unwrap only `inline` distinct on the source (`typedef Foo = inline int;` -> `int`).
@@ -2226,15 +2309,15 @@ impl Analyzer {
         let uf = self.types.unwrap_inline_distinct(from);
         let ut = to;
         if uf == ut {
-            return true;
+            return Some(Implicit::Cast);
         }
         // Enums / bitstructs only match themselves or their explicit cast target,
         // except `constset : inline T` / `enum : inline T` which implicitly converts to its backing type.
         if let TypeKind::Enum(ref el) = self.types.get(uf).kind {
-            if el.is_inline_backing && self.can_implicitly_convert_rec(el.backing, ut, depth + 1) {
-                return true;
+            if el.is_inline_backing {
+                return self.implicit_conversion(el.backing, ut, with_value, depth + 1);
             }
-            return false;
+            return None;
         }
         if matches!(self.types.get(uf).kind, TypeKind::Bitstruct(_))
             || matches!(
@@ -2242,42 +2325,28 @@ impl Analyzer {
                 TypeKind::Enum(_) | TypeKind::Bitstruct(_)
             )
         {
-            return false;
+            return None;
         }
         // Strict C3 numeric widening (`may_convert_int_float`).
         if (self.types.is_int(uf) || self.types.is_float(uf))
             && (self.types.is_int(ut) || self.types.is_float(ut))
         {
-            return super::validate_casts::may_convert_int_float(&self.types, uf, ut);
-        }
-        if let (
-            TypeKind::FnPtr {
-                ret: r1,
-                params: p1,
-                variadic: v1,
-            },
-            TypeKind::FnPtr {
-                ret: r2,
-                params: p2,
-                variadic: v2,
-            },
-        ) = (&self.types.get(uf).kind, &self.types.get(ut).kind)
-            && *r1 == *r2
-            && *p1 == *p2
-            && *v1 == *v2
-        {
-            return true;
+            return (with_value
+                || super::validate_casts::may_convert_int_float(&self.types, uf, ut))
+            .then_some(Implicit::Numeric);
         }
         // Pointer conversions: `void*` <-> `T*`, `T**..*` <-> `void**..*` (matching depth),
         // `T[N]*` -> `T*`, inline subtype/substruct, or same pointee.
         if let (Some(pe_f), Some(pe_t)) = (self.types.ptr_elem(uf), self.types.ptr_elem(ut)) {
+            if let Some(offset) = self.types.inline_substruct_offset(pe_f, pe_t) {
+                return Some(Implicit::Upcast(offset));
+            }
             if pe_f == pe_t
                 || pe_f == TypeId::VOID
                 || pe_t == TypeId::VOID
                 || self.types.is_inline_distinct_subtype(pe_f, pe_t)
-                || self.types.inline_substruct_offset(pe_f, pe_t).is_some()
             {
-                return true;
+                return Some(Implicit::Cast);
             }
             {
                 let mut df = 0u32;
@@ -2293,7 +2362,7 @@ impl Analyzer {
                     lt = inner;
                 }
                 if df >= 2 && df == dt && (lf == TypeId::VOID || lt == TypeId::VOID) {
-                    return true;
+                    return Some(Implicit::Cast);
                 }
             }
             if self.types.align_of(pe_f) >= self.types.align_of(pe_t) {
@@ -2309,31 +2378,31 @@ impl Analyzer {
                     && lf == lt
                     && self.types.underlying_repr(ef) == self.types.underlying_repr(et)
                 {
-                    return true;
+                    return Some(Implicit::Cast);
                 }
             }
             let mut cur_arr = pe_f;
             while let Some((arr_elem, _)) = self.types.array_info(cur_arr) {
                 if arr_elem == pe_t || self.types.is_inline_distinct_subtype(arr_elem, pe_t) {
-                    return true;
+                    return Some(Implicit::Cast);
                 }
                 cur_arr = arr_elem;
             }
-            return false;
+            return None;
         }
-        if self.types.is_ptr(uf) && (ut == TypeId::ANY || self.types.is_interface(ut)) {
-            if ut == TypeId::ANY {
-                return true;
-            }
-            if let Some(pe) = self.types.ptr_elem(uf) {
-                return self.type_implements_interface(pe, ut).is_ok();
-            }
+        if let Some(pointee) = self.types.ptr_elem(uf)
+            && (ut == TypeId::ANY || self.types.is_interface(ut))
+            && (with_value
+                || ut == TypeId::ANY
+                || self.type_implements_interface(pointee, ut).is_ok())
+        {
+            return Some(Implicit::Object(pointee));
         }
         if self.types.is_interface(uf)
             && (ut == TypeId::ANY
                 || (self.types.is_interface(ut) && self.types.interface_inherits(uf, ut)))
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         // C3: `T[] -> void*`, `T[] -> T*`, `T[] -> T[N]*`, `void[] <-> T[]`, `any -> void*`, `Interface -> void*`.
         if let Some(se) = self.types.slice_elem(uf)
@@ -2341,21 +2410,20 @@ impl Analyzer {
             && (pe == TypeId::VOID
                 || ((pe == se
                     || self.types.is_inline_distinct_subtype(se, pe)
-                    || self.can_ptr_compat_no_align_increase(se, pe)
-                    || self.types.array_info(pe).is_some_and(|(ae, _)| ae == se))
+                    || self.can_ptr_compat_no_align_increase(se, pe))
                     && self.types.align_of(se) >= self.types.align_of(pe)))
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         if let (Some(se_f), Some(se_t)) = (self.types.slice_elem(uf), self.types.slice_elem(ut))
             && (se_f == TypeId::VOID
                 || se_t == TypeId::VOID
                 || self.types.unwrap_inline_distinct(se_f) == se_t)
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         if (uf == TypeId::ANY || self.types.is_interface(uf)) && ut == TypeId::VOID_PTR {
-            return true;
+            return Some(Implicit::Cast);
         }
         if let TypeKind::FnPtr {
             ret: r1,
@@ -2369,18 +2437,19 @@ impl Analyzer {
                 variadic: v2,
             } = &self.types.get(ut).kind
             {
-                return r1 == r2 && p1 == p2 && v1 == v2;
+                return (r1 == r2 && p1 == p2 && v1 == v2).then_some(Implicit::Cast);
             }
-            return ut == TypeId::VOID_PTR;
+            return (ut == TypeId::VOID_PTR).then_some(Implicit::Cast);
         }
         if let (TypeKind::Vector { elem: e1, len: l1 }, TypeKind::Vector { elem: e2, len: 0 }) =
             (&self.types.get(uf).kind, &self.types.get(ut).kind)
             && *l1 > 0
             && e1 == e2
         {
-            return true;
+            return Some(Implicit::Cast);
         }
-        uf == TypeId::VOID_PTR && matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. })
+        (uf == TypeId::VOID_PTR && matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. }))
+            .then_some(Implicit::Cast)
     }
 
     /// Find the nearest common `inline` distinct ancestor of `a` and `b` (C3:
@@ -2389,7 +2458,7 @@ impl Analyzer {
     pub(crate) fn find_common_inline_distinct(&self, a: TypeId, b: TypeId) -> Option<TypeId> {
         let mut chain_a = Vec::new();
         let mut cur = a;
-        for _ in 0..32 {
+        for _ in 0..self.types.len() {
             chain_a.push(cur);
             if let TypeKind::Distinct {
                 inner,
@@ -2403,7 +2472,7 @@ impl Analyzer {
             }
         }
         let mut cur_b = b;
-        for _ in 0..32 {
+        for _ in 0..self.types.len() {
             if chain_a.contains(&cur_b) {
                 return Some(cur_b);
             }
@@ -2454,7 +2523,7 @@ impl Analyzer {
             } => sub.as_ref(),
             _ => e,
         };
-        if let ExprKind::TypeProp { ty, prop } = &inner.kind {
+        if let ExprKind::TypeAccess { ty, name: prop } = &inner.kind {
             let rty = self.resolve_type(ty);
             if let Some(il) = self.types.interface_layout(rty)
                 && let Some(m) = il.methods.iter().find(|m| m.name == *prop)
@@ -2484,50 +2553,8 @@ impl Analyzer {
             if let Some((fid, _)) = self.find_method_for_type(rty, prop) {
                 return self.wrap_fn_typeof_tid(fid);
             }
-            if inner.span != ty.span
-                && !matches!(
-                    prop.as_str(),
-                    "typeid"
-                        | "type"
-                        | "sizeof"
-                        | "size"
-                        | "alignof"
-                        | "alignment"
-                        | "kind"
-                        | "kindof"
-                        | "name"
-                        | "qname"
-                        | "cname"
-                        | "min"
-                        | "max"
-                        | "len"
-                        | "elements"
-                        | "values"
-                        | "names"
-                        | "inner"
-                        | "associated"
-                        | "members"
-                        | "params"
-                        | "returns"
-                        | "param_struct"
-                        | "tags"
-                        | "inf"
-                        | "nan"
-                )
-            {
-                let unw_rty = self.types.unwrap_distinct(rty);
-                let is_member = self.types.lookup_field(unw_rty, prop).is_some()
-                    || matches!(
-                        &self.types.get(unw_rty).kind,
-                        TypeKind::Bitstruct(bl) if bl.fields.iter().any(|f| f.0 == *prop)
-                    )
-                    || matches!(
-                        &self.types.get(unw_rty).kind,
-                        TypeKind::Enum(el) if el.assoc_fields.iter().any(|f| f.0 == *prop)
-                    );
-                if is_member {
-                    return TypeId::CT_MEMBER_REF;
-                }
+            if self.resolve_type_member_const(rty, prop).is_some() {
+                return TypeId::CT_MEMBER_REF;
             }
         }
         if let ExprKind::TypePropEval { ty, prop_expr } = &inner.kind
@@ -2559,9 +2586,9 @@ impl Analyzer {
                     span: base.span,
                 };
                 let synth = crate::c3::ast::Expr {
-                    kind: ExprKind::TypeProp {
+                    kind: ExprKind::TypeAccess {
                         ty: te,
-                        prop: name.clone(),
+                        name: name.clone(),
                     },
                     span: inner.span,
                 };
@@ -2732,7 +2759,7 @@ impl Analyzer {
                 offset: off,
                 is_nested: false,
                 is_anonymous: false,
-                tags: Vec::new(),
+                tags: super::Tags::default(),
             });
         }
         let size = align_up(cur_off, max_align);
@@ -2757,7 +2784,7 @@ impl Analyzer {
             ExprKind::Ident(name) => {
                 if !name.starts_with('$')
                     && self.lookup_scope(name).is_none()
-                    && self.lookup_const_in_scope(name).is_none()
+                    && self.find_const_in_scope(name).is_none()
                     && self.lookup_global_in_scope(name).is_none()
                     && !self.generic_const_env.contains_key(name)
                 {
@@ -2792,5 +2819,38 @@ fn is_const_typed_expr(e: &TypedExpr) -> bool {
             is_const_typed_expr(lhs) && is_const_typed_expr(rhs)
         }
         _ => false,
+    }
+}
+
+/// Member placement for a struct or union: a struct member goes at the next
+/// offset aligned to its alignment and advances by its type's size; a union
+/// member goes at offset 0.
+struct MemberPlacer {
+    is_union: bool,
+    next: u64,
+    end: u64,
+    max_align: u64,
+}
+
+impl MemberPlacer {
+    fn new(is_union: bool) -> Self {
+        Self {
+            is_union,
+            next: 0,
+            end: 0,
+            max_align: 1,
+        }
+    }
+
+    fn place(&mut self, size: u64, align: u64) -> u64 {
+        self.max_align = self.max_align.max(align);
+        let off = if self.is_union {
+            0
+        } else {
+            align_up(self.next, align)
+        };
+        self.next = off.saturating_add(size);
+        self.end = self.end.max(self.next);
+        off
     }
 }

@@ -35,9 +35,8 @@ Disassembly of section .text:
                	jge	<addr>
                	testb	$0x1, %al
                	je	<addr>
-               	movq	(%rdi,%rax,8), %rcx
+               	movq	%cs:(%rdi,%rax,8), %rcx
                	orq	$0x1, %rcx
-               	nop
                	jmp	<addr>
                	movq	(%rdi,%rax,8), %rcx
                	jmp	<addr>

@@ -39,7 +39,7 @@ Disassembly of section .text:
                	retq
 
 <clobber>:
-               	leaq	0x121589(%rdi), %rax
+               	leal	0x121589(%rdi), %eax
                	retq
 
 <sum_pair_pair>:
@@ -47,8 +47,8 @@ Disassembly of section .text:
                	shrq	$0x20, %rax
                	movq	%rsi, %rcx
                	shrq	$0x20, %rcx
-               	leaq	(%rdi,%rsi), %rdx
-               	addq	%rax, %rcx
+               	leal	(%rdi,%rsi), %edx
+               	addl	%eax, %ecx
                	movl	%edx, %eax
                	shlq	$0x20, %rcx
                	orq	%rcx, %rax
@@ -64,7 +64,7 @@ Disassembly of section .text:
                	movq	%rax, 0x10(%rsp)
                	movl	$0x7, %edi
                	callq	<addr>
-               	addq	$0x121589, %rax         # imm = 0x121589
+               	addl	$0x121589, %eax         # imm = 0x121589
                	testl	%eax, %eax
                	jne	<addr>
                	movl	$0x63, %eax
@@ -144,10 +144,10 @@ Disassembly of section .text:
                	movl	$0x4, %edi
                	callq	<addr>
                	movq	0x18(%rsp), %rcx
-               	addq	0x8(%rsp), %rcx
+               	addl	0x8(%rsp), %ecx
                	movq	%rax, %r10
                	movq	0x10(%rsp), %rax
-               	addq	%r10, %rax
+               	addl	%r10d, %eax
                	cmpl	$0x4, %ecx
                	je	<addr>
                	movl	$0x9, %eax

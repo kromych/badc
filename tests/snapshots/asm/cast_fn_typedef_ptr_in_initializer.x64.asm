@@ -26,24 +26,22 @@ Disassembly of section .text:
                	int3
 
 <add>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	retq
 
 <main>:
                	pushq	%rax
                	movq	<rip>, %rax # <addr>
-               	movq	(%rax), %rax
                	movl	$0x2, %edi
                	movl	$0x3, %esi
-               	callq	*%rax
+               	callq	*(%rax)
                	cmpl	$0x5, %eax
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
                	movq	<rip>, %rax # <addr>
-               	movl	0x8(%rax), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, 0x8(%rax)
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11

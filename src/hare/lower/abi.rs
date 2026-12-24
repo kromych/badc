@@ -3,13 +3,12 @@
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::CallConv;
-use crate::c5::codegen::abi_classify::{
-    AggClass, FlatField, HomogeneousAggregate, RegClass, ScalarKind, arg_align, classify_aggregate,
-    register_slots,
+use crate::badc_codegen::abi_classify::{
+    AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate,
 };
-use crate::c5::ir::{AggDesc, LoadKind, StoreKind};
-use crate::c5::op::VaArgDesc;
+use crate::badc_codegen::ir::{AggDesc, LoadKind, StoreKind};
+use crate::badc_codegen::op::VaArgDesc;
+use crate::badc_codegen::target::CallConv;
 
 use super::super::ast::PrimType;
 use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId, TypeStore};
@@ -88,6 +87,125 @@ pub(crate) fn is_f32(ts: &TypeStore, ty: TypeId) -> bool {
     ts.dealias(ty) == TypeId::F32
 }
 
+pub(crate) fn ptr_load_kind(ts: &TypeStore) -> LoadKind {
+    if ts.ptr_size() == 4 {
+        LoadKind::U32
+    } else {
+        LoadKind::I64
+    }
+}
+
+pub(crate) fn ptr_store_kind(ts: &TypeStore) -> StoreKind {
+    if ts.ptr_size() == 4 {
+        StoreKind::I32
+    } else {
+        StoreKind::I64
+    }
+}
+
+pub(crate) fn hare_c_type_tag(ts: &TypeStore, ty: TypeId) -> i64 {
+    use crate::badc_codegen::types::Ty;
+    use crate::badc_codegen::types::{UNSIGNED_BIT, void_ty};
+    if is_zero_sized(ts, ty) {
+        return void_ty();
+    }
+    let d = ts.enum_storage(ty);
+    match ts.get(d).kind {
+        TyKind::Prim(PrimType::Bool) => Ty::Bool as i64,
+        TyKind::Prim(PrimType::I8) => Ty::Char as i64,
+        TyKind::Prim(PrimType::U8) => (Ty::Char as i64) | UNSIGNED_BIT,
+        TyKind::Prim(PrimType::I16) => Ty::Short as i64,
+        TyKind::Prim(PrimType::U16) => (Ty::Short as i64) | UNSIGNED_BIT,
+        TyKind::Prim(PrimType::I32 | PrimType::Int) => Ty::Int as i64,
+        TyKind::Prim(PrimType::U32 | PrimType::Uint | PrimType::Rune) => {
+            (Ty::Int as i64) | UNSIGNED_BIT
+        }
+        TyKind::Prim(PrimType::I64) => Ty::LongLong as i64,
+        TyKind::Prim(PrimType::U64) => (Ty::LongLong as i64) | UNSIGNED_BIT,
+        TyKind::Prim(PrimType::F32) => Ty::Float as i64,
+        TyKind::Prim(PrimType::F64) => Ty::Double as i64,
+        TyKind::Prim(PrimType::Size | PrimType::Uintptr | PrimType::Null)
+        | TyKind::Pointer { .. }
+        | TyKind::Func(_) => (Ty::Int as i64) + (Ty::Ptr as i64),
+        _ => void_ty(),
+    }
+}
+
+/// WebAssembly Basic C ABI single-leaf scalar aggregate detection: recursively
+/// unwrap a struct/tuple/union/1-element array containing a single non-empty
+/// scalar leaf at offset 0 whose size equals the aggregate size.
+pub(crate) fn wasm_single_leaf_desc(ts: &TypeStore, target: Target, ty: TypeId) -> Option<AggDesc> {
+    if !is_aggregate(ts, ty) || is_zero_sized(ts, ty) {
+        return None;
+    }
+    let d = ts.dealias(ty);
+    let total = ts.size_of(d);
+    if total == 0 || total == SIZE_UNDEFINED || total > 8 {
+        return None;
+    }
+    match &ts.get(d).kind {
+        TyKind::Prim(PrimType::Str) | TyKind::Slice(_) | TyKind::Tagged(_) => return None,
+        TyKind::Union { fields } => {
+            let non_zst: Vec<TypeId> = fields
+                .iter()
+                .map(|f| f.ty)
+                .filter(|&ft| !is_zero_sized(ts, ft))
+                .collect();
+            if non_zst.len() != 1 {
+                return None;
+            }
+            let inner = non_zst[0];
+            if ts.size_of(inner) != total {
+                return None;
+            }
+            if is_aggregate(ts, inner) {
+                return wasm_single_leaf_desc(ts, target, inner);
+            }
+        }
+        TyKind::Struct { fields, .. } => {
+            let non_zst: Vec<(u64, TypeId)> = fields
+                .iter()
+                .filter(|f| !is_zero_sized(ts, f.ty))
+                .map(|f| (f.offset, f.ty))
+                .collect();
+            if non_zst.len() != 1 || non_zst[0].0 != 0 || ts.size_of(non_zst[0].1) != total {
+                return None;
+            }
+            if is_aggregate(ts, non_zst[0].1) {
+                return wasm_single_leaf_desc(ts, target, non_zst[0].1);
+            }
+        }
+        TyKind::Tuple(elems) => {
+            let non_zst: Vec<(u64, TypeId)> = elems
+                .iter()
+                .filter(|e| !is_zero_sized(ts, e.ty))
+                .map(|e| (e.offset, e.ty))
+                .collect();
+            if non_zst.len() != 1 || non_zst[0].0 != 0 || ts.size_of(non_zst[0].1) != total {
+                return None;
+            }
+            if is_aggregate(ts, non_zst[0].1) {
+                return wasm_single_leaf_desc(ts, target, non_zst[0].1);
+            }
+        }
+        TyKind::Array {
+            elem,
+            kind: ArrayKind::Bounded(1) | ArrayKind::Expandable(1),
+        } => {
+            if ts.size_of(*elem) != total {
+                return None;
+            }
+            if is_aggregate(ts, *elem) {
+                return wasm_single_leaf_desc(ts, target, *elem);
+            }
+        }
+        _ => return None,
+    }
+    let desc = build_agg_desc(ts, target, d);
+    (desc.fields.len() == 1 && desc.fields[0].offset == 0 && desc.fields[0].size == desc.size)
+        .then_some(desc)
+}
+
 pub(crate) fn load_kind(ts: &TypeStore, ty: TypeId) -> LoadKind {
     let d = ts.enum_storage(ty);
     match ts.get(d).kind {
@@ -99,11 +217,10 @@ pub(crate) fn load_kind(ts: &TypeStore, ty: TypeId) -> LoadKind {
         TyKind::Prim(PrimType::I32 | PrimType::Int) => LoadKind::I32,
         TyKind::Prim(PrimType::F32) => LoadKind::F32,
         TyKind::Prim(PrimType::F64) => LoadKind::F64,
-        TyKind::Prim(
-            PrimType::I64 | PrimType::U64 | PrimType::Size | PrimType::Uintptr | PrimType::Null,
-        )
+        TyKind::Prim(PrimType::I64 | PrimType::U64) => LoadKind::I64,
+        TyKind::Prim(PrimType::Size | PrimType::Uintptr | PrimType::Null)
         | TyKind::Pointer { .. }
-        | TyKind::Func(_) => LoadKind::I64,
+        | TyKind::Func(_) => ptr_load_kind(ts),
         _ => LoadKind::I64,
     }
 }
@@ -118,6 +235,9 @@ pub(crate) fn store_kind(ts: &TypeStore, ty: TypeId) -> StoreKind {
         ) => StoreKind::I32,
         TyKind::Prim(PrimType::F32) => StoreKind::F32,
         TyKind::Prim(PrimType::F64) => StoreKind::F64,
+        TyKind::Prim(PrimType::Size | PrimType::Uintptr | PrimType::Null)
+        | TyKind::Pointer { .. }
+        | TyKind::Func(_) => ptr_store_kind(ts),
         _ => StoreKind::I64,
     }
 }
@@ -144,14 +264,14 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
             size: 4,
             kind: ScalarKind::F32,
             align: 4,
-            single_fp_vector: false,
+            no_class: false,
         }),
         TyKind::Prim(PrimType::F64) => out.push(FlatField {
             offset: base_off,
             size: 8,
             kind: ScalarKind::F64,
             align: 8,
-            single_fp_vector: false,
+            no_class: false,
         }),
         TyKind::Prim(PrimType::Str) | TyKind::Slice(_) => {
             // { data: *opaque, length: size, capacity: size }
@@ -162,7 +282,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                     size: psz,
                     kind: ScalarKind::Int,
                     align: psz,
-                    single_fp_vector: false,
+                    no_class: false,
                 });
             }
         }
@@ -177,7 +297,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                     size: step,
                     kind: ScalarKind::Int,
                     align: al.min(step),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
                 off += step;
             }
@@ -190,7 +310,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                 size: sz,
                 kind: ScalarKind::Int,
                 align: al,
-                single_fp_vector: false,
+                no_class: false,
             });
         }
         TyKind::Struct { fields, .. } => {
@@ -214,7 +334,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                 size: 4,
                 kind: ScalarKind::Int,
                 align: 4,
-                single_fp_vector: false,
+                no_class: false,
             });
             for &m in members {
                 if !is_zero_sized(ts, m) {
@@ -238,7 +358,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                     size: total.min(u64::from(u32::MAX)) as u32,
                     kind: ScalarKind::Int,
                     align: (ts.align_of(*elem).clamp(1, 16)) as u32,
-                    single_fp_vector: false,
+                    no_class: false,
                 });
                 return;
             }
@@ -374,6 +494,13 @@ pub(crate) fn classify_param_abi_variadic(
                 ParamAbi::AggByRef { size, align }
             }
         }
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
+            if let Some(unboxed) = wasm_single_leaf_desc(ts, target, ty) {
+                ParamAbi::AggInRegs(unboxed)
+            } else {
+                ParamAbi::AggByRef { size, align }
+            }
+        }
     }
 }
 
@@ -381,82 +508,20 @@ pub(crate) fn classify_param_abi_variadic(
 /// the backend expects a 3rd stack-temporary argument (`HOMOGENEOUS` on AAPCS64
 /// or `EIGHTBYTES` on SysV x86-64). Mirrors `c5::compiler::expr::parse_va_arg_operands`.
 pub(crate) fn build_va_arg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> (VaArgDesc, bool) {
-    let mk = |size, kind, align| VaArgDesc {
-        size,
-        kind,
-        align,
-        by_ref: false,
-        elements: 0,
-        eightbytes: 0,
-    };
     if is_zero_sized(ts, ty) {
-        return (mk(0, VaArgDesc::NONE, 8), false);
+        return (VaArgDesc::new(0, VaArgDesc::NONE, 8), false);
     }
     if !is_aggregate(ts, ty) {
-        let is_fp = is_float(ts, ty);
-        let sz = if is_fp { 8 } else { ts.size_of(ty) as u32 };
-        let kind = if is_fp {
-            VaArgDesc::FLOAT
+        let (size, kind) = if is_float(ts, ty) {
+            (8, VaArgDesc::FLOAT)
         } else {
-            VaArgDesc::INT
+            (ts.size_of(ty) as u32, VaArgDesc::INT)
         };
-        return (mk(sz, kind, 8), false);
+        return (VaArgDesc::new(size, kind, 8), false);
     }
     let agg = build_agg_desc(ts, target, ty);
-    let abi_obj = target.abi();
-    let row = target.abi_row(CallConv::Target);
-    let by_ref = match row {
-        Target::LinuxAarch64 | Target::MacOSAarch64 => agg.size > 16 && agg.homogeneous.is_none(),
-        Target::WindowsAarch64 => agg.size > 16,
-        Target::WindowsX64 => !matches!(agg.size, 1 | 2 | 4 | 8),
-        Target::LinuxX64 => false,
-    };
-    let slot_align = arg_align(agg.align, agg.member_align, abi_obj).clamp(8, 16);
-    if by_ref {
-        let mut d = mk(agg.size, VaArgDesc::INT, 8);
-        d.by_ref = true;
-        return (d, false);
-    }
-    if abi_obj.aarch64_host_variadic()
-        && let Some(hfa) = agg.homogeneous
-    {
-        let mut d = mk(agg.size, VaArgDesc::HOMOGENEOUS, slot_align);
-        d.elements = hfa.count() as u8;
-        return (d, true);
-    }
-    if abi_obj.sysv_host_variadic() {
-        let AggClass::Regs(classes) = classify_aggregate(&agg, abi_obj, false) else {
-            return (mk(agg.size, VaArgDesc::MEMORY, slot_align), false);
-        };
-        return match classes.as_slice() {
-            [RegClass::Sse] => (mk(agg.size, VaArgDesc::FLOAT, slot_align), false),
-            [RegClass::Vector] => (mk(agg.size, VaArgDesc::VECTOR, slot_align), false),
-            [RegClass::Vector256] => (mk(agg.size, VaArgDesc::MEMORY, slot_align), false),
-            c if c.iter().all(|c| *c == RegClass::Integer)
-                && c.len() == agg.size.div_ceil(8) as usize =>
-            {
-                (mk(agg.size, VaArgDesc::INT, slot_align), false)
-            }
-            _ => {
-                let codes = register_slots(&classes).fold(0u8, |codes, (class, off)| {
-                    let k = 2 * (off / 8);
-                    codes
-                        | match class {
-                            RegClass::Integer => VaArgDesc::EB_INTEGER << k,
-                            RegClass::Sse => VaArgDesc::EB_SSE << k,
-                            RegClass::Vector => {
-                                (VaArgDesc::EB_SSE << k) | (VaArgDesc::EB_SSEUP << (k + 2))
-                            }
-                            _ => 0,
-                        }
-                });
-                let mut d = mk(agg.size, VaArgDesc::EIGHTBYTES, slot_align);
-                d.eightbytes = codes;
-                (d, true)
-            }
-        };
-    }
-    (mk(agg.size, VaArgDesc::INT, slot_align), false)
+    let wasm_by_ref = target.is_wasm() && wasm_single_leaf_desc(ts, target, ty).is_none();
+    VaArgDesc::aggregate(&agg, target, wasm_by_ref)
 }
 
 pub(crate) fn classify_return_abi(ts: &TypeStore, target: Target, ty: TypeId) -> ReturnAbi {
@@ -494,6 +559,13 @@ pub(crate) fn classify_return_abi(ts: &TypeStore, target: Target, ty: TypeId) ->
                 ReturnAbi::AggRegs(desc)
             } else {
                 ReturnAbi::AggIndirect(desc)
+            }
+        }
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
+            if let Some(unboxed) = wasm_single_leaf_desc(ts, target, ty) {
+                ReturnAbi::AggRegs(unboxed)
+            } else {
+                ReturnAbi::AggOutPtr { size, align }
             }
         }
     }

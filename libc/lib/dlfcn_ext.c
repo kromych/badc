@@ -12,7 +12,7 @@
 
 #include <dlfcn.h>
 #include <psapi.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 // The most recent failure dlerror has not yet reported, per thread, and the
 // text it reports it with, in a TlsAlloc slot, which a program the JIT runs

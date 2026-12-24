@@ -1,0 +1,19 @@
+; The exports of ucrtbase.dll on Windows 10.0.26300.10253 x64 and 10.0.26300.10251 arm64 that only x64 has (scripts/gen_dll_defs.py).
+LIBRARY "ucrtbase.dll"
+EXPORTS
+    _GetImageBase
+    _GetThrowImageBase
+    _SetImageBase
+    _SetThrowImageBase
+    __CxxFrameHandler4
+    __intrinsic_setjmp
+    _fpclassf
+    _get_FMA3_enable
+    _isnanf
+    _nextafterf
+    _o__fpclassf
+    _o__nextafterf
+    _o__scalbf
+    _scalbf
+    _set_FMA3_enable
+    setjmp

@@ -98,10 +98,10 @@ fn dump_top_decl(decl: &TopDecl, out: &mut String, indent: usize) {
         TopDecl::CtSwitch { .. } => {
             let _ = writeln!(out, "{pad}($switch ...)");
         }
-        TopDecl::CtAssert { .. } => {
+        TopDecl::CtAssert { cond: Some(_), .. } => {
             let _ = writeln!(out, "{pad}($assert ...)");
         }
-        TopDecl::CtError { .. } => {
+        TopDecl::CtAssert { cond: None, .. } => {
             let _ = writeln!(out, "{pad}($error ...)");
         }
         TopDecl::CtEcho { .. } => {
@@ -112,6 +112,9 @@ fn dump_top_decl(decl: &TopDecl, out: &mut String, indent: usize) {
         }
         TopDecl::AttrDef(ad) => {
             let _ = writeln!(out, "{pad}(attrdef {})", ad.name);
+        }
+        TopDecl::FeatDef(fd) => {
+            let _ = writeln!(out, "{pad}($featdef {})", fd.name);
         }
     }
 }
@@ -186,10 +189,10 @@ fn dump_stmt(stmt: &Stmt, out: &mut String, indent: usize) {
         StmtKind::CtSwitch { .. } => {
             let _ = writeln!(out, "{pad}($switch)");
         }
-        StmtKind::CtAssert { .. } => {
+        StmtKind::CtAssert { cond: Some(_), .. } => {
             let _ = writeln!(out, "{pad}($assert)");
         }
-        StmtKind::CtError(_) => {
+        StmtKind::CtAssert { cond: None, .. } => {
             let _ = writeln!(out, "{pad}($error)");
         }
         StmtKind::CtEcho(_) => {
@@ -213,9 +216,8 @@ fn fmt_type(ty: &TypeExpr) -> String {
         TypeExprKind::InferredVector(inner) => format!("{}[<*>]", fmt_type(inner)),
         TypeExprKind::Optional(inner) => format!("{}?", fmt_type(inner)),
         TypeExprKind::FnPtr { ret, .. } => format!("fn {}(...)", fmt_type(ret)),
-        TypeExprKind::Typeof(_) => String::from("$typeof(...)"),
-        TypeExprKind::EvalType(_) => String::from("$evaltype(...)"),
-        TypeExprKind::CtTypefrom(_) => String::from("$typefrom(...)"),
+        TypeExprKind::Typeof(_) => String::from("$Typeof(...)"),
+        TypeExprKind::CtTypefrom(_) => String::from("$Typefrom(...)"),
         TypeExprKind::TypeAssoc { ty, prop } => format!("{}::{prop}", fmt_type(ty)),
         TypeExprKind::Simd(inner) => format!("{} @simd", fmt_type(inner)),
     }

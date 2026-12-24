@@ -90,8 +90,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x9                // =9
                	ret
-               	ldr	x0, [x2]
-               	ldr	x1, [x2, #0x8]
+               	ldp	x0, x1, [x2]
                	add	x0, x0, x1
                	cmp	x0, #0x3
                	b.eq	<addr>

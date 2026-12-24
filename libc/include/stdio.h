@@ -10,6 +10,12 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
+
 // C99 7.19: `<stdio.h>` exposes `size_t`. Pull `<stddef.h>`
 // so callers don't have to learn that `<stddef.h>` is the
 // underlying definition site.
@@ -49,7 +55,7 @@
 #define BUFSIZ       1024
 #define L_tmpnam     1024
 #define L_ctermid    1024
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__wasi__)
 #define FILENAME_MAX 4096
 #define FOPEN_MAX    16
 #define TMP_MAX      238328
@@ -79,8 +85,8 @@
 #if defined(__APPLE__)
 struct __c5_FILE { union { char __opaque[152]; long __align; }; };
 typedef long long fpos_t;
-#elif defined(__linux__)
-struct __c5_FILE { union { char __opaque[216]; long __align; }; };
+#elif defined(__linux__) || defined(__wasi__)
+struct __c5_FILE { union { char __opaque[216]; long long __align; }; };
 struct __c5_fpos_t { union { char __opaque[16]; long long __align; } __u; };
 typedef struct __c5_fpos_t fpos_t;
 #else
@@ -184,6 +190,16 @@ typedef struct __c5_FILE FILE;
 #pragma binding(libc::getdelim,  "_getdelim")
 #pragma binding(libc::dprintf,   "_dprintf")
 #pragma binding(libc::vdprintf,  "_vdprintf")
+// libSystem's checking entry points, which an object built with
+// _FORTIFY_SOURCE calls in place of the functions.
+#pragma binding(libc::__sprintf_chk,   "___sprintf_chk")
+#pragma binding(libc::__snprintf_chk,  "___snprintf_chk")
+#pragma binding(libc::__vsprintf_chk,  "___vsprintf_chk")
+#pragma binding(libc::__vsnprintf_chk, "___vsnprintf_chk")
+int __sprintf_chk(char *, int, size_t, const char *, ...);
+int __snprintf_chk(char *, size_t, int, size_t, const char *, ...);
+int __vsprintf_chk(char *, int, size_t, const char *, __builtin_va_list);
+int __vsnprintf_chk(char *, size_t, int, size_t, const char *, __builtin_va_list);
 #endif
 
 #ifdef __linux__
@@ -340,9 +356,10 @@ int __isoc23_vsscanf(const char *, const char *, __builtin_va_list);
 // for source written against msvcrt semantics.
 #pragma binding(msvcrt::_snprintf, "_snprintf")
 #pragma binding(msvcrt::_vsnprintf,"_vsnprintf")
+#pragma binding(msvcrt::fclose,    "fclose")
+#pragma binding(msvcrt::fflush,    "fflush")
 #pragma binding(msvcrt::fopen,     "fopen")
 #pragma binding(msvcrt::freopen,   "freopen")
-#pragma binding(msvcrt::fclose,    "fclose")
 #pragma binding(msvcrt::fread,     "fread")
 #pragma binding(msvcrt::fwrite,    "fwrite")
 #pragma binding(msvcrt::fputs,     "fputs")
@@ -362,13 +379,10 @@ int __isoc23_vsscanf(const char *, const char *, __builtin_va_list);
 #pragma binding(msvcrt::fseek,     "fseek")
 #pragma binding(msvcrt::ftell,     "ftell")
 #pragma binding(msvcrt::_fseeki64, "_fseeki64")
-// The legacy msvcrt.dll exports no _ftelli64 (unlike _fseeki64); UCRT does.
-#pragma dylib(ucrtbase, "ucrtbase.dll")
-#pragma binding(ucrtbase::_ftelli64, "_ftelli64")
+// msvcrt.dll exports no _ftelli64; libc/lib/ucrt_stdio.c defines it.
 #pragma binding(msvcrt::fgetpos,   "fgetpos")
 #pragma binding(msvcrt::fsetpos,   "fsetpos")
 #pragma binding(msvcrt::rewind,    "rewind")
-#pragma binding(msvcrt::fflush,    "fflush")
 #pragma binding(msvcrt::feof,      "feof")
 #pragma binding(msvcrt::ferror,    "ferror")
 #pragma binding(msvcrt::clearerr,  "clearerr")
@@ -461,19 +475,19 @@ int __isoc23_vsscanf(const char *, const char *, __builtin_va_list);
 #pragma binding(msvcrt::__iob_func, "__iob_func")
 #endif
 
-int printf(const char *fmt, ...);
-int wprintf(const wchar_t *fmt, ...);
-int fprintf(FILE *stream, const char *fmt, ...);
-int sprintf(char *buf, const char *fmt, ...);
+int printf(const char *fmt, ...) __BADC_CRT(printf);
+int wprintf(const wchar_t *fmt, ...) __BADC_CRT(wprintf);
+int fprintf(FILE *stream, const char *fmt, ...) __BADC_CRT(fprintf);
+int sprintf(char *buf, const char *fmt, ...) __BADC_CRT(sprintf);
 int snprintf(char *buf, size_t size, const char *fmt, ...);
 // C99 7.19.6.8 - 7.19.6.13: the `va_list` forms. A binding alone leaves
 // a call assumed to return `int`; the prototype spells the list's type
 // as the builtin `<stdarg.h>` aliases, since this header does not
 // include it.
-int vprintf(const char *fmt, __builtin_va_list ap);
-int vfprintf(FILE *stream, const char *fmt, __builtin_va_list ap);
-int vsprintf(char *buf, const char *fmt, __builtin_va_list ap);
-int vsnprintf(char *buf, size_t size, const char *fmt, __builtin_va_list ap);
+int vprintf(const char *fmt, __builtin_va_list ap) __BADC_CRT(vprintf);
+int vfprintf(FILE *stream, const char *fmt, __builtin_va_list ap) __BADC_CRT(vfprintf);
+int vsprintf(char *buf, const char *fmt, __builtin_va_list ap) __BADC_CRT(vsprintf);
+int vsnprintf(char *buf, size_t size, const char *fmt, __builtin_va_list ap) __BADC_CRT(vsnprintf);
 // Alias forms used by source that pre-rewrites the standard
 // spelling through a per-platform `#define`. The msvcrt path
 // binds both to the same `_snprintf` / `_vsnprintf` entry.
@@ -483,9 +497,9 @@ int _vsnprintf(char *buf, size_t size, const char *fmt, char *ap);
 #endif
 // C99 7.19.6.4 scanf, 7.19.6.2 fscanf -- formatted input from stdin
 // and from a stream. The string sibling sscanf reads from a buffer.
-int scanf(const char *fmt, ...);
-int fscanf(FILE *stream, const char *fmt, ...);
-int sscanf(const char *src, const char *fmt, ...);
+int scanf(const char *fmt, ...) __BADC_CRT(scanf);
+int fscanf(FILE *stream, const char *fmt, ...) __BADC_CRT(fscanf);
+int sscanf(const char *src, const char *fmt, ...) __BADC_CRT(sscanf);
 #ifdef __linux__
 // GNU asprintf: allocate a buffer for the formatted result and store its
 // address through `strp`, and its `va_list` form.
@@ -506,7 +520,9 @@ int fclose(FILE *stream);
 size_t fread(void *buf, size_t size, size_t n, FILE *stream);
 size_t fwrite(const void *buf, size_t size, size_t n, FILE *stream);
 // POSIX.1: the integer file descriptor underlying a stream.
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 int fileno(FILE *stream);
+#endif
 // POSIX stdio stream locking (not part of msvcrt's stdio surface).
 #ifndef __BADC_WINDOWS__
 void flockfile(FILE *stream);
@@ -535,7 +551,9 @@ char *tmpnam(char *s);
 // POSIX pipe / fd streams (bound above).
 FILE *popen(const char *command, const char *type);
 int pclose(FILE *stream);
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 FILE *fdopen(int fd, const char *mode);
+#endif
 // C99 7.19.5.5: convenience wrapper around setvbuf.
 void setbuf(FILE *stream, char *buf);
 // BSD extension (glibc / macOS, not msvcrt): setvbuf with a caller-sized
@@ -569,7 +587,7 @@ int fseeko(FILE *stream, off_t offset, int whence);
 off_t ftello(FILE *stream);
 #else
 int _fseeki64(FILE *stream, long long offset, int whence);
-long long _ftelli64(FILE *stream);
+long long _ftelli64(FILE *stream) __BADC_CRT(_ftelli64);
 #endif
 int fgetpos(FILE *stream, fpos_t *pos);
 int fsetpos(FILE *stream, const fpos_t *pos);
@@ -585,12 +603,11 @@ int rename(const char *old_path, const char *new_path);
 // POSIX: rename relative to the directory descriptors `oldfd` and `newfd`.
 int renameat(int oldfd, const char *old_path, int newfd, const char *new_path);
 #endif
-#ifndef _WIN32
 // POSIX open_memstream(3). Caller passes addresses of (char *,
-// size_t) slots the libc updates as bytes are written.
+// size_t) slots the libc updates as bytes are written. On Windows
+// libc/lib/memstream.c defines both.
 FILE *open_memstream(char **bufp, size_t *sizep);
 FILE *fmemopen(void *restrict buf, size_t size, const char *restrict mode);
-#endif
 // POSIX.1-2008 delimited line input: read through the next `delim`
 // (newline for `getline`) into a heap buffer `*lineptr` of capacity
 // `*n`, growing it as needed, and return the byte count or -1. The
@@ -664,11 +681,16 @@ FILE *_fdopen(int fd, const char *mode);
 // Portable POSIX-style spelling for the same operation -- routed
 // through `_fdopen` on Windows because msvcrt does not export the
 // non-underscored name.
+#if _CRT_INTERNAL_NONSTDC_NAMES
 FILE *fdopen(int fd, const char *mode);
+#endif
 unsigned long      _byteswap_ulong(unsigned long v);
 unsigned long long _byteswap_uint64(unsigned long long v);
 unsigned short     _byteswap_ushort(unsigned short v);
 FILE *__iob_func(void);
+// The UCRT's stream lock, which libc/lib defines over msvcrt.dll's streams.
+void _lock_file(FILE *stream);
+void _unlock_file(FILE *stream);
 
 // MSVC's `_findfirst`/`_findnext` companion structs. Layout
 // pinned to the Win64 SDK so the kernel-emitted records match
@@ -707,9 +729,10 @@ struct _finddata64_t {
 #define _O_WTEXT      0x10000
 #define _O_U16TEXT    0x20000
 #define _O_U8TEXT     0x40000
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #define O_TEXT        _O_TEXT
 #define O_BINARY      _O_BINARY
-#include <corecrt.h>
+#endif
 // The bounds-checked forms <tchar.h>'s _s mappings reach, with mingw-w64's
 // prototypes (sec_api/*_s.h); msvcrt.dll exports each on both targets.
 #pragma binding(msvcrt::printf_s, "printf_s")
@@ -767,8 +790,9 @@ errno_t tmpnam_s(char *_Buf, rsize_t _Size);
 #endif
 // The standard streams (C17 7.21.1): the C library's objects -- libSystem's
 // `__stdinp` family, as the SDK names them, glibc's `stdin` family -- and on
-// Windows the first three FILEs of msvcrt's `_iob` array, which it exports
-// through `__iob_func()` alone.
+// Windows the UCRT's `__acrt_iob_func(n)`, as mingw-w64's headers spell them
+// for either C runtime: ucrtbase.dll answers it when the link names the UCRT,
+// libc/lib over msvcrt.dll's `_iob` array otherwise.
 #if defined(__APPLE__)
 extern FILE *__stdinp;
 extern FILE *__stdoutp;
@@ -776,7 +800,7 @@ extern FILE *__stderrp;
 #define stdin  __stdinp
 #define stdout __stdoutp
 #define stderr __stderrp
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__wasi__)
 extern FILE *stdin;
 extern FILE *stdout;
 extern FILE *stderr;
@@ -784,9 +808,9 @@ extern FILE *stderr;
 #define stdout stdout
 #define stderr stderr
 #elif defined(_WIN32)
-#define stdin  (&__iob_func()[0])
-#define stdout (&__iob_func()[1])
-#define stderr (&__iob_func()[2])
+#define stdin  (__acrt_iob_func(0))
+#define stdout (__acrt_iob_func(1))
+#define stderr (__acrt_iob_func(2))
 #endif
 
 // vfprintf / vprintf / vsprintf / vsnprintf bind directly to the

@@ -70,9 +70,8 @@ Disassembly of section .text:
                	cmpq	$0x4, %rcx
                	cmovbeq	%rdx, %rax
                	movq	<rip>, %rcx # <addr>
-               	leaq	0x1(%rax), %rdx
                	cmpq	$0x9, %rcx
-               	cmovaeq	%rdx, %rax
+               	sbbl	$-0x1, %eax
                	cmpl	$0x5, %eax
                	je	<addr>
                	movl	$0x1, %eax
@@ -114,7 +113,7 @@ Disassembly of section .text:
                	movl	%eax, <rip> # <addr>
                	testq	%rax, %rax
                	je	<addr>
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0x2, %eax
                	je	<addr>
                	movl	$0x3, %eax
@@ -126,7 +125,7 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	movq	<rip>, %rcx # <addr>
                	movq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	testq	%rax, %rax
                	je	<addr>
                	cmpl	$0xe, %ecx

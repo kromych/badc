@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	movslq	%eax, %rcx
                	leaq	(%rsp), %rax
                	xorps	%xmm14, %xmm14
@@ -35,7 +35,7 @@ Disassembly of section .text:
                	movups	%xmm14, 0x10(%rax)
                	movups	%xmm14, 0x20(%rax)
                	imulq	$0xc, %rcx, %rdx
-               	leaq	(%rcx,%rcx,2), %rcx
+               	leal	(%rcx,%rcx,2), %ecx
                	movslq	%ecx, %rcx
                	shlq	$0x2, %rcx
                	cmpq	%rcx, %rdx

@@ -4,9 +4,8 @@ kernel_model_extern_data.x64:	file format elf64-x86-64
 Disassembly of section .text:
 
 <read_ticks>:
-               	movq	$0x0, %rax
-		R_X86_64_32S	ticks
-               	movq	(%rax), %rax
+               	movq	(%rip), %rax            # <addr>
+		R_X86_64_PC32	ticks-0x4
                	retq
 
 <ticks_addr>:
@@ -15,15 +14,13 @@ Disassembly of section .text:
                	retq
 
 <net_index>:
-               	movq	$0x0, %rax
-		R_X86_64_32S	net0
-               	movl	(%rax), %eax
+               	movl	(%rip), %eax            # <addr>
+		R_X86_64_PC32	net0-0x4
                	retq
 
 <family>:
-               	movq	$0x0, %rax
-		R_X86_64_32S	cpu0
-               	movzbq	(%rax), %rax
+               	movzbq	(%rip), %rax            # <addr>
+		R_X86_64_PC32	cpu0-0x4
                	retq
 
 <cpu_base>:

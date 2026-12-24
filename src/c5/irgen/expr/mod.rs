@@ -5,6 +5,7 @@
 
 mod binary;
 mod cond;
+mod long_double;
 mod postfix;
 mod primary;
 mod unary;
@@ -14,8 +15,8 @@ use super::types::{
     narrow_const_to_ty, type_size_bytes,
 };
 use super::*;
+use crate::badc_codegen::ir::{imm_safe_binop, is_comparison_op};
 use crate::c5::ast::expr_ty;
-use crate::c5::ir::{imm_safe_binop, is_comparison_op};
 use crate::c5::irgen::Yields;
 use postfix::MemberRef;
 
@@ -41,14 +42,20 @@ impl<'a> Walker<'a> {
             let addr = self.atomic_lvalue_addr(b, id, ty)?;
             return self.atomic_object_load(b, addr, ty);
         }
+        if self.expr_is_wide_ld(id)
+            && let Some(v) = self.ld_fold(id)
+        {
+            return Ok(self.ld_const(b, v));
+        }
         match self.ast.expr(id) {
             Expr::IntLit { val, .. } => Ok(b.imm(*val)),
+            Expr::FloatLit { bits, ty } if self.wide_ld(*ty) => Ok(self.ld_literal(b, id, *bits)),
             Expr::FloatLit { bits, ty } => {
                 // C99 6.4.4.2: an `f`-suffixed constant is single
                 // precision, so the lexer's f64 pattern narrows to the
                 // f32 one and the value is tagged f32.
                 if is_float_ty(*ty) {
-                    return Ok(b.imm_f32(crate::c5::softfp::f64_to_f32(*bits)));
+                    return Ok(b.imm_f32(crate::badc_codegen::softfp::f64_to_f32(*bits)));
                 }
                 Ok(b.imm(*bits as i64))
             }
@@ -353,7 +360,7 @@ impl<'a> Walker<'a> {
                 match op {
                     UnOp::Neg => Some(v.wrapping_neg()),
                     UnOp::BitNot => Some(!v),
-                    UnOp::Renormalize { .. } => Some(crate::c5::vm::eval::eval_extend(
+                    UnOp::Renormalize { .. } => Some(crate::badc_codegen::ir::eval::eval_extend(
                         v,
                         super::access::load_kind_for(*ty, self.target),
                     )),
@@ -433,9 +440,9 @@ impl<'a> Walker<'a> {
                 if *kind == Intrinsic::ObjectSize as i64 && !self.optimize =>
             {
                 match self.ast.expr(args[1]) {
-                    Expr::IntLit { val, .. } => {
-                        Some(crate::c5::compiler::object_size_fallback(*val))
-                    }
+                    Expr::IntLit { val, .. } => Some(
+                        crate::badc_codegen::ir::object_size_fallback(*val, self.target),
+                    ),
                     _ => None,
                 }
             }
@@ -520,7 +527,9 @@ impl<'a> Walker<'a> {
             // (C99 6.3.2.1p4).
             Expr::Ident { class, .. } if *class == Token::Fun as i64 => self.addr_const_object(id),
             Expr::Cast { child, to_ty } => {
-                if type_size_bytes(*to_ty, self.target) < 8 || is_floating_scalar(*to_ty) {
+                if type_size_bytes(*to_ty, self.target) < self.target.ptr_width_bytes()
+                    || is_floating_scalar(*to_ty)
+                {
                     return None;
                 }
                 self.addr_const_value(*child)
@@ -620,6 +629,9 @@ impl<'a> Walker<'a> {
         src_ty: i64,
         to_ty: i64,
     ) -> ValueId {
+        if self.wide_ld(src_ty) || self.wide_ld(to_ty) {
+            return self.ld_convert(b, v, src_ty, to_ty);
+        }
         let target_is_fp = is_floating_scalar(to_ty);
         let source_is_fp = is_floating_scalar(src_ty);
         // C99 6.3.1.2: a conversion to `_Bool` yields 0 when the source

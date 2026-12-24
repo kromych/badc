@@ -28,7 +28,7 @@ Disassembly of section .text:
 <test>:
                	movslq	%edi, %rdi
                	xorl	%eax, %eax
-               	cmpq	$0x8, %rdi
+               	cmpl	$0x8, %edi
                	jl	<addr>
                	movq	%rdi, %rcx
                	andq	$-0x4, %rcx
@@ -52,7 +52,6 @@ Disassembly of section .text:
                	vpaddq	%ymm0, %ymm1, %ymm1
                	vpaddq	%ymm2, %ymm0, %ymm0
                	addq	$0x4, %rax
-               	nop
                	cmpq	%rcx, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
@@ -61,11 +60,11 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
+               	vzeroupper
                	cmpl	%edi, %ecx
                	jge	<addr>
-               	addq	%rcx, %rax
-               	incq	%rcx
-               	vzeroupper
+               	addl	%ecx, %eax
+               	incl	%ecx
                	cmpl	%edi, %ecx
                	jl	<addr>
                	retq
@@ -75,8 +74,8 @@ Disassembly of section .text:
 <main>:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	addq	%rcx, %rax
-               	incq	%rcx
+               	addl	%ecx, %eax
+               	incl	%ecx
                	cmpl	$0xa, %ecx
                	jl	<addr>
                	retq

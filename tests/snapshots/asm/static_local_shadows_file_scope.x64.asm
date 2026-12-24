@@ -30,8 +30,7 @@ Disassembly of section .text:
                	movl	$0x2, 0x8(%rsp)
                	movl	0x8(%rsp), %eax
                	leaq	<rip>, %rcx # <addr>
-               	movq	(%rcx,%rax,8), %rax
-               	cmpq	$0x3, %rax
+               	cmpq	$0x3, (%rcx,%rax,8)
                	je	<addr>
                	movl	$0x3, %eax
                	addq	$0x18, %rsp

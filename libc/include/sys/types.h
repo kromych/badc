@@ -32,6 +32,10 @@
 typedef long long ssize_t;
 typedef long long off64_t;
 typedef long long loff_t;
+#elif defined(__wasi__)
+typedef long ssize_t;
+typedef long long off64_t;
+typedef long long loff_t;
 #else
 typedef long ssize_t;
 typedef long off64_t;
@@ -39,8 +43,8 @@ typedef long loff_t;
 #endif
 #ifndef __BADC_OFF_T
 #define __BADC_OFF_T
-// The file offset: the SDK's and msvcrt's 64-bit long long, glibc's long.
-#if defined(__BADC_WINDOWS__) || defined(__APPLE__)
+// The file offset: the SDK's, WASI's and msvcrt's 64-bit long long, glibc's long.
+#if defined(__BADC_WINDOWS__) || defined(__APPLE__) || defined(__wasi__)
 typedef long long off_t;
 #else
 typedef long off_t;
@@ -76,6 +80,8 @@ typedef unsigned int mode_t;
 typedef int dev_t;
 #elif defined(__BADC_WINDOWS__)
 typedef unsigned int dev_t;
+#elif defined(__wasi__)
+typedef unsigned long long dev_t;
 #else
 typedef unsigned long dev_t;
 #endif
@@ -106,7 +112,7 @@ typedef __UINT64_TYPE__ u_quad_t;
 #ifdef __BADC_WINDOWS__
 typedef unsigned short ino_t;
 typedef unsigned long long ino64_t;
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) || defined(__wasi__)
 typedef unsigned long long ino_t;
 typedef unsigned long long ino64_t;
 #else
@@ -128,8 +134,8 @@ typedef int blksize_t;
 typedef int nlink_t;
 typedef int blksize_t;
 #endif
-// The block count: the SDK's __int64_t, glibc's long.
-#if defined(__BADC_WINDOWS__) || defined(__APPLE__)
+// The block count: the SDK's, WASI's and Windows's __int64_t, glibc's long.
+#if defined(__BADC_WINDOWS__) || defined(__APPLE__) || defined(__wasi__)
 typedef long long blkcnt_t;
 typedef long long blkcnt64_t;
 #else

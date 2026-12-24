@@ -6,10 +6,10 @@
 //! instructions so they execute identically under the VM, JIT, and all five
 //! native backends without external helper dependencies.
 
+use crate::badc_codegen::ir::{BinOp, FpCastKind, LoadKind, StoreKind, ValueId};
 use crate::c3::ast::BinaryOp;
 use crate::c3::hir::{TypedExpr, TypedUnaryOp};
 use crate::c3::types::TypeId;
-use crate::c5::ir::{BinOp, FpCastKind, LoadKind, StoreKind, ValueId};
 
 use super::stmt::FuncIrGen;
 

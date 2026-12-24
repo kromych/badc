@@ -35,7 +35,7 @@ Disassembly of section .text:
                	movq	0x28(%rdi), %r10
                	movq	0x30(%rdi), %r11
                	movq	0x38(%rdi), %rdi
-               	leaq	-0x1(%rsi), %rbx
+               	leal	-0x1(%rsi), %ebx
                	testl	%esi, %esi
                	jle	<addr>
                	movq	%rdi, %rsi
@@ -57,7 +57,7 @@ Disassembly of section .text:
                	xorq	%rdi, %rax
                	movq	%rsi, %rdi
                	movq	%rbx, %rsi
-               	leaq	-0x1(%rsi), %rbx
+               	leal	-0x1(%rsi), %ebx
                	testl	%esi, %esi
                	jg	<addr>
                	addq	%rcx, %rax
@@ -71,23 +71,51 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	subq	$0x48, %rsp
-               	movq	$0x7, (%rsp)
-               	movq	$0x1118, 0x8(%rsp)      # imm = 0x1118
-               	movq	$0x2229, 0x10(%rsp)     # imm = 0x2229
-               	movq	$0x333a, 0x18(%rsp)     # imm = 0x333A
-               	movq	$0x444b, 0x20(%rsp)     # imm = 0x444B
-               	movq	$0x555c, 0x28(%rsp)     # imm = 0x555C
-               	movq	$0x666d, 0x30(%rsp)     # imm = 0x666D
-               	movq	$0x777e, 0x38(%rsp)     # imm = 0x777E
-               	leaq	(%rsp), %rdi
-               	movl	$0x5, %esi
-               	callq	<addr>
+               	pushq	%rbx
+               	movl	$0x7, %eax
+               	movl	$0x1118, %ecx           # imm = 0x1118
+               	movl	$0x2229, %edx           # imm = 0x2229
+               	movl	$0x333a, %esi           # imm = 0x333A
+               	movl	$0x444b, %edi           # imm = 0x444B
+               	movl	$0x555c, %r8d           # imm = 0x555C
+               	movl	$0x666d, %r9d           # imm = 0x666D
+               	movl	$0x777e, %r10d          # imm = 0x777E
+               	movl	$0x5, %r11d
+               	leal	-0x1(%r11), %ebx
+               	movq	%r10, %r11
+               	shlq	%r11
+               	addq	%r9, %r11
+               	shlq	%r9
+               	addq	%r8, %r9
+               	shlq	%r8
+               	addq	%rdi, %r8
+               	shlq	%rdi
+               	addq	%rsi, %rdi
+               	shlq	%rsi
+               	addq	%rdx, %rsi
+               	shlq	%rdx
+               	addq	%rcx, %rdx
+               	shlq	%rcx
+               	addq	%rax, %rcx
+               	shlq	%rax
+               	xorq	%r10, %rax
+               	movq	%r11, %r10
+               	movq	%rbx, %r11
+               	leal	-0x1(%r11), %ebx
+               	testl	%r11d, %r11d
+               	jg	<addr>
+               	addq	%rcx, %rax
+               	addq	%rdx, %rax
+               	addq	%rsi, %rax
+               	addq	%rdi, %rax
+               	addq	%r8, %rax
+               	addq	%r9, %rax
+               	addq	%r10, %rax
                	cmpq	$0x14ebf84, %rax        # imm = 0x14EBF84
                	je	<addr>
                	movl	$0x1, %eax
-               	addq	$0x48, %rsp
+               	popq	%rbx
                	retq
                	xorl	%eax, %eax
-               	addq	$0x48, %rsp
+               	popq	%rbx
                	retq

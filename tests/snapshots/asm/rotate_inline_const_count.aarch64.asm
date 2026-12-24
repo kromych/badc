@@ -21,8 +21,8 @@ Disassembly of section .text:
                	movk	x0, #0x89ab, lsl #16
                	movk	x0, #0x4567, lsl #32
                	movk	x0, #0x123, lsl #48
-               	stur	x0, [x29, #-0x8]
-               	ldur	x0, [x29, #-0x8]
+               	str	x0, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
                	ror	x1, x0, #0x1c
                	ror	x2, x0, #0x22
                	eor	x1, x1, x2

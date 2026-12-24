@@ -7,11 +7,13 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::compiler::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
-use crate::c5::compiler::{EnumDef, StructDef, StructField};
-use crate::c5::debug_info::{FnShape, ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
-use crate::c5::program::{TypedefLayout, VariableInfo};
-use crate::c5::token::Ty;
+use crate::badc_backend::debug_info::{
+    FnShape, ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag,
+};
+use crate::badc_codegen::program::{TypedefLayout, VariableInfo};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
+use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 
 use crate::c3::hir::TypedFn;
 use crate::c3::types::{TypeId, TypeKind, TypeTable};
@@ -49,14 +51,15 @@ impl DwarfBuilder {
             let size = types.size_of(tid) as usize;
             let align = types.align_of(tid).clamp(1, 8) as usize;
             // (name, size, is a union, declared by name, spelled by structure)
+            let psz = types.ptr_size() as usize;
             let (name, size, is_union, named, anonymous) = match &types.get(tid).kind {
                 TypeKind::Struct(s) => (s.name.clone(), size, s.is_union, true, false),
                 TypeKind::Bitstruct(b) => (b.name.clone(), size, false, true, false),
-                TypeKind::Interface(il) => (il.name.clone(), 16, false, true, false),
-                TypeKind::Any => (String::from("any"), 16, false, false, false),
-                TypeKind::Slice(_) => (types.type_name(tid), 16, false, false, true),
+                TypeKind::Interface(il) => (il.name.clone(), 2 * psz, false, true, false),
+                TypeKind::Any => (String::from("any"), 2 * psz, false, false, false),
+                TypeKind::Slice(_) => (types.type_name(tid), 2 * psz, false, false, true),
                 TypeKind::Optional(_) if types.is_aggregate(tid) => {
-                    (types.type_name(tid), size.max(8), false, false, true)
+                    (types.type_name(tid), size.max(psz), false, false, true)
                 }
                 TypeKind::Int { bits: 128, .. } => {
                     (String::from("__int128"), 16, false, false, false)
@@ -185,7 +188,8 @@ impl DwarfBuilder {
     }
 
     fn build_struct_fields(&self, types: &TypeTable, tid: TypeId) -> Vec<StructField> {
-        let u64_tag = int_tag(8, false);
+        let psz = types.ptr_size() as usize;
+        let uptr_tag = int_tag(types.ptr_size(), false);
         match &types.get(tid).kind {
             TypeKind::Struct(s) => (s.fields.iter())
                 .map(|f| {
@@ -224,11 +228,11 @@ impl DwarfBuilder {
             TypeKind::Slice(elem) => {
                 let mut ptr = StructField::plain(String::from("ptr"), 0, 0);
                 ObjectType::pointer_to(&Shapes { types, b: self }, *elem).apply_to_field(&mut ptr);
-                alloc::vec![ptr, StructField::plain(String::from("len"), 8, u64_tag)]
+                alloc::vec![ptr, StructField::plain(String::from("len"), psz, uptr_tag)]
             }
             TypeKind::Any | TypeKind::Interface(_) => alloc::vec![
                 StructField::plain(String::from("ptr"), 0, VOID_PTR),
-                StructField::plain(String::from("type"), 8, u64_tag),
+                StructField::plain(String::from("type"), psz, uptr_tag),
             ],
             TypeKind::Optional(inner) => {
                 let mut out = Vec::new();
@@ -236,7 +240,7 @@ impl DwarfBuilder {
                     out.push(self.field(types, String::from("value"), 0, *inner));
                 }
                 let foff = types.optional_fault_offset(tid) as usize;
-                out.push(StructField::plain(String::from("fault"), foff, u64_tag));
+                out.push(StructField::plain(String::from("fault"), foff, uptr_tag));
                 out
             }
             _ => Vec::new(),
@@ -324,7 +328,9 @@ fn scalar_tag(types: &TypeTable, tid: TypeId) -> i64 {
         TypeKind::Float { bits: 16, .. } => int_tag(2, false),
         TypeKind::Float { bits: 32, .. } => Ty::Float as i64,
         TypeKind::Float { bits: 64, .. } => Ty::Double as i64,
-        TypeKind::Fault | TypeKind::Typeid | TypeKind::Optional(_) => int_tag(8, false),
+        TypeKind::Fault | TypeKind::Typeid | TypeKind::Optional(_) => {
+            int_tag(types.ptr_size(), false)
+        }
         _ => Ty::LongLong as i64,
     }
 }

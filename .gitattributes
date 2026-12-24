@@ -4,3 +4,8 @@
 tests/diagnostics/*.txt text eol=lf
 # Assembly and SSA snapshots are regenerated and diffed the same way.
 tests/snapshots/** text eol=lf
+# The frontend smokes' lists of expected keys, written with LF by --record.
+demos/*/expected/*.txt text eol=lf
+# These files join with LF separators into a single source per Zig module.
+src/zig/std/*.zig text eol=lf
+src/zig/compiler_rt/*.zig text eol=lf

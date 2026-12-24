@@ -1,10 +1,8 @@
-use std::io::IsTerminal;
-
 use badc::Compiler;
 
 use super::args::Cli;
 use super::deps::{DepKind, DepOptions, emit_deps};
-use super::diag::{TuLog, eprint_diagnostic, rendered, report_diagnostics};
+use super::diag::{TuLog, color_diagnostics, eprint_diagnostic, rendered, report_diagnostics};
 use super::inputs::{Inputs, StdinSource};
 
 /// `-M` / `-MM` preprocess only: emit the rule and produce no object.
@@ -15,7 +13,7 @@ pub(crate) fn dump_dependencies(
     deps: &DepOptions,
 ) {
     let sources = &inputs.sources;
-    let stderr_is_tty = std::io::stderr().is_terminal();
+    let stderr_is_tty = color_diagnostics();
     let mut failed = false;
     for src in sources {
         let contents = if src == "-" {
@@ -37,6 +35,10 @@ pub(crate) fn dump_dependencies(
             .with_elf_class(cli.codegen.elf_class)
             .with_no_fp_regs(cli.codegen.no_fp_regs)
             .with_x86_features(cli.codegen.x86_features)
+            .with_wasm_simd128(cli.codegen.wasm_simd128)
+            .with_wasm_tail_call(cli.codegen.wasm_tail_call)
+            .with_wasm_exceptions(cli.codegen.wasm_exceptions)
+            .with_wasm_atomics(cli.codegen.wasm_atomics)
             .with_code_model(cli.codegen.code_model);
         let compiler = badc::Compiler::with_options(contents, cli.target, copts);
         let mut log = TuLog::default();
@@ -131,7 +133,7 @@ pub(crate) fn preprocess(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
     // naming the file from `-MF` / `-Wp,-M[M]D,<path>` / `-o` as for a
     // compile.
     let dump_deps = cli.deps.as_ref().filter(|d| d.kind == DepKind::WithOutput);
-    let stderr_is_tty = std::io::stderr().is_terminal();
+    let stderr_is_tty = color_diagnostics();
     let mut failed = false;
     for src_path in sources {
         let (label, contents) = if src_path == "-" {
@@ -154,6 +156,10 @@ pub(crate) fn preprocess(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
             .with_elf_class(cli.codegen.elf_class)
             .with_no_fp_regs(cli.codegen.no_fp_regs)
             .with_x86_features(cli.codegen.x86_features)
+            .with_wasm_simd128(cli.codegen.wasm_simd128)
+            .with_wasm_tail_call(cli.codegen.wasm_tail_call)
+            .with_wasm_exceptions(cli.codegen.wasm_exceptions)
+            .with_wasm_atomics(cli.codegen.wasm_atomics)
             .with_code_model(cli.codegen.code_model);
         let dump_macros = cli.front.dump_macros;
         let preprocessed = Compiler::preprocess_unit(contents, cli.target, opts, dump_macros);

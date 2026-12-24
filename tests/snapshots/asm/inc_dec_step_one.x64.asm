@@ -28,8 +28,8 @@ Disassembly of section .text:
 <main>:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	incq	%rcx
-               	incq	%rax
+               	incl	%ecx
+               	incl	%eax
                	cmpl	$0x2a, %eax
                	jl	<addr>
                	cmpl	$0x2a, %ecx

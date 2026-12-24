@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::diag::{Code, Level};
+use crate::badc_codegen::diag::{Code, Level};
 
 use super::*;
 
@@ -98,6 +98,8 @@ fn lex_case_sensitivity_and_underscores() {
 
 #[test]
 fn lex_numbers_chars_and_subrange() {
+    use crate::badc_codegen::softfloat::{F128, Format};
+    let real = |s| TokenKind::RealLit(F128::from_decimal(s, Format::F128).unwrap());
     let src = "0 42 18446744073709551615 0B 10B 377B 0H 0FFH 0BH 0CH 10BH 10CH 0C 12C 377C \
                0.0 1. 1.E5 1.E+5 1.E-5 2.5 1..10";
     let kinds = lex_kinds(src, Dialect::Iso);
@@ -155,12 +157,12 @@ fn lex_numbers_chars_and_subrange() {
             TokenKind::CharLit(0),
             TokenKind::CharLit(10),
             TokenKind::CharLit(255),
-            TokenKind::RealLit(0.0),
-            TokenKind::RealLit(1.0),
-            TokenKind::RealLit(1e5),
-            TokenKind::RealLit(1e5),
-            TokenKind::RealLit(1e-5),
-            TokenKind::RealLit(2.5),
+            real("0.0"),
+            real("1.0"),
+            real("1e5"),
+            real("1e5"),
+            real("1e-5"),
+            real("2.5"),
             TokenKind::IntLit {
                 value: 1,
                 radix: IntRadix::Decimal
@@ -191,7 +193,7 @@ fn lex_strings_no_escapes() {
         let ExprKind::String { value, .. } = &unit.expr(c.value).kind else {
             panic!("expected string");
         };
-        assert_eq!(value, exp);
+        assert_eq!(value, exp.as_bytes());
     }
 }
 
@@ -785,7 +787,7 @@ fn lex_utf8_comments_strings_pragmas_and_errors() {
     let ExprKind::String { value, .. } = &unit.expr(c.value).kind else {
         panic!("expected string");
     };
-    assert_eq!(value, "h\u{00e9}llo");
+    assert_eq!(value, "h\u{00e9}llo".as_bytes());
 
     let bad = "MODULE U; \u{00a7} END U.";
     let out = lex(bad, Dialect::Iso);
@@ -1201,7 +1203,7 @@ END SbpAndXds.
 #[test]
 fn a_long_operator_chain_is_refused_not_walked() {
     use super::sema::analyze_unit;
-    let most = crate::c5::expr_depth_limit() as usize;
+    let most = crate::depth::expr_depth_limit() as usize;
     let module =
         |rhs: String| format!("MODULE P;\nVAR x: INTEGER; b: BOOLEAN;\nBEGIN\n  {rhs}\nEND P.\n");
     for (lhs, term, op) in [("x", "x", " + "), ("x", "x", " * "), ("b", "b", " OR ")] {
@@ -1344,7 +1346,8 @@ fn set_elements_and_case_labels_are_checked() {
 
 /// A whole-number constant is checked against the range of the type it
 /// takes, in an assignment, a comparison and a constant expression, so it
-/// is diagnosed rather than wrapped.
+/// is diagnosed rather than wrapped. One assigned to a subrange excluding
+/// it but inside the host type draws a warning instead.
 #[test]
 fn a_constant_outside_its_type_is_diagnosed() {
     use super::sema::analyze_unit;
@@ -1373,9 +1376,9 @@ fn a_constant_outside_its_type_is_diagnosed() {
             "the constant 9223372036854775808 is outside the type's range -2147483648..2147483647",
         ),
         (
+            "TYPE S = [10..20]; CONST s = VAL(S, 8);",
             "",
-            "a := 8",
-            "8",
+            "VAL(S, 8)",
             "the constant 8 is outside the type's range 10..20",
         ),
         (
@@ -1399,6 +1402,14 @@ fn a_constant_outside_its_type_is_diagnosed() {
         "c := m; i := -2147483648; a := 20",
     );
     assert!(analyze_unit(&parse_ok(&valid)).is_ok());
+    let src = module("", "a := 8");
+    let typed = analyze_unit(&parse_ok(&src)).unwrap_or_else(|e| panic!("{e:?}"));
+    let w = &typed.warnings[0];
+    assert_eq!(w.span.start as usize, src.find("8").unwrap());
+    assert!(
+        w.message
+            .starts_with("the constant 8 is outside the subrange 10..20")
+    );
 }
 
 /// Declarations resolve in dependency order whatever their textual order:
@@ -1513,7 +1524,7 @@ fn real_and_longreal_do_not_mix() {
             "CONST c = FLOAT(1) * LFLOAT(2);\n",
             "l := c",
             "FLOAT(1) * LFLOAT(2)",
-            "incompatible constant operand types",
+            "incompatible real operand types",
         ),
     ] {
         let src = module(decl, body);
@@ -1642,7 +1653,7 @@ fn gm2_asm_statement_reads_its_operand_lists() {
 #[cfg(feature = "inline-asm")]
 #[test]
 fn gm2_asm_statement_errors_follow_cs_operand_rules() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let decls = "CONST K = 3; TYPE R = RECORD a, b: INTEGER END; \
                  VAR x, y: LONGCARD; i: INTEGER; r: R;";
     let check = |target: Target, stmt: &str| -> Result<(), String> {
@@ -1756,7 +1767,7 @@ fn gm2_asm_statement_errors_follow_cs_operand_rules() {
 /// no target names none.
 #[test]
 fn pragmas_name_the_target_through_xds_equations() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let selected = |options: ParseOptions, cond: &str| -> bool {
         let src =
             alloc::format!("MODULE M; <* IF {cond} THEN *> VAR yes: INTEGER; <* END *> END M.");
@@ -1820,4 +1831,363 @@ fn pragmas_name_the_target_through_xds_equations() {
         ParseOptions::iso(),
         "DEFINED(TARGET_CPU) OR DEFINED(ENV_TARGET)"
     ));
+}
+
+/// An actual smaller than one element of an `ARRAY OF WORD` formal is refused,
+/// for a variable and a value parameter alike.
+#[test]
+fn an_actual_smaller_than_a_word_is_refused_for_array_of_word() {
+    use super::sema::analyze_unit;
+    let msg = "an argument of 1 byte(s) is smaller than the open array's element of 8 bytes";
+    for (formal, arg) in [("VAR x: ARRAY OF WORD", "r.b"), ("x: ARRAY OF WORD", "r.b")] {
+        let src = format!(
+            "MODULE W; FROM SYSTEM IMPORT WORD; TYPE R = RECORD a, b: CHAR END; VAR r: R;
+PROCEDURE F({formal}); END F;
+BEGIN F({arg}) END W."
+        );
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(formal);
+        assert!(
+            errs.iter().any(|e| e.message == msg),
+            "{formal} {arg}: {errs:?}"
+        );
+    }
+}
+
+/// A string constant longer than one character is no scalar value: VAL,
+/// a type transfer of another size, and an assignment to WORD refuse it.
+#[test]
+fn a_longer_string_is_refused_where_a_scalar_is_expected() {
+    use super::sema::analyze_unit;
+    for (stmt, msg) in [
+        (
+            "c := VAL(CARDINAL, 'ab')",
+            "VAL takes no array, record or string",
+        ),
+        (
+            "c := CARDINAL('ab')",
+            "a type transfer to or from an array, record or string needs equal sizes",
+        ),
+        (
+            "w := 'ab'",
+            "expression type is not assignment-compatible with target type",
+        ),
+    ] {
+        let src = format!(
+            "MODULE S; FROM SYSTEM IMPORT WORD; VAR c: CARDINAL; w: WORD;\nBEGIN {stmt} END S."
+        );
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(stmt);
+        assert!(errs.iter().any(|e| e.message == msg), "{stmt}: {errs:?}");
+    }
+}
+
+/// A constant expression is checked by the run-time rules and then folded:
+/// a value outside its type, a division by zero and a real overflow are
+/// errors where the run time traps, and an operation the run time refuses
+/// is refused.
+#[test]
+fn a_constant_is_checked_and_folded_as_at_run_time() {
+    use super::sema::analyze_unit;
+    let module = |decl: &str| {
+        format!(
+            "MODULE K; FROM SYSTEM IMPORT CAST;\nTYPE Color = (red, green, blue); CS = SET OF Color;\n  R = RECORD a, b: SHORTCARD END;\nCONST {decl};\nEND K.\n"
+        )
+    };
+    for (decl, msg) in [
+        (
+            "k = -MIN(INTEGER)",
+            "the constant 2147483648 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "k = ABS(MIN(SHORTINT))",
+            "the constant 128 is outside the type's range -128..127",
+        ),
+        (
+            "k = VAL(CARDINAL, -1)",
+            "the constant -1 is outside the type's range 0..4294967295",
+        ),
+        (
+            "k = CHR(300)",
+            "the constant 300 is outside the type's range 0..255",
+        ),
+        (
+            "k = VAL(BOOLEAN, 2)",
+            "the constant 2 is outside the type's range 0..1",
+        ),
+        (
+            "k = VAL(Color, 7)",
+            "the constant 7 is outside the type's range 0..2",
+        ),
+        (
+            "k = INT(MAX(LONGCARD))",
+            "the constant 18446744073709551615 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "k = MAX(LONGCARD) * MAX(LONGCARD)",
+            "integer overflow in constant expression",
+        ),
+        (
+            "k = R{300, 1}",
+            "the constant 300 is outside the type's range 0..255",
+        ),
+        ("k = MIN(INTEGER) DIV 0", "division by zero in constant"),
+        ("k = 1.0 / 0.0", "division by zero in constant"),
+        ("k = 1.0E308 * 10.0", "real overflow in constant expression"),
+        (
+            "k = MAX(REAL) * 2.0",
+            "real overflow in constant expression",
+        ),
+        (
+            "k = VAL(SHORTREAL, MAX(LONGREAL))",
+            "real overflow in constant expression",
+        ),
+        (
+            "k = CMPLX(1.0, 1.0) / CMPLX(0.0, 0.0)",
+            "division by zero in constant",
+        ),
+        (
+            "k = TRUNC(1.0E10)",
+            "the constant 10000000000 is outside the type's range -2147483648..2147483647",
+        ),
+        ("k = green + blue", "incompatible binary operand types"),
+        ("k = 101C + 102C", "incompatible binary operand types"),
+        ("k = 'abc' < 'abd'", "incompatible binary operand types"),
+        ("k = CS{1}", "a set element is not of the set's base type"),
+        ("k = CS{red} + BITSET{5}", "incompatible SET operand types"),
+    ] {
+        let src = module(decl);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(decl);
+        assert!(errs.iter().any(|e| e.message == msg), "{decl}: {errs:?}");
+    }
+    for decl in [
+        "k = FLOAT(2.5)",
+        "k = LFLOAT(FLOAT(3))",
+        "k = INT('A')",
+        "k = INT(TRUE)",
+        "k = ORD(BITSET{1})",
+        "k = VAL(INTEGER, 'A')",
+        "k = VAL(LONGCARD, 18446744073709551615)",
+        "k = VAL(CHAR, VAL(REAL, 65.5))",
+        "k = CAST(BITSET, VAL(REAL, 1.0))",
+        "k = MAX(LONGCARD) - 1 + 1",
+    ] {
+        let src = module(decl);
+        assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{decl}");
+    }
+}
+
+/// Subrange bounds, CASE labels, FOR steps, array bounds, LEN dimensions
+/// and repetition counts are constant expressions checked and folded as
+/// CONST declarations are; a subrange's bounds are of one ordinal type,
+/// of its host type when one is named and within its range (PIM4 6.3).
+#[test]
+fn every_constant_site_checks_and_folds_as_a_declaration() {
+    use super::sema::analyze_unit;
+    let module = |decl: &str| {
+        format!(
+            "MODULE K;\nTYPE Color = (red, green, blue); Hen = (hen, chick, rooster);\nVAR i: INTEGER; c: CHAR;\n{}{decl};\nEND K.\n",
+            if decl.starts_with("PROCEDURE") {
+                ""
+            } else {
+                "TYPE "
+            }
+        )
+    };
+    for (decl, msg) in [
+        (
+            "T = CARDINAL[-5..5]",
+            "the constant -5 is outside the type's range 0..4294967295",
+        ),
+        (
+            "T = BOOLEAN[0..5]",
+            "the bounds of a subrange are not of its host type",
+        ),
+        (
+            "T = [green..rooster]; VAR t: T;\nPROCEDURE P; BEGIN t := MAX(T); i := ORD(t) END P",
+            "the bounds of a subrange are not of one type",
+        ),
+        (
+            "T = [MIN(INTEGER)..MAX(CARDINAL)]",
+            "the bounds of a subrange are not of one type",
+        ),
+        ("T = REAL[1..2]", "a subrange's host type is not ordinal"),
+        ("T = [1..2.0]", "expected ordinal constant expression"),
+        (
+            "T = [CHR(300)..'z']",
+            "the constant 300 is outside the type's range 0..255",
+        ),
+        (
+            "T = ARRAY [10..1] OF CHAR",
+            "subrange lower bound 10 exceeds upper bound 1",
+        ),
+        (
+            "T = ARRAY [0..MAX(INTEGER) + 1] OF CHAR",
+            "the constant 2147483648 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "PROCEDURE P; BEGIN CASE i OF MAX(INTEGER) + 1: END END P",
+            "the constant 2147483648 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "PROCEDURE P; BEGIN CASE c OF 'ab': END END P",
+            "a CASE label is not of the selector's type",
+        ),
+        (
+            "PROCEDURE P; BEGIN FOR i := 1 TO 2 BY 1 DIV 0 DO END END P",
+            "division by zero in constant",
+        ),
+        (
+            "PROCEDURE P; BEGIN FOR i := 1 TO 2 BY 1.0 DO END END P",
+            "a FOR step is not a whole-number constant",
+        ),
+        (
+            "PROCEDURE P; BEGIN FOR c := 'a' TO 'z' BY 'b' DO END END P",
+            "a FOR step is not a whole-number constant",
+        ),
+    ] {
+        let src = module(decl);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(decl);
+        assert_eq!(errs.len(), 1, "{decl}: {errs:?}");
+        assert_eq!(errs[0].message, msg, "{decl}");
+    }
+    for decl in [
+        "T = [-5..5]",
+        "T = CARDINAL[1..10]",
+        "T = [FALSE..TRUE]",
+        "T = Color[green..blue]",
+        "T = ['a'..CHR(ORD('a') + 25)]",
+        "T = ARRAY [0..2 * 3 - 1] OF Color",
+        "PROCEDURE P; BEGIN CASE i OF 2 + 2, 3 * 3: END END P",
+        "PROCEDURE P; BEGIN FOR i := 10 TO 1 BY -(2 * 2) DO END END P",
+    ] {
+        let src = module(decl);
+        assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{decl}");
+    }
+}
+
+/// A whole-number literal operand of ABS stays a literal, as ABS keeps
+/// its operand's type; one of BNOT or MAKEADR takes the expected type as in
+/// an assignment, and one of CAST or a type transfer takes the target type
+/// when it holds the value, else the narrowest standard type that does.
+#[test]
+fn a_literal_operand_takes_the_type_its_context_expects() {
+    use super::sema::analyze_unit;
+    let module = |body: &str| {
+        format!(
+            "MODULE K; FROM SYSTEM IMPORT CAST, MAKEADR, ADDRESS;\nVAR l: LONGINT; c: CARDINAL; a: ADDRESS;\nBEGIN\n  {body}\nEND K.\n"
+        )
+    };
+    for body in [
+        "l := ABS(-3000000000)",
+        "l := BNOT 3000000000",
+        "c := BNOT 0",
+        "l := CAST(LONGINT, 18446744073709551615)",
+        "c := CAST(CARDINAL, -1)",
+        "l := LONGINT(3000000000)",
+        "a := MAKEADR(0FFFFFFFFFFH)",
+    ] {
+        let src = module(body);
+        assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{body}");
+    }
+    let src = module("c := BNOT 5000000000");
+    let errs = analyze_unit(&parse_ok(&src)).expect_err("BNOT");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(
+        errs[0].message,
+        "the constant 5000000000 is outside the type's range 0..4294967295"
+    );
+}
+
+/// Types are equal by name, procedure types by their parameter lists; a
+/// VAR parameter takes an actual of its own type; a SYSTEM storage type
+/// takes a value of its size (PIM4 9.1, 10.1 and 12).
+#[test]
+fn compatibility_is_by_name_and_storage_types_by_size() {
+    use super::sema::analyze_unit;
+    let module = |body: &str| {
+        format!(
+            "MODULE K; FROM SYSTEM IMPORT WORD, BYTE, ADDRESS;\nTYPE A = ARRAY [0..3] OF INTEGER; D = [0..9];\n  P = POINTER TO INTEGER; Q = POINTER TO INTEGER;\nVAR a: A; a2: ARRAY [0..3] OF INTEGER; p: P; q: Q; ad: ADDRESS;\n  w: WORD; b: BYTE; i: INTEGER; l: LONGINT; d: D; c: CARDINAL; ok: BOOLEAN;\nPROCEDURE SetC(VAR x: CARDINAL); BEGIN x := 100 END SetC;\nPROCEDURE SetW(VAR x: WORD); BEGIN END SetW;\nPROCEDURE SetA(VAR x: ADDRESS); BEGIN END SetA;\nBEGIN\n  {body}\nEND K.\n"
+        )
+    };
+    for (body, msg) in [
+        (
+            "a := a2",
+            "expression type is not assignment-compatible with target type",
+        ),
+        (
+            "p := q",
+            "expression type is not assignment-compatible with target type",
+        ),
+        ("ok := p = q", "incompatible binary operand types"),
+        ("SetC(d)", "VAR argument type does not match parameter type"),
+        ("SetW(i)", "VAR argument type does not match parameter type"),
+        (
+            "w := i",
+            "expression type is not assignment-compatible with target type",
+        ),
+        (
+            "ok := w",
+            "expression type is not assignment-compatible with target type",
+        ),
+        (
+            "b := w",
+            "expression type is not assignment-compatible with target type",
+        ),
+    ] {
+        let src = module(body);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(body);
+        assert_eq!(errs.len(), 1, "{body}: {errs:?}");
+        assert_eq!(errs[0].message, msg, "{body}");
+    }
+    for body in [
+        "a := a; p := NIL; ok := p = NIL; ad := p; p := ad; ok := ad = q",
+        "SetC(c); SetW(l); SetW(ad); SetA(p)",
+        "w := l; l := w; w := ad; w := 5; b := 'x'; c := d; d := c",
+    ] {
+        let src = module(body);
+        assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{body}");
+    }
+}
+
+/// A warning's level is its catalog code's default, and an analyzed
+/// program's warnings reach `Program::warnings` in the file and on the line
+/// of the unit their span names.
+#[test]
+fn sema_warnings_become_program_diagnostics() {
+    let span = Span {
+        start: 0,
+        end: 1,
+        unit: 3,
+    };
+    let warning = ParseError::new(ErrorKind::RangeException, span, "w");
+    let d = warning.to_diagnostic("w.mod", "", &LineMap::new(""));
+    assert_eq!((d.code, d.level), (Code::RANGE_EXCEPTION, Level::Warning));
+    let error = ParseError::new(ErrorKind::Semantic, span, "e");
+    let d = error.to_diagnostic("e.mod", "", &LineMap::new(""));
+    assert_eq!(d.level, Level::Error);
+
+    let src = "MODULE W;\nVAR x: INTEGER;\nBEGIN\n  x := 1\nEND W.\n";
+    let opts = ParseOptions {
+        unit: 3,
+        ..ParseOptions::default()
+    };
+    let unit = parse_with_options(src, opts).expect("parse");
+    let mut typed = analyze_unit(&unit).expect("analyze");
+    assert!(typed.warnings.is_empty());
+    let at = src.find("x :=").unwrap() as u32;
+    let span = Span {
+        start: at,
+        end: at + 1,
+        unit: 3,
+    };
+    typed
+        .warnings
+        .push(ParseError::new(ErrorKind::RangeException, span, "w"));
+    let names = [(3, String::from("w.mod"))];
+    let diags = warning_diagnostics(&typed, &[&unit], &names);
+    let loc = diags[0].loc.as_ref().expect("located");
+    assert_eq!((loc.file.as_str(), loc.line), ("w.mod", 4));
+    assert_eq!(
+        (diags[0].level, diags[0].text.as_str()),
+        (Level::Warning, "w")
+    );
 }

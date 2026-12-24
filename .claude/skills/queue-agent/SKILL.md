@@ -87,8 +87,9 @@ own ref. No scp, rsync, tar over ssh or other refs. If your box tree is missing:
 
 Wrap every test suite, demo run and kernel build on the 7 GB box in
 `flock ~/.badc-heavy.lock <cmd>`, and every kernel build on the x86_64 box in
-`flock ~/.badc-kernel.lock <cmd>`; the coordinator's gate takes the same locks. A
-lane that fails with OOM or `echo: write error` is rerun alone.
+`flock ~/.badc-kernel.lock <cmd>`; `validate_local_boxes.py` holds both for each
+Linux lane it runs, from before the sync to the lane's end. A lane that fails with
+OOM or `echo: write error` is rerun alone.
 
 Run the suites, the demos and the kernel step through `scripts/cargo_test.py`,
 `scripts/run_demos.py` and `demos/linux/verify.py`, on every machine the Mac
@@ -154,6 +155,17 @@ reported as a rerun.
 - A host cc that does not default to PIE needs `-fPIE` for objects linked into a PIE.
 - Linux 7.1's clocksource watchdog can stop an x86-64 boot after "hpet0: 3
   comparators" (verify.py passes tsc=nowatchdog); rerun and say so.
+- cargo holds a target dir's lock only while it compiles, not while the tests
+  run: a build into the dir during another run's test phase replaces the
+  `badc` binary the integration tests start (a `full zig` build failed every c3
+  CLI test of an all-frontends suite). Build into a dir no suite is running from.
+- Trees of one package built into one target dir with the same features share
+  artifacts and build-script output, and cargo reruns either only for inputs
+  newer than its last run: a tree whose files are older than another tree's last
+  build reuses that build, and its build.rs tables (the libc manifest and symbol
+  versions) can be the other tree's while the log shows `Compiling badc` for
+  this tree. Give each tree its own target dir; where one must be shared, touch
+  the changed files and build.rs before building after another tree.
 - The permission classifier refuses some git operations (e.g. `git reset --hard`
   over unlanded commits). Do not look for another route to the same effect; report
   it and let the coordinator take it to the user.

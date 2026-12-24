@@ -17,62 +17,62 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0xc0
-               	sub	x16, x29, #0xc0
+               	mov	x16, sp
                	ldr	x17, [x29, #0x10]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x18]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0xb0
+               	add	x16, sp, #0x10
                	ldr	x17, [x29, #0x20]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x28]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0xa0
+               	add	x16, sp, #0x20
                	ldr	x17, [x29, #0x30]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x38]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0x90
+               	add	x16, sp, #0x30
                	ldr	x17, [x29, #0x40]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x48]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0x80
+               	add	x16, sp, #0x40
                	ldr	x17, [x29, #0x50]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x58]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0x70
+               	add	x16, sp, #0x50
                	ldr	x17, [x29, #0x60]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x68]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0x60
+               	add	x16, sp, #0x60
                	ldr	x17, [x29, #0x70]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x78]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0x50
+               	add	x16, sp, #0x70
                	ldr	x17, [x29, #0x80]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x88]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0x40
+               	add	x16, sp, #0x80
                	ldr	x17, [x29, #0x90]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x98]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0x30
+               	add	x16, sp, #0x90
                	ldr	x17, [x29, #0xa0]
                	str	x17, [x16]
                	ldr	x17, [x29, #0xa8]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0x20
+               	add	x16, sp, #0xa0
                	ldr	x17, [x29, #0xb0]
                	str	x17, [x16]
                	ldr	x17, [x29, #0xb8]
                	str	x17, [x16, #0x8]
-               	sub	x16, x29, #0x10
+               	add	x16, sp, #0xb0
                	ldr	x17, [x29, #0xc0]
                	str	x17, [x16]
                	ldr	x17, [x29, #0xc8]
@@ -84,53 +84,53 @@ Disassembly of section .text:
                	add	x0, x0, x5
                	add	x0, x0, x6
                	add	x0, x0, x7
-               	ldur	x1, [x29, #-0xc0]
+               	ldr	x1, [sp]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0xb8]
+               	ldr	x1, [sp, #0x8]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0xb0]
+               	ldr	x1, [sp, #0x10]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0xa8]
+               	ldr	x1, [sp, #0x18]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0xa0]
+               	ldr	x1, [sp, #0x20]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x98]
+               	ldr	x1, [sp, #0x28]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x90]
+               	ldr	x1, [sp, #0x30]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x88]
+               	ldr	x1, [sp, #0x38]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x80]
+               	ldr	x1, [sp, #0x40]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x78]
+               	ldr	x1, [sp, #0x48]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x70]
+               	ldr	x1, [sp, #0x50]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x68]
+               	ldr	x1, [sp, #0x58]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x60]
+               	ldr	x1, [sp, #0x60]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x58]
+               	ldr	x1, [sp, #0x68]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x50]
+               	ldr	x1, [sp, #0x70]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x48]
+               	ldr	x1, [sp, #0x78]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x40]
+               	ldr	x1, [sp, #0x80]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x38]
+               	ldr	x1, [sp, #0x88]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x30]
+               	ldr	x1, [sp, #0x90]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x28]
+               	ldr	x1, [sp, #0x98]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x20]
+               	ldr	x1, [sp, #0xa0]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x18]
+               	ldr	x1, [sp, #0xa8]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x10]
+               	ldr	x1, [sp, #0xb0]
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x8]
+               	ldr	x1, [sp, #0xb8]
                	add	x0, x0, x1
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
@@ -144,61 +144,45 @@ Disassembly of section .text:
                	stp	x22, x23, [sp, #0xd0]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	str	xzr, [x0]
-               	str	xzr, [x0, #0x8]
-               	mov	x1, #0x1                // =1
-               	str	x1, [x0, #0x10]
+               	stp	xzr, xzr, [x0]
+               	mov	x2, #0x1                // =1
                	mov	x1, #0x2                // =2
-               	str	x1, [x0, #0x18]
-               	str	x1, [x0, #0x20]
-               	mov	x1, #0x4                // =4
-               	str	x1, [x0, #0x28]
-               	mov	x2, #0x3                // =3
-               	str	x2, [x0, #0x30]
-               	mov	x2, #0x6                // =6
-               	str	x2, [x0, #0x38]
-               	str	x1, [x0, #0x40]
-               	mov	x1, #0x8                // =8
-               	str	x1, [x0, #0x48]
-               	mov	x3, #0x5                // =5
-               	str	x3, [x0, #0x50]
-               	mov	x3, #0xa                // =10
-               	str	x3, [x0, #0x58]
-               	str	x2, [x0, #0x60]
-               	mov	x2, #0xc                // =12
-               	str	x2, [x0, #0x68]
-               	mov	x4, #0x7                // =7
-               	str	x4, [x0, #0x70]
-               	mov	x4, #0xe                // =14
-               	str	x4, [x0, #0x78]
-               	str	x1, [x0, #0x80]
-               	mov	x1, #0x10               // =16
-               	str	x1, [x0, #0x88]
-               	mov	x1, #0x9                // =9
-               	str	x1, [x0, #0x90]
-               	mov	x1, #0x12               // =18
-               	str	x1, [x0, #0x98]
-               	str	x3, [x0, #0xa0]
-               	mov	x1, #0x14               // =20
-               	str	x1, [x0, #0xa8]
-               	mov	x1, #0xb                // =11
-               	str	x1, [x0, #0xb0]
-               	mov	x1, #0x16               // =22
-               	str	x1, [x0, #0xb8]
-               	str	x2, [x0, #0xc0]
-               	mov	x1, #0x18               // =24
-               	str	x1, [x0, #0xc8]
-               	mov	x1, #0xd                // =13
-               	str	x1, [x0, #0xd0]
-               	mov	x1, #0x1a               // =26
-               	str	x1, [x0, #0xd8]
-               	str	x4, [x0, #0xe0]
-               	mov	x1, #0x1c               // =28
-               	str	x1, [x0, #0xe8]
+               	stp	x2, x1, [x0, #0x10]
+               	mov	x2, #0x4                // =4
+               	stp	x1, x2, [x0, #0x20]
+               	mov	x3, #0x3                // =3
+               	mov	x1, #0x6                // =6
+               	stp	x3, x1, [x0, #0x30]
+               	mov	x3, #0x8                // =8
+               	stp	x2, x3, [x0, #0x40]
+               	mov	x4, #0x5                // =5
+               	mov	x2, #0xa                // =10
+               	stp	x4, x2, [x0, #0x50]
+               	mov	x4, #0xc                // =12
+               	stp	x1, x4, [x0, #0x60]
+               	mov	x5, #0x7                // =7
+               	mov	x1, #0xe                // =14
+               	stp	x5, x1, [x0, #0x70]
+               	mov	x5, #0x10               // =16
+               	stp	x3, x5, [x0, #0x80]
+               	mov	x3, #0x9                // =9
+               	mov	x5, #0x12               // =18
+               	stp	x3, x5, [x0, #0x90]
+               	mov	x3, #0x14               // =20
+               	stp	x2, x3, [x0, #0xa0]
+               	mov	x2, #0xb                // =11
+               	mov	x3, #0x16               // =22
+               	stp	x2, x3, [x0, #0xb0]
+               	mov	x2, #0x18               // =24
+               	stp	x4, x2, [x0, #0xc0]
+               	mov	x2, #0xd                // =13
+               	mov	x3, #0x1a               // =26
+               	stp	x2, x3, [x0, #0xd0]
+               	mov	x2, #0x1c               // =28
+               	stp	x1, x2, [x0, #0xe0]
                	mov	x1, #0xf                // =15
-               	str	x1, [x0, #0xf0]
-               	mov	x1, #0x1e               // =30
-               	str	x1, [x0, #0xf8]
+               	mov	x2, #0x1e               // =30
+               	stp	x1, x2, [x0, #0xf0]
                	adrp	x7, <page>
                	add	x7, x7, <lo12>
                	add	x8, x7, #0x40
@@ -213,14 +197,10 @@ Disassembly of section .text:
                	add	x21, x7, #0xd0
                	add	x22, x7, #0xe0
                	add	x23, x7, #0xf0
-               	ldr	x0, [x7]
-               	ldr	x1, [x7, #0x8]
-               	ldr	x2, [x7, #0x10]
-               	ldr	x3, [x7, #0x18]
-               	ldr	x4, [x7, #0x20]
-               	ldr	x5, [x7, #0x28]
-               	ldr	x6, [x7, #0x30]
-               	ldr	x7, [x7, #0x38]
+               	ldp	x0, x1, [x7]
+               	ldp	x2, x3, [x7, #0x10]
+               	ldp	x4, x5, [x7, #0x20]
+               	ldp	x6, x7, [x7, #0x30]
                	mov	x16, x8
                	ldr	x17, [x16]
                	str	x17, [sp]

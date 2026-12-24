@@ -20,8 +20,8 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x7
                	b.lt	<addr>
-               	mov	x17, #0x6               // =6
-               	mul	x0, x1, x17
+               	add	x0, x1, x1, lsl #1
+               	lsl	x0, x0, #1
                	ret
 
 <main>:
@@ -31,6 +31,6 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x7
                	b.lt	<addr>
-               	mov	x17, #0x6               // =6
-               	mul	x0, x1, x17
+               	add	x0, x1, x1, lsl #1
+               	lsl	x0, x0, #1
                	ret

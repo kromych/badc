@@ -8,7 +8,9 @@ description: badc's pre-push gate -- scripts/validate_local_boxes.py over the lo
 CI may hang due to miscompiles and SIGSEGVs, and costs money. Be frugal: validate
 locally, push about every 25 commits, never a small fix on its own (the release PR
 runs CI on every push). Before any `git push`, the gate below must pass on all five
-lanes. Configure the Git hooks with `./scripts/install_hooks.py`.
+lanes. Configure the Git hooks with `./scripts/install_hooks.py`. The pre-push
+hook checks each commit it pushes, in a temporary worktree unless the commit is
+the checkout's unmodified HEAD.
 
 The script is the contract; this skill describes it and has to be updated with it.
 
@@ -18,17 +20,30 @@ There are local boxes available via ssh, plus the macOS host itself, which is a 
 (`--box NAME=macos`) rather than a driver only: macOS is the matrix's only Mach-O and
 only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
 
-  * on the Linux lanes, `cargo clippy` with `--features full`,
+  * on both Windows lanes, `RUSTFLAGS=-D warnings` applies to the builds
+    and tests, including the frontend CLI tests. This matches CI and catches
+    warnings in code compiled only for Windows.
+  * on the Linux lanes, `cargo fmt --check` over the crate and
+    `playground/wasm`, `cargo clippy` with `--features full`,
     `cargo doc --document-private-items` with warnings denied (every
     documentation link names an item that exists), and
     `scripts/harness_self_tests.py`, the demo and script harnesses' own
-    checks, as CI's `fmt + clippy` job runs all three
+    checks, as CI's `fmt + clippy` job runs them; and the same
+    clippy and doc runs with the opt-in frontends' features, as CI's
+    `frontends` job runs them on Linux (a broken link in a frontend's
+    documentation passed every other local check and failed that job)
+  * on the Linux lanes, `scripts/backend_layers.py` checks code generation
+    alone and then with the backend, without the driver or any frontend.
+    CI runs the same check in the `feature combos` job.
   * on the Linux lanes, `scripts/feature_combos.py`, as CI's `feature combos`
-    job runs it: the default build, no features, each feature of Cargo.toml
-    alone, the examples and all features, with warnings as errors, in
+    job runs it: the default build, no features, no default features with
+    every feature that turns on no `std` (the frontends, the targets, the
+    optimizer, the assembler), each feature of Cargo.toml alone, the
+    examples and all features, with warnings as errors, in
     `target/feature-combos`. The library-only rows are `cargo check`. Every
     other build of the gate is `full`, so an item only a slimmer
-    configuration leaves unused passed all five lanes and failed that job.
+    configuration leaves unused passed all five lanes and failed that job,
+    and a frontend that needed `std` passed both.
   * `cargo test`
   * `cargo test --release` over all test targets (release exercises the JIT + native
     fixture-parity paths that debug builds skip; the integration suites under
@@ -38,18 +53,31 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     pressure matrix does -- on the Linux lanes, the only ones CI's matrix covers --
     and once more as CI's scratch-first row runs it: caps of 4 with the x86-64
     scratch pair first in the bank (`BADC_X86_SCRATCH_FIRST=1`) and every
-    allocation checked (`BADC_VERIFY_ALLOC=1`). A test that asserts on the
-    registers or bytes of the default allocation runs inside
+    allocation checked (`BADC_VERIFY_ALLOC=1`). Both runs hand each unit's
+    per-function work to four threads (`BADC_POOL_THREADS=4`), as CI's
+    pressure matrix and the csmith workflow's pressure leg do. A test that
+    asserts on the registers or bytes of the default allocation runs inside
     `with_default_registers`, which neither setting reaches.
     Each of these suites runs through `scripts/cargo_test.py`, which fails a test
     binary that ends without reporting every test it announced: cargo judges a
-    binary by its exit status alone.
-  * the opt-in language frontends (`modula2`, `hare`, `c3`, outside `full`), as
-    CI's `frontends` job runs them: badc built with `full` and all three into
-    `target/frontends`, beside the `full` binary, and the frontends' unit tests
-    (`--lib -- m2:: hare:: c3::`) and CLI tests (`cli_modula2`,
-    `cli_hare_smoke`, `cli_c3`) against it, on every lane. The frontend demos
-    below run that binary through `run_demos.FRONTENDS`.
+    binary by its exit status alone. It builds with as many jobs as the host's
+    memory holds (`memory_jobs`): one on the 7 GB box, where 8 jobs ran the
+    debug build out of memory, and one per CPU on the others.
+  * the opt-in language frontends (`modula2`, `hare`, `c3`, `zig`, `fortran`,
+    outside `full`), as CI's `frontends` job runs them: badc built with `full`
+    and all five into `target/frontends`, beside the `full` binary, and the
+    frontends' unit tests and shared debugger and Wasm checks
+    (`--lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_`) and
+    CLI tests (`cli_modula2`, `cli_hare_smoke`, `cli_c3`, `cli_zig`,
+    `cli_fortran`, `cli_wasm_frontends`, `cli_variadic_calls`) against it,
+    on every lane; the Wasm runs in `cli_wasm_frontends` need node and
+    report a skip on a lane without it. A lane that starts without node
+    says so in the closing summary (`note: no node`): every test that runs a
+    WebAssembly module skipped there. The frontend demos below run that
+    binary through `run_demos.FRONTENDS`. On the macOS lane, as in CI's
+    macOS `frontends` runner, `cli_modula2`, `cli_hare_smoke`, `cli_c3`,
+    `cli_zig` and `cli_variadic_calls` run once more in a debug build in the
+    same target directory, where the compiler's `debug_assert!`s hold.
   * on the Linux and macOS lanes, `scripts/shape_fuzz.py --count 20`: 20 generated
     programs each of ten constructs csmith does not emit (designated initializers
     that override one another, structure layout, structures passed between badc
@@ -61,12 +89,11 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     compiler's `-S` output, which badc assembles and links. It needs a C
     compiler on the lane.
   * the gating demos, enumerated in `GATING_DEMOS` in the script -- the
-    frontends' demos (modula2 everywhere; hare on the Linux lanes; c3 and
-    `c3/frontend_smoke` on the POSIX lanes, since a C3 program importing C3's
-    standard library does not link on Windows yet), openssl
+    frontends' demos (modula2, hare, zig, fortran, c3 and `c3/frontend_smoke`
+    everywhere), openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,
     miniz, monocypher, stb, tweetnacl, quickjs, raylib, curl, libmill, libdill,
-    coroutines, nasm, qemu at -O0 and at -O (`qemu@O`), edk2, symcrypt
+    coroutines, nasm, doom, qemu at -O0 and at -O (`qemu@O`), edk2, symcrypt
     (Linux lanes), bearssl, bzip2, kissfft, gui_hello, nt_loader, systeminformer (Windows
     lanes), kernel,
     tinycc, chibicc, uemacs, picocom, tcl. Each entry names the lane kinds it runs on, and `scripts/run_demos.py`
@@ -96,7 +123,16 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     over the corpus at `-O` for linux-x64 (`BADC_ALLOC_STATS`) are a
     count beside them, the same on every box. The others are ratios
     taken within the run, so the lane's own speed cancels and one set of
-    ceilings covers every box; CI's perf job runs the same check.
+    ceilings covers every box; CI's perf job runs the same check. The
+    two costs of a ratio are taken back to back, and load that changes
+    between them does not cancel (a VM lane read 1.57 to 3.40 for one
+    ratio as its host's load rose), so the check holds the load lock
+    exclusively.
+  * on every lane, `scripts/thread_parity.py`: the QuickJS corpus compiled
+    for every target at `-O0` and `-O` with `--backend-threads=1` and `=4`,
+    failing on the first unit whose two objects differ; CI's perf job runs
+    it on each of its hosts. It takes 36 s on the macOS host alone and 48 s
+    beside a lane.
   * the snapshot-drift check on every Linux lane: regenerate
     `tests/snapshots/` and fail on drift, as CI's `snapshots clean` job does.
     It needs `llvm-objdump` -- the committed snapshots were disassembled with
@@ -218,7 +254,7 @@ compiler is newer than the release's.
 | Linux x86_64 box | ELF x86-64, CI's ubuntu-x64 lanes | its host cc does not default to PIE |
 | Linux aarch64 box | ELF aarch64, CI's ubuntu-arm64 lanes | 7 GB RAM: one kernel build or test suite at a time |
 | Windows x64 box | PE x64, CI's windows-latest lanes | OpenSSH runs cmd.exe |
-| Windows arm64 box | PE arm64, CI's windows-11-arm lanes | a VM on the macOS host: its timings move with the host's load |
+| Windows arm64 box | PE arm64, CI's windows-11-arm lanes | a VM on the macOS host; its lane holds the host's load lock |
 | macOS host | Mach-O arm64 and the SDK libc | runs in the working tree |
 
 Each box is an ssh git remote of the host repo, named after its lane (`git remote
@@ -237,8 +273,37 @@ demo caches. Never `rsync --delete-excluded` from the Mac (its openrsync fails
 against the boxes' rsync).
 
 A lane that fails with OOM or `echo: write error` (the 7 GB box) is rerun alone with
-only its `--box`. When agent queues share the boxes, take their locks first: the
-queue-coordinator skill's `scripts/run_gate.sh`.
+only its `--box`, after the kernel log (`journalctl -k`) shows what held the memory.
+
+## Locks a lane holds
+
+- A Linux lane holds its box's `~/.badc-heavy.lock` and `~/.badc-kernel.lock`, the
+  locks the queue agents take, from before the sync until the lane ends, fails or
+  the run is stopped: a python3 holder on the box takes them in that order and exits
+  when its stdin closes, so they also go when the driver or its ssh dies. A lane that
+  waits prints `box locks: waiting for <lock>, held by pid N: <command>`, then `box
+  locks: ... held after N s`. Lanes of one run on the same box take them in turn, and
+  the run says so when it starts. A single-lane run takes them as the gate does.
+- Every suite, demo pool and kernel build holds the running host's
+  `~/.badc-load.lock` shared; `tcl@timed`, the box's openssl timed entry, the
+  `scaling` tests and `compile_throughput.py` hold it exclusively
+  (`scripts/host_load.py`).
+- In a VM those holds lock only the VM's kernel. A lane whose remote sets `git config
+  remote.<lane>.badcHostVm true` runs in a VM on the Mac: the driver holds the Mac's
+  load lock shared for the lane, after the box's locks and before the sync, and the
+  lane's ssh forwards a relay into the VM (`BADC_HOST_LOAD_RELAY`, a socket on Linux,
+  a localhost TCP port on Windows). A step that holds the lock exclusively asks
+  through it; the driver lets its shared hold go, takes the lock exclusively (`host
+  load lock: exclusive for the step, after N s`) and goes back to shared when the
+  step ends. The Mac lane's timed phases therefore wait for the VM lane to end or to
+  reach its own, and the VM lane's for the Mac's suites.
+- The order is the box's locks, then the Mac's load lock. A job that waits for a
+  Linux VM's box lock while holding the Mac's (`loadheld.py` around `ssh ... flock`)
+  deadlocks that VM's lane at its first exclusive step.
+- Run the gate under no hold of the Mac's load lock (`BADC_LOAD_LOCK_HELD` unset):
+  the lanes take it themselves, and under a caller's hold a VM lane takes none and
+  its exclusive steps run beside the caller's load, as a nested exclusive request
+  does.
 
 ## Traps that produced wrong conclusions
 

@@ -17,8 +17,8 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	stur	s0, [x29, #-0x8]
-               	ldur	s0, [x29, #-0x8]
+               	str	s0, [sp, #0x8]
+               	ldr	s0, [sp, #0x8]
                	fcvt	d0, s0
                	fmov	d1, #0.50000000
                	fmul	d0, d0, d1
@@ -30,34 +30,34 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x40
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x30
                	stp	xzr, xzr, [x0]
                	fmov	d0, #1.50000000
                	mov	x1, #0x1                // =1
-               	stur	d0, [x29, #-0x38]
-               	ldur	d0, [x29, #-0x10]
-               	stur	d0, [x29, #-0x40]
-               	ldur	d0, [x29, #-0x40]
-               	ldur	d1, [x29, #-0x38]
+               	str	d0, [sp, #0x8]
+               	ldr	d0, [sp, #0x30]
+               	str	d0, [sp]
+               	ldr	d0, [sp]
+               	ldr	d1, [sp, #0x8]
                	fadd	d0, d0, d1
-               	stur	d0, [x29, #-0x10]
+               	str	d0, [sp, #0x30]
                	fmov	d0, #2.50000000
-               	stur	d0, [x29, #-0x28]
-               	ldur	d0, [x29, #-0x10]
-               	stur	d0, [x29, #-0x30]
-               	ldur	d0, [x29, #-0x30]
-               	ldur	d1, [x29, #-0x28]
+               	str	d0, [sp, #0x18]
+               	ldr	d0, [sp, #0x30]
+               	str	d0, [sp, #0x10]
+               	ldr	d0, [sp, #0x10]
+               	ldr	d1, [sp, #0x18]
                	fadd	d0, d0, d1
-               	stur	d0, [x29, #-0x10]
+               	str	d0, [sp, #0x30]
                	fmov	d0, #3.50000000
-               	stur	d0, [x29, #-0x18]
-               	ldur	d0, [x29, #-0x10]
-               	stur	d0, [x29, #-0x20]
-               	ldur	d0, [x29, #-0x20]
-               	ldur	d1, [x29, #-0x18]
+               	str	d0, [sp, #0x28]
+               	ldr	d0, [sp, #0x30]
+               	str	d0, [sp, #0x20]
+               	ldr	d0, [sp, #0x20]
+               	ldr	d1, [sp, #0x28]
                	fadd	d0, d0, d1
-               	stur	d0, [x29, #-0x10]
-               	ldur	d0, [x29, #-0x10]
+               	str	d0, [sp, #0x30]
+               	ldr	d0, [sp, #0x30]
                	fmov	d1, #7.50000000
                	fcmp	d0, d1
                	b.ne	<addr>

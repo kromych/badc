@@ -497,6 +497,38 @@ fn flock_ends_after_l_whence_on_macos() {
     }]);
 }
 
+/// The macOS SDK packs `struct kevent` to 4 bytes; `kevent64_s` is natural.
+#[test]
+fn kevent_records_follow_the_sdk_on_macos() {
+    const F: &[(&str, usize)] = &[
+        ("ident", 0),
+        ("filter", 8),
+        ("flags", 10),
+        ("fflags", 12),
+        ("data", 16),
+        ("udata", 24),
+    ];
+    const F64: &[(&str, usize)] = &[F[0], F[1], F[2], F[3], F[4], F[5], ("ext", 32)];
+    check(&[
+        Layout {
+            target: Target::MacOSAarch64,
+            headers: &["sys/event.h"],
+            ty: "struct kevent",
+            size: 32,
+            align: 4,
+            members: F,
+        },
+        Layout {
+            target: Target::MacOSAarch64,
+            headers: &["sys/event.h"],
+            ty: "struct kevent64_s",
+            size: 48,
+            align: 8,
+            members: F64,
+        },
+    ]);
+}
+
 /// The macOS SDK's `sockaddr_storage` takes its alignment from a 64-bit
 /// member at offset 8.
 #[test]

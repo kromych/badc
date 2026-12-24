@@ -66,35 +66,28 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movq	$0x7, (%rsp)
                	movq	%rax, 0x8(%rsp)
-               	movq	<rip>, %rcx # <addr>
-               	cmpl	$0x1, %ecx
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpl	$0x2, %ecx
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0xc, %eax
                	addq	$0x48, %rsp
                	retq
-               	movq	<rip>, %rcx # <addr>
-               	cmpl	$0x3, %ecx
+               	cmpl	$0x3, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpl	$0x4, %ecx
+               	cmpl	$0x4, <rip> # <addr>
                	je	<addr>
                	movl	$0xd, %eax
                	addq	$0x48, %rsp
                	retq
-               	movq	<rip>, %rcx # <addr>
-               	cmpl	$0x6, %ecx
+               	cmpl	$0x6, <rip> # <addr>
                	je	<addr>
                	movl	$0xe, %eax
                	addq	$0x48, %rsp
                	retq
-               	movsbq	<rip>, %rcx # <addr>
-               	cmpl	$0x31, %ecx
+               	cmpb	$0x31, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rcx # <addr>
-               	cmpl	$0x35, %ecx
+               	cmpb	$0x35, <rip> # <addr>
                	je	<addr>
                	movl	$0xf, %eax
                	addq	$0x48, %rsp

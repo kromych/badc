@@ -18,8 +18,7 @@ Disassembly of section .text:
                	mov	x2, #0x4243             // =16963
                	movk	x2, #0xf, lsl #16
                	mov	x0, #0x0                // =0
-               	mul	x1, x1, x2
-               	add	x1, x1, x0
+               	madd	x1, x1, x2, x0
                	sxtw	x1, w1
                	add	x1, x1, #0x1
                	add	x0, x0, #0x1

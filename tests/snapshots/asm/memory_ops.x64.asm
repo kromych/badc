@@ -27,20 +27,20 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movl	$0xa, %edi
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	movl	$0xa, %edi
                	callq	<addr>
                	movq	%rax, %rbx
                	movabsq	$0x4141414141414141, %rax # imm = 0x4141414141414141
-               	movq	%rax, (%r12)
-               	movw	$0x41, 0x8(%r12)
+               	movq	%rax, (%rbp)
+               	movw	$0x41, 0x8(%rbp)
                	movq	%rax, (%rbx)
                	movw	$0x41, 0x8(%rbx)
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	movq	%rbx, %rsi
                	movl	$0xa, %edx
                	callq	<addr>
@@ -49,11 +49,11 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
                	movb	$0x42, 0x5(%rbx)
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	movq	%rbx, %rsi
                	movl	$0xa, %edx
                	callq	<addr>
@@ -62,11 +62,11 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq

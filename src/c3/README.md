@@ -1,10 +1,12 @@
 # C3 frontend (`badc::c3`)
 
 The C3 frontend lowers C3 sources onto `badc`'s SSA IR (`Program` and
-`FunctionSsa`), so a C3 program runs under the interpreter (`--interp`), the
-JIT (`--jit`), the SSA optimizer (`-O --verify-ssa`), and the five native
-targets (`macos-aarch64`, `linux-x64`, `linux-aarch64`, `windows-x64`,
-`windows-arm64`) without a C intermediate.
+`FunctionSsa`) with no C intermediate. A C3 program can run under the
+interpreter (`--interp`) or host JIT (`--jit`). The SSA optimizer
+(`-O --verify-ssa`) works for the five native targets (`macos-aarch64`,
+`linux-x64`, `linux-aarch64`, `windows-x64`, `windows-arm64`) and for
+[WebAssembly](../../doc/native-compilation.md#webassembly-and-wasi),
+freestanding or with WASI Preview 1.
 
 It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
 (`cargo build --release --features "full c3"`). The library builds under
@@ -34,9 +36,9 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    `try`, `catch`, `if (try x = opt)`, `if (catch err = opt)`), slicing
    (`a[lo..hi]`, `a[lo:len]`, `a[^1]`), typed varargs (`T...`, `any...`,
    `...splat`), named/default arguments, lambdas, SIMD vectors (`T[<N>]`) and
-   swizzles, inline `asm`, and compile-time `$if` / `$for` / `$foreach` /
-   `$switch` / `$assert` / `$sizeof` / `$alignof` / `$defined` / `$eval` /
-   `$evaltype` / `$extnameof`.
+   swizzles, inline `asm`, compile-time `$if` / `$for` / `$foreach` /
+   `$switch` / `$assert` / `$defined` / `$eval` / `$Typeof` / `$Typefrom` /
+   `$vaarg`, and type properties (`Type::size`, `Type::kind`).
 3. **Semantic analyzer (`types.rs`, `hir.rs`, `sema/`)**: Multi-module symbol
    resolution with `@private`/`@local` visibility enforcement, interface
    conformance checking and dynamic dispatch, `@operator` overloading,
@@ -53,8 +55,10 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    blocks (operands destination first on every target, each variable a block
    names bound read-write, and the registers its instructions write
    clobbered), `$$builtin` intrinsics, DWARF debug information (`-g`: line
-   tables, and globals, parameters, and locals with their types), libc/libm
-   `DylibSpec` bindings, and calls between C and C3 under the C ABI.
+   tables, functions under their declared names with their symbols as
+   linkage names, and globals, parameters, and locals with their types),
+   libc/libm `DylibSpec` bindings, and calls between C and C3 under the C
+   ABI.
 5. **Bundled on-demand stdlib (`stdlib.rs`)**: the core modules
    `std::core::builtin`, `std::core::types`, `std::core::test`,
    `std::core::mem`, `std::core::dstring` (`DString`), and `std::core::env`
@@ -71,6 +75,7 @@ the C3 frontend automatically:
 
 ```sh
 badc hello.c3 -o hello && ./hello
+badc -O --target=wasm32-wasi hello.c3 -o hello.wasm
 badc -O --verify-ssa app.c3 helper.c -o app
 badc --c3-test tests.c3 -o runner && ./runner
 badc --jit hello.c3
@@ -80,6 +85,9 @@ badc -c helper.c module.c3
 badc --shared lib.c3 -o lib.so
 badc -fsyntax-only module.c3
 ```
+
+A `.c3i` file declares what another object defines: its variables and its
+functions without a body take the symbols of those definitions.
 
 Additional flags:
 - `--c3-no-stdlib`: disable bundled on-demand `std::*` modules.
@@ -96,30 +104,36 @@ Additional flags:
   `std::core::builtin::panic` (`--c3-stdlib`), C3's safe-mode checks (on by
   default).
 - `--c3-test`: synthesize a `main` test runner executing all `@test` functions.
+- `-D <name>` / `-U <name>`: set or remove a feature that `$feat` and `@feat`
+  test. A program declares its features with `$featdef`; testing an undeclared
+  feature warns (`undeclared-feature`, in the `deprecated` group), as does a
+  `-D` naming one (`unknown-feature`), unless the build has sources the C
+  preprocessor runs over, for which it defines a macro. A `-D` or `-U`
+  naming a built-in feature is an error, except in such a build, where it is
+  left to C.
 - `-I <dir>`: add directories searched for imported `.c3` / `.c3i` modules.
+
+An exported declaration links under c3c's external name, `a_b__f` for `f`
+of `module a::b` (`demos/c3/extern_names.py` records c3c's). An exported
+`main` keeps `main` as the entry and is exported as `a_b__main` beside it.
 
 ## Measured over the C3 tree
 
 [`demos/c3/frontend_smoke.py`](../../demos/c3/) runs the frontend over the
 pinned c3c tree with `--c3-stdlib lib/std` and fails when a count drops below
-its floor. On macOS arm64, Linux x86_64 and Linux aarch64, 1032 of the 1036
-`test/test_suite` files the suite expects to compile are accepted, and 720 of
-the 725 it expects to fail are refused, 598 of them at every line their
-`#error` directives name. The 21 `test/unit` directories build and pass (2169
-tests on macOS, 2157 on Linux), and the 159 hosted `lib/std` modules build
-and link. Windows x64 and arm64 give the same `test_suite` counts.
+its floor. On each of the five hosts, 1044 of the 1045 `test/test_suite` files
+the suite expects to compile are accepted, and 739 of the 745 it expects to
+fail are refused, 618 of them at every line their `#error` directives name.
+The 21 `test/unit` directories build and pass (2226 tests on macOS, 2214 on
+Linux, 2200 on Windows x64 and 2183 on Windows arm64), and the 160 hosted
+`lib/std` modules build and link.
 
 ## Limitations
 
-- On Windows a program that imports `lib/std` does not link: the driver
-  resolves `@link`, but does not add the system libraries c3c links by
-  default, so dbghelp's `Sym*` functions and the UCRT's `_aligned_recalloc`
-  and `_gmtime64_s` stay undefined.
 - On macOS, a program that imports `lib/std` stops at an undefined
   `__stdoutp` under `--interp`, and `--jit` refuses its `tlocal` storage.
   `$$syscall` calls the C library's `syscall`, which the interpreter does not
   provide.
-- Of the `test_suite` files, three the suite expects to compile are refused
-  because `FAULT~!!` is typed `void`, one (`feat_expr.c3t`) fails because the
-  runner checks macos-x64 files as linux-x64, and five with `#error`
-  directives are accepted.
+- Of the `test_suite` files, one the suite expects to compile
+  (`feat_expr.c3t`) fails because the runner checks macos-x64 files as
+  linux-x64, and six with `#error` directives are accepted.

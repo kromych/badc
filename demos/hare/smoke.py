@@ -21,6 +21,13 @@ Pipeline:
         39 ``harec`` test ELF binaries and bootstrap the 48-module ``hare``
         0.26.3 driver (``.bin/hare``), checking ELF64 headers, entry points,
         non-executable stack, and absence of RWX load segments.
+  - Native execution on macOS (``aarch64``): ``darwin_abi.py`` checks the
+    Darwin test runtime's constants and struct layouts against the SDK
+    (compiled by the host cc and by badc), and harec's 39-test suite runs
+    for the ``-O0`` and ``-O`` builds, compiled for ``aarch64-darwin``,
+    assembled and linked by badc. ``sys/+darwin`` is checked against the
+    SDK, and the ``hare`` driver, built by the ``-O`` harec and QBE with badc
+    as ``AS`` and ``LD``, rebuilds itself to a fixed point and runs a program.
   - Native execution on Linux (``x86_64`` and ``aarch64``):
       * runs ``harec``'s full 39-test suite (``./tests/run``) for both ``-O0``
         and ``-O`` builds (which also invokes ``./.bin/harec`` via
@@ -30,12 +37,17 @@ Pipeline:
         the ``badc``-built ``harec`` and ``qbe`` plus ``badc`` as ``AS`` and
         ``LD``.
 
-  - With a badc built with the ``hare`` feature, the suites of
-    ``frontend.py``: badc's own Hare frontend over harec's tests, ``cmd/hare``
-    and the standard library's tests, each count against its floor.
+  - The suites of ``frontend.py``: badc's own Hare frontend over harec's
+    tests, ``cmd/hare`` and the standard library's tests, each verdict
+    against the host's list in ``expected/``; ``--record`` writes the list.
 
-POSIX only: upstream Hare and harec target POSIX hosts (Linux / *BSD runtime;
-macOS builds and verifies compiler parity and cross-target self-hosting).
+A badc without the ``hare`` feature, or an archive ``setup.py`` cannot fetch,
+fails the smoke.
+
+Upstream Hare and harec target POSIX hosts (Linux / *BSD runtime);
+``patches/`` adds harec's Mach-O output and Darwin test runtime, and the
+Hare standard library's ``darwin`` and ``windows`` platforms. On Windows,
+where QBE has no target, the smoke runs the suites of ``frontend.py`` only.
 Override the badc binary via ``BADC`` (default: ``target/release/badc``).
 """
 
@@ -62,12 +74,16 @@ _tu_spec = importlib.util.spec_from_file_location(
     "_tu_build", HARE_DIR.parent / "_tu_build.py"
 )
 _tu_build = importlib.util.module_from_spec(_tu_spec)
+sys.modules[_tu_spec.name] = _tu_build
 _tu_spec.loader.exec_module(_tu_build)
 
 _setup_spec = importlib.util.spec_from_file_location(
     "hare_setup", HARE_DIR / "setup.py"
 )
 _setup = importlib.util.module_from_spec(_setup_spec)
+# Before Python 3.14 a dataclass resolves its string annotations through
+# sys.modules, so a module loaded from its path is registered first.
+sys.modules[_setup_spec.name] = _setup
 _setup_spec.loader.exec_module(_setup)
 
 HAREC_SRC = CACHE / _setup.HAREC.src_dirname
@@ -132,7 +148,7 @@ def resolve_badc() -> Path:
     env = os.environ.get("BADC")
     if env:
         return Path(env)
-    p = REPO_ROOT / "target" / "release" / "badc"
+    p = REPO_ROOT / "target" / "release" / ("badc.exe" if sys.platform.startswith("win") else "badc")
     if not p.is_file():
         sys.exit(
             f"smoke: badc not built at {p} -- run `cargo build --release --features full`"
@@ -202,6 +218,9 @@ def build_toolchain_badc(
         [QBE_SRC / s for s in QBE_SRCS],
         qbe_bin,
         optimize=optimize,
+        # qbe defines its own `min`, which the Windows CRT headers declare
+        # unless the program opts out of their non-standard names.
+        defines=("_CRT_DECLARE_NONSTDC_NAMES=0",),
         include_paths=(qbe_cfg, QBE_SRC),
         work_dir=qbe_obj,
     )
@@ -397,7 +416,9 @@ def build_selfhosted_harec_tests(
     env = {**os.environ, "BADC": str(badc), "BADC_AS_TARGET": badc_tgt}
     r = subprocess.run(
         [
-            "make", f"-j{min(4, os.cpu_count() or 1)}",
+            # `-o` keeps the badc-built harec, which make would relink
+            # from objects it builds with cc.
+            "make", f"-j{min(4, os.cpu_count() or 1)}", "-o", ".bin/harec",
             f"ARCH={arch}",
             f"HARECFLAGS=-a {arch}",
             f"QBE={qb}",
@@ -414,6 +435,117 @@ def build_selfhosted_harec_tests(
     for tn in test_names:
         check_elf(work_tree / tn, em)
     return test_names
+
+
+def run_darwin_execution(
+    badc: Path, toolchains: dict[str, tuple[Path, Path]], work: Path
+) -> None:
+    """harec's suite on macOS: the Darwin runtime checked against the SDK,
+    then each test compiled by the badc-built harec and QBE, assembled and
+    linked by badc, and run."""
+    if host_hare_arch() != "aarch64":
+        return
+    rt = sorted((HAREC_SRC / "rt" / "+darwin").glob("*.ha"))
+    r = subprocess.run(
+        [sys.executable, str(HARE_DIR / "darwin_abi.py"), "check", "--badc", str(badc),
+         *map(str, rt)],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        fail("Darwin runtime against the SDK", r.stdout + r.stderr)
+    print(f"smoke OK [darwin]: {r.stdout.strip().splitlines()[-1]}")
+    for label in ("badc-O0", "badc-O"):
+        hb, qb = toolchains[label]
+        tree = work / f"darwin-harec-{label}"
+        shutil.copytree(HAREC_SRC, tree)
+        shutil.copy2(tree / "configs" / "darwin.mk", tree / "config.mk")
+        (tree / ".bin").mkdir()
+        shutil.copy2(hb, tree / ".bin" / "harec")
+        test_names = [f"tests/{p.stem}" for p in sorted((tree / "tests").glob("*.ha"))]
+        r = subprocess.run(
+            [
+                "make", f"-j{min(4, os.cpu_count() or 1)}", "-o", ".bin/harec",
+                f"QBE={qb}", f"AS={badc} -q -c", f"LD={badc} -q", *test_names,
+            ],
+            cwd=tree, capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            fail(f"[{label}] harec tests for macOS", r.stdout + r.stderr)
+        env = {
+            **os.environ,
+            "HARE_TD_rt": str(tree / ".cache" / "rt.td"),
+            "HARE_TD_testmod": str(tree / ".cache" / "testmod.td"),
+        }
+        r = subprocess.run(["./tests/run"], cwd=tree, env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            fail(f"[{label}] harec ./tests/run on macOS", r.stdout + r.stderr)
+        print(f"smoke OK [{label}]: harec ./tests/run on macOS ({len(test_names)} native tests passed)")
+    run_darwin_hare_driver(badc, *toolchains["badc-O"], work)
+
+
+def run_darwin_hare_driver(badc: Path, hb: Path, qb: Path, work: Path) -> None:
+    """cmd/hare on macOS: sys/+darwin checked against the SDK, the driver
+    bootstrapped by the badc-built harec and QBE with badc as AS and LD, two
+    stages rebuilding it with distinct caches and outputs to the same image,
+    and the last stage running a program."""
+    start = time.monotonic()
+    r = subprocess.run(
+        [sys.executable, str(HARE_DIR / "darwin_abi.py"), "sys", "--check",
+         str(HARE_SRC / "sys" / "+openbsd"), str(HARE_SRC / "sys" / "+darwin")],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        fail("sys/+darwin against the SDK", r.stdout + r.stderr)
+    tree = work / "darwin-hare"
+    shutil.copytree(HARE_SRC, tree)
+    shutil.copy2(tree / "configs" / "darwin.mk", tree / "config.mk")
+    tools = {}
+    for name, flags in (("as", "-q -c"), ("ld", "-q")):
+        tools[name] = work / f"darwin-hare-{name}"
+        tools[name].write_text(f'#!/bin/sh\nexec "{badc}" {flags} "$@"\n')
+        tools[name].chmod(0o755)
+    env = {
+        **os.environ, "HAREPATH": ".", "HAREC": str(hb), "QBE": str(qb),
+        "AS": str(tools["as"]), "LD": str(tools["ld"]), "CC": str(tools["ld"]), "NO_COLOR": "1",
+    }
+    r = subprocess.run(
+        ["make", f"-j{min(4, os.cpu_count() or 1)}", f"HAREC={hb}", f"QBE={qb}",
+         f"AS={tools['as']}", f"LD={tools['ld']}", ".bin/hare-configured"],
+        cwd=tree, env=env, capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        fail("hare driver bootstrap on macOS", r.stdout + r.stderr)
+    stage = tree / ".bin" / "hare-configured"
+    images = []
+    for name in ("s2", "s3"):
+        out = work / f"darwin-hare-{name}"
+        r = subprocess.run(
+            [str(stage), "build", "-o", str(out / "hare"), "./cmd/hare"],
+            cwd=tree, env={**env, "HARECACHE": str(out / "cache")}, capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            fail(f"cmd/hare {name} on macOS", r.stdout + r.stderr)
+        stage = out / "hare"
+        images.append(stage.read_bytes())
+    if images[0] != images[1]:
+        fail("cmd/hare on macOS: the second and third stages differ")
+    # A `-` or `+` in a file name is a build tag, so the name has none.
+    hello = work / "darwin-hare-run" / "hello.ha"
+    hello.parent.mkdir()
+    hello.write_text(
+        'use fmt;\n\nexport fn main() void = {\n\tfmt::println("hello from hare on macOS")!;\n};\n'
+    )
+    r = subprocess.run(
+        [str(stage), "run", str(hello)],
+        cwd=tree, env={**env, "HARECACHE": str(hello.parent / "cache")},
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0 or r.stdout.strip() != "hello from hare on macOS":
+        fail("hare run on macOS", r.stdout + r.stderr)
+    print(
+        f"smoke OK [badc-O]: cmd/hare on macOS rebuilds itself to a fixed point "
+        f"({len(images[1])} bytes) and runs a program ({time.monotonic() - start:.1f}s)"
+    )
 
 
 def build_selfhosted_hare_driver(
@@ -539,20 +671,43 @@ def run_linux_execution(
     print(f"smoke OK [badc-O]: self-hosted hare run + stdlib hare test ({summary.strip()})")
 
 
+def load_frontend():
+    spec = importlib.util.spec_from_file_location("hare_frontend", HARE_DIR / "frontend.py")
+    frontend = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = frontend
+    spec.loader.exec_module(frontend)
+    return frontend
+
+
+def main_windows(badc: Path, start: float, frontend, record: bool) -> int:
+    """QBE has no Windows target: Windows runs the `badc --hare` suites only."""
+    r = subprocess.run([sys.executable, str(HARE_DIR / "setup.py")])
+    if r.returncode != 0:
+        fail("setup.py")
+    with tempfile.TemporaryDirectory(prefix="hare-smoke-") as work_str:
+        if frontend.run(badc, Path(work_str), record) != 0:
+            fail("`badc --hare` suites against expected/")
+    print(f"hare smoke OK ({time.monotonic() - start:.1f}s)")
+    return 0
+
+
 def main() -> int:
-    if os.name != "posix" or sys.platform.startswith("win"):
-        print("hare smoke skipped (POSIX-only toolchain)")
-        return 0
+    record = sys.argv[1:] == ["--record"]
+    if sys.argv[1:] and not record:
+        print(__doc__, file=sys.stderr)
+        return 2
     start = time.monotonic()
     badc = resolve_badc()
+    frontend = load_frontend()
+    if not frontend.has_hare_frontend(badc):
+        fail(f"{badc} has no `hare` feature (cargo build --release --features \"full hare\")")
+    if sys.platform.startswith("win"):
+        return main_windows(badc, start, frontend, record)
     cc = shutil.which("cc")
     if cc is None:
         fail("reference build: no host C compiler (cc) on PATH")
 
     r = subprocess.run([sys.executable, str(HARE_DIR / "setup.py")])
-    if r.returncode == _setup.MISSING_ASSET:
-        print(f"hare smoke skipped: asset not on release {_setup.RELEASE_TAG} yet")
-        return 0
     if r.returncode != 0:
         fail("setup.py")
 
@@ -602,14 +757,11 @@ def main() -> int:
             run_linux_execution(
                 badc, toolchains, as_wrap, ld_wrap, work, o_harec_trees, o_hare_trees
             )
+        elif platform.system() == "Darwin":
+            run_darwin_execution(badc, toolchains, work)
 
-        spec = importlib.util.spec_from_file_location("hare_frontend", HARE_DIR / "frontend.py")
-        frontend = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(frontend)
-        if not frontend.has_hare_frontend(badc):
-            print("hare smoke: badc has no `hare` feature; the `badc --hare` suites are skipped")
-        elif frontend.run(badc, work) != 0:
-            fail("`badc --hare` suites under their floors")
+        if frontend.run(badc, work, record) != 0:
+            fail("`badc --hare` suites against expected/")
 
     print(f"hare smoke OK ({time.monotonic() - start:.1f}s)")
     return 0

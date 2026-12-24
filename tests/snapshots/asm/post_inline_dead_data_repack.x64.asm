@@ -34,11 +34,9 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x7, %rax
+               	cmpq	$0x7, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x9, %rax
+               	cmpq	$0x9, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%r11

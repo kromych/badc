@@ -4,8 +4,8 @@
 use super::super::access::{load_kind_for, store_kind_for};
 use super::super::types::is_floating_scalar;
 use super::super::*;
+use crate::badc_codegen::ir::is_comparison_op;
 use crate::c5::ast::expr_ty;
-use crate::c5::ir::is_comparison_op;
 impl<'a> Walker<'a> {
     /// True when `cond`'s truthiness is decided as a floating value,
     /// i.e. the C99 controlling-expression comparison is `!= 0.0`. A
@@ -30,6 +30,9 @@ impl<'a> Walker<'a> {
         val: ValueId,
         cond: ExprId,
     ) -> ValueId {
+        if self.expr_is_wide_ld(cond) {
+            return self.ld_truth(b, val);
+        }
         if self.cond_is_float(cond) {
             let d = b.fp_widen_to_f64(val);
             let zero = b.imm(0);
@@ -162,14 +165,16 @@ impl<'a> Walker<'a> {
             return Ok(b.imm(0));
         }
         let slot = b.alloc_synthetic_local();
-        // The slot holds an arm's computed value: binary64 for a `long double`.
-        let value_ty = if is_long_double_scalar(ty) {
-            Ty::Double as i64
-        } else {
-            ty
+        // The slot holds an arm's value, for a wide `long double` the
+        // address of its image.
+        let wide = self.wide_ld(ty);
+        let (load_kind, store_kind) = match wide {
+            true => (LoadKind::I64, StoreKind::I64),
+            false => (
+                load_kind_for(ty, self.target),
+                store_kind_for(ty, self.target),
+            ),
         };
-        let load_kind = load_kind_for(value_ty, self.target);
-        let store_kind = store_kind_for(value_ty, self.target);
         // C99 6.5.15: exactly one arm is evaluated, and a synthetic
         // local slot stands in for the phi. An FP-typed result carries
         // the store and load kinds so the value stays in the FP register
@@ -184,12 +189,12 @@ impl<'a> Walker<'a> {
             let cond_ty = expr_ty(self.ast.expr(cond)).unwrap_or(ty);
             self.convert_scalar_value(b, v, cond_ty, ty)
         } else {
-            self.walk_expr_rvalue(b, then_e)?
+            self.walk_ld_arm(b, then_e, wide.then_some(ty))?
         };
         arm_store(b, then_v);
         b.jmp(after_blk);
         b.switch_to(else_blk);
-        let else_v = self.walk_expr_rvalue(b, else_e)?;
+        let else_v = self.walk_ld_arm(b, else_e, wide.then_some(ty))?;
         arm_store(b, else_v);
         b.jmp(after_blk);
         b.switch_to(after_blk);

@@ -31,7 +31,7 @@ Disassembly of section .text:
                	pause
                	pause
                	pause
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax

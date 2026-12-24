@@ -54,32 +54,32 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	(%rsp,%rax), %rcx
                	movzbq	0x10(%rsp,%rax), %r9
-               	xorq	%r9, %rcx
+               	xorl	%r9d, %ecx
                	movb	%cl, 0x30(%rsp,%rax)
                	movzbq	(%rsp,%rax), %rdx
                	movzbq	0x10(%rsp,%rax), %r9
-               	xorq	%r9, %rdx
+               	xorl	%r9d, %edx
                	cmpl	%edx, %ecx
                	jne	<addr>
                	movzbq	0x20(%rsp,%rax), %rcx
-               	movq	%rcx, %rdx
-               	shlq	%rdx
+               	movl	%ecx, %edx
+               	shll	%edx
                	movl	$0x1d, %r9d
                	xorl	%r10d, %r10d
                	testb	$-0x80, %cl
                	cmoveq	%r10, %r9
-               	xorq	%r9, %rdx
-               	andq	$0xff, %rdx
+               	xorl	%r9d, %edx
+               	andl	$0xff, %edx
                	movzbq	0x20(%rsp,%rax), %rcx
-               	movq	%rcx, %r9
-               	shlq	%r9
+               	movl	%ecx, %r9d
+               	shll	%r9d
                	movl	$0x1d, %r10d
                	xorl	%r11d, %r11d
                	testb	$-0x80, %cl
                	cmoveq	%r11, %r10
-               	movq	%r9, %rcx
-               	xorq	%r10, %rcx
-               	andq	$0xff, %rcx
+               	movl	%r9d, %ecx
+               	xorl	%r10d, %ecx
+               	andl	$0xff, %ecx
                	cmpl	%ecx, %edx
                	jne	<addr>
                	incq	%rax

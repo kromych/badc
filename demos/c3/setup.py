@@ -24,10 +24,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "vendor_deps"))
 import _fetch  # noqa: E402
 
-VERSION = "20261130"
-UPSTREAM_SHA = "119c67b02e88439d42c081fea62d40c727ca8265"
+VERSION = "0.8.7"
+UPSTREAM_SHA = "90de6bbabdd68f80fc3f558fdfae95faec69ca88"
 SRC_ASSET = f"c3c-{VERSION}-{UPSTREAM_SHA[:8]}.tar.gz"
-SRC_SHA256 = "fc230edf52d85606bf32942416c1982b8d0ff1346b4eb4c8d6e0979c239b953a"
+SRC_SHA256 = "0d2de18d79a63a03fc9db5214eb7abd98ea650a0d4a6f9148d8923d20909e1ca"
 RELEASE_TAG = "vendor-deps-v1"
 STAMP_VALUE = f"{VERSION}-{UPSTREAM_SHA[:8]}"
 

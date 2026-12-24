@@ -16,22 +16,18 @@ Disassembly of section .text:
 <main>:
                	adrp	x1, <page>
                	ldr	w0, [x1, #0xc]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.hs	<addr>
                	mov	x0, #0x1                // =1
                	ret
                	ldr	w0, [x1, #0xc]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.lo	<addr>
                	ldr	w0, [x1, #0xc]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.lo	<addr>
                	ldr	w0, [x1, #0xc]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.hs	<addr>
                	mov	x0, #0x2                // =2
                	ret
@@ -39,8 +35,7 @@ Disassembly of section .text:
                	ldr	w0, [x2, #0x10]
                	ldr	w0, [x1, #0xc]
                	ldr	w0, [x1, #0xc]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.hs	<addr>
                	mov	x0, #0x3                // =3
                	ret
@@ -57,29 +52,24 @@ Disassembly of section .text:
                	mov	x0, #0x4                // =4
                	ret
                	ldr	w0, [x1, #0xc]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.ne	<addr>
                	adrp	x3, <page>
                	mov	x0, #0x0                // =0
                	strb	w0, [x3, #0x30]
                	ldr	w3, [x1, #0xc]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w3, w17
+               	cmn	w3, #0x1
                	b.hs	<addr>
                	mov	x0, #0x5                // =5
                	ret
                	ldr	w3, [x1, #0xc]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w3, w17
+               	cmn	w3, #0x1
                	b.lo	<addr>
                	ldr	w2, [x2, #0x10]
-               	mov	x17, #0xfffffff0        // =4294967280
-               	cmp	w2, w17
+               	cmn	w2, #0x10
                	b.hs	<addr>
                	ldr	w1, [x1, #0xc]
-               	mov	x17, #0xfffffff0        // =4294967280
-               	cmp	w1, w17
+               	cmn	w1, #0x10
                	b.lo	<addr>
                	ret
                	mov	x0, #0x8                // =8

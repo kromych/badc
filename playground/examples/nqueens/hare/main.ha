@@ -15,7 +15,7 @@ fn print(s: str) void = {
 	};
 };
 
-fn printu(n: u64, width: uint) void = {
+fn printu(n: u64, width: size) void = {
 	let digits: [20]u8 = [0...];
 	let k = 0z;
 	for (true) {

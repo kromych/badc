@@ -1,8 +1,9 @@
 # Modula-2 Frontend (`badc::m2`)
 
 `badc::m2` is an opt-in Modula-2 frontend that reuses `badc`'s SSA middle-end,
-optimizer, interpreter (`Vm`), host JIT, and native backends (ELF, Mach-O, and
-PE/COFF). It lowers Modula-2 compilation units through `SsaBuilder` directly
+optimizer, interpreter (`Vm`), host JIT, and backends for native code (ELF,
+Mach-O, and PE/COFF) and [WebAssembly](../../doc/native-compilation.md#webassembly-and-wasi).
+It lowers Modula-2 compilation units through `SsaBuilder` directly
 into `badc::Program`.
 
 ## Enabling the Feature
@@ -77,9 +78,10 @@ badc --jit -O helper.o -L ./lib -lextra CBridge.def Main.mod
 badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 badc -O c_main.c M2Lib.o -o c_app && ./c_app
 
-# Cross-compile executables for all five targets
+# Cross-compile a native executable or a WASI Preview 1 command
 badc -O --target=linux-x64 hello.mod -o hello_linux
 badc -O --target=windows-x64 hello.mod -o hello.exe
+badc -O --target=wasm32-wasi hello.mod -o hello.wasm
 
 # Dialect, runtime checks, or stdin
 badc --m2-dialect=pim --jit legacy.mod
@@ -115,9 +117,10 @@ Modula-2 CLI options:
 - `-D <NAME>[=<VAL>]` / `-U <NAME>`: define or undefine conditional pragma
   symbols evaluated by `<* IF ... THEN *>` directives in either dialect.
   Besides `BADC`, `ISO`, `M2ISO` and `PIM`, the pragmas see the equations XDS
-  sets for the target platform: `TARGET_CPU` (`"X86_64"`, `"AARCH64"`),
-  `TARGET_OS` (`"LINUX"`, `"MACOS"`, `"WINNT"`), `TARGET_FAMILY` (`"UNIX"`,
-  `"WIN32"`), `TARGET_BIGENDIAN` and `ENV_TARGET` (the `--target` name), as
+  sets for the target platform: `TARGET_CPU` (`"X86_64"`, `"AARCH64"`, `"WASM32"`,
+  `"WASM64"`), `TARGET_OS` (`"LINUX"`, `"MACOS"`, `"WINNT"`, `"FREESTANDING"`,
+  `"WASI"`), `TARGET_FAMILY` (`"UNIX"`, `"WIN32"`, `"WASM"`),
+  `TARGET_BIGENDIAN` and `ENV_TARGET` (the `--target` name), as
   in `<* IF TARGET_CPU = "AARCH64" THEN *>`.
 
 ## Rust Library Usage
@@ -299,17 +302,26 @@ both `FROM Storage IMPORT ALLOCATE, DEALLOCATE` and custom allocators).
 
 ### Calling C from Modula-2
 
-A `DEFINITION MODULE`, `DEFINITION MODULE FOR "C"` (`gm2` syntax),
-`DEFINITION MODULE [2]` / `["C"]` / `["StdCall"]` (XDS C-binding header syntax),
-or `FOREIGN MODULE` (MOCKA syntax) with no matching `IMPLEMENTATION MODULE`
-binds its declared procedures directly to external C-ABI symbols of the same
-unmangled name. Leading XDS language tags (`PROCEDURE ["C"]`,
+A `DEFINITION MODULE FOR "C"` (`gm2` syntax), `DEFINITION MODULE [2]` /
+`["C"]` / `["StdCall"]` (XDS C-binding header syntax), `FOREIGN MODULE`
+(MOCKA syntax), or, under `pim`, a `DEFINITION MODULE` whose last preceding
+comment, with only white space after it, is `(*$Foreign*)` (ACK syntax; any
+text may follow the word, and the directive anywhere else is an unknown
+pragma) binds its declared procedures and variables to external C-ABI
+symbols of the same unmangled name, and a Modula-2 implementation of such a
+module defines those names; its procedures take no open array, as a C caller
+passes no `HIGH`. A plain `DEFINITION MODULE` binds to the names its
+implementation module defines, `module__name`, with Modula-2's parameter
+passing, whether or not that module is compiled with the caller; when none is
+linked, the undefined-reference error says that a C function needs
+`DEFINITION MODULE FOR "C"`, except in a link of objects compiled apart,
+which prints the plain message. Leading XDS language tags (`PROCEDURE ["C"]`,
 `PROCEDURE [CALLBACK]`), trailing Stony Brook / ADW procedure attributes
 (`PROCEDURE WndProc(...): LRESULT [EXPORT, OSCall]`), XDS `VAR [NIL]` nullable
 `VAR` parameters, XDS read-only export/parameter markers (`VAR x-: T;`, `x-: T`),
 and variadic `SEQ x: BYTE` parameters are also accepted. Foreign C procedures
 support trailing `...` (or `SEQ x: BYTE`) variadic parameters (applying C
-default argument promotion of `REAL` to `LONGREAL`), discarding return values in
+default argument promotion of `SHORTREAL` to `REAL`), discarding return values in
 statement position, passing string literals or `ARRAY OF CHAR` to `POINTER TO
 CHAR` (`PCSTR`), and passing `ARRAY OF CHAR` as a raw C pointer without a hidden
 `HIGH` parameter:
@@ -321,6 +333,21 @@ PROCEDURE [2] c_mul_add(a-, b-, c-: int): int;
 PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; n: size_t; fmt-: ARRAY OF CHAR; SEQ x: BYTE): int;
 END CBridge.
 ```
+
+Every procedure, a Modula-2 one included, passes a record, array, complex
+number, or set of more than 64 elements by value, and returns one, by the
+target's C calling convention, as gm2 does: as the C structure of its fields,
+with a variant part a union of one structure per arm, or as a structure
+holding the array, the two components, or the set's 64-bit words. In the
+variadic part of a call an array, open or not, goes as its own address, as a
+C array does, so the callee's stores through it reach the array. A
+whole-number constant there goes as the first of `INTEGER`, `LONGINT` and
+`LONGCARD` that holds it, as `VAL` makes it, sign-extended in an 8-byte slot;
+a real constant goes as a C `double` and a one-character string as a string.
+gm2 16.2.1 on x86-64 passes a whole-number constant as 16 bytes and a real
+constant as a `long double`, so `printf("%d %d", -7, i)` prints `-7 -1` there. C calls a
+Modula-2 procedure, by name or through a pointer, as it calls a C function of
+that signature.
 
 In either dialect, `<* LINK "name" {, "name"} *>` in any compiled module
 requests the libraries its procedures come from, as `-l<name>` does (a default
@@ -334,6 +361,27 @@ FROM SYSTEM IMPORT ADDRESS;
 PROCEDURE MessageBoxA(hwnd, text, caption: ADDRESS; type: CARDINAL): INTEGER;
 END User32.
 ```
+
+gm2's `<* bytealignment (n) *>`, n a power of two up to 8192, raises an
+alignment to n where gm2 admits it, as GCC's `aligned` attribute does: after
+the type of a `TYPE` declaration, an alias identical to the type with that
+alignment and its size; after a variable's type, the variable; after a
+field's type, the field, the record's alignment and its size rounded up to
+it; and before a record's first field, every field. After `POINTER TO T` or
+`ARRAY ... OF T` it aligns the pointer or the array, not `T`. An array of
+elements whose alignment exceeds their size is refused, as gm2 refuses it,
+and a value parameter keeps its type's natural alignment, as in gm2.
+`<* bytealignment (0) *>`, which packs fields bit by bit, is refused. After
+a field's type gm2 takes a comma list, `<* unused, bytealignment (8) *>`:
+the first `bytealignment (n)` applies and `unused` is not acted on. The
+pragma's name is case-sensitive, as in gm2.
+
+gm2's `<* noreturn *>` and `<* unused *>` are accepted and not acted on:
+they change no program's meaning. `<* LINK *>` is badc's own, and the gm2
+dialects accept it as an extension, where gm2 refuses it. In the gm2
+dialects any other pragma badc does not implement is an error, as gm2
+16.2.1 refuses one wherever it stands. In the ISO and PIM dialects badc
+ignores it with a warning naming it (`-Wunknown-pragmas`, on by default).
 
 ### Calling Modula-2 from C (C-Owned `main`)
 
@@ -353,6 +401,14 @@ initializers and `FINALLY` finalizers via `Program::init_funcs` (running before
 extern int M2Lib__Accum(int x);
 int main(void) { return M2Lib__Accum(12); }
 ```
+
+### Compiling Modules Separately
+
+With `-c`, badc reads imported definition modules and leaves their user
+implementations for the link. Each native object can supply the bundled
+modules it needs. Both badc and ELF linkers keep one copy of each bundled
+procedure and variable through COMDAT groups. The first importer runs a
+bundled module's initializer once. User definitions retain ordinary linkage.
 
 ### Running and Linking Mixed Builds
 
@@ -391,10 +447,10 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 |---|---|---|
 | Extra keywords (`EXCEPT`, `FINALLY`, `FORWARD`, `PACKEDSET`, `REM`, `RETRY`) | Reserved keywords | Ordinary identifiers |
 | Underscores in identifiers | Allowed | Allowed, as GNU Modula-2 reads them |
-| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>` | Evaluated as in ISO, as GNU Modula-2 evaluates them |
+| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>`; reads a pragma listing gm2's `bytealignment` as tokens of the declaration it follows; marks the rest for sema, which reports an unknown one | Evaluated as in ISO, as GNU Modula-2 evaluates them |
 | Alternative tokens `(: :)`, `(! !)`, `!`, `@` | Accepted (`[ ]`, `{ }`, `\|`, `^`) | Rejected (`&`, `~`, `<>` accepted in both) |
 | Multi-dimensional open arrays (`ARRAY OF ARRAY OF T`) | Accepted | Rejected |
-| Constructor repetition (`n BY expr`) | Accepted | Rejected |
+| Constructor repetition (`v BY n`) | Accepted | Rejected |
 | `EXPORT` list in `DEFINITION MODULE` | Rejected | Accepted (PIM2 compatibility) |
 | Untagged variant without `:` (`CASE T OF`) | Rejected (`CASE : T OF`) | Accepted |
 | `ADDRESS` operands of `+`, `-`, `*`, `DIV`, `MOD`, `<`, `<=`, `>`, `>=` | Rejected (`SYSTEM.ADDADR`, `SUBADR`, `DIFADR` instead) | `ADDRESS`, `INTEGER`, `CARDINAL` or whole-number constant operands; the result is an `ADDRESS`, and `DIV`, `MOD` and the relations are unsigned |
@@ -402,14 +458,50 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 `Dialect::Gm2Iso` and `Dialect::Gm2Pim` (`--m2-dialect=gm2-iso|gm2-pim`) are
 the ISO and PIM dialects with these GNU Modula-2 extensions:
 
+- `LONGREAL` has the target's C `long double` format, including in constant
+  expressions, calls, and the components of `LONGCOMPLEX`.
 - `EXPORT QUALIFIED` in an ISO `DEFINITION MODULE`.
 - Optional results, `: [T]`, in procedure headings and procedure types. A
   call statement discards the result; the mark does not take part in type
   compatibility.
+- An optional last parameter, `[x: T = v]`, in a procedure heading: one value
+  parameter, not an open array, whose default `v` is a constant of type `T`
+  folded where the procedure is declared. A call that omits it passes the
+  default, so the callee always receives every argument; a call through a
+  procedure value passes them all. An implementation module repeats the
+  heading's `[x: T = v]` or writes only `[x: T]`. The bundled modules are
+  parsed with this notation, which ISO's `COROUTINES.NEWCOROUTINE` uses for
+  its protection.
 - `PROCEDURE __BUILTIN__ name` and `__INLINE__` in a definition module and
   `PROCEDURE __ATTRIBUTE__ __BUILTIN__ ((name)) name` in an implementation
   module. The mark is skipped: the procedure is declared and called as
   written.
+- Under `gm2-iso`, the relations `<`, `<=`, `>`, `>=` of two `ADDRESS`
+  values, unsigned, and their difference `a - b`, an `ADDRESS`; the other
+  `ADDRESS` arithmetic stays rejected, as in GNU Modula-2's ISO mode.
+- A subrange that names no host type and whose bounds are whole-number
+  literals, such as `[0..59]`, is unhosted. An operation on unhosted operands
+  and whole-number constants computes in `LONGINT`, or `LONGCARD` when only
+  that holds the operands' ranges, and is refused when neither does; its
+  result is unhosted, and a constant declared from it is an untyped
+  whole-number constant. An unhosted value meeting another whole-number type
+  is converted to that type and raises `wholeValueException` when it does not
+  fit.
+- `ADDRESS`, pointer, and opaque types relate as in GNU Modula-2: an opaque
+  type and `ADDRESS` are assignment compatible, comparable, and passed for
+  each other as value and `VAR` parameters; an opaque type and a pointer
+  type are assignment compatible and comparable but not passed for each
+  other; a procedure is taken for a procedure type whose formals and result
+  differ from its own only by `ADDRESS` against a pointer or opaque type.
+  Two distinct opaque types stay incompatible.
+- An enumeration, CHAR, or BOOLEAN increment of `INC` and `DEC`, which adds
+  its ordinal number, and an enumeration operand of an arithmetic operator or
+  relation whose other operand is an `INTEGER` or a whole-number literal,
+  which reads as its ordinal number, an `INTEGER`. badc refuses what gm2 16
+  takes beyond these: two enumeration operands, `-z`, an enumeration value
+  as an `INTEGER` `CASE` label or `BITSET` element, and a sum assigned back to
+  the enumeration without a range check (`z := z + 1` stores 3 in a variable
+  of a three-value type).
 - Under `gm2-pim`, a module body's `FINALLY` section. `FINALLY` is read as
   the keyword only where that section can start and stays an identifier
   elsewhere.
@@ -461,7 +553,16 @@ END Add;
   suffix, including lowercase hex digits as an XDS/Stony Brook extension),
   character literals (`C` suffix), and real literals (disambiguated from `..`
   subrange tokens).
-- Escape-free `'...'` and `"..."` string literals.
+- Escape-free `'...'` and `"..."` string literals. In the gm2 dialects a
+  string constant passed to an open-array parameter or variadic slot of a
+  `DEFINITION MODULE FOR "C"` procedure is read with C's escape sequences, as
+  GNU Modula-2 passes it: `\a \b \e \f \n \r \t`, up to three octal or two
+  hex digits, and any other character for itself (`\v` is `v`); an escape of
+  value 0 and a trailing backslash give no byte. The constant keeps its
+  characters elsewhere, under `ADR`, and in `HIGH`. A malformed digit
+  sequence reads as in C, where gm2 16 differs: `\1b` is `01 62` (gm2: `01`),
+  `\0b` is `62` (gm2: nothing), `\8b` is `8b` (gm2: `08`), `\xgb` is `xgb`
+  (gm2: `b`), and `\x4g` is `04 67` (gm2 ends the string).
 - Arbitrarily nested `(* ... *)` comments and clean EOF handling at CP/M/DOS
   `0x1A` (`Ctrl-Z`).
 - Latin-1 fallback when reading legacy non-UTF-8 source files from the CLI.
@@ -481,10 +582,12 @@ END Add;
   enclosing declarations), and out-of-order `TYPE`, `CONST`, and `VAR`
   declarations (including deferred inline `POINTER TO RECORD ... END` targets).
 - Opaque types declared in a `DEFINITION MODULE` and completed in the matching
-  `IMPLEMENTATION MODULE` (pointer completions allow dereferencing inside the
-  implementing module and remain opaque outside; scalar completions such as
-  `IOChan.ChanId = LONGCARD` are also supported; `NIL` assignment and equality
-  comparisons are permitted on opaque types).
+  `IMPLEMENTATION MODULE` by a pointer type, `ADDRESS`, or another module's
+  opaque type, as gm2 requires. The completion is
+  visible in that implementation module only; every other module sees the
+  opaque type, whether it is compiled alone or in one run with the
+  implementation. `NIL` assignment and equality comparisons are permitted on
+  opaque types.
 - Definition and implementation modules are ordered topologically by imports;
   `BEGIN` initializers run in dependency order before the program body (or via
   init constructors when linked under C `main`), and `FINALLY` finalizers run
@@ -504,17 +607,35 @@ END Add;
 | `CARDINAL16`, `SYSTEM.CARDINAL16` | 2 | 2 | Unsigned 16-bit (`u16`) |
 | `CARDINAL`, `CARDINAL32`, `SYSTEM.CARDINAL32` | 4 | 4 | Unsigned 32-bit (`u32`) |
 | `LONGCARD`, `CARDINAL64`, `SYSTEM.CARDINAL64` | 8 | 8 | Unsigned 64-bit (`u64`) |
-| `REAL`, `SHORTREAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`) |
-| `LONGREAL`, `SYSTEM.REAL64` | 8 | 8 | IEEE-754 binary64 (`f64`) |
-| `COMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | ISO pair of `REAL` (`re`, `im`) |
-| `LONGCOMPLEX`, `SYSTEM.COMPLEX64` | 16 | 8 | ISO pair of `LONGREAL` (`re`, `im`) |
+| `SHORTREAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`, C `float`) |
+| `REAL`, `SYSTEM.REAL64` | 8 | 8 | IEEE-754 binary64 (C `double`) |
+| `LONGREAL` | 8 or 16 | 8 or 16 | Binary64 or C `long double`, as below |
+| `SHORTCOMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | gm2's pair of `SHORTREAL` (`re`, `im`) |
+| `COMPLEX`, `SYSTEM.COMPLEX64` | 16 | 8 | ISO pair of `REAL` (`re`, `im`) |
+| `LONGCOMPLEX` | 16 or 32 | 8 or 16 | Pair of `LONGREAL` (`re`, `im`) |
 | `BITSET`, `SYSTEM.BITSET64` | 8 | 8 | 64-bit bitmask (`SET OF [0..63]`) |
 | `SYSTEM.BITSET8` / `16` / `32` | 1 / 2 / 4 | 1 / 2 / 4 | Fixed-width packed bitsets (`[0..7]`..`[0..31]`) |
 | `PROC` | 8 | 8 | 64-bit procedure pointer (`PROCEDURE`) |
 | `SYSTEM.ADDRESS`, `SYSTEM.PROCESS` | 8 | 8 | 64-bit untyped / coroutine pointer |
 | `SYSTEM.WORD`, `SYSTEM.WORD64` | 8 | 8 | 64-bit raw word |
 | `SYSTEM.WORD32` | 4 | 4 | 32-bit raw word |
+| `SYSTEM.WORD16` | 2 | 2 | 16-bit raw word |
+| `SYSTEM.CSIZE_T`, `SYSTEM.CSSIZE_T` | 8 | 8 | C `size_t` and `ssize_t`; see below |
 | `SYSTEM.BYTE`, `SYSTEM.LOC` | 1 | 1 | 8-bit raw storage unit |
+
+`REAL` is C's `double` in every dialect. `LONGREAL` remains a distinct type.
+In `gm2-pim` and `gm2-iso`, `LONGREAL` has the target's C `long double`
+format. On Linux x86-64 it uses x87 extended precision in 16 bytes. On
+Linux AArch64 and WebAssembly it uses IEEE binary128. Both formats have
+16-byte alignment. On macOS AArch64 and Windows it uses binary64.
+A variadic C call passes a `LONGREAL` in this format for `%Lf`, and passes
+`SHORTREAL` and `REAL` as a `double` for `%f`.
+
+In `iso` and `pim`, `LONGREAL` uses binary64 on every target. Where C's
+`long double` is wider, a `FOR "C"` declaration cannot express it in these
+dialects. Compile the importing module with `--m2-dialect=gm2-iso` or
+`--m2-dialect=gm2-pim`, or use a C wrapper taking and returning `double`.
+Use the same `LONGREAL` format in all units that share these types.
 
 Composite and user-defined types:
 
@@ -544,11 +665,18 @@ Composite and user-defined types:
   aggregate array of 64-bit words. `MIN`/`MAX` on set types return the base
   type's bounds, and `SYSTEM.ROTATE`/`SYSTEM.SHIFT` support both scalar and
   wide multi-word sets (at runtime and in `CONST` expressions).
-- **Complex types**: ISO `COMPLEX` (`f32` pair) and `LONGCOMPLEX` (`f64` pair)
-  support polymorphic 2-argument `CMPLX(re, im)` (coercing literal pairs
-  to either `COMPLEX` or `LONGCOMPLEX`), 3-argument `CMPLX(T, re, im)`, `RE`,
-  `IM`, `ABS`, unary `+`/`-`, binary `+`/`-`/`*`/`/`, equality `=`/`#`, and
-  `CONST` evaluation.
+- **Complex types**: ISO `COMPLEX` and `LONGCOMPLEX` and gm2's
+  `SHORTCOMPLEX` (`f32` pair) support 2-argument `CMPLX(re, im)`, 3-argument
+  `CMPLX(T, re, im)`, `RE`, `IM`, `ABS`, unary `+`/`-`, binary
+  `+`/`-`/`*`/`/`, equality `=`/`#`, and `CONST` evaluation. The operands of
+  `CMPLX(re, im)` that have a real type, variables and typed constants alike,
+  must have the same one, which gives the result's components; a real
+  literal or an untyped real constant takes it, and a pair of them takes the
+  expected complex type's components, or forms a complex constant.
+  `CMPLX(T, re, im)` converts its operands to `T`'s components. `ABS` of a
+  complex value is its modulus, a real of the component type; gm2 16 returns
+  the complex value unchanged. `CMPLX` is available in the PIM dialects as
+  an extension; gm2 -fpim refuses it.
 - **Pointers**: `POINTER TO T` (supporting forward-declared record/type names,
   deferred inline `POINTER TO RECORD ... END` definitions, dynamic open-array
   pointers `POINTER TO ARRAY OF T` with 2-argument `NEW(p, count)` and
@@ -577,7 +705,7 @@ Composite and user-defined types:
   ordinals evaluate to `FALSE`), on both scalar and wide sets.
 - **Value constructors and `CONST` expressions**: set constructors (including
   runtime elements and `lo..hi` ranges), record constructors (including nested
-  anonymous `{...}` fields), and array constructors (including `n BY v`
+  anonymous `{...}` fields), and array constructors (including `v BY n`
   repetition, XDS open-array constructors `ARRAY OF T {...}`, and single- or
   multi-string `ARRAY OF CHAR` flattening and NUL padding). `CONST` declarations
   also support constant string `+` concatenation, `VAL`/`SYSTEM.CAST`/PIM
@@ -623,9 +751,20 @@ Composite and user-defined types:
   sign-changing integer conversions), and floating-point/complex checks
   (`realDivException` and `complexDivException` on division by zero;
   `realValueException` and `complexValueException` on non-finite overflow,
-  `LONGREAL -> REAL` narrowing overflow, and out-of-range real-to-integer
+  narrowing overflow to `SHORTREAL`, and out-of-range real-to-integer
   conversions) raise the corresponding `M2EXCEPTION` (or run `FINALLY` blocks
   and exit with status `1` when uncaught).
+- **Constants outside a subrange**: a whole-number constant that an
+  assignment, a `RETURN`, or a constructor element stores in a subrange
+  excluding it, but that lies in the subrange's host type, is a statement
+  raising `rangeException` when it runs; it draws warning B3040
+  (`-Wrange-exception`), which `-w`, `-Wno-range-exception` and `-Werror`
+  act on as on C's warnings. A constant formed outside its subrange (`CONST`,
+  a case label, a bound, a default parameter, a `CONST` constructor), one
+  passed for a value parameter, and one outside the host type are refused, as
+  gm2 refuses a value parameter's. gm2 checks neither a record nor an array
+  constructor's elements, so `r := R{0}` with `f: [1..12]` stores 0 there and
+  raises here.
 
 ### Coroutines and Module Priorities
 
@@ -667,17 +806,37 @@ Composite and user-defined types:
   constant is n.
 - `SYSTEM` pseudo-module:
   - Constants: `BITSPERLOC`, `LOCSPERWORD`, `LOCSPERBYTE`.
-  - Types: `ADDRESS`, `WORD`, `WORD32`, `WORD64`, `BYTE`, `LOC`, `PROCESS`,
-    `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`, `CARDINAL8`,
+  - Types: `ADDRESS`, `WORD`, `WORD16`, `WORD32`, `WORD64`, `BYTE`, `LOC`,
+    `PROCESS`, `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`, `CARDINAL8`,
     `CARDINAL16`, `CARDINAL32`, `CARDINAL64`, `BITSET8`, `BITSET16`,
     `BITSET32`, `BITSET64`, `REAL32`, `REAL64`, `COMPLEX32`, `COMPLEX64`, plus
-    XDS C-interop aliases `int`, `unsigned`, `size_t`, `INT8`/`16`/`32`/`64`,
-    `CARD8`/`16`/`32`/`64`, `SET8`/`16`/`32`, and `BOOL8`/`16`/`32`.
+    gm2's `CSIZE_T` and `CSSIZE_T` and the XDS C-interop aliases `int`,
+    `unsigned`, `size_t`, `INT8`/`16`/`32`/`64`, `CARD8`/`16`/`32`/`64`,
+    `SET8`/`16`/`32`, and `BOOL8`/`16`/`32`.
+  - gm2's `CSIZE_T` and `CSSIZE_T` are unsigned and signed whole-number types
+    of their own, expression compatible with every whole-number type, as gm2
+    16 compiles them: an operation with one takes the other operand's type,
+    so `n + i` is an `INTEGER` and `(n + i) = l` with `l: LONGINT` is
+    refused, as `i = l` is. A VAR parameter of either takes a whole-number
+    variable of its size, and the other way round. gm2 goes further in four
+    ways that badc does not follow: it mixes either type with `REAL`,
+    `CHAR`, `BOOLEAN`, enumeration, `BITSET`, and `ADDRESS` operands; it
+    passes a whole-number variable of any size to a VAR parameter of either,
+    storing 8 bytes over a 4-byte one; it refuses `MAX` and `MIN` of them;
+    and it takes a negative constant for `CSIZE_T` with a warning, which
+    badc refuses as for every unsigned type.
+  - The storage types `WORD`, `WORD16`, `WORD32`, `WORD64`, `BYTE`, and `LOC`
+    take a value of any type of their size, whose bits are transferred, and a
+    whole-number constant whose two's complement or unsigned representation
+    fits in their size.
   - Builtins: `ADR` (variables, procedures, string literals, and `CONST`
     aggregates), `CAST`, `SIZE`, `TSIZE`, `TBITSIZE`, `VAL`, `ADDADR`,
     `SUBADR`, `DIFADR`, `MAKEADR`, `ROTATE` (scalar and wide sets), `SHIFT`
     (scalar and wide sets), `FILL`, `FUNC`, `NEWPROCESS`, `TRANSFER`,
-    `IOTRANSFER`, `LISTEN`.
+    `IOTRANSFER`, `LISTEN`, and gm2's `THROW(n)`, which raises an exception
+    that an `EXCEPT` part handles, of a source of its own: neither
+    `M2EXCEPTION.IsM2Exception` nor `EXCEPTIONS.IsCurrentSource` of an
+    allocated source holds for it.
 
 ### Program Entry, `HALT`, and Target Output
 
@@ -707,15 +866,84 @@ Composite and user-defined types:
 [`demos/modula2`](../../demos/modula2/) runs gcc 14.2.0's gm2 testsuite, the
 `gm2-libs` and `gm2-libs-iso` libraries, and the Amsterdam Compiler Kit's
 Modula-2 library and test programs through the front end, and fails when a
-count drops below its floor.
+file listed in `demos/modula2/expected/<host>.txt` misses what its suite
+expects.
+
+The testsuite is compiled against badc's bundled modules. gm2's library
+sources, put on the search path after a test's directory, are compiled with
+that path, where gm2 links its prebuilt library. Then the testsuite's
+`extensions/pass/libc.def` hides gm2's from `SysStorage.mod`, which finds no
+`malloc`. On macOS, `wrapc.def`'s `isnanf` has no definition, as the C library
+there exports `isnan` but not `isnanf`.
+
+Typed constant arithmetic is evaluated in its operands' type, as at run
+time, so an expression gm2 folds in an unbounded type can be refused:
+`MAX(CARDINAL) + MAX(CARDINAL)` in `pim/pass/TestLong8.mod` overflows
+CARDINAL.
+
+Each type constructor introduces a distinct type (PIM4 9.1, ISO 10514-1
+type identity), so two arrays of the same shape whose types are written
+apart are not compatible, in every dialect: neither two anonymous arrays,
+as `x := y` in `pim/pass/another.mod`, nor a variable of an anonymous array
+type and a declared `ARRAY` type, in an assignment or as the argument of a
+value or `VAR` parameter of that type. gm2 compares such arrays by
+structure and accepts all three.
+
+gm2 16 computes an operation on unhosted subranges in a 128-bit type and
+converts an unhosted value to another whole-number type without a check:
+where it wraps or truncates such a value silently, badc raises unless
+run-time checks are off, and then gives gm2's value. A relation converts
+too: for b = -3 of `[-5..5]` and a CARDINAL c = 10, gm2 compares unsigned and
+gives FALSE for `b < c` and `b = c`, where badc raises. A value past 64 bits,
+which gm2 holds, is refused as a constant and overflows at run time here;
+`SIZE` of such an expression is 8 (gm2: 16), and a C variadic argument takes
+8 bytes (gm2: 16).
+
+A `DEFINITION MODULE FOR "C"` procedure names the C function of its own
+name. Without `EXPORT UNQUALIFIED`, gm2 16 refers to `module_name` and badc
+to `name`; with it, both use `name`. A plain definition module's procedure
+is `module_name` in gm2 16, with a library's prefix such as `m2pim_` before
+it, and `module__name` in badc, so C written to gm2's names does not link
+with badc's.
+
+gm2 16 stores a tag for a variant part without a tag field when the part is
+nested in a variant arm, as if the field were declared; badc stores none, as
+at a record's top level in both, so such a record is smaller than gm2's and
+lays out as the C structure of unions does.
+
+These GNU Modula-2 and ACK extensions are not implemented; each line counts
+the smoke's files whose first diagnostic is the construct:
+
+- gm2's additions to bundled modules: `InOut.OpenInput`, `MathLib0.pi`,
+  `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
+- An implementation module run as the program: 8.
+- Fields packed bit by bit by `<* bytealignment (0) *>`: 3.
+- An opaque type passed where another opaque type is expected, which gm2
+  accepts only under `-fextended-opaque`: 7.
+- ACK's `D` suffix on whole-number and real literals: 6.
+- `__ATTRIBUTE__ __BUILTIN__ ((<T, name>))` as a constant's value: 3.
+- `DISPOSE` of a variable of an imported opaque type: 2.
+- A `VAR WORD` parameter given a variable smaller than a word: 2.
+- A set base range of more than 65,536 elements: 2.
+- `CASE T OF`, an untagged variant without `:`, under `gm2-iso`: 2.
+- C preprocessor lines: 2.
+- Arithmetic on `CHAR` operands, including `+` on character constants under
+  `gm2-pim`: 2.
+- A library function called in a constant expression: 1.
+- A pervasive `CONVERT`: 1.
+- The binary literal suffix `A`, as in `0101A`: 1.
+
+Under the strict `iso` and `pim` dialects, 78 library files stop at the gm2
+constructs listed under [Dialects](#dialects): an `EXPORT` list in a
+`DEFINITION MODULE` (39), an optional parameter (23), the `__BUILTIN__`
+procedure marks (14), and a PIM module body's `FINALLY` (2).
 
 ## Limitations and Unimplemented Features
 
-- **GNU Modula-2 extensions**: optional parameters with a default
-  (`[exitcode: INTEGER = -1]`) and the `SYSTEM` types `CSIZE_T` and
-  `CSSIZE_T` are not implemented. Of gm2's own implementation modules, 28 of
-  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 19 of the 44 in
-  `gm2-libs` under `gm2-pim`.
+- **GNU Modula-2 extensions**: of gm2's own implementation modules, 60 of
+  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 43 of the 44 in
+  `gm2-libs` under `gm2-pim`; the extensions listed under
+  [Other Modula-2 Sources](#other-modula-2-sources) stop the others.
 
 - **Cooperative `IOTRANSFER` and `LISTEN`**: `IOTRANSFER` performs a cooperative
   transfer and `LISTEN` inspects/yields cooperatively; hardware interrupt
@@ -727,5 +955,8 @@ count drops below its floor.
   sources works in `--interp`, `--jit`, and native linking, and precompiled
   `.o`, `.a`, `.dylib`/`.so`/`.dll`, `.s`/`.S`, and `-l`/`-L` inputs work in
   both `--jit` and native linking; `--interp` executes pure SSA sources only.
+- **gm2's `-fextended-opaque`**: an opaque type is completed only by a pointer
+  type, `ADDRESS`, or another opaque type, so gm2's `switches/extended-opaque`
+  tests, which complete one by a record under that option, are refused.
 - **ISO Parts 2 and 3**: generic modules (ISO/IEC 10514-2) and object-oriented
   extensions (ISO/IEC 10514-3) are not implemented.

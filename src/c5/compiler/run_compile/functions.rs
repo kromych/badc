@@ -1,0 +1,1391 @@
+//! File-scope function declarations, body parsing, and parameter setup.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::{
+    C5Error, Code, Compiler, DeclaratorBinding, DeclaredType, Definition, FileScopeDecl, LinkClaim,
+    Params, PriorDecl, Site, Spelled, Token, Ty, alias_bind, decl_base, is_struct_ty,
+    is_struct_value_ty, strip_unsigned, struct_ptr_depth,
+};
+
+impl Compiler {
+    /// Bind the declarator as a function: the signature, then either the
+    /// prototype (C99 6.7.5.3) or the definition and its body (6.9.1).
+    pub(super) fn define_file_scope_function(
+        &mut self,
+        decl: &FileScopeDecl,
+        b: &DeclaratorBinding,
+        preconsumed_params: Option<crate::c5::compiler::function::ParsedParams>,
+        prior: PriorDecl,
+    ) -> Result<bool, C5Error> {
+        let &FileScopeDecl {
+            static_seen,
+            extern_seen,
+            is_constexpr,
+            implicit_int,
+            ..
+        } = decl;
+        if is_constexpr {
+            self.symbols[b.id_idx].is_constexpr = true;
+        }
+        let &DeclaratorBinding {
+            id_idx,
+            ty,
+            declarator_is_bare_void,
+            ..
+        } = b;
+        let PriorDecl {
+            mut was_sys,
+            prior_params,
+            ..
+        } = prior;
+
+        self.note_declaration_site(id_idx, b.name_at);
+        if !was_sys {
+            self.record_function_declaration(id_idx, static_seen, extern_seen);
+        }
+        let declarator_at = self.site();
+        let declarator_line = declarator_at.line;
+        let mut params = if let Some(pp) = preconsumed_params {
+            pp
+        } else {
+            self.next()?;
+            self.parse_function_params()?
+        };
+        // C99 6.2.1p4: a parameter named like the function hides it from its
+        // own declarator on, but the rest of the declarator, and the
+        // definition's frame, describe the function.
+        self.park_self_named_param(id_idx, &params);
+        // A function declarator may carry a trailing attribute
+        // before the prototype's `;` or the body's `{`
+        // (`RET name(args) __attribute__((noreturn));`).
+        self.skip_attribute_specifiers()?;
+        // A GNU asm-label rename (`RET name(args) asm("name");`)
+        // may sit between the declarator and the terminator, on
+        // either side of the attributes.
+        if self.lex.tk == Token::Asm {
+            self.parse_declarator_asm_label(id_idx)?;
+            self.skip_attribute_specifiers()?;
+        }
+        // A label naming another symbol than the binding's is the function's
+        // symbol (GCC's "Asm Labels"), so the declaration is no longer bound.
+        if was_sys && self.label_replaces_binding(id_idx) {
+            self.record_function_declaration(id_idx, static_seen, extern_seen);
+            was_sys = false;
+        }
+        // A type attribute among them applies to the return type
+        // (`float *f(void) __attribute__((vector_size(16)))` returns a pointer
+        // to a vector); the name's type was recorded before they were read.
+        let declarator_ty = ty;
+        let ty = self.apply_function_declarator_attributes(ty)?;
+        if ty != declarator_ty {
+            self.symbols[id_idx].type_ = ty;
+        }
+
+        // C99 6.7.5.3p14: an empty list outside a definition supplies no parameter
+        // information, so the composite type keeps the prior list (6.2.7p4); in a
+        // definition the same spelling does specify "no parameters".
+        let is_defining_declarator = self.lex.tk != ';' && self.lex.tk != ',';
+        if implicit_int {
+            let what = if is_defining_declarator {
+                decl_base::ImplicitInt::Return
+            } else {
+                decl_base::ImplicitInt::Declarator(id_idx)
+            };
+            self.report_implicit_int(what, b.signature_at)?;
+        }
+        let keeps_prior_list = params.form == crate::c5::compiler::function::ParamForm::Empty
+            && !is_defining_declarator
+            && !prior_params.types.is_empty();
+        if keeps_prior_list {
+            params.types = prior_params.types;
+            params.is_variadic = prior_params.variadic;
+            params.enum_tags = prior_params.enum_tags;
+        }
+        let prototyped = self.has_prototype(id_idx, &params);
+        let fn_params = crate::badc_codegen::symbol::FnParams {
+            prototyped,
+            ..params.fn_params()
+        };
+        self.symbols[id_idx].set_fn_params(fn_params);
+        let named = self.pending.attrs.call_conv.or(b.base_conv);
+        let (conv, conv_named) = self.declared_conv(id_idx, named, declarator_line)?;
+        (
+            self.symbols[id_idx].fn_type.conv,
+            self.symbols[id_idx].fn_type.conv_named,
+        ) = (conv, conv_named);
+        // C11 6.7.4: `_Noreturn` on any declaration marks the symbol, and the
+        // reachability analysis then treats a call to it as not reaching its
+        // continuation. The mark is sticky across later declarations.
+        if self.pending.attrs.noreturn {
+            self.symbols[id_idx].is_noreturn = true;
+        }
+        // `weak` / `used` / `section("name")` collected for
+        // this declarator (leading or trailing) mark the
+        // symbol; the object writers read them off it.
+        self.apply_symbol_attributes(id_idx)?;
+        let dll = crate::c5::compiler::dllimport::DllImportDecl {
+            definition: is_defining_declarator,
+            inline: self.pending.attrs.saw_inline_specifier,
+            internal: self.symbols[id_idx].saw_static_decl,
+        };
+        self.apply_dllimport(id_idx, dll)?;
+        let align = core::mem::take(&mut self.pending.attrs.align).max(0) as u32;
+        self.symbols[id_idx].code_align = self.symbols[id_idx].code_align.max(align);
+        // Read the sticky request back so a definition follows what any
+        // declaration of this name asked for, not what the preceding
+        // declaration in the file happened to carry.
+        self.pending.attrs.is_noinline = self.symbols[id_idx].is_noinline;
+        // The `return` statement and the fall-off diagnostic read this. A prototype
+        // records it too; a body that then disagrees is a C99 6.7p4 violation the
+        // redeclaration check reports.
+        if declarator_is_bare_void {
+            self.symbols[id_idx].returns_void = true;
+        }
+        // A `Sys` binding's stub signature is no declaration of the unit, so the
+        // first one the unit spells starts the composite type.
+        if !is_defining_declarator {
+            let prototype = params.form == crate::c5::compiler::function::ParamForm::Prototype;
+            let name = self.symbols[id_idx].name.clone();
+            *self.file_scope_fn_decls.entry(name).or_default() |= prototype;
+            let ret = Spelled {
+                ty,
+                enum_tag: decl.base_enum_tag,
+            };
+            let ret_fn = self.symbols[id_idx]
+                .fn_type
+                .ret
+                .clone()
+                .map(|(r, d)| (*r, d));
+            let declared = DeclaredType::Function(ret, Params::of(&params, false), named, ret_fn);
+            let claim = if static_seen {
+                LinkClaim::Internal
+            } else {
+                LinkClaim::Prior
+            };
+            self.declare_linked(id_idx, declared, declarator_line, false, claim)?;
+        }
+        // For Sys symbols (header-bound libc functions),
+        // also fold the variadic flag onto the matching
+        // `#pragma binding`. The native lowering reads
+        // it when it picks the variadic ABI path (macOS
+        // arm64 stack-packing, SysV `xor eax, eax`)
+        // instead of consulting the symbol table at
+        // codegen time -- it is out of scope by then.
+        if was_sys {
+            self.update_libc_binding(id_idx, &params, ty);
+        }
+
+        let definition = self.lex.tk != ';' && self.lex.tk != ',';
+        self.zig_note_function(id_idx, &params.spelled, definition, b.name_at);
+        if !definition {
+            return self.finish_function_prototype(id_idx).map(|()| false);
+        }
+        if was_sys {
+            // A body for a name a bundled header binds to the C library:
+            // the program's function replaces the import for this unit. The
+            // walker lowers every call by the symbol's class once the unit is
+            // parsed, so the calls before this definition reach it too.
+            // TODO: a definition in another unit still links against the
+            // import.
+            self.record_function_declaration(id_idx, static_seen, extern_seen);
+        }
+        let gnu89 = self.symbols[id_idx].is_gnu_inline
+            || self.inline_model == crate::badc_codegen::symbol::InlineModel::Gnu89;
+        let def = Definition {
+            ret: Spelled {
+                ty,
+                enum_tag: decl.base_enum_tag,
+            },
+            ret_fn: self.symbols[id_idx]
+                .fn_type
+                .ret
+                .clone()
+                .map(|(r, d)| (*r, d)),
+            conv: named,
+            at: declarator_at,
+            implicit_int,
+            extern_inline: gnu89 && extern_seen && self.pending.attrs.saw_inline_specifier,
+            claim: if static_seen {
+                LinkClaim::Internal
+            } else {
+                LinkClaim::Prior
+            },
+        };
+        self.parse_function_definition(id_idx, params, def)
+            .map(|()| true)
+    }
+
+    /// Record one file-scope declaration of a function name: its class and
+    /// source position, the census the inline linkage models read (C99
+    /// 6.7.4p6-p7 and GNU89), and the linkage that census implies so far.
+    /// Record where the first file-scope declaration of `id_idx` is, an
+    /// object's or a function's, library-bound ones included: its line and
+    /// file feed DW_AT_decl_file / decl_line and the reports about it.
+    pub(super) fn note_declaration_site(&mut self, id_idx: usize, at: Site) {
+        if self.symbols[id_idx].binding.decl_line == 0 {
+            let file = self.intern_source_file() as u32;
+            let in_user = self.in_user_source();
+            let b = &mut self.symbols[id_idx].binding;
+            b.set_decl_site(at);
+            (b.decl_file, b.decl_in_user_source) = (file, in_user);
+        }
+    }
+
+    fn record_function_declaration(&mut self, id_idx: usize, static_seen: bool, extern_seen: bool) {
+        // C99 5.1.2.2.1: a hosted program's startup calls an external
+        // `main`. `-Wmain` flags each `static` declaration of one.
+        if static_seen
+            && !self.freestanding
+            && self.symbols[id_idx].name == "main"
+            && self.in_user_source()
+        {
+            let text =
+                String::from("`main` is declared `static`, so the program startup cannot call it");
+            self.warn_at(Code::MAIN, self.site(), text);
+        }
+        self.symbols[id_idx].class = Token::Fun as i64;
+        // Census one file-scope declaration of this name for
+        // the inline linkage models (C99 6.7.4p6-p7 and
+        // GNU89); `resolve_inline_linkage` reads the totals
+        // once the unit's last declaration is in. The
+        // provisional linkage keeps mid-parse state consistent for a
+        // `static`-vs-external decision the inline model does not affect.
+        let sym = &mut self.symbols[id_idx];
+        sym.saw_static_decl |= static_seen;
+        sym.saw_extern_decl |= extern_seen;
+        match (self.pending.attrs.saw_inline_specifier, extern_seen) {
+            (false, _) => sym.saw_noninline_decl = true,
+            (true, false) => sym.saw_plain_inline_decl = true,
+            (true, true) => sym.saw_extern_inline_decl = true,
+        }
+        let internal =
+            sym.saw_static_decl || (!sym.saw_noninline_decl && !extern_seen && !sym.is_extern_decl);
+        sym.linkage = if internal {
+            crate::badc_codegen::symbol::Linkage::Internal
+        } else {
+            crate::badc_codegen::symbol::Linkage::External
+        };
+        if extern_seen {
+            self.symbols[id_idx].is_extern_decl = true;
+        }
+        // `val` stays as it is: the walker reads it through `live_fun_val` when it
+        // lowers a call, so a call placed before the body still sees the entry pc
+        // the body records, and a redeclaration after the body must not overwrite
+        // it.
+    }
+
+    /// Fold a libc binding's signature onto the matching `#pragma binding`:
+    /// the native lowering reads the variadic ABI choice and the return
+    /// convention off it, and the DWARF subprogram DIE over each PLT
+    /// trampoline reads the parameter types.
+    /// Whether `id_idx`, a `Sys` symbol, carries an asm label other than the
+    /// symbol its binding imports.
+    fn label_replaces_binding(&self, id_idx: usize) -> bool {
+        let sym = &self.symbols[id_idx];
+        let bindings = self.dylibs.iter().flat_map(|spec| &spec.bindings);
+        let bound = usize::try_from(sym.val)
+            .ok()
+            .and_then(|slot| bindings.clone().nth(slot));
+        sym.asm_name
+            .as_ref()
+            .is_some_and(|label| bound.is_none_or(|b| b.real_symbol != *label))
+    }
+
+    fn update_libc_binding(
+        &mut self,
+        id_idx: usize,
+        params: &crate::c5::compiler::function::ParsedParams,
+        ret_ty: i64,
+    ) {
+        let name = self.symbols[id_idx].name.clone();
+        let fixed = params.types.len();
+        let variadic = params.is_variadic;
+        // The return type tells the codegen whether the call leaves a 32-bit
+        // value with junk in the upper half of the host return register
+        // (msvcrt `int` returns) and needs extending before it becomes the
+        // accumulator.
+        for spec in self.dylibs.iter_mut() {
+            for binding in spec.bindings.iter_mut() {
+                if binding.local_name == name {
+                    binding.is_variadic = variadic;
+                    binding.prototyped = matches!(
+                        params.form,
+                        crate::c5::compiler::function::ParamForm::Prototype
+                    );
+                    binding.fixed_args = fixed;
+                    binding.return_type_tag = Some(ret_ty);
+                    // Per-param types for the
+                    // DWARF subprogram DIE the codegen
+                    // emits over each PLT trampoline.
+                    // Without these, gdb shows
+                    // `in malloc ()` instead of
+                    // `in malloc (size=...)`.
+                    binding.param_types = params.types.clone();
+                }
+            }
+        }
+    }
+
+    /// A bodyless declarator ends the declaration: bind an `alias("target")`
+    /// to the target it names, then unbind the parameter symbols
+    /// `parse_function_params` bound so a later declaration of the same
+    /// names is not a duplicate.
+    fn finish_function_prototype(&mut self, id_idx: usize) -> Result<(), C5Error> {
+        // `alias("target")` on a bodyless declarator: the
+        // declared name becomes an additional symbol for a
+        // function already defined in this unit, and calls
+        // through it resolve to the target's entry. A weak
+        // alias is interposable -- a strong definition in
+        // another object replaces it at link time -- so it
+        // never binds here; the unit-end resolver keeps its
+        // references symbolic.
+        if let Some(target) = self.pending.attrs.alias.take() {
+            let tgt = (!self.symbols[id_idx].is_weak)
+                .then(|| {
+                    self.symbols.iter().position(|s| {
+                        s.link_name() == target && s.class == Token::Fun as i64 && s.defined_here
+                    })
+                })
+                .flatten();
+            let Some(tgt) = tgt else {
+                // The target may be defined later in the unit;
+                // retry once the unit is complete.
+                self.pending_aliases.push((id_idx, target, false));
+                self.symbols[id_idx].is_alias = true;
+                let bound = self.take_scope_bound();
+                self.unwind_scope_bound(bound);
+                return Ok(());
+            };
+            self.symbols[tgt].binding.was_referenced = true;
+            self.symbols[id_idx].val = self.symbols[tgt].val;
+            // Defined-through-the-target: keeps the TU-end
+            // extern-import pass from re-assigning a
+            // placeholder pc over the resolved entry.
+            self.symbols[id_idx].defined_here = true;
+            self.symbols[id_idx].is_alias = true;
+            let name = self.symbols[id_idx].link_name().into();
+            let bind = alias_bind(&self.symbols[id_idx]);
+            self.function_aliases
+                .push(crate::badc_codegen::program::FunctionAlias {
+                    name,
+                    target,
+                    bind,
+                    addend: 0,
+                });
+        }
+        // Function prototype, not a definition. C99 6.7
+        // permits several declarators in one declaration,
+        // so a prototype can be followed by `,` and more
+        // declarators (further prototypes or objects),
+        // e.g. `int f(int a), g(int a), a;`. Restore the
+        // param symbols' outer class (parse_function_params
+        // marked them as `Loc`) so subsequent declarations
+        // of the same names don't trip the
+        // duplicate-global check.
+        let bound = self.take_scope_bound();
+        self.unwind_scope_bound(bound);
+        // On `,` consume it and let the outer loop parse
+        // the next declarator; on `;` the outer loop exits
+        // and `self.next()` after it consumes the `;`.
+        Ok(())
+    }
+
+    /// gcc's `-Wmissing-prototypes` / `-Wmissing-declarations`: an external
+    /// definition, neither `inline` nor `main`, that no file-scope
+    /// declaration with a prototype / at all preceded. A block-scope
+    /// declaration is not visible there and counts for neither.
+    fn report_missing_declaration(&mut self, id_idx: usize, at: Site) {
+        let s = &self.symbols[id_idx];
+        if s.saw_static_decl
+            || s.saw_plain_inline_decl
+            || s.saw_extern_inline_decl
+            || s.name == "main"
+            || !self.in_user_source()
+        {
+            return;
+        }
+        let name = s.name.clone();
+        let declared = self.file_scope_fn_decls.get(&name).copied();
+        if declared != Some(true) {
+            let text = format!("no previous prototype for `{name}`");
+            self.warn_at(Code::MISSING_PROTOTYPES, at, text);
+        }
+        if declared.is_none() {
+            let text = format!("no previous declaration for `{name}`");
+            self.warn_at(Code::MISSING_DECLARATIONS, at, text);
+        }
+    }
+
+    /// The definition: the K&R parameter declarations, the body, and the
+    /// records the walker and the debug info read off the finished frame.
+    fn parse_function_definition(
+        &mut self,
+        id_idx: usize,
+        mut params: crate::c5::compiler::function::ParsedParams,
+        def: Definition,
+    ) -> Result<(), C5Error> {
+        // The parameter declarations and the body declare with their own
+        // attributes (C99 6.9.1p6).
+        self.current_func_attrs = core::mem::take(&mut self.pending.attrs);
+        // cl's C2169: the calls lower to the intrinsic, never to this body. A
+        // system header's definition is the implementation's (C17 7.1.3).
+        let name = &self.symbols[id_idx].name;
+        if self.is_call_site_intrinsic(name) && self.in_user_source() {
+            let text = format!(
+                "`{name}` is an intrinsic, which cannot be defined; \
+                 `#pragma function({name})` makes it a function"
+            );
+            return Err(self.compile_err_at(Code::INVALID_DECLARATION, def.at.line, text));
+        }
+        // The definition's position replaces the first declaration's, so a
+        // report about the function points at its body.
+        self.symbols[id_idx].binding.set_decl_site(def.at);
+        self.symbols[id_idx].binding.decl_file = self.intern_source_file() as u32;
+        self.symbols[id_idx].binding.decl_in_user_source = self.in_user_source();
+        // C99 6.9.1p5: a definition names every parameter it declares.
+        if params.indices.len() != params.types.len() {
+            return Err(self.compile_err_at(
+                Code::INVALID_DECLARATION,
+                def.at.line,
+                "parameter name omitted in a function definition",
+            ));
+        }
+        // The function's block, from the parameter list's tags (C99 6.2.1p4).
+        self.tag_scopes.push();
+        for (name, id) in core::mem::take(&mut params.tags) {
+            self.tag_scopes.bind(&name, id);
+        }
+        // The parameter declarations declare the parameters.
+        if params.indices.contains(&id_idx) {
+            self.unpark_param(id_idx);
+        }
+        self.open_param_list_scope();
+        let kr = self.parse_kr_parameter_declarations(&mut params, def.at);
+        let enumerators = self.close_param_list_scope();
+        kr?;
+        params.enumerators.extend(enumerators);
+        self.check_complete_parameters(&params, def.at.line)?;
+        self.park_self_named_param(id_idx, &params);
+        // C99 6.9.1p3: a definition returns void or a complete object type,
+        // or an SVE type (ACLE).
+        let ret = self.symbols[id_idx].type_;
+        if self.incomplete_aggregate_tag(ret).is_some() && self.sve_type_of(ret).is_none() {
+            let ty = crate::badc_codegen::types::format_type(ret, &self.structs);
+            let name = &self.symbols[id_idx].name;
+            return Err(self.compile_err_at(
+                Code::INVALID_DECLARATION,
+                def.at.line,
+                format!("incomplete result type `{ty}` in the definition of `{name}`"),
+            ));
+        }
+        // C99 6.9.1p7: an identifier list is no prototype; calls pass what arrives.
+        let arrival = if params.form == crate::c5::compiler::function::ParamForm::IdentifierList {
+            self.old_style_arrival_tys(id_idx, &params.types)
+        } else {
+            params.types.clone()
+        };
+        let prototyped = self.has_prototype(id_idx, &params);
+        self.claim_unprototyped_list(&params);
+        if !prototyped && self.in_user_source() {
+            let text = alloc::string::String::from("function declaration is not a prototype");
+            self.warn_at(Code::STRICT_PROTOTYPES, def.at, text);
+        }
+        self.report_missing_declaration(id_idx, def.at);
+        self.symbols[id_idx].unprototyped_def = !prototyped;
+        self.symbols[id_idx].fn_type.params.prototyped = prototyped;
+        self.define_linked_function(id_idx, def, Params::of(&params, true))?;
+        self.symbols[id_idx].fn_type.params.types = arrival.clone();
+        self.symbols[id_idx].fn_type.params.enum_tags = params.enum_tags.clone();
+        self.symbols[id_idx].fn_type.params.fn_types = params.fn_types.clone();
+
+        if self.lex.tk != '{' {
+            return Err(self.compile_err(Code::SYNTAX, "bad function definition"));
+        }
+        // C99 7.12.2: the body is a compound statement, the scope of an
+        // `FP_CONTRACT` or `FENV_ACCESS` pragma within it.
+        let (fp_contract, fenv_access) = (self.lex.fp_contract, self.lex.fenv_access);
+        self.lex.fenv_access_seen = fenv_access;
+        self.next()?;
+
+        let ent_pc = self.open_function_body(id_idx, &params);
+        // The function's block continues the scope of the enumeration
+        // constants its parameter list declared (C99 6.2.1p4).
+        for &(idx, ty, val, enumeration) in &params.enumerators {
+            self.rebind_scoped(idx)?;
+            let s = &mut self.symbols[idx];
+            (s.class, s.type_, s.val) = (Token::Num as i64, ty, val);
+            s.incomplete_enum_tag = None;
+            s.enumeration = enumeration;
+        }
+        // A naked function has no prologue to copy or size its parameters in.
+        let naked = self.current_func_attrs.is_naked;
+        if !naked {
+            self.copy_by_value_parameters(&params)?;
+        }
+        self.current_func_last_param = params
+            .indices
+            .last()
+            .map(|&idx| (idx, self.symbols[idx].val, params.last_register));
+        self.object_size_scope = Some((id_idx, params.indices.clone()));
+        let body = self.parse_function_body_items(&params);
+        self.object_size_scope = None;
+        body?;
+        self.lex.fp_contract = fp_contract;
+        self.lex.fenv_access = fenv_access;
+        self.tag_scopes.pop();
+        self.finish_function_body(ent_pc, &params, arrival)?;
+        // The capture runs before the scope unwind restores the outer bindings.
+        // DWARF 5 3.3.4 groups the DIEs by the subprogram's entry pc and locates
+        // each at `fp_slot * 8`; slots 0 and 1 are the saved frame and return
+        // address, so a parameter is `val >= 2` and a local `val < 0`.
+        let param_set: alloc::collections::BTreeSet<usize> =
+            params.indices.iter().copied().collect();
+        let bound = self.take_scope_bound();
+        let vars_start = self.record_function_variables(ent_pc, &params, &bound, &param_set);
+        self.classify_function_frame(vars_start)?;
+        let named = if naked {
+            alloc::collections::BTreeSet::new()
+        } else {
+            param_set
+        };
+        self.warn_unused_function_bindings(&bound, &named);
+        self.unwind_scope_bound(bound);
+        Ok(())
+    }
+
+    /// C99 6.7.5.3p4: the parameters of a function definition have complete
+    /// types, an enum used before its definition being incomplete
+    /// (6.7.2.3p2).
+    fn check_complete_parameters(
+        &self,
+        params: &crate::c5::compiler::function::ParsedParams,
+        line: usize,
+    ) -> Result<(), C5Error> {
+        for (&idx, &ty) in params.indices.iter().zip(&params.types) {
+            // AAPCS64 passes no unnamed SVE argument in a register, and the
+            // register save area of a variadic definition holds none.
+            if self.sve_type_of(ty).is_some() && params.is_variadic {
+                let name = &self.symbols[idx].name;
+                return Err(self.sizeless_object_err("parameter", name, ty, false));
+            }
+            if self.sve_type_of(ty).is_some() {
+                continue;
+            }
+            if self.incomplete_aggregate_tag(ty).is_some() {
+                let name = &self.symbols[idx].name;
+                return Err(self.compile_err_at(
+                    Code::INVALID_DECLARATION,
+                    line,
+                    format!("parameter `{name}` has incomplete type"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_kr_parameter_declarations(
+        &mut self,
+        params: &mut crate::c5::compiler::function::ParsedParams,
+        at: Site,
+    ) -> Result<(), C5Error> {
+        let mut declared = alloc::vec![false; params.indices.len()];
+        // C99 6.9.1: an old-style (K&R) definition lists the
+        // parameter names in the declarator and gives their
+        // types in declarations between the `)` and the
+        // body; unlisted parameters keep the default int.
+        // Each declaration names one or more of the
+        // parameters already bound by parse_function_params,
+        // so update those symbols' types in place.
+        while self.lex.tk != '{' && self.lex.tk != 0 {
+            // A parameter declaration may lead with storage-
+            // class specifiers (`register short *p;`) and may
+            // omit the type, in which case it is int (C99
+            // 6.9.1 / 6.7.2p2). Stop when the next token is
+            // neither a specifier nor a type nor a parameter
+            // name -- that is the function body.
+            let mut saw_specifier = false;
+            let mut qual_bits: i64 = 0;
+            self.pending.attrs = crate::c5::compiler::DeclAttrs::default();
+            while self.lex.tk == Token::FuncSpec
+                || self.lex.tk == Token::Static
+                || self.lex.tk == Token::Extern
+                || self.lex.tk == Token::TypeQual
+            {
+                qual_bits |= self.lex_qualifier_bits();
+                self.next()?;
+                saw_specifier = true;
+            }
+            let (base, implicit_int) = if self.lex_is_type_start() {
+                let base = self.parse_decl_base_type()?;
+                (base, core::mem::take(&mut self.pending.base_implicit_int))
+            } else if saw_specifier || self.lex.tk == Token::Id {
+                (Ty::Int as i64, true)
+            } else {
+                break;
+            };
+            let base = base | qual_bits;
+            let base_enum_tag = self.pending.base_enum_tag.take();
+            let spec_attrs = self.pending.attrs.clone();
+            let base_fn = (
+                self.pending.fn_ptr_indirection,
+                self.pending.fn_ptr_ret_indirection,
+                self.pending.fn_ptr_type.clone(),
+                self.pending.base_is_function_type,
+            );
+            while self.lex.tk != ';' && self.lex.tk != 0 {
+                // C99 6.9.1p6: the list declares the parameters, so a bound
+                // and a function type adjust as a prototype's (6.7.5.3p7-8).
+                self.pending.attrs = spec_attrs.clone();
+                (
+                    self.pending.fn_ptr_indirection,
+                    self.pending.fn_ptr_ret_indirection,
+                    self.pending.fn_ptr_type,
+                    self.pending.base_is_function_type,
+                ) = base_fn.clone();
+                self.pending.param_decl_context = true;
+                let decl_at = self.site();
+                let (decl_idx, mut decl_ty, decl_arr, _) = self.parse_named_declarator(base)?;
+                if implicit_int {
+                    let what = decl_base::ImplicitInt::Declarator(decl_idx);
+                    self.report_implicit_int(what, decl_at)?;
+                }
+                let carriers = self.take_param_fn_ptr_carriers()?;
+                let (fn_ptr_indirection, fn_ptr_ret_indirection, _) = carriers;
+                // An array parameter is adjusted to a pointer to its
+                // element type (6.7.5.3p7), a row for more than one
+                // bound; the bounds leave the symbol with it. An array
+                // typedef no derivation took is the parameter's type.
+                let typedef_array =
+                    self.pending.typedef_base_array_size != 0 && !self.pending.base_array_taken;
+                if decl_arr != 0 {
+                    let dims = core::mem::take(&mut self.symbols[decl_idx].array_dims);
+                    self.symbols[decl_idx].inner_array_size = 0;
+                    decl_ty = self.array_value_ty(decl_ty, &dims);
+                } else if typedef_array {
+                    let dims = self.typedef_base_dims();
+                    decl_ty = self.array_value_ty(decl_ty, &dims);
+                }
+                if let Some(pos) = params.indices.iter().position(|&pi| pi == decl_idx) {
+                    declared[pos] = true;
+                    self.symbols[decl_idx].type_ = decl_ty;
+                    self.symbols[decl_idx].incomplete_enum_tag = base_enum_tag;
+                    // The adjusted pointer is one more level above a
+                    // function-pointer element.
+                    let adjusted = decl_arr != 0 || typedef_array;
+                    let fn_type = crate::c5::compiler::function::param_fn_type(carriers, adjusted);
+                    self.symbols[decl_idx].fn_type =
+                        fn_type.as_ref().map(|(f, _)| f.clone()).unwrap_or_default();
+                    params.note_fn_type(pos, fn_type);
+                    self.symbols[decl_idx].fn_ptr_indirection =
+                        fn_ptr_indirection + i64::from(adjusted && fn_ptr_indirection > 0);
+                    self.symbols[decl_idx].fn_ptr_ret_indirection = fn_ptr_ret_indirection;
+                    params.types[pos] = decl_ty;
+                    params.note_enum_tag(pos, base_enum_tag);
+                } else {
+                    return Err(self.compile_err(
+                        Code::INVALID_DECLARATION,
+                        "old-style parameter declaration names a non-parameter",
+                    ));
+                }
+                self.accept_declarator_separator()?;
+            }
+            self.accept(';')?;
+        }
+        params.sizes.append(&mut self.param_sizes);
+        // C99 6.9.1p6: an identifier the list leaves undeclared takes `int`.
+        if params.form == crate::c5::compiler::function::ParamForm::IdentifierList {
+            for (pos, &idx) in params.indices.iter().enumerate() {
+                if !declared[pos] {
+                    let what = decl_base::ImplicitInt::UndeclaredParameter(idx);
+                    self.report_implicit_int(what, at)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// C99 6.9.1p10: on entry the size expressions of the parameters are
+    /// evaluated, in order. Each parameter is adjusted to a pointer
+    /// (6.7.5.3p7), so only the side effects remain. Each expression is
+    /// parsed again where the body begins, where a name a later parameter
+    /// declares would bind to that parameter.
+    fn evaluate_parameter_sizes(
+        &mut self,
+        params: &crate::c5::compiler::function::ParsedParams,
+    ) -> Result<Vec<crate::c5::ast::StmtId>, C5Error> {
+        let mut items = Vec::new();
+        if params.sizes.is_empty() {
+            return Ok(items);
+        }
+        let resume = self.lex.snapshot();
+        for size in &params.sizes {
+            // TODO: evaluate such a size in the scope it was written in.
+            if let Some(&idx) = size.outer_names.iter().find(|i| params.indices.contains(i)) {
+                let name = self.symbols[idx].name.clone();
+                return Err(self.compile_err(
+                    Code::UNSUPPORTED,
+                    format!(
+                        "a parameter's array size naming `{name}`, which a later parameter \
+                         declares, is not supported"
+                    ),
+                ));
+            }
+            self.restore_lex(size.at.clone());
+            self.expr(Token::Assign as i64)?;
+            let Some(vm) = size.vm.clone() else {
+                items.extend(self.ast_emit_expr_stmt());
+                continue;
+            };
+            // The parameter's type takes the variable-length arrays whose byte
+            // counts these evaluations store.
+            let mut dims = Vec::with_capacity(vm.more.len() + 1);
+            for at in core::iter::once(None).chain(vm.more.iter().map(Some)) {
+                if let Some(at) = at {
+                    self.restore_lex(at.clone());
+                    self.expr(Token::Assign as i64)?;
+                }
+                if self.is_int128_ty(self.ty) {
+                    self.ast_apply_assign_conv(self.size_t_ty());
+                }
+                dims.extend(self.ast_acc.take());
+            }
+            let mut dims = dims.into_iter();
+            let bounds: Vec<_> = (vm.dims.iter())
+                .map(|d| d.ok_or_else(|| dims.next().expect("a bound per variable dimension")))
+                .collect();
+            let (vla_ty, stores) = self.vla_inner_type(vm.base, &bounds);
+            let pos = self.ast_src_pos();
+            for store in stores {
+                items.push(self.ast.push_stmt(crate::c5::ast::Stmt::Expr(store), pos));
+            }
+            let declared = self.symbols[vm.sym].type_;
+            let quals = crate::badc_codegen::types::ptr_quals_over_array(declared, 0);
+            self.symbols[vm.sym].type_ = self.ptr_levels(vla_ty, vm.levels) | quals;
+        }
+        self.restore_lex(resume);
+        Ok(items)
+    }
+
+    /// Open the frame the body emits into: the return-type state the
+    /// `return` lowering reads, the parameter slot numbering the call ABI
+    /// places, the per-function counters, and the entry pc. Returns the
+    /// entry pc the finished function is recorded under.
+    fn open_function_body(
+        &mut self,
+        id_idx: usize,
+        params: &crate::c5::compiler::function::ParsedParams,
+    ) -> usize {
+        // Track this function's declared return type
+        // so the `return s` lowering knows whether to
+        // emit a struct-copy through the hidden
+        // out-pointer.
+        let return_ty = self.symbols[id_idx].type_;
+        self.current_func_return_ty = return_ty;
+        self.current_func_returns_void = self.symbols[id_idx].returns_void;
+        self.current_func_variadic = self.symbols[id_idx].is_variadic();
+        self.current_function_name = self.symbols[id_idx].name.clone();
+        self.current_func_conv = self.symbols[id_idx].fn_type.conv;
+        self.current_func_is_noreturn = self.symbols[id_idx].is_noreturn;
+        self.current_func_returns_nonnull = self.symbols[id_idx].returns_nonnull;
+        self.current_func_ret_fn = self.symbols[id_idx].fn_type.ret.clone();
+
+        // Callers push right to left, so the i'th declared parameter sits at slot
+        // i + 2 and the variadic tail follows it. A struct return through the
+        // out-pointer convention takes slot 2 for the hidden pointer and pushes the
+        // declared parameters to 3; a host-ABI register return does not, and the
+        // calling convention -- not the type alone -- decides which.
+        let param_base = if matches!(
+            crate::c5::compiler::struct_return_abi_conv(
+                &self.structs,
+                self.target,
+                self.current_func_conv,
+                return_ty,
+            ),
+            crate::c5::compiler::StructReturnAbi::OutPtr
+        ) {
+            3
+        } else {
+            2
+        };
+
+        self.loc_offs = 0;
+        self.committed_loc_offs = 0;
+        self.max_loc_offs = 0;
+        self.multi_cell_temps.clear();
+        self.array_temps.clear();
+        self.vector_temps.clear();
+        self.func_over_aligned.clear();
+        self.pending_block_locals.clear();
+        self.pending_block_static_syms.clear();
+        self.labels.clear();
+        self.jumps = crate::c5::compiler::jumps::Jumps::default();
+        self.unresolved_gotos.clear();
+        self.local_label_scopes.clear();
+        self.func_local_addr_taken = false;
+        self.uses_alloca_in_current_fn = false;
+        self.func_vla_decls = 0;
+        self.vla_type_sizes.clear();
+        self.ast_reset();
+
+        let ent_pc = self.next_ent_pc;
+        self.symbols[id_idx].val = ent_pc as i64;
+        self.symbols[id_idx].defined_here = true;
+        if self
+            .sanitize
+            .runs(crate::c5::compiler::sanitize::Check::Function)
+        {
+            let s = &self.symbols[id_idx];
+            let hash = self.function_type_hash(s.type_, &s.fn_type);
+            self.symbols[id_idx].function_type_hash = hash;
+        }
+        self.place_by_segment_pragma(id_idx, crate::c5::segment_pragma::SegKind::Code);
+        if !self.current_func_attrs.saw_inline_specifier {
+            self.symbols[id_idx].saw_noninline_def = true;
+        }
+        // A body trumps any earlier `extern T f();`
+        // forward declaration -- the function is now
+        // defined in this translation unit.
+        self.symbols[id_idx].is_extern_decl = false;
+
+        // `__attribute__((constructor))` / `((destructor))` on
+        // any declaration of this name: record it so the emit
+        // path lowers it into `.init_array` / `.fini_array` and
+        // the VM / JIT run it around `main`. The symbol carries
+        // the merged attributes, so a prototype-only attribute
+        // reaches this definition.
+        if self.symbols[id_idx].is_constructor || self.symbols[id_idx].is_destructor {
+            let is_destructor = self.symbols[id_idx].is_destructor;
+            self.init_funcs
+                .push(crate::badc_codegen::program::InitFunc {
+                    name: self.symbols[id_idx].name.clone(),
+                    ent_pc,
+                    priority: self.symbols[id_idx].init_priority,
+                    is_destructor,
+                });
+        }
+
+        // A parameter named like the function hides it in the body (C99
+        // 6.2.1p4); the function-exit cleanup restores the function.
+        self.unpark_param(id_idx);
+        for (i, &idx) in params.indices.iter().enumerate() {
+            self.symbols[idx].val = (i as i64) + param_base;
+        }
+        ent_pc
+    }
+
+    fn copy_by_value_parameters(
+        &mut self,
+        params: &crate::c5::compiler::function::ParsedParams,
+    ) -> Result<(), C5Error> {
+        // C99 6.5.2.2: a struct parameter is passed by value, but the caller pushed
+        // its address. Copy it into a fresh local through the struct-copy intrinsic
+        // and repoint the symbol, so a body-side `p.field = v` writes the copy.
+        for &idx in params.indices.iter() {
+            let pty = self.symbols[idx].type_;
+            if !is_struct_ty(pty) || struct_ptr_depth(pty) != 0 {
+                continue;
+            }
+            // An SVE parameter is an object of the vector length the entry
+            // allocates and fills from its register or the caller's copy.
+            if self.sve_type_of(pty).is_some() {
+                let ptr_slot = self.reserve_slots(1);
+                let size_slot = self.reserve_slots(1);
+                let s = &mut self.symbols[idx];
+                s.is_vla = true;
+                s.vla_ptr_slot = ptr_slot;
+                s.vla_size_slot = size_slot;
+                s.val = ptr_slot;
+                self.uses_alloca_in_current_fn = true;
+                continue;
+            }
+            let slots = self.slots_of_type(pty);
+            let param_val = self.symbols[idx].val;
+            let local_val = self.reserve_object_slots(pty, slots)?;
+            if slots >= 1 {
+                self.record_multi_cell_temp(local_val, slots, pty);
+            }
+            // dst = &local
+            self.emit_lea(local_val);
+            self.ast_psh();
+            // src = *param_slot -- the address the caller pushed
+            self.emit_lea(param_val);
+            self.mark_emit_other();
+            self.mark_emit_other();
+            // The symbol now points at the local copy.
+            self.symbols[idx].val = local_val;
+        }
+
+        // A `float` parameter arrives as the 8-byte `f64::to_bits` of its value,
+        // which the body's 4-byte load would read the low half of. Narrow it into
+        // a fresh local at entry -- an 8-byte load of the slot through a 4-byte
+        // store -- and repoint the symbol at that local.
+        for &idx in params.indices.iter() {
+            let pty = strip_unsigned(self.symbols[idx].type_);
+            if pty != Ty::Float as i64 {
+                continue;
+            }
+            let param_val = self.symbols[idx].val;
+            let local_val = self.reserve_slots(1);
+            // dst = &local
+            self.emit_lea(local_val);
+            self.ast_psh();
+            // Load the caller-pushed f64::to_bits from
+            // the param slot. The full 8-byte load is
+            // intentional -- the caller pushed 8 bytes
+            // and the f32 information lives across all
+            // 8 of them (as an f64).
+            self.emit_lea(param_val);
+            self.mark_emit_other();
+            // Narrow to f32 + write 4 bytes to the local.
+            // The rounding is round-to-nearest-ties-to-
+            // even, matching `f64 as f32` in Rust and
+            // `cvtsd2ss` / `fcvt s, d` on the JIT path.
+            self.ast_assign();
+            // Symbol now points at the f32-storage local.
+            self.symbols[idx].val = local_val;
+        }
+
+        // A `long double` wider than `double` takes a local of the platform
+        // format the body reads. The callee fills it from the image the
+        // convention passes; under `ms_abi`, which has no image descriptor,
+        // it converts the binary64 the caller passes in one 8-byte cell.
+        if self.target.long_double() != crate::badc_codegen::target::LongDoubleKind::F64 {
+            for &idx in params.indices.iter() {
+                let pty = self.symbols[idx].type_;
+                if !crate::badc_codegen::types::is_long_double_scalar(pty) {
+                    continue;
+                }
+                let slots = self.slots_of_type(pty);
+                let local_val = self.reserve_object_slots(pty, slots)?;
+                self.record_multi_cell_temp(local_val, slots, pty);
+                self.symbols[idx].val = local_val;
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_function_body_items(
+        &mut self,
+        params: &crate::c5::compiler::function::ParsedParams,
+    ) -> Result<(), C5Error> {
+        // C99 block-scope: declarations may appear
+        // anywhere a statement may. Each iteration
+        // either parses a local decl (with optional
+        // initializer) into the function's symbol
+        // frame, or parses a statement.
+        let mut top_level_ids = if self.current_func_attrs.is_naked {
+            Vec::new()
+        } else {
+            self.evaluate_parameter_sizes(params)?
+        };
+        self.stmt_expr_arena_ranges.clear();
+        // The function body's top-level block scope for
+        // `__attribute__((cleanup))` variables; cleaned on
+        // fall-through (below) and on every `return`.
+        self.open_cleanup_scope(false);
+        // GNU C local labels declared by the body's top-level
+        // block; see `Compiler::resolve_label_name`.
+        self.local_label_scopes.open();
+        let mut at_block_start = true;
+        while self.lex.tk != '}' {
+            if self.lex.tk == Token::LocalLabel {
+                if !at_block_start {
+                    return Err(self.compile_err(
+                        Code::INVALID_DECLARATION,
+                        "`__label__` must appear at the start of its block",
+                    ));
+                }
+                self.parse_local_label_decl()?;
+                continue;
+            }
+            at_block_start = false;
+            let attrs = self.parse_block_item_attributes()?;
+            if self.lex.tk == '}' {
+                break;
+            }
+            if self.lex.tk == Token::StaticAssert {
+                // C11 6.7.10 lets static_assert sit
+                // anywhere a declaration may appear,
+                // including the function-body top
+                // level (and the inner blocks reached
+                // through parse_block_stmt).
+                self.parse_static_assert()?;
+            } else if self.lex.tk == Token::Typedef || self.lex_is_block_decl_start() {
+                let item_before = self.ast_stmts_snapshot();
+                // C99 6.7.7: a typedef may appear at the function-body top
+                // level; `lex_is_block_decl_start` does not cover the
+                // `typedef` keyword. A variably modified one stores its
+                // array's size.
+                if self.lex.tk == Token::Typedef {
+                    self.parse_block_typedef()?;
+                } else {
+                    self.parse_local_decl()?;
+                }
+                let item_after = self.ast.stmts.len();
+                // Skip any statement-expression sub-statements
+                // interleaved by an initializer; they are
+                // reached through the Decl's `Expr::StmtExpr`.
+                for id in item_before..item_after {
+                    if self.in_stmt_expr_range(id) {
+                        continue;
+                    }
+                    top_level_ids.push(id as crate::c5::ast::StmtId);
+                }
+                self.stmt_expr_arena_ranges
+                    .retain(|&(s, _)| s < item_before);
+            } else {
+                let item_before = self.ast_stmts_snapshot();
+                self.stmt_with_attrs(attrs)?;
+                let item_after = self.ast.stmts.len();
+                let item_id = if item_after > item_before + 1 {
+                    self.ast_wrap_stmts_since(item_before)
+                } else if item_after > item_before {
+                    (item_after - 1) as crate::c5::ast::StmtId
+                } else {
+                    continue;
+                };
+                top_level_ids.push(item_id);
+            }
+        }
+        // Fall-through / implicit return: run the body's
+        // top-level `__attribute__((cleanup))` functions in
+        // reverse declaration order before the synthetic return.
+        for cv in self.innermost_cleanups() {
+            let before = self.ast.stmts.len();
+            self.push_cleanup_call(&cv);
+            for id in before..self.ast.stmts.len() {
+                top_level_ids.push(id as crate::c5::ast::StmtId);
+            }
+        }
+        self.resolve_jumps()?;
+        self.inline_unshared_return_exits();
+        self.cleanup_scopes.pop();
+        self.local_label_scopes.close();
+        // The body's own objects end with it, as a nested block's do.
+        let mut slots: alloc::vec::Vec<i64> = self
+            .scope_bound
+            .iter()
+            .filter_map(|&i| self.lifetime_slot(i as usize))
+            .collect();
+        slots.sort_unstable();
+        slots.dedup();
+        if !slots.is_empty() {
+            let pos = self.ast_src_pos();
+            let end = self
+                .ast
+                .push_stmt(crate::c5::ast::Stmt::ScopeEnd(slots), pos);
+            top_level_ids.push(end);
+        }
+        // Wrap the function's top-level stmts into a
+        // Compound and pin it as `ast.body` so the
+        // walker has a single tree root to descend
+        // without double-walking inner-wrapped stmts.
+        let body_root = self.ast_compound(&top_level_ids);
+        self.ast.body = Some(body_root);
+        Ok(())
+    }
+
+    /// Close the body: the dead-store flush and the `FinishedFunction`
+    /// record the walker lowers.
+    fn finish_function_body(
+        &mut self,
+        ent_pc: usize,
+        params: &crate::c5::compiler::function::ParsedParams,
+        arrival_tys: Vec<i64>,
+    ) -> Result<(), C5Error> {
+        self.emit_dead_stores_and_flush();
+        let n_params = params.indices.len();
+        let is_variadic = params.is_variadic;
+        // Snapshot per-param types + the local-copy
+        // slot the parser allocated for each
+        // struct-by-value parameter. The walker
+        // replays the C99 6.5.2.2 entry-Mcpy from
+        // these so the callee operates on its own
+        // copy. Scalar / pointer params end up
+        // with `0` in `param_local_slots`; the
+        // walker checks the slot and the type both.
+        let param_tys: alloc::vec::Vec<i64> = params.types.to_vec();
+        let param_local_slots: alloc::vec::Vec<i64> = params
+            .indices
+            .iter()
+            .map(|&idx| {
+                let v = self.symbols[idx].val;
+                // `val < 0` -> local slot reassigned
+                // by the entry-Mcpy emit; preserve
+                // it. `val >= 0` -> scalar param
+                // still sits in its original slot;
+                // record 0 so the walker skips.
+                if v < 0 { v } else { 0 }
+            })
+            .collect();
+        let ret_ty_for_finish = self.current_func_return_ty;
+        let returns_struct_finish =
+            is_struct_value_ty(ret_ty_for_finish) && self.sve_type_of(ret_ty_for_finish).is_none();
+        let return_struct_size_finish = if returns_struct_finish {
+            self.size_of_type(ret_ty_for_finish) as i64
+        } else {
+            0
+        };
+
+        // With alloca the prologue also reserves the bookkeeping slot just below
+        // the regular locals, and the arena above it.
+        let regular_locals = self.max_loc_offs.max(self.loc_offs);
+        let alloca_top_slot_finish: i64 = if self.uses_alloca_in_current_fn {
+            regular_locals + 1
+        } else {
+            0
+        };
+
+        // C99 6.9.1p12: warn when a value-returning function
+        // may reach its closing brace without a `return value;`.
+        // Run before `ast_finish_function` moves the body AST.
+        self.check_non_void_fall_off();
+        self.ast_finish_function(
+            ent_pc,
+            n_params,
+            is_variadic,
+            param_tys,
+            arrival_tys,
+            param_local_slots,
+            returns_struct_finish,
+            return_struct_size_finish,
+            ret_ty_for_finish,
+            alloca_top_slot_finish,
+        );
+        let mut restrict_params = 0u64;
+        for (p, &idx) in params.indices.iter().enumerate().take(64) {
+            let sym = &self.symbols[idx];
+            if crate::badc_codegen::types::is_pointer_ty(sym.type_)
+                && sym.binding.decl_spelling.outer_restrict
+            {
+                restrict_params |= 1u64 << p;
+            }
+        }
+        if let Some(ff) = self.finished_functions.last_mut() {
+            ff.restrict_params = restrict_params;
+        }
+        self.current_function_name.clear();
+        self.current_func_returns_void = false;
+        self.current_func_variadic = false;
+        self.current_func_last_param = None;
+        if let Some((_, line)) = self.pending_arg_pack.take() {
+            return Err(self.compile_err_at(
+                Code::INVALID_ARGUMENTS,
+                line,
+                "`__builtin_va_arg_pack()` is valid only as the last argument of a call",
+            ));
+        }
+
+        for name in &self.unresolved_gotos {
+            if !self.label_is_defined(name) {
+                return Err(self.compile_err(
+                    Code::UNDECLARED_IDENTIFIER,
+                    format!(
+                        "unresolved label: {}",
+                        crate::c5::compiler::emit::label_display_name(name)
+                    ),
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Capture the function's parameters and locals for the debug info
+    /// before the scope unwind restores their outer bindings. Returns the
+    /// index the unit-wide variable list grew from.
+    fn record_function_variables(
+        &mut self,
+        ent_pc: usize,
+        params: &crate::c5::compiler::function::ParsedParams,
+        bound: &[u32],
+        param_set: &alloc::collections::BTreeSet<usize>,
+    ) -> usize {
+        // `variables` accumulates over the whole unit; this
+        // function owns exactly the entries appended from here on.
+        // Parameters go first, in declaration order (DWARF 5
+        // 3.3.4): `bound` is symbol-table order, which follows
+        // name interning across the unit, not the prototype.
+        let vars_start = self.variables.len();
+        let capture_order: alloc::vec::Vec<usize> = params
+            .indices
+            .iter()
+            .copied()
+            .chain(
+                bound
+                    .iter()
+                    .map(|&bi| bi as usize)
+                    .filter(|i| !param_set.contains(i)),
+            )
+            .collect();
+        for i in capture_order {
+            if let Some(info) =
+                Self::local_var_info(&self.symbols[i], ent_pc as u64, param_set.contains(&i), 0)
+            {
+                self.variables.push(info);
+            }
+        }
+        // Block-scoped locals unbound at their block's exit, which the walk
+        // over the function's own bindings does not see. Every pending entry
+        // belongs to this function: C has no nested function definitions.
+        for mut bl in core::mem::take(&mut self.pending_block_locals) {
+            bl.function_bc_pc = ent_pc as u64;
+            self.variables.push(bl);
+        }
+        // Stamp the owner on each block-scope static's
+        // emission record for the same reason.
+        for i in core::mem::take(&mut self.pending_block_static_syms) {
+            self.symbols[i].owner_ent_pc = Some(ent_pc as u64);
+        }
+        vars_start
+    }
+
+    fn classify_function_frame(&mut self, vars_start: usize) -> Result<(), C5Error> {
+        // A local at frame slot `fp_slot` occupying `cells` cells covers
+        // `fp_slot ..= fp_slot + cells - 1`: slot coalescing reserves the interior
+        // cells, which carry no slot reference of their own, and scalar promotion
+        // reads the list as its candidate set. A struct-by-value parameter keeps
+        // its body-visible copy in a negative slot too (C99 6.5.2.2), so the test
+        // is `fp_slot < 0`, not `!is_parameter`.
+        let mut multi_cell: Vec<(i64, i64)> = Vec::new();
+        // Stack-protector classification of the same declared
+        // objects: what the `-fstack-protector*` modes select on.
+        let mut ssp = crate::badc_codegen::ir::SspFacts {
+            addr_taken: self.func_local_addr_taken,
+            dynamic_alloca: self.uses_alloca_in_current_fn,
+            ..Default::default()
+        };
+        // The objects a protected frame orders above the rest: the
+        // per-object `has_array`, kept per slot rather than folded into
+        // the function's facts.
+        let mut array_slots: Vec<i64> = Vec::new();
+        let mut vector_objects: Vec<i64> = core::mem::take(&mut self.vector_temps);
+        for v in &self.variables[vars_start..] {
+            if v.has_frame_slot() && v.fp_slot < 0 {
+                // An array of unknown or zero length has no element cells.
+                let array_size = v.array_size.max(0);
+                if array_size == 0
+                    && crate::badc_codegen::types::is_vector_ty(&self.structs, v.type_tag)
+                    && !vector_objects.contains(&v.fp_slot)
+                {
+                    vector_objects.push(v.fp_slot);
+                }
+                let cells = self.local_storage_slots(v.type_tag, array_size);
+                let aggregate = is_struct_value_ty(v.type_tag) || array_size > 0;
+                if cells > 1 || (cells == 1 && aggregate) {
+                    multi_cell.push((v.fp_slot, cells));
+                }
+                let facts = crate::badc_codegen::types::ssp_classify(
+                    &self.structs,
+                    v.type_tag,
+                    array_size,
+                    v.array_dims.len() > 1,
+                    &|t| self.size_of_type(t),
+                );
+                if facts.has_array && !array_slots.contains(&v.fp_slot) {
+                    array_slots.push(v.fp_slot);
+                }
+                ssp.merge(facts);
+            }
+        }
+        // Multi-cell temporaries the parser allocated without a
+        // symbol (struct call results, parameter copies, compound
+        // literals); these never appear in the variable list.
+        multi_cell.extend_from_slice(&self.multi_cell_temps);
+        for &slot in &self.array_temps {
+            if !array_slots.contains(&slot) {
+                array_slots.push(slot);
+            }
+        }
+        let over_aligned = core::mem::take(&mut self.func_over_aligned);
+        if let Some(ff) = self.finished_functions.last_mut() {
+            ff.multi_cell_slots = multi_cell;
+            ff.array_slots = array_slots;
+            ff.vector_objects = vector_objects;
+            ff.over_aligned_slots = over_aligned;
+            ff.ssp = ssp;
+        }
+        Ok(())
+    }
+
+    fn warn_unused_function_bindings(
+        &mut self,
+        bound: &[u32],
+        param_set: &alloc::collections::BTreeSet<usize>,
+    ) {
+        // The function's own bindings only: an inner block reports its locals at
+        // its own exit. Runs before the scope unwind, which overwrites the class
+        // this test reads.
+        enum UnusedKind {
+            Variable,
+            Parameter,
+            ValueSet,
+        }
+        let mut unused: Vec<(u32, Site, String, UnusedKind)> = Vec::new();
+        for &bi in bound {
+            let i = bi as usize;
+            let sym = &self.symbols[i];
+            if sym.class != Token::Loc as i64
+                || !sym.binding.decl_in_user_source
+                || sym.binding.address_escaped
+                || sym.binding.was_read
+                || sym.binding.maybe_unused
+                || sym.name.is_empty()
+            {
+                continue;
+            }
+            let is_param = param_set.contains(&i);
+            // sym.val < 0 -> stack-frame local
+            // sym.val >= 2 -> parameter slot
+            // (slots 0/1 are reserved for caller's
+            // saved rbp / saved-ret-addr; never
+            // user-visible names)
+            if !is_param && sym.val >= 0 {
+                continue;
+            }
+            // `was_referenced` separates "never mentioned" from "mentioned, but every
+            // mention was a write" -- the dead-store case. A parameter is written at
+            // call entry, so it takes the unused-parameter diagnostic instead.
+            let kind = if sym.binding.was_referenced && sym.binding.was_written && !is_param {
+                UnusedKind::ValueSet
+            } else if is_param {
+                UnusedKind::Parameter
+            } else {
+                UnusedKind::Variable
+            };
+            let b = &sym.binding;
+            unused.push((b.decl_seq, b.decl_site(), sym.name.clone(), kind));
+        }
+        unused.sort_by_key(|u| u.0);
+        for (_, at, name, kind) in unused {
+            let (code, msg) = match kind {
+                UnusedKind::Variable => (
+                    Code::UNUSED_VARIABLE,
+                    alloc::format!("unused variable `{name}`"),
+                ),
+                UnusedKind::Parameter => (
+                    Code::UNUSED_PARAMETER,
+                    alloc::format!("unused parameter `{name}`"),
+                ),
+                UnusedKind::ValueSet => (
+                    Code::UNUSED_BUT_SET_VARIABLE,
+                    alloc::format!("variable `{name}` set but never used"),
+                ),
+            };
+            self.warn_at(code, at, msg);
+        }
+        // Drain dead-store entries for this function's
+        // locals via the shared helper -- a store that
+        // reaches function exit without an intervening
+        // read or branch is unambiguously dead.
+        self.emit_dead_stores_and_flush();
+        // Block-scope locals (`Loc`), `static` locals
+        // (promoted to `Glo` but block-scoped) and an
+        // `extern` that converted a bound file-scope name
+        // all unbind at function exit so the outer binding
+        // of the same name reappears.
+    }
+}

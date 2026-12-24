@@ -47,7 +47,6 @@ impl Parser {
             TokenKind::TypeIdent(_)
             | TokenKind::CtTypeIdent(_)
             | TokenKind::CtTypeof
-            | TokenKind::CtEvalType
             | TokenKind::CtTypefrom => true,
             // Qualified type path `mod::sub::Type` or `untypedlist`
             TokenKind::Ident(s) => s == "untypedlist" || self.looks_like_qualified_type(),
@@ -93,15 +92,6 @@ impl Parser {
             let end = self.expect(&TokenKind::RParen, "`)`");
             return TypeExpr {
                 kind: TypeExprKind::Typeof(Box::new(e)),
-                span: start.merge(end),
-            };
-        }
-        if self.eat(&TokenKind::CtEvalType) {
-            self.expect(&TokenKind::LParen, "`(`");
-            let e = self.parse_expr();
-            let end = self.expect(&TokenKind::RParen, "`)`");
-            return TypeExpr {
-                kind: TypeExprKind::EvalType(Box::new(e)),
                 span: start.merge(end),
             };
         }
@@ -411,15 +401,48 @@ impl Parser {
         (args, end)
     }
 
+    /// A constant, or a type path followed by `.` or `::`: `MAX + 1`,
+    /// `Type::alignment`, `m::Enum.VAL`, `m::List{int}::cname`.
     fn is_const_expr_after_type(&self) -> bool {
-        // Distinguish `MyType` (type) from `MY_CONST + 1`, `Type::alignment`, `Enum.VAL` (const expr).
         if matches!(self.peek_kind(), TokenKind::ConstIdent(_)) {
             return true;
         }
-        matches!(
-            self.peek_kind(),
+        self.type_path_len()
+            .is_some_and(|n| matches!(self.peek_at(n), TokenKind::Scope | TokenKind::Dot))
+    }
+
+    /// The tokens of the type path at the cursor, `a::b::Type` and its
+    /// generic arguments, or None when the cursor is not at one.
+    pub(crate) fn type_path_len(&self) -> Option<usize> {
+        let mut n = 0usize;
+        while matches!(self.peek_at(n), TokenKind::Ident(_))
+            && *self.peek_at(n + 1) == TokenKind::Scope
+        {
+            n += 2;
+        }
+        if !matches!(
+            self.peek_at(n),
             TokenKind::TypeIdent(_) | TokenKind::CtTypeIdent(_)
-        ) && matches!(self.peek_at(1), TokenKind::Scope | TokenKind::Dot)
+        ) {
+            return None;
+        }
+        n += 1;
+        if *self.peek_at(n) != TokenKind::LBrace {
+            return Some(n);
+        }
+        let mut depth = 0usize;
+        loop {
+            match self.peek_at(n) {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => depth -= 1,
+                TokenKind::Semi | TokenKind::Eof => return None,
+                _ => {}
+            }
+            n += 1;
+            if depth == 0 {
+                return Some(n);
+            }
+        }
     }
 
     /// True if the upcoming tokens form a local/global declaration `Type name ...`
@@ -500,9 +523,7 @@ impl Parser {
                     }
                 }
             }
-            Some(TokenKind::CtTypeof)
-            | Some(TokenKind::CtEvalType)
-            | Some(TokenKind::CtTypefrom) => {
+            Some(TokenKind::CtTypeof) | Some(TokenKind::CtTypefrom) => {
                 idx += 1;
                 if matches!(
                     self.tokens.get(idx).map(|t| &t.kind),

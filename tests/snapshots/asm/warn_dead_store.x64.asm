@@ -49,8 +49,8 @@ Disassembly of section .text:
                	retq
 
 <shadowed_outer_is_read>:
-               	leaq	0x1(%rdi), %rax
-               	incq	%rax
+               	leal	0x1(%rdi), %eax
+               	incl	%eax
                	retq
 
 <main>:

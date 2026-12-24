@@ -261,14 +261,13 @@ Disassembly of section .text:
                	mov	x0, #0x1a               // =26
                	ret
                	clz	w0, w4
-               	mov	x17, #0x4240            // =16960
-               	movk	x17, #0xf, lsl #16
-               	mul	x0, x0, x17
-               	rbit	w1, w4
-               	clz	w1, w1
+               	mov	x1, #0x4240             // =16960
+               	movk	x1, #0xf, lsl #16
+               	rbit	w3, w4
+               	clz	w3, w3
                	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mul	x3, x3, x17
+               	madd	x0, x0, x1, x3
                	fmov	s16, w4
                	cnt	v16.8b, v16.8b
                	addv	b16, v16.8b
@@ -282,18 +281,17 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x20
                	b.lt	<addr>
-               	mov	x17, #0x4240            // =16960
-               	movk	x17, #0xf, lsl #16
-               	mul	x3, x0, x17
-               	mov	x0, #0x0                // =0
-               	lsr	x1, x2, x0
-               	tbnz	w1, #0x0, <addr>
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x20
+               	mov	x5, #0x4240             // =16960
+               	movk	x5, #0xf, lsl #16
+               	mov	x1, #0x0                // =0
+               	lsr	x3, x2, x1
+               	tbnz	w3, #0x0, <addr>
+               	add	x1, x1, #0x1
+               	cmp	w1, #0x20
                	b.lt	<addr>
                	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
-               	add	x5, x3, x0
+               	mul	x1, x1, x17
+               	madd	x5, x0, x5, x1
                	mov	x0, #0x0                // =0
                	mov	x1, x0
                	lsr	x3, x2, x0
@@ -507,14 +505,13 @@ Disassembly of section .text:
                	mov	x0, #0x1c               // =28
                	ret
                	clz	x1, x3
-               	mov	x17, #0x4240            // =16960
-               	movk	x17, #0xf, lsl #16
-               	mul	x1, x1, x17
-               	rbit	x2, x3
-               	clz	x2, x2
+               	mov	x2, #0x4240             // =16960
+               	movk	x2, #0xf, lsl #16
+               	rbit	x4, x3
+               	clz	x4, x4
                	mov	x17, #0x3e8             // =1000
-               	mul	x2, x2, x17
-               	add	x1, x1, x2
+               	mul	x4, x4, x17
+               	madd	x1, x1, x2, x4
                	fmov	d16, x3
                	cnt	v16.8b, v16.8b
                	addv	b16, v16.8b
@@ -528,18 +525,17 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	cmp	w1, #0x40
                	b.lt	<addr>
-               	mov	x17, #0x4240            // =16960
-               	movk	x17, #0xf, lsl #16
-               	mul	x3, x1, x17
-               	mov	x1, #0x0                // =0
-               	lsr	x2, x0, x1
-               	tbnz	w2, #0x0, <addr>
-               	add	x1, x1, #0x1
-               	cmp	w1, #0x40
+               	mov	x5, #0x4240             // =16960
+               	movk	x5, #0xf, lsl #16
+               	mov	x2, #0x0                // =0
+               	lsr	x3, x0, x2
+               	tbnz	w3, #0x0, <addr>
+               	add	x2, x2, #0x1
+               	cmp	w2, #0x40
                	b.lt	<addr>
                	mov	x17, #0x3e8             // =1000
-               	mul	x1, x1, x17
-               	add	x5, x3, x1
+               	mul	x2, x2, x17
+               	madd	x5, x1, x5, x2
                	mov	x1, #0x0                // =0
                	mov	x2, x1
                	lsr	x3, x0, x1

@@ -243,6 +243,9 @@ impl<'a> Dumper<'a> {
             if sec.is_var {
                 self.out.push_str("VAR ");
             }
+            if sec.optional {
+                self.out.push('[');
+            }
             for (j, n) in sec.names.iter().enumerate() {
                 if j > 0 {
                     self.out.push_str(", ");
@@ -251,6 +254,13 @@ impl<'a> Dumper<'a> {
             }
             self.out.push_str(": ");
             self.dump_formal_type(&sec.ty);
+            if let Some(d) = sec.default {
+                self.out.push_str(" = ");
+                self.dump_expr(d);
+            }
+            if sec.optional {
+                self.out.push(']');
+            }
         }
         if h.is_variadic {
             if !h.params.is_empty() {
@@ -326,9 +336,24 @@ impl<'a> Dumper<'a> {
                 self.dump_type(*elem);
                 self.out.push(')');
             }
-            TypeKind::Record { fields } => {
+            TypeKind::Record {
+                fields,
+                default_align,
+            } => {
                 self.out.push_str("(record");
+                if let Some(a) = default_align {
+                    self.out.push_str(" (bytealignment ");
+                    self.dump_expr(*a);
+                    self.out.push(')');
+                }
                 self.dump_field_lists(fields);
+                self.out.push(')');
+            }
+            TypeKind::Aligned { inner, align } => {
+                self.out.push_str("(aligned ");
+                self.dump_type(*inner);
+                self.out.push(' ');
+                self.dump_expr(*align);
                 self.out.push(')');
             }
             TypeKind::Set { packed, base } => {
@@ -683,13 +708,13 @@ impl<'a> Dumper<'a> {
                 }
             },
             ExprKind::Real(v) => {
-                let _ = write!(self.out, "{v:?}");
+                self.out.push_str(v);
             }
             ExprKind::Char(c) => {
                 let _ = write!(self.out, "{c:o}C");
             }
             ExprKind::String { value, .. } => {
-                let _ = write!(self.out, "{value:?}");
+                let _ = write!(self.out, "\"{}\"", value.escape_ascii());
             }
             ExprKind::Designator(d) => self.dump_designator(d),
             ExprKind::Call { callee, args } => {

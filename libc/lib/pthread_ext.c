@@ -15,7 +15,7 @@
 #include <sched.h>
 #include <stdlib.h>
 #include <time.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 // ntdll's shutdown query: TRUE once the process has begun to exit.
 #pragma dylib(ntdll, "ntdll.dll")

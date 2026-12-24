@@ -1,13 +1,17 @@
-use crate::c5::diag::Code;
+mod numbers;
+
+use crate::badc_codegen::diag::Code;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::error::C5Error;
 use super::ident::{self, Dollar};
-use super::symbol::Symbol;
-use super::token::{Tok, Token, Ty};
+use super::token::{Tok, Token};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::line_marker::parse_line_marker;
+use crate::badc_codegen::symbol::Symbol;
+use crate::badc_codegen::types::Ty;
 
 /// Member-alignment cap when no `#pragma pack(N)` is active: none.
 /// A member's alignment is then whatever its type or an explicit
@@ -53,7 +57,7 @@ enum PackDirective {
 #[derive(Debug, Clone, Copy)]
 enum VisibilityDirective {
     /// `push(<vis>)`, `None` for `default`.
-    Push(Option<crate::c5::program::SymVisibility>),
+    Push(Option<crate::badc_codegen::program::SymVisibility>),
     /// `pop` -- drop one frame (no-op at the bottom).
     Pop,
 }
@@ -191,149 +195,6 @@ impl StrPrefix {
     }
 }
 
-/// One parsed GNU-style line marker (`# N "file" [flags]`) or
-/// C99 `#line N "file"` directive. The `#` prefix is already
-/// stripped by the lexer's `#`-line handler, so we see the
-/// body bytes only.
-#[derive(Debug)]
-pub(crate) struct LineMarker {
-    /// 1-based line number to attribute to the *next* source
-    /// line. The lexer subtracts 1 (so the trailing `\n` of the
-    /// marker bumps the counter to exactly this value).
-    pub(crate) line: usize,
-    /// Filename, if the marker carries one. `None` for bare
-    /// `#line N` (C99 6.10.4 says: keep the existing file).
-    pub(crate) file: Option<alloc::string::String>,
-    /// GNU flag 2 follows the file name: the text returns to a file
-    /// after an inclusion.
-    pub(crate) returning: bool,
-}
-
-/// Parse a `#`-prefix-stripped line as a GNU line marker
-/// (` N "file" [flags]` -- one or more spaces between fields)
-/// or a C99 `#line` directive (`line N "file"`). Returns the
-/// marker on a successful match, `None` for any other shape.
-///
-/// Recognizes:
-///   * `#line N`               -> `LineMarker { line: N, file: None }`
-///   * `#line N "file"`        -> `LineMarker { line: N, file: Some("file") }`
-///   * `# N "file"`            -> same (GNU shape, no `line` keyword)
-///   * `# N "file" 1 2 3 4`    -> same; of the trailing flags only 2
-///     (`returning`) is recorded
-///
-/// The filename is the string literal's value ([`decode_string_body`]).
-/// Anything malformed (missing digits, unterminated quote) returns
-/// `None` and falls through to the historical `#`-line skip.
-pub(crate) fn parse_line_marker(body: &[u8]) -> Option<LineMarker> {
-    let mut i = 0;
-    while i < body.len() && (body[i] == b' ' || body[i] == b'\t') {
-        i += 1;
-    }
-    // Optional `line` keyword (C99 #line). GNU markers go
-    // straight to the digit.
-    if body[i..].starts_with(b"line") {
-        i += 4;
-        while i < body.len() && (body[i] == b' ' || body[i] == b'\t') {
-            i += 1;
-        }
-    }
-    // Line number.
-    let digit_start = i;
-    while i < body.len() && body[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == digit_start {
-        return None;
-    }
-    let line_str = core::str::from_utf8(&body[digit_start..i]).ok()?;
-    let line: usize = line_str.parse().ok()?;
-    while i < body.len() && (body[i] == b' ' || body[i] == b'\t') {
-        i += 1;
-    }
-    // Optional `"file"` part.
-    let file = if i < body.len() && body[i] == b'"' {
-        i += 1;
-        let start = i;
-        while i < body.len() && body[i] != b'"' {
-            i += if body[i] == b'\\' { 2 } else { 1 };
-        }
-        // Unterminated string -- bail rather than partially update.
-        if i >= body.len() {
-            return None;
-        }
-        Some(decode_string_body(&body[start..i]))
-    } else {
-        None
-    };
-    // The flags (1 enter, 2 return, 3 system header, 4 extern "C")
-    // follow the closing quote.
-    let returning = file.is_some()
-        && body[i + 1..]
-            .split(|b| b.is_ascii_whitespace())
-            .any(|f| f == b"2");
-    Some(LineMarker {
-        line,
-        file,
-        returning,
-    })
-}
-
-/// The value of a narrow string literal's body (C99 6.4.5, escapes as
-/// 6.4.4.4 and universal character names as 6.4.3 give them), read as
-/// UTF-8: a line marker's or `#line`'s file name, whose non-ASCII bytes
-/// gcc writes as octal escapes. An unknown escape stands for its character.
-pub(crate) fn decode_string_body(body: &[u8]) -> alloc::string::String {
-    let mut out = alloc::vec::Vec::with_capacity(body.len());
-    let mut i = 0;
-    let digits = |from: usize, max: usize, radix: u32| {
-        let n = (body[from..].iter().take(max))
-            .take_while(|b| (**b as char).is_digit(radix))
-            .count();
-        let v = (body[from..from + n].iter()).fold(0u32, |v, b| {
-            v.wrapping_mul(radix) + (*b as char).to_digit(radix).unwrap_or(0)
-        });
-        (v, n)
-    };
-    while i < body.len() {
-        if body[i] != b'\\' || i + 1 == body.len() {
-            out.push(body[i]);
-            i += 1;
-            continue;
-        }
-        let esc = body[i + 1];
-        i += 2;
-        match esc {
-            b'0'..=b'7' => {
-                let (v, n) = digits(i - 1, 3, 8);
-                out.push(v as u8);
-                i += n - 1;
-            }
-            b'x' => {
-                let (v, n) = digits(i, usize::MAX, 16);
-                out.push(if n == 0 { b'x' } else { v as u8 });
-                i += n;
-            }
-            b'u' | b'U' => {
-                let (v, n) = digits(i, if esc == b'u' { 4 } else { 8 }, 16);
-                let ch = char::from_u32(v).unwrap_or(char::REPLACEMENT_CHARACTER);
-                out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
-                i += n;
-            }
-            _ => out.push(match esc {
-                b'a' => 7,
-                b'b' => 8,
-                b'f' => 12,
-                b'n' => b'\n',
-                b'r' => b'\r',
-                b't' => b'\t',
-                b'v' => 11,
-                other => other,
-            }),
-        }
-    }
-    alloc::string::String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Parse a single `#`-prefix-stripped line as `pragma pack(...)`.
 /// Returns the directive on a successful match, `None` for any
 /// other shape (including malformed-pack and non-pack pragmas)
@@ -410,7 +271,7 @@ fn parse_pragma_visibility_line(body: &[u8]) -> Option<VisibilityDirective> {
     let after_open = rest.strip_prefix('(')?;
     let close = after_open.find(')')?;
     let vis = after_open[..close].trim();
-    crate::c5::program::SymVisibility::from_gcc_name(vis).map(VisibilityDirective::Push)
+    crate::badc_codegen::program::SymVisibility::from_gcc_name(vis).map(VisibilityDirective::Push)
 }
 
 /// `pragma STDC FP_CONTRACT ON|OFF|DEFAULT` (C99 7.12.2) as the state it
@@ -633,8 +494,17 @@ lexer! {
         pub float_suffix_f32: bool,
 
         /// `true` when it carried an `l`/`L` suffix: the constant has type
-        /// `long double`, its value in `ival` at binary64.
+        /// `long double`, its value in `ival` at binary64 and in
+        /// `ld_image` in the target's format.
         pub float_suffix_long: bool,
+
+        /// The image of the most recent `long double` constant, rounded
+        /// once from its digits to `long_double` (C99 6.4.4.2p3, F.5).
+        pub ld_image: u128,
+
+        /// The target's `long double` format. Set from the target after
+        /// construction, like `wchar_bytes`.
+        pub long_double: crate::badc_codegen::target::LongDoubleKind,
 
         /// `true` when the most recent `'"'` string-literal token came from
         /// a wide (`L"..."`, `u"..."`, `U"..."`) literal. The element width is
@@ -697,7 +567,7 @@ lexer! {
         /// Scanned inline like `pack`, and read by the declaration
         /// paths as the default for a declaration that carries no explicit
         /// `visibility` attribute.
-        visibility_stack: Vec<Option<crate::c5::program::SymVisibility>>,
+        visibility_stack: Vec<Option<crate::badc_codegen::program::SymVisibility>>,
         /// Whether `#pragma STDC FP_CONTRACT` is on at the current position
         /// (C99 7.12.2): a product may be contracted with the add or subtract
         /// of the same expression that uses it. Scanned inline like `pack`.
@@ -753,6 +623,9 @@ lexer! {
         pub(crate) fp_contract_default: bool,
         /// The preprocessor's [`ColumnPlace`]s for the text, by offset.
         pub(crate) column_places: Vec<ColumnPlace>,
+        /// The preprocessor's `literal_macros`: constants by offset, with
+        /// the macro whose replacement list gave them.
+        pub(crate) literal_macros: Vec<(u32, String)>,
     }
 }
 
@@ -935,6 +808,8 @@ impl Lexer {
             int_is_decimal: true,
             float_suffix_f32: false,
             float_suffix_long: false,
+            ld_image: 0,
+            long_double: crate::badc_codegen::target::LongDoubleKind::F64,
             str_is_wide: false,
             str_elem_bytes: 4,
             str_prefix: StrPrefix::None,
@@ -956,6 +831,7 @@ impl Lexer {
             fenv_access_seen: false,
             segments: Default::default(),
             column_places: Vec::new(),
+            literal_macros: Vec::new(),
         }
     }
 
@@ -978,7 +854,7 @@ impl Lexer {
 
     /// The visibility the `#pragma GCC visibility` extent at the current
     /// source position states (`Some(None)` for default); `None` outside any.
-    pub fn visibility(&self) -> Option<Option<crate::c5::program::SymVisibility>> {
+    pub fn visibility(&self) -> Option<Option<crate::badc_codegen::program::SymVisibility>> {
         (self.visibility_stack.len() > 1).then(|| *self.visibility_stack.last().unwrap())
     }
 
@@ -995,115 +871,6 @@ impl Lexer {
     /// when none is.
     pub fn pragma_pack(&self) -> Option<usize> {
         Some(self.current_pack()).filter(|&p| p != DEFAULT_PACK)
-    }
-
-    /// Apply one parsed `#pragma pack(...)` directive to the stack.
-    /// Called from the lexer when it encounters the directive
-    /// inline (the preprocessor passes pack pragmas through as
-    /// literal `#pragma pack(...)` lines rather than stripping them
-    /// like other pragmas, because pack is source-position-
-    /// dependent in a way the per-translation-unit `dylibs` /
-    /// `bindings` accumulator can't capture).
-    /// Tokenize a wide string (`L"..."`, `u"..."`, `U"..."`) or wide
-    /// character (`L'...'`) literal. Caller has consumed the prefix;
-    /// `self.pos` points at the opening quote. Characters are emitted
-    /// into `data` as little-endian values `elem_bytes` wide, one per
-    /// code point. The rest of the adjacent run -- further parts with
-    /// this prefix and unprefixed parts -- is absorbed into the current
-    /// token so the parser's narrow concatenation loop does not
-    /// interleave a 1-byte gap, and an `elem_bytes`-wide `0` terminator
-    /// is appended at the end.
-    /// Parse the rest of a C99 6.4.4.2 hexadecimal floating
-    /// constant. The integer hex digits occupy `[mant_start,
-    /// self.pos)`; `self.pos` points at the `.` or the binary-
-    /// exponent letter `p`/`P`. Consumes the optional fractional
-    /// digits, the mandatory `p`/`P`, optionally signed, decimal exponent, and an
-    /// optional `f`/`F`/`l`/`L` suffix, returning the value as f64.
-    fn lex_hex_float(&mut self, mant_start: usize) -> Result<f64, C5Error> {
-        let hex_val = |b: u8| -> Option<u32> {
-            match b {
-                b'0'..=b'9' => Some((b - b'0') as u32),
-                b'a'..=b'f' => Some((b - b'a' + 10) as u32),
-                b'A'..=b'F' => Some((b - b'A' + 10) as u32),
-                _ => None,
-            }
-        };
-        let mut mant: f64 = 0.0;
-        for &b in &self.src[mant_start..self.pos] {
-            mant = mant * 16.0 + hex_val(b).unwrap_or(0) as f64;
-        }
-        if self.pos < self.src.len() && self.src[self.pos] == b'.' {
-            self.pos += 1;
-            let mut scale = 1.0_f64 / 16.0;
-            while self.pos < self.src.len() {
-                let Some(d) = hex_val(self.src[self.pos]) else {
-                    break;
-                };
-                mant += d as f64 * scale;
-                scale /= 16.0;
-                self.pos += 1;
-            }
-        }
-        if self.pos >= self.src.len() || (self.src[self.pos] != b'p' && self.src[self.pos] != b'P')
-        {
-            return Err(C5Error::at(
-                Code::INVALID_TOKEN,
-                &self.file,
-                self.line,
-                "hexadecimal floating constant requires a binary exponent (`p`)",
-            ));
-        }
-        self.pos += 1;
-        let exp_neg = if self.pos < self.src.len()
-            && (self.src[self.pos] == b'+' || self.src[self.pos] == b'-')
-        {
-            let neg = self.src[self.pos] == b'-';
-            self.pos += 1;
-            neg
-        } else {
-            false
-        };
-        let exp_start = self.pos;
-        let mut exp: i32 = 0;
-        while self.pos < self.src.len() && self.src[self.pos].is_ascii_digit() {
-            exp = exp
-                .saturating_mul(10)
-                .saturating_add((self.src[self.pos] - b'0') as i32);
-            self.pos += 1;
-        }
-        if self.pos == exp_start {
-            return Err(C5Error::at(
-                Code::INVALID_TOKEN,
-                &self.file,
-                self.line,
-                "binary exponent has no digits",
-            ));
-        }
-        let mut exp = if exp_neg { -exp } else { exp };
-        // C99 6.4.4.2p4: `f`/`F` types the constant `float`, `l`/`L`
-        // `long double`. A float value is rounded to single precision
-        // below.
-        if self.pos < self.src.len() && matches!(self.src[self.pos], b'f' | b'F' | b'l' | b'L') {
-            self.float_suffix_f32 = matches!(self.src[self.pos], b'f' | b'F');
-            self.float_suffix_long = !self.float_suffix_f32;
-            self.pos += 1;
-        }
-        // Scale by 2^exp through exact doubling / halving so the
-        // result needs no std-only float intrinsics.
-        while exp > 0 {
-            mant *= 2.0;
-            exp -= 1;
-        }
-        while exp < 0 {
-            mant *= 0.5;
-            exp += 1;
-        }
-        // An `f`-suffixed constant is a value of type float (C99
-        // 6.4.4.2p4-5): round to single precision, kept as f64 bits.
-        if self.float_suffix_f32 {
-            mant = mant as f32 as f64;
-        }
-        Ok(mant)
     }
 
     /// Element width in bytes of a literal carrying `prefix`
@@ -1267,6 +1034,15 @@ impl Lexer {
         self.ival = v as i32 as i64;
     }
 
+    /// Tokenize a wide string (`L"..."`, `u"..."`, `U"..."`) or wide
+    /// character (`L'...'`) literal. Caller has consumed the prefix;
+    /// `self.pos` points at the opening quote. Characters are emitted
+    /// into `data` as little-endian values `elem_bytes` wide, one per
+    /// code point. The rest of the adjacent run -- further parts with
+    /// this prefix and unprefixed parts -- is absorbed into the current
+    /// token so the parser's narrow concatenation loop does not
+    /// interleave a 1-byte gap, and an `elem_bytes`-wide `0` terminator
+    /// is appended at the end.
     fn lex_wide_literal(
         &mut self,
         data: &mut Vec<u8>,
@@ -1574,6 +1350,13 @@ impl Lexer {
         Ok(())
     }
 
+    /// Apply one parsed `#pragma pack(...)` directive to the stack.
+    /// Called from the lexer when it encounters the directive
+    /// inline (the preprocessor passes pack pragmas through as
+    /// literal `#pragma pack(...)` lines rather than stripping them
+    /// like other pragmas, because pack is source-position-
+    /// dependent in a way the per-translation-unit `dylibs` /
+    /// `bindings` accumulator can't capture).
     fn apply_pack_directive(&mut self, dir: PackDirective) {
         match dir {
             PackDirective::Set(n) => self.pack = clamp_pack(n),
@@ -1657,12 +1440,39 @@ impl Lexer {
         }
     }
 
+    /// The macro whose replacement list gave the current token, where the
+    /// preprocessor noted one.
+    pub fn literal_macro(&self) -> Option<&str> {
+        let k = (self.literal_macros).partition_point(|p| (p.0 as usize) < self.tok_start);
+        let m = self.literal_macros.get(k)?;
+        (m.0 as usize == self.tok_start).then_some(m.1.as_str())
+    }
+
     /// The source text from offset `start` up to the current token,
     /// without the white space before that token.
     pub fn text_from(&self, start: usize) -> &str {
         let end = self.tok_start.max(start).min(self.src.len());
         let text = core::str::from_utf8(&self.src[start.min(end)..end]).unwrap_or("");
         text.trim_end()
+    }
+
+    /// The version after the current token (`10.15.4`, `10_15`), consumed as
+    /// written rather than lexed as a number; `None` when no digit follows.
+    pub fn take_version(&mut self) -> Option<String> {
+        let mut p = self.pos;
+        while p < self.src.len() && matches!(self.src[p], b' ' | b'\t') {
+            p += 1;
+        }
+        let start = p;
+        let part = |c: u8| c.is_ascii_digit() || c == b'.' || c == b'_';
+        while p < self.src.len() && part(self.src[p]) {
+            p += 1;
+        }
+        if !self.src.get(start).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        self.pos = p;
+        Some(String::from_utf8_lossy(&self.src[start..p]).into_owned())
     }
 
     /// Return true if the next non-whitespace byte (after the current position) equals `b`.
@@ -1686,27 +1496,6 @@ impl Lexer {
             p += 1;
         }
         ident::ident_len(&self.src, p, Dollar::Ident) > 0
-    }
-
-    /// Whether the bytes after the current `__attribute__` token spell
-    /// `((fallthrough));` (or `__fallthrough__`): the GNU attribute
-    /// statement, a null statement rather than a declaration.
-    pub fn peek_fallthrough_statement(&self) -> bool {
-        let mut p = self.pos;
-        let mut eat = |want: &[u8]| {
-            while p < self.src.len() && self.src[p].is_ascii_whitespace() {
-                p += 1;
-            }
-            let hit = self.src[p..].starts_with(want);
-            p += if hit { want.len() } else { 0 };
-            hit
-        };
-        eat(b"(")
-            && eat(b"(")
-            && (eat(b"fallthrough") || eat(b"__fallthrough__"))
-            && eat(b")")
-            && eat(b")")
-            && eat(b";")
     }
 
     /// Whether a `?` appears at the current grouping depth before the
@@ -1880,80 +1669,6 @@ impl Lexer {
             items += 1;
         }
         items
-    }
-
-    /// Consume the C99 6.4.4.1 integer suffix (`u`/`U` and one or two
-    /// `l`/`L` in any combination) and record it in the suffix fields
-    /// the expression parser types the literal from, then set `ival` to
-    /// `val`. Shared by every integer base so no base drops the suffix.
-    ///
-    /// Where `ms_int_suffixes` holds, `[u]i8`, `[u]i16`, `[u]i32` and
-    /// `[u]i64` in place of the `l`s fix the width (MSVC's sized
-    /// suffixes): the value
-    /// must fit the width's bits and is read at the signedness the `u`
-    /// gives, so `0x80000000i32` is negative.
-    fn lex_int_suffix(&mut self, val: i64) -> Result<(), C5Error> {
-        let mut l_count: u8 = 0;
-        let mut u_seen = false;
-        while self.pos < self.src.len() && matches!(self.src[self.pos], b'u' | b'U' | b'l' | b'L') {
-            match self.src[self.pos] {
-                b'l' | b'L' => l_count = l_count.saturating_add(1),
-                _ => u_seen = true,
-            }
-            self.pos += 1;
-        }
-        self.int_suffix_long = l_count.min(2);
-        self.int_suffix_unsigned = u_seen;
-        self.ival = val;
-        let Some((width, len)) = self.ms_int_width(self.pos).filter(|_| l_count == 0) else {
-            return Ok(());
-        };
-        let bits = u32::from(width);
-        if bits < 64 && (val as u64) >> bits != 0 {
-            let suffix = String::from_utf8_lossy(&self.src[self.pos..self.pos + len]);
-            return Err(C5Error::at(
-                Code::INVALID_TOKEN,
-                &self.file,
-                self.line,
-                format!("integer constant does not fit the {bits} bits of its `{suffix}` suffix"),
-            ));
-        }
-        self.pos += len;
-        self.int_suffix_width = width;
-        if !u_seen && bits < 64 {
-            self.ival = (val << (64 - bits)) >> (64 - bits);
-        }
-        Ok(())
-    }
-
-    /// [`ms_sized_suffix`] at `at`, where the target takes the suffixes.
-    fn ms_int_width(&self, at: usize) -> Option<(u8, usize)> {
-        self.ms_int_suffixes
-            .then(|| ms_sized_suffix(&self.src[at..]))
-            .flatten()
-    }
-
-    /// Finalize a numeric constant: a digit/suffix run must not be
-    /// immediately followed by an identifier character. `1_000`,
-    /// `0x1_0000`, `1.0q` are invalid preprocessing numbers (C99 6.4.8)
-    /// and require a diagnostic rather than splitting into a number plus
-    /// a stray identifier (which the parser would silently misread as a
-    /// new declarator, compiling to a truncated value).
-    fn end_number(&self) -> Result<(), C5Error> {
-        if self.pos < self.src.len() {
-            let c = self.src[self.pos];
-            let len = ident::char_len(&self.src, self.pos, Dollar::Ident);
-            if len > 0 && !c.is_ascii_digit() {
-                let shown = String::from_utf8_lossy(&self.src[self.pos..self.pos + len]);
-                return Err(C5Error::at(
-                    Code::INVALID_TOKEN,
-                    &self.file,
-                    self.line,
-                    format!("invalid numeric constant: unexpected `{shown}` after the number"),
-                ));
-            }
-        }
-        Ok(())
     }
 
     /// The byte span of source line `target` in `file`, recovered by
@@ -2481,21 +2196,7 @@ impl Lexer {
                                         format!("float literal not valid utf-8: {e}"),
                                     )
                                 })?;
-                            let mut f: f64 = lit.parse().map_err(|e| {
-                                C5Error::at(
-                                    Code::INVALID_TOKEN,
-                                    &self.file,
-                                    self.line,
-                                    format!("malformed float literal `{lit}`: {e}"),
-                                )
-                            })?;
-                            // An `f`-suffixed constant is a value of
-                            // type float (C99 6.4.4.2p5): round to
-                            // single precision, kept as f64 bits.
-                            if self.float_suffix_f32 {
-                                f = f as f32 as f64;
-                            }
-                            self.ival = f.to_bits() as i64;
+                            (self.ival, self.ld_image) = self.decimal_float_bits(lit)?;
                             self.tk = Tok(Token::FloatNum as i64);
                         } else {
                             self.tk = Tok(Token::Dot as i64);
@@ -2544,238 +2245,6 @@ impl Lexer {
             }
         }
     }
-
-    /// An integer or floating constant whose first digit `c` was just read
-    /// (C99 6.4.4.1, 6.4.4.2): its value, base and suffixes.
-    fn lex_number(&mut self, c: char) -> Result<(), C5Error> {
-        let int_start = self.pos - 1;
-        let mut val = (c as u8 - b'0') as i64;
-        // Octal: a leading `0` followed by an octal digit
-        // means the literal is base-8 (C99 6.4.4.1: `0644`
-        // is `420`). `0` followed by `x`/`X` is hex; that
-        // branch is below. A bare `0` keeps `val == 0`.
-        if val == 0 && self.pos < self.src.len() && (b'0'..=b'7').contains(&self.src[self.pos]) {
-            // Accumulate via wrapping_mul / wrapping_add so a
-            // full 64-bit octal pattern (the spelling of
-            // ULLONG_MAX) does not trip debug-build overflow
-            // detection; the type picker types it per C99
-            // 6.4.4.1 from the wrapped bit pattern.
-            while self.pos < self.src.len() && (b'0'..=b'7').contains(&self.src[self.pos]) {
-                let digit = (self.src[self.pos] - b'0') as i64;
-                val = val.wrapping_mul(8).wrapping_add(digit);
-                self.pos += 1;
-            }
-            self.lex_int_suffix(val)?;
-            self.tk = Tok(Token::Num as i64);
-            self.int_is_decimal = false;
-            return self.end_number();
-        }
-        if val == 0
-            && self.pos < self.src.len()
-            && (self.src[self.pos] as char == 'b' || self.src[self.pos] as char == 'B')
-        {
-            let mark = self.pos;
-            self.pos += 1;
-            // C23 / GNU C extension: `0b`/`0B` prefixes a binary
-            // integer literal. Accumulate via wrapping_mul so a
-            // 64-bit pattern (`0b1...64...`) doesn't trip
-            // debug-build overflow detection.
-            let mut consumed = 0;
-            while self.pos < self.src.len() {
-                let nc = self.src[self.pos];
-                let digit = match nc {
-                    b'0' => 0i64,
-                    b'1' => 1i64,
-                    _ => break,
-                };
-                val = val.wrapping_mul(2).wrapping_add(digit);
-                self.pos += 1;
-                consumed += 1;
-            }
-            if consumed == 0 {
-                return Err(C5Error::at(
-                    Code::INVALID_TOKEN,
-                    &self.file,
-                    self.line,
-                    format!(
-                        "binary literal `0{}` has no digits",
-                        char::from(self.src[mark])
-                    ),
-                ));
-            }
-            self.lex_int_suffix(val)?;
-            self.tk = Tok(Token::Num as i64);
-            self.int_is_decimal = false;
-            return self.end_number();
-        }
-        if val == 0
-            && self.pos < self.src.len()
-            && (self.src[self.pos] as char == 'x' || self.src[self.pos] as char == 'X')
-        {
-            self.pos += 1;
-            let hex_body_start = self.pos;
-            // Accumulate via wrapping_mul / wrapping_add so a
-            // hex literal that fills the full 64-bit range
-            // (e.g. `0xFFFFFFFFFFFFFFFEul`) doesn't trip
-            // debug-build overflow detection. The value is
-            // stored as i64 but interpreted bit-for-bit;
-            // wrap-on-overflow is the right shape for
-            // "build a 64-bit pattern digit-by-digit."
-            while self.pos < self.src.len() {
-                let nc = self.src[self.pos] as char;
-                let digit = if nc.is_ascii_digit() {
-                    (nc as u8 - b'0') as i64
-                } else if ('a'..='f').contains(&nc) {
-                    (nc as u8 - b'a' + 10) as i64
-                } else if ('A'..='F').contains(&nc) {
-                    (nc as u8 - b'A' + 10) as i64
-                } else {
-                    break;
-                };
-                val = val.wrapping_mul(16).wrapping_add(digit);
-                self.pos += 1;
-            }
-            // C99 6.4.4.2 hex floating constant: the integer
-            // hex digits are followed by a `.` and/or the
-            // mandatory binary-exponent part `p`/`P`. Detect
-            // either marker here; a plain `0x...` with neither
-            // stays an integer constant. A `.` that begins `..`
-            // is the ellipsis token, not a fractional part
-            // (`case 0x10...0x20:` after macro expansion), so a
-            // hex integer immediately followed by `...` stays an
-            // integer -- a hex float's `.` never precedes a `.`.
-            let next_is_dot = self.pos < self.src.len()
-                && self.src[self.pos] == b'.'
-                && !(self.pos + 1 < self.src.len() && self.src[self.pos + 1] == b'.');
-            let next_is_bexp = self.pos < self.src.len()
-                && (self.src[self.pos] == b'p' || self.src[self.pos] == b'P');
-            if next_is_dot || next_is_bexp {
-                let f = self.lex_hex_float(hex_body_start)?;
-                self.ival = f.to_bits() as i64;
-                self.tk = Tok(Token::FloatNum as i64);
-                return self.end_number();
-            }
-            // C99 6.4.4.1: at least one hex digit must follow
-            // `0x`/`0X`. Checked after the hex-float branch so a
-            // digit-less integer part of a hex float (`0x.5p0`)
-            // stays valid.
-            if self.pos == hex_body_start {
-                return Err(C5Error::at(
-                    Code::INVALID_TOKEN,
-                    &self.file,
-                    self.line,
-                    "hex literal `0x` has no digits",
-                ));
-            }
-            self.lex_int_suffix(val)?;
-            self.tk = Tok(Token::Num as i64);
-            self.int_is_decimal = false;
-            return self.end_number();
-        }
-
-        while self.pos < self.src.len() {
-            let nc = self.src[self.pos] as char;
-            if !nc.is_ascii_digit() {
-                break;
-            }
-            // Decimal-literal accumulator: wrap around at i64
-            // overflow rather than panicking under debug
-            // builds. C99 says any integer constant outside
-            // the representable range has implementation-
-            // defined behavior; it folds to the wrapped value
-            // at the chosen type's width.
-            val = (val as u64)
-                .wrapping_mul(10)
-                .wrapping_add((nc as u8 - b'0') as u64) as i64;
-            self.pos += 1;
-        }
-
-        // Decimal integer suffix: u/U/l/L in any combination
-        // (1u, 1L, 1ULL, 1lu, ...). When any suffix letter is
-        // present, the literal is unambiguously an integer --
-        // no float-suffix `f`/`F` can follow because the
-        // standard doesn't allow it on integer literals.
-        if self.pos < self.src.len()
-            && (matches!(self.src[self.pos], b'u' | b'U' | b'l' | b'L')
-                || self.ms_int_width(self.pos).is_some())
-        {
-            self.lex_int_suffix(val)?;
-            self.tk = Tok(Token::Num as i64);
-            return self.end_number();
-        }
-
-        // Float literal: integer body followed by a `.`,
-        // `e`/`E` exponent, or an `f`/`F` suffix turns the
-        // whole `[int_start..self.pos]` slice into an `f64`.
-        // We don't accept a `.` mid-decimal as a separator
-        // for anything else (no `1.foo` field access in c5),
-        // so the test is unambiguous.
-        let next_is_dot = self.pos < self.src.len() && self.src[self.pos] == b'.';
-        let next_is_exp =
-            self.pos < self.src.len() && (self.src[self.pos] == b'e' || self.src[self.pos] == b'E');
-        let next_is_fsuffix =
-            self.pos < self.src.len() && (self.src[self.pos] == b'f' || self.src[self.pos] == b'F');
-        if next_is_dot || next_is_exp || next_is_fsuffix {
-            if next_is_dot {
-                self.pos += 1;
-                while self.pos < self.src.len() && (self.src[self.pos] as char).is_ascii_digit() {
-                    self.pos += 1;
-                }
-            }
-            if self.pos < self.src.len()
-                && (self.src[self.pos] == b'e' || self.src[self.pos] == b'E')
-            {
-                self.pos += 1;
-                if self.pos < self.src.len()
-                    && (self.src[self.pos] == b'+' || self.src[self.pos] == b'-')
-                {
-                    self.pos += 1;
-                }
-                while self.pos < self.src.len() && (self.src[self.pos] as char).is_ascii_digit() {
-                    self.pos += 1;
-                }
-            }
-            let body_end = self.pos;
-            if self.pos < self.src.len() && matches!(self.src[self.pos], b'f' | b'F' | b'l' | b'L')
-            {
-                // Floating-point suffix per C99 6.4.4.2p4:
-                // `f`/`F` types the constant `float`, `l`/`L`
-                // `long double`.
-                self.float_suffix_f32 = matches!(self.src[self.pos], b'f' | b'F');
-                self.float_suffix_long = !self.float_suffix_f32;
-                self.pos += 1;
-            }
-            let lit = core::str::from_utf8(&self.src[int_start..body_end]).map_err(|e| {
-                C5Error::at(
-                    Code::INVALID_TOKEN,
-                    &self.file,
-                    self.line,
-                    format!("float literal not valid utf-8: {e}"),
-                )
-            })?;
-            let mut f: f64 = lit.parse().map_err(|e| {
-                C5Error::at(
-                    Code::INVALID_TOKEN,
-                    &self.file,
-                    self.line,
-                    format!("malformed float literal `{lit}`: {e}"),
-                )
-            })?;
-            // An `f`-suffixed constant is a value of type float
-            // (C99 6.4.4.2p5): round to single precision, kept
-            // as f64 bits.
-            if self.float_suffix_f32 {
-                f = f as f32 as f64;
-            }
-            self.ival = f.to_bits() as i64;
-            self.tk = Tok(Token::FloatNum as i64);
-            return self.end_number();
-        }
-
-        self.ival = val;
-        self.tk = Tok(Token::Num as i64);
-        self.end_number()
-    }
 }
 
 pub(crate) fn hash_name(name: &[u8]) -> i64 {
@@ -2801,9 +2270,8 @@ pub(crate) fn resolve_symbol(
         return i;
     }
     symbols.push(Symbol {
-        name: String::from_utf8_lossy(name).to_string(),
         token: Token::Id as i64,
-        ..Default::default()
+        ..Symbol::named(String::from_utf8_lossy(name).into_owned())
     });
     index.record(hash);
     symbols.len() - 1
@@ -2812,9 +2280,8 @@ pub(crate) fn resolve_symbol(
 fn add_keyword(symbols: &mut Vec<Symbol>, index: &mut SymbolIndex, name: &str, token: i64) {
     let hash = hash_name(name.as_bytes());
     symbols.push(Symbol {
-        name: name.to_string(),
         token,
-        ..Default::default()
+        ..Symbol::named(name.to_string())
     });
     index.record(hash);
 }
@@ -2957,6 +2424,12 @@ const KEYWORDS: &[(&str, Token)] = &[
     // rides a `%gs:` / `%fs:` segment override (GNU C named address spaces).
     ("__seg_gs", Token::TypeQual),
     ("__seg_fs", Token::TypeQual),
+    // clang's nullability qualifiers, reserved names (C17 7.1.3) whose
+    // claim a declaration's meaning does not depend on.
+    ("_Nonnull", Token::TypeQual),
+    ("_Nullable", Token::TypeQual),
+    ("_Nullable_result", Token::TypeQual),
+    ("_Null_unspecified", Token::TypeQual),
     // MSVC calling-convention decorations. Each badc target has a
     // single calling convention, so these carry no information and are
     // consumed as no-op qualifiers wherever a declarator decoration may
@@ -3109,7 +2582,7 @@ pub fn predefined_symbols() -> Vec<PredefinedSymbol> {
 pub(crate) fn init_symbols(
     symbols: &mut Vec<Symbol>,
     index: &mut SymbolIndex,
-    dylibs: &[super::preprocessor::DylibSpec],
+    dylibs: &[crate::badc_codegen::program::DylibSpec],
 ) -> Vec<ShadowedBinding> {
     let mut shadowed = Vec::new();
     for (name, tok) in KEYWORDS {
@@ -3197,7 +2670,7 @@ pub(crate) struct ShadowedBinding {
 /// `init_symbols`, so the result names the dylib whose binding the
 /// symbol table actually retained.
 fn lookup_binding_dylib<'a>(
-    dylibs: &'a [super::preprocessor::DylibSpec],
+    dylibs: &'a [crate::badc_codegen::program::DylibSpec],
     local_name: &str,
 ) -> Option<&'a str> {
     for spec in dylibs {

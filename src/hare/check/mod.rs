@@ -33,8 +33,8 @@ pub struct CheckOptions {
     pub read_env_tds: bool,
     /// Whether to also populate `Program::init_funcs` (ELF `.init_array`/`.fini_array`,
     /// Mach-O `__mod_init_func`, Windows `.CRT$XCU`, VM/JIT hooks) in addition to
-    /// `.data.hare_init_array`/`.data.hare_fini_array`. Defaults to `false` on Linux ELF
-    /// targets so objects linked with Hare's `rt` and `+libc` never run `@init`/`@fini` twice.
+    /// the `@init`/`@fini` tables. Defaults to `false`: Hare's `rt` runs the
+    /// tables on every target, so `@init`/`@fini` never run twice.
     pub emit_native_init_funcs: bool,
     /// Reject mutations to `const` bindings (locals, globals, value fields/arrays, and
     /// `append`/`insert`/`delete` on `const` slice headers). Defaults to `false` for
@@ -49,6 +49,11 @@ pub struct CheckOptions {
     /// joins [`crate::hare::runtime_fallback_source`] for the
     /// [`crate::hare::RUNTIME_ENTRY_POINTS`] the module does not define.
     pub runtime_fallback: bool,
+    /// The entry points another module of the program defines, which the
+    /// fallback then leaves to it.
+    pub runtime_elsewhere: Vec<String>,
+    /// The number of errors reported before checking stops.
+    pub max_errors: usize,
 }
 
 impl CheckOptions {
@@ -62,11 +67,13 @@ impl CheckOptions {
             defines: Vec::new(),
             module_tds: BTreeMap::new(),
             read_env_tds: true,
-            emit_native_init_funcs: !matches!(target, Target::LinuxX64 | Target::LinuxAarch64),
+            emit_native_init_funcs: false,
             strict_const: false,
             diag: crate::diag::Config::new(),
             mod_path: None,
             runtime_fallback: false,
+            runtime_elsewhere: Vec::new(),
+            max_errors: 20,
         }
     }
 }
@@ -77,6 +84,18 @@ pub(crate) enum ScopeItem {
     Local(LocalId),
     Const { ty: TypeId, val: ConstVal },
     Module(BTreeMap<String, SymId>),
+}
+
+/// What a name denotes, found by `find_name`.
+enum Named {
+    /// A local, import, module member, variant value, or command-line definition.
+    Item(ScopeItem),
+    /// A declaration of the unit, resolved on access.
+    Decl(usize),
+    /// Variant `vidx` of an enum whose variant values are being resolved.
+    PendingVariant(TypeId, usize),
+    /// A variant of the enum a unit declaration names, perhaps through aliases.
+    DeclVariant(usize, String),
 }
 
 #[derive(Debug, Clone)]
@@ -231,7 +250,17 @@ impl Checker {
     }
 
     pub(crate) fn err<T>(&self, loc: Loc, msg: impl Into<String>) -> HareResult<T> {
-        let mut e = HareError::new(ErrorKind::Check, loc, msg);
+        self.err_of(ErrorKind::Check, loc, msg)
+    }
+
+    /// A broken invariant of the checker's own, such as a constant whose
+    /// shape does not fit its type.
+    pub(crate) fn internal_err<T>(&self, loc: Loc, msg: impl Into<String>) -> HareResult<T> {
+        self.err_of(ErrorKind::Internal, loc, msg)
+    }
+
+    fn err_of<T>(&self, kind: ErrorKind, loc: Loc, msg: impl Into<String>) -> HareResult<T> {
+        let mut e = HareError::new(kind, loc, msg);
         if let Some(name) = self.source_files.get(loc.file) {
             e = e.with_file(name.clone());
         }
@@ -334,7 +363,7 @@ impl Checker {
         self.resolve_cli_defines()?;
         self.register_top_decls(&unit.subunits)?;
 
-        const MAX_ERRORS: usize = 20;
+        let max_errors = self.opts.max_errors;
         let mut collected: Vec<HareError> = Vec::new();
 
         // Reject `-D` defines shadowing non-`def` declarations (e.g. `const`, `let`, `fn`, `type`).
@@ -350,7 +379,7 @@ impl Checker {
                     format!("declaration '{name}' cannot be shadowed by -D define"),
                 ) {
                     collected.push(e);
-                    if collected.len() >= MAX_ERRORS {
+                    if collected.len() >= max_errors {
                         break;
                     }
                 }
@@ -375,12 +404,12 @@ impl Checker {
             if let Err(e) = self.resolve_pending(i) {
                 self.reset_fn_state();
                 collected.push(e);
-                if collected.len() >= MAX_ERRORS {
+                if collected.len() >= max_errors {
                     break;
                 }
             }
         }
-        if collected.len() < MAX_ERRORS
+        if collected.len() < max_errors
             && let Err(e) = self.resolve_all_pending_enums()
         {
             self.reset_fn_state();
@@ -394,7 +423,7 @@ impl Checker {
         }
 
         // Check static asserts at unit scope, recovering across independent assertions.
-        if collected.len() < MAX_ERRORS {
+        if collected.len() < max_errors {
             'sa: for sub in &unit.subunits {
                 self.cur_subunit = sub.file;
                 for decl in &sub.decls {
@@ -404,7 +433,7 @@ impl Checker {
                     {
                         self.reset_fn_state();
                         collected.push(e);
-                        if collected.len() >= MAX_ERRORS {
+                        if collected.len() >= max_errors {
                             break 'sa;
                         }
                     }
@@ -413,7 +442,7 @@ impl Checker {
         }
 
         // Check all function bodies, recovering across independent function definitions.
-        if collected.len() < MAX_ERRORS {
+        if collected.len() < max_errors {
             for i in 0..n_pending {
                 let is_fn = matches!(
                     self.pending[i].decl.kind,
@@ -445,7 +474,7 @@ impl Checker {
                     Err(e) => {
                         self.reset_fn_state();
                         collected.push(e);
-                        if collected.len() >= MAX_ERRORS {
+                        if collected.len() >= max_errors {
                             break;
                         }
                     }
@@ -947,23 +976,15 @@ impl Checker {
                         };
                         if self.types.is_flexible(final_ty) {
                             final_ty = promoted;
-                            val = self.cast_const_val(def_val, def_ty, final_ty, decl.loc)?;
-                        } else if matches!(
-                            self.types.get(self.types.dealias(final_ty)).kind,
-                            TyKind::Tagged(_)
-                        ) {
-                            let tag = self
-                                .types
-                                .tagged_select_subtype(final_ty, def_ty, true)
-                                .unwrap_or(promoted);
-                            let inner = self.cast_const_val(def_val, def_ty, tag, decl.loc)?;
-                            val = ConstVal::Tagged {
-                                tag,
-                                val: alloc::boxed::Box::new(inner),
-                            };
-                        } else {
-                            val = self.cast_const_val(def_val, def_ty, final_ty, decl.loc)?;
                         }
+                        // The define converts as an initializer of the declared type.
+                        let mut h = super::hir::HirExpr {
+                            loc: decl.loc,
+                            ty: def_ty,
+                            kind: super::hir::HirExprKind::Const(def_val),
+                        };
+                        self.coerce_in_place(&mut h, final_ty)?;
+                        val = self.eval_const(&h)?;
                     } else if final_ty != def_ty {
                         return self.err(
                             decl.loc,
@@ -975,6 +996,7 @@ impl Checker {
                 }
                 if decl.exported && !self.scan_only {
                     self.check_exported_type(decl.loc, final_ty)?;
+                    self.check_exported_const(decl.loc, &val, final_ty)?;
                 }
                 self.check_hosted_main_non_fn(decl.loc, decl.exported, &full_ident, None)?;
                 Ok(self.alloc_sym(Symbol {
@@ -1150,6 +1172,15 @@ impl Checker {
         Ok(sym_id)
     }
 
+    /// An exported constant is written to the typedef as source that other
+    /// modules evaluate; one with no such source is refused here.
+    fn check_exported_const(&self, loc: Loc, val: &ConstVal, ty: TypeId) -> HareResult<()> {
+        match super::typedef::const_source(&self.types, &self.symbols, val, ty) {
+            Ok(_) => Ok(()),
+            Err(m) => self.err(loc, m),
+        }
+    }
+
     fn check_exported_type(&self, loc: Loc, ty: TypeId) -> HareResult<()> {
         let mut visited = alloc::collections::BTreeSet::new();
         self.check_exported_type_rec(loc, ty, &mut visited)
@@ -1185,6 +1216,9 @@ impl Checker {
             TyKind::Func(sig) => {
                 for p in &sig.params {
                     self.check_exported_type_rec(loc, p.ty, visited)?;
+                    if let Some(v) = &p.default_val {
+                        self.check_exported_const(loc, v, p.ty)?;
+                    }
                 }
                 self.check_exported_type_rec(loc, sig.result, visited)?;
             }
@@ -1519,280 +1553,202 @@ impl Checker {
         }
     }
 
+    /// Resolves what `ident` names in the current scope.
     pub(crate) fn lookup_ident(&mut self, ident: &Ident, loc: Loc) -> HareResult<ScopeItem> {
-        // 1. Single-segment identifier: check enclosing enum -> local scopes -> unit decls -> subunit imports.
-        if ident.is_single() {
-            let name = &ident.0[0];
-            if let Some(&cur_et) = self.cur_enum_stack.last()
-                && let Some((vidx, storage)) = self
-                    .pending_enums
-                    .get(&cur_et)
-                    .and_then(|pe| pe.by_name.get(name).map(|&i| (i, pe.storage)))
-            {
-                let v = self.resolve_enum_variant(cur_et, vidx)?;
-                return Ok(ScopeItem::Const {
-                    ty: cur_et,
-                    val: self.enum_const_val(storage, v),
-                });
-            }
-            for sc in self.scopes.iter().rev() {
-                if let Some(item) = sc.locals.get(name) {
-                    return Ok(item.clone());
-                }
-            }
-            if let Some(&pidx) = self.unit_decls.get(name) {
-                if self.pending[pidx].state == ResolveState::Resolving
-                    && matches!(self.pending[pidx].decl.kind, DeclKind::Const { .. })
-                    && let Some((ty, val)) = self.lookup_cli_define(&self.pending[pidx].decl.kind)
-                {
-                    return Ok(ScopeItem::Const { ty, val });
-                }
-                let Some(sym) = self.resolve_pending(pidx)? else {
-                    return self.err(loc, format!("undefined identifier '{name}'"));
-                };
-                return Ok(ScopeItem::Sym(sym));
-            }
-            if let Some(item) = self
-                .subunit_imports
-                .get(self.cur_subunit)
-                .and_then(|m| m.get(name))
-            {
-                return Ok(item.clone());
-            }
-            if !self.scan_only {
-                let full_key = self.qualify_ident(ident).unparse();
-                if let Some((ty, val)) = self.resolved_defines.get(&full_key).cloned() {
-                    return Ok(ScopeItem::Const { ty, val });
-                }
-            }
-            return self.err(loc, format!("undefined identifier '{name}'"));
-        }
-
-        // 2. Multi-segment identifier:
-        //    - Could be `EnumType::VARIANT` (2 segments where first is an enum in scope)
-        //    - Could be `mod::member` or `mod::EnumType::VARIANT`
-        //    - Could be a direct qualified declaration in a `.td` file (like `rt::malloc`)
-        let full = ident.unparse();
-        if let Some(&pidx) = self.unit_decls.get(&full) {
-            let Some(sym) = self.resolve_pending(pidx)? else {
-                return self.err(loc, format!("undefined identifier '{full}'"));
-            };
-            return Ok(ScopeItem::Sym(sym));
-        }
-
-        let head = &ident.0[0];
-        // Check enum access `E::V` (skip local variables, which cannot be namespaces).
-        if ident.0.len() == 2 {
-            let sym_opt = if let Some(&pidx) = self.unit_decls.get(head)
-                && self.pending[pidx].state != ResolveState::Resolving
-                && matches!(self.pending[pidx].decl.kind, DeclKind::Type { .. })
-            {
-                self.resolve_pending(pidx)?
-            } else if let Some(ScopeItem::Sym(s)) = self
-                .subunit_imports
-                .get(self.cur_subunit)
-                .and_then(|m| m.get(head))
-                .cloned()
-            {
-                Some(s)
-            } else {
-                None
-            };
-            if let Some(sym_id) = sym_opt
-                && let SymKind::Type(tid) = self.symbols[sym_id.0 as usize].kind
-            {
-                let deal = self.types.dealias(tid);
-                let vname = &ident.0[1];
-                if let Some((vidx, storage)) = self
-                    .pending_enums
-                    .get(&deal)
-                    .and_then(|pe| pe.by_name.get(vname).map(|&i| (i, pe.storage)))
-                {
-                    let v = self.resolve_enum_variant(deal, vidx)?;
-                    return Ok(ScopeItem::Const {
-                        ty: deal,
-                        val: self.enum_const_val(storage, v),
-                    });
-                }
-                if let TyKind::Enum {
-                    storage, variants, ..
-                } = &self.types.get(deal).kind
-                {
-                    if let Some(&v) = variants.get(vname) {
-                        return Ok(ScopeItem::Const {
-                            ty: deal,
-                            val: self.enum_const_val(*storage, v),
-                        });
-                    }
-                    return self.err(loc, format!("enum '{}' has no variant '{vname}'", head));
-                }
-            }
-        }
-
-        // Check multi-segment imported module path (e.g. `use a::b;` -> `a::b::fn`).
-        if ident.0.len() >= 3 {
-            for split in (2..ident.0.len()).rev() {
-                let mod_key = ident.0[..split].join("::");
-                if let Some(ScopeItem::Module(exports)) = self
-                    .subunit_imports
-                    .get(self.cur_subunit)
-                    .and_then(|m| m.get(&mod_key))
-                    .cloned()
-                {
-                    return self.lookup_in_module(&exports, &ident.0[split..], loc);
-                }
-            }
-        }
-
-        // Check full-path cached module first when scanning `.td` files with length >= 3
-        // (e.g. `types::c::char` inside a `.td` file that imports both `types` and `types::c`).
-        if self.scan_only && ident.0.len() >= 3 {
-            for split in (2..ident.0.len()).rev() {
-                let mod_key = ident.0[..split].join("::");
-                if let Some(exports) = self.mod_cache.get(&mod_key).cloned() {
-                    return self.lookup_in_module(&exports, &ident.0[split..], loc);
-                }
-            }
-        }
-
-        // Check imported module `mod::member` or `mod::Enum::VARIANT`
-        let mod_entry = self
-            .subunit_imports
-            .get(self.cur_subunit)
-            .and_then(|m| m.get(head))
-            .cloned();
-        if let Some(ScopeItem::Module(exports)) = mod_entry {
-            return self.lookup_in_module(&exports, &ident.0[1..], loc);
-        }
-
-        // Check full-path cached module (only inside `.td` files referencing `foo::bar`).
-        if self.scan_only {
-            for split in (1..ident.0.len()).rev() {
-                let mod_key = ident.0[..split].join("::");
-                if let Some(exports) = self.mod_cache.get(&mod_key).cloned() {
-                    return self.lookup_in_module(&exports, &ident.0[split..], loc);
-                }
-            }
-        }
-
-        self.err(loc, format!("undefined identifier '{full}'"))
-    }
-
-    /// Side-effect-free lookup for `@defined(ident)`. Never triggers declaration
-    /// resolution or mutates checker state.
-    pub(crate) fn is_ident_defined(&self, ident: &Ident) -> bool {
-        if ident.is_single() {
-            let name = &ident.0[0];
-            if let Some(&cur_et) = self.cur_enum_stack.last()
-                && self
-                    .pending_enums
-                    .get(&cur_et)
-                    .is_some_and(|pe| pe.by_name.contains_key(name))
-            {
-                return true;
-            }
-            if self
-                .scopes
-                .iter()
-                .rev()
-                .any(|sc| sc.locals.contains_key(name))
-            {
-                return true;
-            }
-            if self.unit_decls.contains_key(name) {
-                return true;
-            }
-            if self
-                .subunit_imports
-                .get(self.cur_subunit)
-                .is_some_and(|m| m.contains_key(name))
-            {
-                return true;
-            }
-            if !self.scan_only {
-                let full_key = self.qualify_ident(ident).unparse();
-                if self.resolved_defines.contains_key(&full_key) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        let full = ident.unparse();
-        if self.unit_decls.contains_key(&full) {
-            return true;
-        }
-        if !self.scan_only && self.resolved_defines.contains_key(&full) {
-            return true;
-        }
-        let head = &ident.0[0];
-        if ident.0.len() == 2 {
-            let vname = &ident.0[1];
-            if let Some(&pidx) = self.unit_decls.get(head) {
-                if let DeclKind::Type { ty, .. } = &self.pending[pidx].decl.kind
-                    && let ast::TypeKind::Enum { variants, .. } = &ty.kind
-                    && variants.iter().any(|v| v.name == *vname)
-                {
-                    return true;
-                }
-                if let Some(sym_id) = self.pending[pidx].sym
-                    && self.sym_is_enum_with_variant(sym_id, vname)
-                {
-                    return true;
-                }
-            }
-            if let Some(ScopeItem::Sym(sym_id)) = self
-                .subunit_imports
-                .get(self.cur_subunit)
-                .and_then(|m| m.get(head))
-                && self.sym_is_enum_with_variant(*sym_id, vname)
-            {
-                return true;
-            }
-        }
-        if ident.0.len() >= 3 {
-            for split in (2..ident.0.len()).rev() {
-                let mod_key = ident.0[..split].join("::");
-                if let Some(ScopeItem::Module(exports)) = self
-                    .subunit_imports
-                    .get(self.cur_subunit)
-                    .and_then(|m| m.get(&mod_key))
-                    && self
-                        .lookup_in_module(exports, &ident.0[split..], Loc::default())
-                        .is_ok()
-                {
-                    return true;
-                }
-            }
-        }
-        if let Some(ScopeItem::Module(exports)) = self
-            .subunit_imports
-            .get(self.cur_subunit)
-            .and_then(|m| m.get(head))
-            && self
-                .lookup_in_module(exports, &ident.0[1..], Loc::default())
-                .is_ok()
-        {
-            return true;
-        }
-        false
-    }
-
-    fn sym_is_enum_with_variant(&self, sym_id: SymId, vname: &str) -> bool {
-        let SymKind::Type(tid) = self.symbols[sym_id.0 as usize].kind else {
-            return false;
+        let found = match self.find_name(ident) {
+            Ok(Named::Item(item)) => return Ok(item),
+            Ok(Named::PendingVariant(ty, vidx)) => return self.pending_variant(ty, vidx),
+            Ok(found) => found,
+            Err(msg) => return self.err(loc, msg),
         };
-        let deal = self.types.dealias(tid);
-        if self
-            .pending_enums
-            .get(&deal)
-            .is_some_and(|pe| pe.by_name.contains_key(vname))
+        let (Named::Decl(pidx) | Named::DeclVariant(pidx, _)) = found else {
+            return self.internal_err(loc, "name lookup result not handled");
+        };
+        let pending = &self.pending[pidx];
+        if matches!(found, Named::Decl(_))
+            && pending.state == ResolveState::Resolving
+            && matches!(pending.decl.kind, DeclKind::Const { .. })
+            && let Some((ty, val)) = self.lookup_cli_define(&pending.decl.kind)
         {
-            return true;
+            return Ok(ScopeItem::Const { ty, val });
         }
-        matches!(
-            &self.types.get(deal).kind,
-            TyKind::Enum { variants, .. } if variants.contains_key(vname)
+        let Some(sym) = self.resolve_pending(pidx)? else {
+            return self.err(loc, format!("undefined identifier '{}'", ident.unparse()));
+        };
+        let Named::DeclVariant(_, vname) = found else {
+            return Ok(ScopeItem::Sym(sym));
+        };
+        match self.sym_variant(sym, &vname) {
+            Some(Ok(Named::Item(item))) => Ok(item),
+            Some(Ok(Named::PendingVariant(ty, vidx))) => self.pending_variant(ty, vidx),
+            _ => self.internal_err(loc, "declared enum variant missing from its type"),
+        }
+    }
+
+    /// Whether `ident` names anything (`@defined`), resolving no declaration.
+    pub(crate) fn is_ident_defined(&self, ident: &Ident) -> bool {
+        self.find_name(ident).is_ok()
+    }
+
+    /// What `ident` names: a variant of the enum being declared, a local, a unit
+    /// declaration, an import, or a command-line definition, the outermost scope.
+    fn find_name(&self, ident: &Ident) -> Result<Named, String> {
+        let full = ident.unparse();
+        let imports = self.subunit_imports.get(self.cur_subunit);
+        if let [name] = &ident.0[..] {
+            if let Some(&ty) = self.cur_enum_stack.last()
+                && let Some(&vidx) = self
+                    .pending_enums
+                    .get(&ty)
+                    .and_then(|pe| pe.by_name.get(name))
+            {
+                return Ok(Named::PendingVariant(ty, vidx));
+            }
+            if let Some(item) = self.scopes.iter().rev().find_map(|sc| sc.locals.get(name)) {
+                return Ok(Named::Item(item.clone()));
+            }
+        }
+        if let Some(&pidx) = self.unit_decls.get(&full) {
+            return Ok(Named::Decl(pidx));
+        }
+        let found = match &ident.0[..] {
+            [_] => imports
+                .and_then(|m| m.get(&full))
+                .map(|item| Ok(Named::Item(item.clone()))),
+            [head, vname] => self
+                .find_variant(core::slice::from_ref(head), vname, self.cur_subunit, 0)
+                .or_else(|| self.find_module_member(ident, imports)),
+            _ => self.find_module_member(ident, imports),
+        };
+        if let Some(found) = found {
+            return found;
+        }
+        if !self.scan_only
+            && let Some((ty, val)) = self
+                .resolved_defines
+                .get(&self.qualify_ident(ident).unparse())
+        {
+            return Ok(Named::Item(ScopeItem::Const {
+                ty: *ty,
+                val: val.clone(),
+            }));
+        }
+        Err(format!("undefined identifier '{full}'"))
+    }
+
+    /// `head::vname` as a variant of the enum `head` names in subunit `su`, or None
+    /// if it names no enum. An unresolved declaration is followed through its
+    /// aliases unresolved, as an enum's variants are in scope from its declaration.
+    fn find_variant(
+        &self,
+        head: &[String],
+        vname: &str,
+        su: usize,
+        depth: usize,
+    ) -> Option<Result<Named, String>> {
+        let full = head.join("::");
+        let no_variant = || format!("enum '{full}' has no variant '{vname}'");
+        if let Some(&pidx) = self.unit_decls.get(&full)
+            && let DeclKind::Type { ty, .. } = &self.pending[pidx].decl.kind
+        {
+            if let Some(sym) = self.pending[pidx].sym {
+                return self
+                    .sym_variant(sym, vname)
+                    .map(|r| r.map_err(|()| no_variant()));
+            }
+            let has = match &ty.kind {
+                ast::TypeKind::Enum { variants, .. } => variants.iter().any(|v| v.name == vname),
+                ast::TypeKind::Alias(target) if depth < self.pending.len() => {
+                    let su = self.pending[pidx].subunit_idx;
+                    self.find_variant(&target.0, vname, su, depth + 1)?.is_ok()
+                }
+                _ => return None,
+            };
+            return Some(if has {
+                Ok(Named::DeclVariant(pidx, String::from(vname)))
+            } else {
+                Err(no_variant())
+            });
+        }
+        let imports = self.subunit_imports.get(su);
+        let sym = match imports.and_then(|m| m.get(&full)) {
+            Some(ScopeItem::Sym(sym)) => *sym,
+            _ if head.len() > 1 => match self.find_module_member(&Ident(head.to_vec()), imports)? {
+                Ok(Named::Item(ScopeItem::Sym(sym))) => sym,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.sym_variant(sym, vname)
+            .map(|r| r.map_err(|()| no_variant()))
+    }
+
+    /// Variant `vname` of the enum `sym` names, dealiased; None if it is no enum.
+    fn sym_variant(&self, sym: SymId, vname: &str) -> Option<Result<Named, ()>> {
+        let SymKind::Type(tid) = self.symbols[sym.0 as usize].kind else {
+            return None;
+        };
+        let ty = self.types.dealias(tid);
+        if let Some(&vidx) = self
+            .pending_enums
+            .get(&ty)
+            .and_then(|pe| pe.by_name.get(vname))
+        {
+            return Some(Ok(Named::PendingVariant(ty, vidx)));
+        }
+        let TyKind::Enum {
+            storage, variants, ..
+        } = &self.types.get(ty).kind
+        else {
+            return None;
+        };
+        Some(
+            variants
+                .get(vname)
+                .map(|&v| {
+                    Named::Item(ScopeItem::Const {
+                        ty,
+                        val: self.enum_const_val(*storage, v),
+                    })
+                })
+                .ok_or(()),
         )
+    }
+
+    /// `ident` as a member of an imported or, in a typedef file, loaded module.
+    fn find_module_member(
+        &self,
+        ident: &Ident,
+        imports: Option<&BTreeMap<String, ScopeItem>>,
+    ) -> Option<Result<Named, String>> {
+        let mut miss = None;
+        for split in (1..ident.0.len()).rev() {
+            let key = ident.0[..split].join("::");
+            let exports = match imports.and_then(|m| m.get(&key)) {
+                Some(ScopeItem::Module(exports)) => exports,
+                _ => match self.mod_cache.get(&key) {
+                    Some(exports) if self.scan_only => exports,
+                    _ => continue,
+                },
+            };
+            match self.lookup_in_module(exports, &ident.0[split..]) {
+                Ok(item) => return Some(Ok(Named::Item(item))),
+                Err(msg) => {
+                    miss.get_or_insert(msg);
+                }
+            }
+        }
+        miss.map(Err)
+    }
+
+    /// The value of variant `vidx` of the enum `ty` whose variants are being resolved.
+    fn pending_variant(&mut self, ty: TypeId, vidx: usize) -> HareResult<ScopeItem> {
+        let storage = self.pending_enums[&ty].storage;
+        let v = self.resolve_enum_variant(ty, vidx)?;
+        Ok(ScopeItem::Const {
+            ty,
+            val: self.enum_const_val(storage, v),
+        })
     }
 
     fn enum_const_val(&self, storage: TypeId, v: i128) -> ConstVal {
@@ -1809,13 +1765,12 @@ impl Checker {
         &self,
         exports: &BTreeMap<String, SymId>,
         rest: &[String],
-        loc: Loc,
-    ) -> HareResult<ScopeItem> {
+    ) -> Result<ScopeItem, String> {
         let Some(first) = rest.first() else {
-            return self.err(loc, "expected member after module name");
+            return Err(String::from("expected member after module name"));
         };
         let Some(&sym_id) = exports.get(first) else {
-            return self.err(loc, format!("no exported member '{first}'"));
+            return Err(format!("no exported member '{first}'"));
         };
         if rest.len() == 1 {
             return Ok(ScopeItem::Sym(sym_id));
@@ -1837,7 +1792,7 @@ impl Checker {
                 }
             }
         }
-        self.err(loc, format!("undefined member '{}'", rest.join("::")))
+        Err(format!("undefined member '{}'", rest.join("::")))
     }
 
     pub(crate) fn check_static_assert(
@@ -1935,13 +1890,20 @@ impl Checker {
         }
         let from_d = self.types.dealias(from_ty);
         match self.types.get(from_d).kind {
-            TyKind::Tagged(_) => self.types.tagged_matches_target(from_ty, target),
+            TyKind::Tagged(_) => self.types.tagged_case_select(from_ty, target).is_some(),
             TyKind::Pointer {
                 nullable: true,
                 referent,
             } => {
                 if td == TypeId::NULL {
                     return true;
+                }
+                let tagged = matches!(
+                    self.types.get(self.types.dealias(referent)).kind,
+                    TyKind::Tagged(_)
+                );
+                if tagged && self.types.size_of(td) == 0 {
+                    return self.is_valid_type_test(referent, target);
                 }
                 if let TyKind::Pointer {
                     nullable: false,
@@ -1951,10 +1913,7 @@ impl Checker {
                     if self.types.dealias(r2) == self.types.dealias(referent) {
                         return true;
                     }
-                    if matches!(
-                        self.types.get(self.types.dealias(referent)).kind,
-                        TyKind::Tagged(_)
-                    ) {
+                    if tagged {
                         return self.is_valid_type_test(referent, r2);
                     }
                 }
@@ -1985,16 +1944,17 @@ impl Checker {
         }
     }
 
-    pub(crate) fn slice_ref_of(expr: &super::hir::HirExpr) -> Option<IterSliceRef> {
+    /// The binding a for-each subject or a mutated slice names, directly or
+    /// through dereferences: the cases where the slice mutated
+    /// is proved to be the one iterated (specification 6.7.44.15).
+    pub(crate) fn iter_subject_of(expr: &super::hir::HirExpr) -> Option<IterSliceRef> {
         match &expr.kind {
             super::hir::HirExprKind::LocalRef(lid) => Some(IterSliceRef::Local(*lid)),
             super::hir::HirExprKind::GlobalRef(sym) => Some(IterSliceRef::Global(*sym)),
             super::hir::HirExprKind::Unary {
-                op: ast::UnOp::Addr | ast::UnOp::Deref,
+                op: ast::UnOp::Deref,
                 operand,
-            } => Self::slice_ref_of(operand),
-            super::hir::HirExprKind::Index { obj, .. }
-            | super::hir::HirExprKind::Slice { obj, .. } => Self::slice_ref_of(obj),
+            } => Self::iter_subject_of(operand),
             _ => None,
         }
     }

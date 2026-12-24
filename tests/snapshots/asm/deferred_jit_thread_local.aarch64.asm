@@ -35,8 +35,7 @@ Disassembly of section .text:
                	ret
                	add	x2, x2, x3
                	str	w2, [x1]
-               	mov	x1, x2
-               	cmp	w1, #0x4
+               	cmp	w2, #0x4
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
                	ret

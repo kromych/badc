@@ -52,9 +52,9 @@ fn build_and_run_outcome_with_options(src: &str, stem: &str, opts: NativeOptions
         Ok(p) => p,
         Err(e) => return RunOutcome::BuildError(format!("compile: {e}")),
     };
-    let bytes = match emit_native_with_options(&program, Target::LinuxAarch64, opts) {
+    let bytes = match super::single_image_or_linked(&program, Target::LinuxAarch64, opts) {
         Ok(b) => b,
-        Err(e) => return RunOutcome::BuildError(format!("emit_native: {e}")),
+        Err(e) => return RunOutcome::BuildError(e),
     };
 
     let path = super::unique_temp_path("badc-elf-test", stem, ".bin");
@@ -210,6 +210,13 @@ fn relro_const_store_faults() {
 
 // ---- Smoke tests -- the same shapes as src/c5/tests/native.rs but
 //      driving the Linux ELF writer end-to-end. ----
+
+/// [`super::ATEXIT_BY_ADDRESS`]: `atexit` is the C library member that
+/// registers the handler under the image's `__dso_handle`.
+#[test]
+fn atexit_is_a_function_a_program_may_take_the_address_of() {
+    assert_eq!(build_and_run(super::ATEXIT_BY_ADDRESS, "atexit-fn"), 0);
+}
 
 #[test]
 fn return_42() {
@@ -534,10 +541,9 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
 }
 
 /// Stack arguments past the scaled offsets reach their slots, at -O0 and -O.
-// Release-only: the call is large and its cost is in the emit, which
-// debug builds do not exercise for parity (see CLAUDE.md).
+// Release-only: the call is large and its cost is in the emit.
 #[test]
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn far_stack_arguments_reach_their_slots() {
     let src = super::far_stack_args_source();
     for (opts, stem) in [

@@ -30,18 +30,9 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbx
-               	xorl	%ebx, %ebx
-               	movq	%rbx, %rdi
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	incq	%rbx
-               	cmpl	$0x14, %ebx
+               	xorl	%eax, %eax
+               	incl	%eax
+               	cmpl	$0x14, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	popq	%rbx
-               	retq
-               	leaq	0x1(%rbx), %rax
-               	popq	%rbx
                	retq

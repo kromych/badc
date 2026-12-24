@@ -43,22 +43,18 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	leaq	(%r8,%r8,4), %rcx
                	addq	%rcx, %rax
-               	movq	(%rsp), %rcx
-               	imulq	$0x6, %rcx, %rcx
+               	imulq	$0x6, (%rsp), %rcx
                	addq	%rcx, %rax
-               	movq	0x8(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
+               	imulq	$0x7, 0x8(%rsp), %rcx
                	addq	%rax, %rcx
                	cvttsd2si	%xmm0, %rax
                	shlq	$0x3, %rax
                	addq	%rcx, %rax
                	leaq	(%r9,%r9,8), %rcx
                	addq	%rcx, %rax
-               	movq	0x10(%rsp), %rcx
-               	imulq	$0xa, %rcx, %rcx
+               	imulq	$0xa, 0x10(%rsp), %rcx
                	addq	%rcx, %rax
-               	movq	0x18(%rsp), %rcx
-               	imulq	$0xb, %rcx, %rcx
+               	imulq	$0xb, 0x18(%rsp), %rcx
                	addq	%rcx, %rax
                	addq	$0x28, %rsp
                	retq
@@ -79,8 +75,7 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	imulq	$0x6, %r9, %rcx
                	addq	%rcx, %rax
-               	movq	(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
+               	imulq	$0x7, (%rsp), %rcx
                	addq	%rax, %rcx
                	movq	0x8(%rsp), %rax
                	shlq	$0x3, %rax
@@ -131,18 +126,18 @@ Disassembly of section .text:
                	movq	%rax, 0x70(%rsp)
                	movl	$0x9, %eax
                	movl	$0xa, %ecx
-               	movl	$0x3, %edx
-               	movq	%rdx, 0x78(%rsp)
-               	movl	$0x6, %esi
-               	movl	$0x7, %edi
+               	movq	$0x3, 0x78(%rsp)
+               	movl	$0x6, %edx
+               	movl	$0x7, %esi
                	movsd	<rip>, %xmm0
                	movl	$0x9, %r9d
-               	movq	%rsi, (%rsp)
-               	movq	%rdi, 0x8(%rsp)
+               	movq	%rdx, (%rsp)
+               	movq	%rsi, 0x8(%rsp)
                	movq	%rax, 0x10(%rsp)
                	movq	%rcx, 0x18(%rsp)
                	movl	$0x1, %edi
                	movl	$0x2, %esi
+               	movl	$0x3, %edx
                	movl	$0x4, %ecx
                	movl	$0x5, %r8d
                	callq	<addr>

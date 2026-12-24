@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 fn dump(src: &str, name: &str, wrapv: bool) -> (String, Vec<(u32, String)>) {
-    crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
         optimized_function_with(
             src,
             name,
@@ -163,11 +163,12 @@ fn x64_code(src: &str, name: &str, wrapv: bool) -> Vec<super::perf_codegen::X64I
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::new().with_optimize()
     };
-    let object =
-        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
-            emit_native_with_options(&program, Target::LinuxX64, opts)
-        })
-        .expect("emit");
+    let object = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
+        usize::MAX,
+        usize::MAX,
+        || emit_native_with_options(&program, Target::LinuxX64, opts),
+    )
+    .expect("emit");
     super::perf_codegen::x64_insns(&super::codegen::function_bytes(&object, name))
 }
 

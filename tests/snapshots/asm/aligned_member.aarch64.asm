@@ -17,7 +17,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	add	x1, x0, #0x10
                	sub	x1, x1, x0
                	cmp	x1, #0x10
@@ -30,7 +30,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	add	x1, x0, #0x10
                	sub	x0, x1, x0
                	cmp	x0, #0x10
@@ -39,7 +39,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	add	x1, x0, #0x10
                	sub	x0, x1, x0
                	cmp	x0, #0x10
@@ -52,9 +52,9 @@ Disassembly of section .text:
                	movk	x0, #0x5566, lsl #16
                	movk	x0, #0x3344, lsl #32
                	movk	x0, #0x1122, lsl #48
-               	stur	x0, [x29, #-0x10]
+               	str	x0, [sp, #0x10]
                	mov	x0, #-0x3               // =-3
-               	stur	x0, [x29, #-0x8]
+               	str	x0, [sp, #0x18]
                	mov	x0, #0x0                // =0
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10

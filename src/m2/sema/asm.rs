@@ -1,6 +1,6 @@
 //! GNU Modula-2's ASM statement, whose operands follow GCC's extended asm
 //! as C's `asm` statement does: the constraint classes, operand types and
-//! clobbers are the rules `crate::c5::asm` states for every frontend.
+//! clobbers are the rules `crate::badc_codegen::asm` states for every frontend.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -8,8 +8,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Sema;
-use crate::c5::asm as rules;
-use crate::c5::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
+use crate::badc_codegen::asm as rules;
+use crate::badc_codegen::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
 use crate::m2::ast::{AsmStmt, CompilationUnit, ExprKind};
 use crate::m2::diag::ErrorKind;
 use crate::m2::hir::{AsmCode, TypedAsmArg, TypedExprKind, TypedStmtKind};
@@ -31,6 +31,17 @@ impl Sema {
             return None;
         }
         let target = self.target;
+        if target.is_wasm() {
+            let empty_tpl = asm.template.value.trim().is_empty();
+            if !empty_tpl || !asm.outputs.is_empty() || !asm.inputs.is_empty() {
+                self.error(
+                    ErrorKind::Semantic,
+                    span,
+                    "inline assembly is not supported on WebAssembly targets",
+                );
+                return None;
+            }
+        }
         let is_x86 = !target.is_aarch64();
         let mut operands: Vec<AsmOperand> = Vec::new();
         let mut names: Vec<Option<String>> = Vec::new();
@@ -73,7 +84,14 @@ impl Sema {
                 };
                 TypedAsmArg::Address(self.check_lvalue(unit, d)?)
             } else {
-                TypedAsmArg::Value(self.check_expr(unit, el.expr, None))
+                let value = self.check_expr(unit, el.expr, None);
+                // A floating register operand without a declared type
+                // takes REAL, as a C double does.
+                TypedAsmArg::Value(if value.ty == self.types.ty_real_lit {
+                    self.coerce(value, self.types.ty_real)
+                } else {
+                    value
+                })
             };
             let ty = match &arg {
                 TypedAsmArg::Address(lv) => lv.ty,
@@ -130,7 +148,7 @@ impl Sema {
                 value: scalar_fp && !is_output,
                 volatile_object: false,
                 early_clobber: rules::asm_early_clobber(cstr),
-                fp_limit: rules::asm_fp_limit(target, constraint, cstr),
+                fp_regs: rules::asm_fp_regs(target, constraint, cstr),
             });
             names.push(el.name.as_ref().map(|n| n.name.clone()));
             args.push(arg);
@@ -163,6 +181,7 @@ impl Sema {
             clobber_fp_regs: clobbers.fp_regs,
             clobber_memory: clobbers.memory,
             basic: asm.basic,
+            volatile: true,
         };
         Some(TypedStmtKind::Asm {
             code: AsmCode(Box::new(block)),

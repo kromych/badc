@@ -1,10 +1,11 @@
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Target;
 
-use super::ast::{Ident, PrimType, Variadism};
+use super::ast::{BinOp, Ident, PrimType, Variadism};
 use super::hir::ConstVal;
 
 pub const SIZE_UNDEFINED: u64 = u64::MAX;
@@ -127,6 +128,21 @@ pub enum TyKind {
     Rconst(u32),
 }
 
+/// How a cast between two types, one of them a tagged union, converts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagConv {
+    /// The value is stored as this member of the target.
+    Into(TypeId),
+    /// This member of the operand is extracted and converted to the target.
+    OutOf(TypeId),
+    /// Tag and payload are copied: the target's members include the operand's.
+    Widen,
+    /// Tag and payload are copied: the operand's members include the target's.
+    Narrow,
+    /// Each operand member converts to its paired member of the target, or to it (6.10).
+    Remap(Vec<(TypeId, TypeId)>),
+}
+
 /// What a match case, type test or type assertion selects in a tagged union.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TagSelect {
@@ -136,6 +152,23 @@ pub enum TagSelect {
     Subset(Vec<TypeId>),
     /// Part of a member that is itself a tagged union, selected again within it.
     Within(TypeId),
+}
+
+/// The members a type test, assertion, or match case reaches, from the outer union in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagPath {
+    Member(TypeId),
+    /// Within the member, itself a tagged union, what the inner path reaches.
+    Within(TypeId, Box<TagPath>),
+    /// A case that is a tagged union: the members holding its members, in order.
+    Any(Vec<CaseMember>),
+}
+
+/// A member that is, or holds, a member of a case that is a tagged union.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaseMember {
+    Is(TypeId),
+    Holds(TypeId, Vec<CaseMember>),
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +181,7 @@ pub struct TyEntry {
 
 pub struct TypeStore {
     entries: Vec<TyEntry>,
+    ptr_size: u64,
 }
 
 const FNV_INIT: u32 = 2166136261;
@@ -264,14 +298,25 @@ pub fn align_up(val: u64, align: u64) -> u64 {
 }
 
 impl TypeStore {
+    pub fn ptr_size(&self) -> u64 {
+        self.ptr_size
+    }
+
     pub fn new(target: Target) -> Self {
+        let ptr_sz = target.ptr_width_bytes() as u64;
         let mut s = Self {
             entries: Vec::new(),
+            ptr_size: ptr_sz,
         };
         let valist_sz = match target {
             Target::LinuxX64 => 24,
             Target::LinuxAarch64 => 32,
-            Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => 8,
+            Target::MacOSAarch64
+            | Target::WindowsX64
+            | Target::WindowsAarch64
+            | Target::Wasm64
+            | Target::Wasm64Wasi => 8,
+            Target::Wasm32 | Target::Wasm32Wasi => 4,
         };
         // Storage discriminant numbers follow the Hare ABI type-hash encoding
         // (with `void` hashing to 0).
@@ -287,19 +332,19 @@ impl TypeStore {
             (TyKind::Prim(PrimType::Int), 4, 4, 8),
             (TyKind::Prim(PrimType::Never), 0, 0, 9),
             (TyKind::Prim(PrimType::Nomem), 0, 0, 10),
-            (TyKind::Prim(PrimType::Null), 8, 8, 11),
+            (TyKind::Prim(PrimType::Null), ptr_sz, ptr_sz, 11),
             (TyKind::Prim(PrimType::Opaque), SIZE_UNDEFINED, 0, 12),
             (TyKind::Prim(PrimType::Rune), 4, 4, 13),
-            (TyKind::Prim(PrimType::Size), 8, 8, 14),
-            (TyKind::Prim(PrimType::Str), 24, 8, 15),
+            (TyKind::Prim(PrimType::Size), ptr_sz, ptr_sz, 14),
+            (TyKind::Prim(PrimType::Str), 3 * ptr_sz, ptr_sz, 15),
             (TyKind::Prim(PrimType::U8), 1, 1, 19),
             (TyKind::Prim(PrimType::U16), 2, 2, 16),
             (TyKind::Prim(PrimType::U32), 4, 4, 17),
             (TyKind::Prim(PrimType::U64), 8, 8, 18),
             (TyKind::Prim(PrimType::Uint), 4, 4, 20),
-            (TyKind::Prim(PrimType::Uintptr), 8, 8, 21),
+            (TyKind::Prim(PrimType::Uintptr), ptr_sz, ptr_sz, 21),
             (TyKind::Prim(PrimType::Void), 0, 0, 23),
-            (TyKind::Prim(PrimType::Valist), valist_sz, 8, 34),
+            (TyKind::Prim(PrimType::Valist), valist_sz, ptr_sz, 34),
             (TyKind::Undefined, 0, 0, 22),
             (TyKind::Invalid, 0, 0, 39),
         ];
@@ -467,12 +512,17 @@ impl TypeStore {
             fnv1a_byte(fnv1a_byte(FNV_INIT, 28), u8::from(nullable)),
             self.hash_of(referent),
         );
-        self.intern_structural(TyKind::Pointer { nullable, referent }, 8, 8, h)
+        self.intern_structural(
+            TyKind::Pointer { nullable, referent },
+            self.ptr_size,
+            self.ptr_size,
+            h,
+        )
     }
 
     pub fn mk_slice(&mut self, elem: TypeId) -> TypeId {
         let h = fnv1a_u32(fnv1a_byte(FNV_INIT, 29), self.hash_of(elem));
-        self.intern_structural(TyKind::Slice(elem), 24, 8, h)
+        self.intern_structural(TyKind::Slice(elem), 3 * self.ptr_size, self.ptr_size, h)
     }
 
     pub fn mk_array(&mut self, elem: TypeId, kind: ArrayKind) -> TypeId {
@@ -804,8 +854,19 @@ impl TypeStore {
                 | PrimType::Uintptr,
             )
             | TyKind::IconConst { .. } => true,
-            TyKind::Enum { storage, .. } => storage != TypeId::RUNE,
+            TyKind::Enum { storage, .. } => self.is_integer(storage),
             _ => false,
+        }
+    }
+
+    /// The mask taken of a shift amount: a value of up to 32 bits is shifted
+    /// at 32 bits and others, flexible constants included, at 64, by the
+    /// amount modulo that width, the implementation-defined result of an
+    /// amount at or past the type's width (6.7.39.3, 6.7.39.4).
+    pub(crate) fn shift_mask(&self, ty: TypeId) -> u32 {
+        match self.size_of(self.enum_storage(ty)) {
+            1..=4 => 31,
+            _ => 63,
         }
     }
 
@@ -831,8 +892,26 @@ impl TypeStore {
         self.is_integer(ty) || self.is_float(ty)
     }
 
+    /// Whether the arithmetic or logical `op` applies to `ty`: a logical one to
+    /// bool, `%`, a bitwise one, or a shift to an integer, and `+ - * /` to a
+    /// number (6.7.37-6.7.43); a comparison is not one of them.
+    pub(crate) fn arith_applies(&self, op: BinOp, ty: TypeId) -> bool {
+        match op {
+            BinOp::Land | BinOp::Lor | BinOp::Lxor => self.dealias(ty) == TypeId::BOOL,
+            BinOp::Mod | BinOp::Band | BinOp::Bor | BinOp::Bxor | BinOp::Shl | BinOp::Shr => {
+                self.is_integer(ty)
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => self.is_numeric(ty),
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => false,
+        }
+    }
+
     pub fn is_enum(&self, ty: TypeId) -> bool {
         matches!(self.get(self.dealias(ty)).kind, TyKind::Enum { .. })
+    }
+
+    pub fn is_tagged(&self, ty: TypeId) -> bool {
+        matches!(self.get(self.dealias(ty)).kind, TyKind::Tagged(_))
     }
 
     pub fn enum_storage(&self, ty: TypeId) -> TypeId {
@@ -852,8 +931,14 @@ impl TypeStore {
             TyKind::Prim(PrimType::U8) => (0, u8::MAX as i128),
             TyKind::Prim(PrimType::U16) => (0, u16::MAX as i128),
             TyKind::Prim(PrimType::U32 | PrimType::Uint | PrimType::Rune) => (0, u32::MAX as i128),
-            TyKind::Prim(PrimType::U64 | PrimType::Size | PrimType::Uintptr) => {
-                (0, u64::MAX as i128)
+            TyKind::Prim(PrimType::U64) => (0, u64::MAX as i128),
+            TyKind::Prim(PrimType::Size | PrimType::Uintptr) => {
+                let max = if self.ptr_size == 4 {
+                    u32::MAX as i128
+                } else {
+                    u64::MAX as i128
+                };
+                (0, max)
             }
             _ => return None,
         })
@@ -927,6 +1012,25 @@ impl TypeStore {
         fty == t || self.struct_subtype_rec(t, fty, depth + 1)
     }
 
+    /// The members of `case` when it is a tagged union not a member of `tagged`.
+    pub fn union_case_members(&self, tagged: TypeId, case: TypeId) -> Option<Vec<TypeId>> {
+        if self.tagged_direct_member(tagged, case).is_some() {
+            return None;
+        }
+        match &self.get(self.dealias(case)).kind {
+            TyKind::Tagged(members) => Some(members.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether `ty` is a tagged union holding one of `wanted` at any depth.
+    pub fn tagged_holds_any(&self, ty: TypeId, wanted: &[TypeId]) -> bool {
+        let TyKind::Tagged(members) = &self.get(self.dealias(ty)).kind else {
+            return false;
+        };
+        (members.iter()).any(|&m| wanted.contains(&m) || self.tagged_holds_any(m, wanted))
+    }
+
     pub fn tagged_payload_offset(&self, member: TypeId) -> u64 {
         let al = self.align_of(member).max(1);
         align_up(4, al)
@@ -965,106 +1069,76 @@ impl TypeStore {
         found
     }
 
-    /// True if `target` is a valid type-test/match target against `tagged`:
-    /// a direct member, an alias of a member (same underlying type), a subset
-    /// tagged union, or recursively a member of a nested tagged-union alias.
-    pub fn tagged_matches_target(&self, tagged: TypeId, target: TypeId) -> bool {
-        self.tagged_matches_target_rec(tagged, target, 0)
-    }
-
-    fn tagged_matches_target_rec(&self, tagged: TypeId, target: TypeId, depth: u32) -> bool {
-        if depth > crate::hare::parse::depth_limit() {
-            return false;
-        }
-        if self.tagged_direct_member(tagged, target).is_some()
-            || self.tagged_subset_compat(tagged, target)
-        {
-            return true;
-        }
-        let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
-            return false;
-        };
-        let td = self.dealias(target);
-        for &m in members {
-            let md = self.dealias(m);
-            if md == td
-                && (self.strip_error(m) != TypeId::VOID
-                    || self.is_error(m) == self.is_error(target))
-            {
-                return true;
-            }
-            if matches!(self.get(md).kind, TyKind::Tagged(_))
-                && self.tagged_matches_target_rec(m, target, depth + 1)
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn tagged_select_subtype(
-        &self,
-        tagged: TypeId,
-        subtype: TypeId,
-        strip: bool,
-    ) -> Option<TypeId> {
+    /// The member of `tagged` a value of type `subtype` is stored as: the
+    /// member itself, the one member equal to it without the error flag, or the
+    /// one member it is assignable to (spec 6.7.47.9), for a flexible
+    /// constant assignable to several the one its default type selects.
+    pub fn tagged_select_subtype(&self, tagged: TypeId, subtype: TypeId) -> Option<TypeId> {
         let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
             return None;
         };
-        let mut nassign = 0usize;
-        let mut selected = None;
-        for &m in members {
-            if m == subtype {
-                return Some(m);
+        if let Some(m) = self.tagged_direct_member(tagged, subtype) {
+            return Some(m);
+        }
+        let mut assignable = members.iter().filter(|&&m| self.is_assignable(m, subtype));
+        match (assignable.next(), assignable.next()) {
+            (Some(&m), None) => Some(m),
+            (Some(_), Some(_)) if self.is_flexible(subtype) => {
+                let def = self.default_concrete(subtype);
+                self.tagged_select_subtype(tagged, def)
             }
-            if self.is_assignable(m, subtype) {
-                selected = Some(m);
-                nassign += 1;
-            }
+            _ => None,
         }
-        if strip {
-            let stripped = self.strip_error(subtype);
-            for &m in members {
-                if self.strip_error(m) == stripped
-                    && (stripped != TypeId::VOID || self.is_error(m) == self.is_error(subtype))
-                {
-                    return Some(m);
-                }
-            }
-        }
-        if nassign == 1 {
-            return selected;
-        }
-        if nassign > 1 && self.is_flexible(subtype) {
-            let def = self.default_concrete(subtype);
-            return self.tagged_select_subtype(tagged, def, strip);
-        }
-        None
     }
 
-    /// What `target` selects in `tagged`: a direct member, a subset tagged
-    /// union, or else the member it is assignable to, entered when that member
-    /// is a tagged union other than `target`.
-    pub fn tagged_case_select(&self, tagged: TypeId, target: TypeId) -> TagSelect {
+    /// What the type test or match case `target` selects in `tagged`
+    /// (specification 6.7.36.14, 6.7.46.3): a direct member, a subset tagged
+    /// union, the member `target` equals when both are dealiased, or the
+    /// member that is a tagged union within which `target` selects. `None`
+    /// when it selects no member or two, which makes the test invalid.
+    pub fn tagged_case_select(&self, tagged: TypeId, target: TypeId) -> Option<TagSelect> {
+        self.tagged_case_select_rec(tagged, target, 0)
+    }
+
+    fn tagged_case_select_rec(
+        &self,
+        tagged: TypeId,
+        target: TypeId,
+        depth: u32,
+    ) -> Option<TagSelect> {
+        if depth > crate::hare::parse::depth_limit() {
+            return None;
+        }
         if let Some(m) = self.tagged_direct_member(tagged, target) {
-            return TagSelect::Member(m);
+            return Some(TagSelect::Member(m));
         }
         let td = self.dealias(target);
         if self.tagged_subset_compat(tagged, target)
             && let TyKind::Tagged(members) = &self.get(td).kind
         {
-            return TagSelect::Subset(members.clone());
+            return Some(TagSelect::Subset(members.clone()));
         }
-        let m = self
-            .tagged_select_subtype(tagged, target, false)
-            .or_else(|| self.tagged_select_subtype(tagged, target, true))
-            .unwrap_or(target);
-        let md = self.dealias(m);
-        if md != td && matches!(self.get(md).kind, TyKind::Tagged(_)) {
-            TagSelect::Within(m)
-        } else {
-            TagSelect::Member(m)
+        let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
+            return None;
+        };
+        let mut found = None;
+        for &m in members {
+            let md = self.dealias(m);
+            let hit = if md == td {
+                let void_err = self.strip_error(m) == TypeId::VOID
+                    && self.is_error(m) != self.is_error(target);
+                (!void_err).then_some(TagSelect::Member(m))
+            } else {
+                let nested = matches!(self.get(md).kind, TyKind::Tagged(_));
+                (nested && self.tagged_case_select_rec(m, target, depth + 1).is_some())
+                    .then_some(TagSelect::Within(m))
+            };
+            if hit.is_some() && found.is_some() {
+                return None;
+            }
+            found = found.or(hit);
         }
+        found
     }
 
     /// The first type of `tagged` that no type in `cases` selects: a member,
@@ -1078,10 +1152,10 @@ impl TypeStore {
             let mut whole = false;
             for &c in cases {
                 match self.tagged_case_select(tagged, c) {
-                    TagSelect::Member(s) => whole |= s == m,
-                    TagSelect::Subset(ss) => whole |= ss.contains(&m),
-                    TagSelect::Within(s) if s == m => within.push(c),
-                    TagSelect::Within(_) => {}
+                    Some(TagSelect::Member(s)) => whole |= s == m,
+                    Some(TagSelect::Subset(ss)) => whole |= ss.contains(&m),
+                    Some(TagSelect::Within(s)) if s == m => within.push(c),
+                    Some(TagSelect::Within(_)) | None => {}
                 }
             }
             if whole {
@@ -1095,6 +1169,55 @@ impl TypeStore {
             }
         }
         None
+    }
+
+    /// What a type test, assertion, or match case of `target` reaches in a tagged
+    /// union `from` or in the tagged union a pointer `from` refers to.
+    pub fn test_path(&self, from: TypeId, target: TypeId) -> Option<TagPath> {
+        match self.get(self.dealias(from)).kind {
+            TyKind::Tagged(_) => self.tag_path(from, target),
+            TyKind::Pointer { referent, .. }
+                if self.is_tagged(referent) && self.dealias(target) != TypeId::NULL =>
+            {
+                let want = self.pointer_case_referent(target);
+                let same = self.dealias(want) == self.dealias(referent);
+                if same {
+                    None
+                } else {
+                    self.tag_path(referent, want)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// What `target` reaches in `tagged` (`tagged_case_select`).
+    pub fn tag_path(&self, tagged: TypeId, target: TypeId) -> Option<TagPath> {
+        if let Some(wanted) = self.union_case_members(tagged, target) {
+            return Some(TagPath::Any(self.case_paths(tagged, &wanted)));
+        }
+        match self.tagged_case_select(tagged, target)? {
+            TagSelect::Member(m) => Some(TagPath::Member(m)),
+            TagSelect::Within(m) => Some(TagPath::Within(m, Box::new(self.tag_path(m, target)?))),
+            TagSelect::Subset(ms) => Some(TagPath::Any(self.case_paths(tagged, &ms))),
+        }
+    }
+
+    /// The members of `tagged` that are or hold one of `wanted`, in its order.
+    fn case_paths(&self, tagged: TypeId, wanted: &[TypeId]) -> Vec<CaseMember> {
+        let TyKind::Tagged(level) = &self.get(self.dealias(tagged)).kind else {
+            return Vec::new();
+        };
+        let path = |m| {
+            if wanted.contains(&m) {
+                Some(CaseMember::Is(m))
+            } else if self.tagged_holds_any(m, wanted) {
+                Some(CaseMember::Holds(m, self.case_paths(m, wanted)))
+            } else {
+                None
+            }
+        };
+        level.iter().filter_map(|&m| path(m)).collect()
     }
 
     /// The type a match case on a pointer to a tagged union selects in the
@@ -1149,13 +1272,7 @@ impl TypeStore {
                     && self.size_of(to) >= self.size_of(from)
             }
             TyKind::Prim(PrimType::F64) => self.is_float(from),
-            TyKind::Prim(PrimType::Rune) => matches!(
-                self.get(from).kind,
-                TyKind::Enum {
-                    storage: TypeId::RUNE,
-                    ..
-                }
-            ),
+            TyKind::Prim(PrimType::Rune) => self.enum_storage(from) == TypeId::RUNE,
             TyKind::Prim(PrimType::Void) => {
                 to == from && self.is_error(to_orig) == self.is_error(from_orig)
             }
@@ -1169,8 +1286,7 @@ impl TypeStore {
                 kind: to_kind,
             } => self.array_assignable(to_elem, to_kind, from),
             TyKind::Tagged(_) => {
-                self.tagged_select_subtype(to_orig, from_orig, true)
-                    .is_some()
+                self.tagged_select_subtype(to_orig, from_orig).is_some()
                     || self.tagged_subset_compat(to_orig, from_orig)
             }
             TyKind::Alias {
@@ -1269,7 +1385,7 @@ impl TypeStore {
     pub fn flexible_fits(&self, target: TypeId, flex: TypeId) -> bool {
         let td = self.dealias(target);
         if matches!(self.get(td).kind, TyKind::Tagged(_)) {
-            return self.tagged_select_subtype(target, flex, true).is_some();
+            return self.tagged_select_subtype(target, flex).is_some();
         }
         match self.get(flex).kind {
             TyKind::IconConst { min, max } => {
@@ -1291,15 +1407,8 @@ impl TypeStore {
             }
             TyKind::Fconst => self.is_float(td),
             TyKind::Rconst(ch) => {
-                if td == TypeId::RUNE
+                if self.enum_storage(td) == TypeId::RUNE
                     || matches!(self.get(td).kind, TyKind::Rconst(_))
-                    || matches!(
-                        self.get(td).kind,
-                        TyKind::Enum {
-                            storage: TypeId::RUNE,
-                            ..
-                        }
-                    )
                 {
                     return true;
                 }
@@ -1315,6 +1424,50 @@ impl TypeStore {
         }
     }
 
+    /// How `from` casts to `to` when either is a tagged union (specification
+    /// 6.7.36.7): into the member of `to` that `from` selects, out of the member
+    /// of `from` that `to` selects, or between tagged unions one of whose member
+    /// sets holds the other.
+    pub fn tagged_cast(&self, to: TypeId, from: TypeId) -> Option<TagConv> {
+        if self.is_tagged(to)
+            && let Some(m) = self.tagged_select_subtype(to, from)
+        {
+            return Some(TagConv::Into(m));
+        }
+        if self.is_tagged(from)
+            && let Some(m) = self.tagged_select_subtype(from, to)
+        {
+            return Some(TagConv::OutOf(m));
+        }
+        if self.tagged_subset_compat(to, from) {
+            return Some(TagConv::Widen);
+        }
+        self.tagged_subset_compat(from, to)
+            .then_some(TagConv::Narrow)
+    }
+
+    /// What each member of `from` becomes in `to`, a tagged union or not, under the
+    /// result type reduction (6.10): itself, or the nullable pointer that removed it.
+    pub fn reduced_members(&self, from: TypeId, to: TypeId) -> Vec<(TypeId, Option<TypeId>)> {
+        let members = |t: TypeId| match &self.get(self.dealias(t)).kind {
+            TyKind::Tagged(ms) => ms.clone(),
+            _ => alloc::vec![self.dealias(t)],
+        };
+        let widens = |m: TypeId, t: TypeId| {
+            matches!(
+                (&self.get(m).kind, &self.get(t).kind),
+                (
+                    TyKind::Pointer { referent: a, nullable: false },
+                    TyKind::Pointer { referent: b, nullable: true },
+                ) if a == b
+            )
+        };
+        let targets = members(to);
+        let find = |hit: &dyn Fn(TypeId) -> bool| targets.iter().copied().find(|&t| hit(t));
+        let image = |m| find(&|t| t == m).or_else(|| find(&|t| widens(m, t)));
+        members(from).into_iter().map(|m| (m, image(m))).collect()
+    }
+
     pub fn is_castable(&self, to_orig: TypeId, from_orig: TypeId) -> Option<TypeId> {
         if matches!(to_orig, TypeId::INVALID | TypeId::UNDEFINED) {
             return Some(to_orig);
@@ -1324,24 +1477,10 @@ impl TypeStore {
         if matches!(self.get(from_d).kind, TyKind::Tagged(_))
             || matches!(self.get(to_d).kind, TyKind::Tagged(_))
         {
-            if matches!(self.get(from_d).kind, TyKind::Tagged(_))
-                && matches!(self.get(to_d).kind, TyKind::Tagged(_))
-                && (self.tagged_subset_compat(to_orig, from_orig)
-                    || self.tagged_subset_compat(from_orig, to_orig))
-            {
-                return Some(to_orig);
-            }
-            if matches!(self.get(to_d).kind, TyKind::Tagged(_))
-                && let Some(sub) = self.tagged_select_subtype(to_orig, from_orig, true)
-            {
-                return Some(sub);
-            }
-            if matches!(self.get(from_d).kind, TyKind::Tagged(_))
-                && let Some(sub) = self.tagged_select_subtype(from_orig, to_orig, true)
-            {
-                return Some(sub);
-            }
-            return None;
+            return self.tagged_cast(to_orig, from_orig).map(|c| match c {
+                TagConv::Into(m) | TagConv::OutOf(m) => m,
+                TagConv::Widen | TagConv::Narrow | TagConv::Remap(_) => to_orig,
+            });
         }
         if to_d == from_d {
             return Some(to_orig);

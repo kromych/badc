@@ -31,7 +31,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x18, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	xorl	%edi, %edi
                	movl	$0x2, %esi
@@ -40,7 +40,7 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	leaq	<rip>, %rsi
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	movq	%rbx, %rdi
                	leaq	<rip>, %rsi
                	callq	<addr>
@@ -49,12 +49,12 @@ Disassembly of section .text:
                	xorl	%esi, %esi
                	leaq	-<rip>, %rdx # <addr>
                	xorl	%ecx, %ecx
-               	callq	*%r12
+               	callq	*%rbp
                	movq	0x10(%rsp), %rdi
                	leaq	0x18(%rsp), %rsi
                	callq	*%rbx
                	movq	0x18(%rsp), %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq

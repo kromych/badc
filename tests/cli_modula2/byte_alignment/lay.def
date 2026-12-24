@@ -1,0 +1,9 @@
+DEFINITION MODULE FOR "C" lay ;
+
+FROM SYSTEM IMPORT ADDRESS ;
+
+(* Print `name`, `size`, `field`'s offset from `base`, and whether `n`
+   divides `field`'s address. *)
+PROCEDURE show (name: ARRAY OF CHAR; base, field: ADDRESS; n, size: CARDINAL) ;
+
+END lay.

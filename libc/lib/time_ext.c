@@ -10,10 +10,9 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
-#include <string.h>
 #include <sys/time.h>
 #include <time.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 // FILETIME counts 100 ns ticks from 1601-01-01; the Unix epoch is this
 // many ticks later.
@@ -172,8 +171,8 @@ int gettimeofday(struct timeval *restrict tv, void *restrict tz) {
     return 0;
 }
 
-// msvcrt keeps localtime's, gmtime's, ctime's and asctime's results per
-// thread, so a copy taken at once is the caller's alone.
+// msvcrt keeps localtime's and gmtime's results per thread, so a copy
+// taken at once is the caller's alone.
 struct tm *localtime_r(const time_t *t, struct tm *result) {
     struct tm *p = localtime(t);
     if (!p) {
@@ -192,30 +191,25 @@ struct tm *gmtime_r(const time_t *t, struct tm *result) {
     return result;
 }
 
-char *ctime_r(const time_t *t, char *buf) {
-    char *p = ctime(t);
-    if (!p) {
-        return NULL;
-    }
-    // ctime's text is the 26 bytes of "Www Mmm dd hh:mm:ss yyyy\n\0".
-    memcpy(buf, p, 26);
-    return buf;
-}
-
-char *asctime_r(const struct tm *restrict tm, char *restrict buf) {
-    char *p = asctime(tm);
-    if (!p) {
-        return NULL;
-    }
-    memcpy(buf, p, 26);
-    return buf;
-}
-
 
 int timespec_get(struct timespec *ts, int base) {
     if (base != TIME_UTC || clock_gettime(CLOCK_REALTIME, ts))
         return 0;
     return base;
 }
+
+// The UCRT's accessor of the seconds west of UTC, which msvcrt.dll's
+// conversions and tzset store in its `_timezone`.
+errno_t __c5__get_timezone(long *seconds) {
+    if (!seconds)
+        return EINVAL;
+    *seconds = timezone;
+    return 0;
+}
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5__get_timezone) __c5_weak__get_timezone __asm__("_get_timezone")
+    __attribute__((weak, alias("__c5__get_timezone")));
 
 #endif

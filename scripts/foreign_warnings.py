@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write src/c5/diag/foreign_names.rs: the warning options gcc and clang
+"""Write src/badc_codegen/diag/foreign_names.rs: the warning options gcc and clang
 define, which tell a name badc does not implement from a misspelling.
 
     gcc -Q --help=warnings < /dev/null > gcc.txt
@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "src" / "c5" / "diag" / "foreign_names.rs"
+OUT = ROOT / "src" / "badc_codegen" / "diag" / "foreign_names.rs"
 
 
 def gcc_names(text: str) -> set[str]:

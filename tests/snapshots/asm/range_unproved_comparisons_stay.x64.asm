@@ -59,12 +59,10 @@ Disassembly of section .text:
                	movq	%rcx, 0x8(%rsp)
                	leaq	0x8(%rsp), %rax
                	movq	%rax, <rip> # <addr>
-               	movq	0x8(%rsp), %rdx
-               	cmpq	$0x64, %rdx
+               	cmpq	$0x64, 0x8(%rsp)
                	jge	<addr>
                	movq	$0x100, (%rax)          # imm = 0x100
-               	movq	0x8(%rsp), %rax
-               	cmpq	$0x64, %rax
+               	cmpq	$0x64, 0x8(%rsp)
                	jge	<addr>
                	movl	$0x3, %eax
                	testl	%eax, %eax

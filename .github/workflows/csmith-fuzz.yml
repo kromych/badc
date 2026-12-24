@@ -15,9 +15,10 @@ name: csmith-fuzz
 #
 # Each lane runs the harness's legs one after another (`csmith_fuzz.py
 # --leg`): the default, an inlining cap of 4096, a codegen_test badc under
-# two registers per bank with the allocation check on, and csmith 2.4.0's
-# GNU extensions. A leg's name joins its findings' signatures, so the week's
-# issue holds each leg's findings apart. Ubuntu packages csmith 2.3.0, which
+# two registers per bank with the allocation check on and its per-function
+# work on four threads, and csmith 2.4.0's GNU extensions. A leg's name
+# joins its findings' signatures, so the week's issue holds each leg's
+# findings apart. Ubuntu packages csmith 2.3.0, which
 # has none of those extensions; 2.4.0 is master past the last tag, built at
 # CSMITH_COMMIT and cached.
 

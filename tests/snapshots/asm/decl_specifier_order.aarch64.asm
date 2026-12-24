@@ -97,11 +97,11 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x1                // =1
-               	stur	w0, [x29, #-0x18]
-               	stur	w0, [x29, #-0x30]
-               	ldursw	x0, [x29, #-0x18]
+               	str	w0, [sp, #0x18]
+               	str	w0, [sp]
+               	ldrsw	x0, [sp, #0x18]
                	add	x0, x0, #0x2
-               	sub	x1, x29, #0x30
+               	mov	x1, sp
                	ldar	w1, [x1]
                	add	x0, x0, x1
                	cmp	w0, #0x4
@@ -111,17 +111,17 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x4                // =4
-               	stur	w0, [x29, #-0x28]
-               	stur	w0, [x29, #-0x20]
-               	stur	w0, [x29, #-0x10]
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x28]
-               	ldursw	x1, [x29, #-0x20]
+               	str	w0, [sp, #0x8]
+               	str	w0, [sp, #0x10]
+               	str	w0, [sp, #0x20]
+               	str	w0, [sp, #0x28]
+               	ldrsw	x0, [sp, #0x8]
+               	ldrsw	x1, [sp, #0x10]
                	add	x0, x0, x1
-               	sub	x1, x29, #0x10
+               	add	x1, sp, #0x20
                	ldar	w1, [x1]
                	add	x0, x0, x1
-               	sub	x1, x29, #0x8
+               	add	x1, sp, #0x28
                	ldar	w1, [x1]
                	add	x0, x0, x1
                	add	x0, x0, #0x4

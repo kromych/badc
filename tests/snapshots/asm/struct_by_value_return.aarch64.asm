@@ -17,8 +17,8 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x0, [sp, #0x8]
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -36,9 +36,8 @@ Disassembly of section .text:
 
 <sum_pair_pair>:
                	lsr	x2, x0, #32
-               	add	x0, x0, x1
+               	add	w0, w0, w1
                	add	x1, x2, x1, lsr #32
-               	mov	w0, w0
                	orr	x0, x0, x1, lsl #32
                	ret
 

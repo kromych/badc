@@ -27,20 +27,31 @@ fuzzing, the benchmarks, CI, and the checks to run before a push.
 cargo test --features full
 ```
 
-`--features full` builds every suite. Without it, `cargo test` builds the
-default feature set and leaves out the suites that write native images: the
-backends, the linker, DWARF, and the `tests/cli_*.rs` suites that run the
-`badc` binary.
+`--features full` builds the driver and includes the native and WebAssembly
+backend tests. With the default features, `cargo test` skips the suites that
+need the driver, linker, or image writers.
 
-`python3 scripts/cargo_test.py --features full` runs the same tests and also
+The [other languages](languages.md) have their own features. These commands
+test the Zig driver and WebAssembly output from all five opt-in frontends.
+
+```sh
+cargo test --features "full zig" --test cli_zig
+cargo test --features "full modula2 hare c3 zig fortran" --test cli_wasm_frontends
+```
+
+The WebAssembly tests compile and link even without Node.js. They use Node.js
+to run freestanding modules and WASI commands when the engine supports them.
+
+`python3 scripts/cargo_test.py --features full` runs the `full` suites and also
 fails a test binary that exits 0 before reporting every test it announced,
 which `cargo test` lets pass. A test still running 30 minutes after libtest
 names it as slow stops the run's process group and fails it, naming the test.
 CI and the local gate run the tests this way.
 
-A release build, `cargo test --release --features full`, adds a few tests that
-are too slow in a debug build: calls with large stack-argument areas, and the
-checks that the front end's cost grows linearly with input size. A debug build
+A release build, `cargo test --release --features full`, runs a few tests that a
+debug build compiles and ignores as too slow there: calls with large
+stack-argument areas, and the checks that the front end's cost grows linearly
+with input size. A debug build
 checks the `debug_assert!` invariants and the register allocation of every
 function it compiles (`check_allocation`), which a release build skips, so run
 both. A release build with the `codegen_test` feature runs the allocation check
@@ -320,8 +331,8 @@ build comparisons from the Linux runners.
 | `build badc` | all five, and `ubuntu-24.04` | the release binary that later jobs use |
 | `test` | all five | the test suites in a debug build, the `--no-default-features` build, and most demo smokes |
 | `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
-| `feature combos` | Linux x86-64 | `scripts/feature_combos.py`: the default features, none, each feature alone, the examples, and all features; `cargo package --all-features`; the playground's crate for `wasm32-unknown-unknown` |
-| `frontends` | Linux x86-64, macOS, Windows x64 | with `--features "full modula2 hare c3"`: clippy and `cargo doc` (Linux), the frontends' unit and CLI tests, the Modula-2 suites, the Hare toolchain (Linux), and the C3 compiler and C3's suites (Linux and macOS) |
+| `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, `cargo package --all-features`, and the playground crate for `wasm32-unknown-unknown`. |
+| `frontends` | all five | Runs unit and CLI tests with all five opt-in frontends, including shared debugger and WebAssembly checks. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |
 | demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
@@ -340,6 +351,11 @@ through the artifact `fmt + clippy` names after each pull request run's tree,
 and `perf records of the verified tree` files that run's perf records under
 the pushed commit. A merge onto a `master` that moved since the pull request's
 last run gives another tree, and the full run follows.
+
+`.github/workflows/zig-fixpoint.yml` runs `demos/zig/fixpoint.py` on Linux
+x86-64 on demand and on a pull request labeled `zig-fixpoint`: Zig 0.17.1
+bootstrapped through badc and through the system `cc` must build
+byte-identical compilers. Its header gives the measured times and sizes.
 
 ## Before a push
 
@@ -379,9 +395,9 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 |---|---|---|---|
 | `cargo clippy --all-targets --features full -- -D warnings` | yes | | |
 | `cargo doc --no-deps --features full --document-private-items` with `-D warnings`, `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
-| `scripts/feature_combos.py`, as CI's `feature combos` | yes | | |
+| `scripts/feature_combos.py` and `scripts/backend_layers.py`, as in CI's `feature combos` | yes | | |
 | release build, then `scripts/cargo_test.py` in release and in debug | yes | yes | yes |
-| the frontends' badc, unit tests, and CLI tests with `--features "full modula2 hare c3"`, as CI's `frontends` | yes | yes | yes |
+| the frontends' badc, unit tests, and CLI tests with `--features "full modula2 hare c3 zig fortran"`, as CI's `frontends` | yes | yes | yes |
 | `scripts/shape_fuzz.py --count 20` | yes | | yes |
 | the library tests in release with `--features "codegen_test full"` under `BADC_MAX_GPR=2 BADC_MAX_FPR=2`, and under N = 4 with the x86-64 scratch pair first and every allocation checked, as CI's `pressure` jobs | yes | | |
 | the gating demos, run concurrently by `scripts/run_demos.py` | yes | yes | yes |
@@ -392,8 +408,8 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per
 architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), the
-Modula-2, Hare, and C3 frontends' suites, Tcl, edk2, SymCrypt, QEMU at `-O0`
-and at `-O`, BearSSL, SQLite, Lua, miniz, Monocypher, stb, TweetNaCl,
+Modula-2, Hare, C3, Zig, and Fortran frontends' suites, Tcl, edk2, SymCrypt,
+QEMU at `-O0` and at `-O`, BearSSL, SQLite, Lua, miniz, Monocypher, stb, TweetNaCl,
 QuickJS, raylib, curl, libmill, libdill, coroutines, nasm, bzip2, kissfft,
 gui_hello, nt_loader, System Informer, the demo kernel, TinyCC, chibicc,
 uemacs, and picocom; each runs on the

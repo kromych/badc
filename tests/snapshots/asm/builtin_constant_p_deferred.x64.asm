@@ -32,7 +32,7 @@ Disassembly of section .text:
                	movl	0x8(%rsp), %eax
                	movl	0x8(%rsp), %eax
                	movl	0x8(%rsp), %eax
-               	addq	%rax, %rax
+               	addl	%eax, %eax
                	movl	$0x400, %edx            # imm = 0x400
                	cmpl	$0x2a, %eax
                	movq	%rcx, %rax

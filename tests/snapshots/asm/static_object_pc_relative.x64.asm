@@ -70,8 +70,7 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	movslq	<rip>, %rcx # <addr>
                	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	addq	<rip>, %rax # <addr>
                	movslq	<rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	movslq	<rip>, %rcx # <addr>
@@ -127,14 +126,14 @@ Disassembly of section .text:
 
 <counter>:
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	retq
 
 <vol>:
                	movl	$0x5, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
                	retq

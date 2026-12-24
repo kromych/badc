@@ -28,8 +28,7 @@ Disassembly of section .text:
 <dispatch>:
                	movslq	%edi, %rdi
                	leaq	<rip>, %rax # <addr>
-               	movq	(%rax,%rdi,8), %rax
-               	jmpq	*%rax
+               	jmpq	*(%rax,%rdi,8)
                	movl	$0xb, %eax
                	retq
                	movl	$0xc, %eax
@@ -38,8 +37,7 @@ Disassembly of section .text:
 <sectioned>:
                	movslq	%edi, %rdi
                	leaq	<rip>, %rax # <addr>
-               	movq	(%rax,%rdi,8), %rax
-               	jmpq	*%rax
+               	jmpq	*(%rax,%rdi,8)
                	movl	$0x14, %eax
                	retq
                	movl	$0x15, %eax
@@ -52,8 +50,7 @@ Disassembly of section .text:
 <ranged>:
                	movslq	%edi, %rdi
                	leaq	<rip>, %rax # <addr>
-               	movq	(%rax,%rdi,8), %rax
-               	jmpq	*%rax
+               	jmpq	*(%rax,%rdi,8)
                	movl	$0x3, %eax
                	retq
                	movl	$0x5, %eax

@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use super::ast::{CompilationUnit, DeclKind, Import, Selector, StmtKind, UnitKind};
 use super::diag::ParseError;
 use super::parser::{ParseOptions, parse_with_options};
+use super::token::Dialect;
 
 /// The unit number of the bundled library's sources.
 pub const STDLIB_UNIT: u32 = u32::MAX;
@@ -286,6 +287,15 @@ pub fn resolve_stdlib_modules_opt(
     user_impls: &[CompilationUnit],
     main: Option<&CompilationUnit>,
 ) -> Result<(Vec<CompilationUnit>, Vec<CompilationUnit>), Vec<ParseError>> {
+    resolve_stdlib_modules_for_target(user_defs, user_impls, main, crate::Target::host())
+}
+
+pub fn resolve_stdlib_modules_for_target(
+    user_defs: &[CompilationUnit],
+    user_impls: &[CompilationUnit],
+    main: Option<&CompilationUnit>,
+    target: crate::Target,
+) -> Result<(Vec<CompilationUnit>, Vec<CompilationUnit>), Vec<ParseError>> {
     let mut provided_defs: BTreeSet<String> = BTreeSet::new();
     let mut provided_impls: BTreeSet<String> = BTreeSet::new();
     for u in user_defs {
@@ -325,10 +335,20 @@ pub fn resolve_stdlib_modules_opt(
         let Some(std_mod) = find_std_module(&name) else {
             continue;
         };
-        let def_unit = parse_with_options(std_mod.def, ParseOptions::iso().with_unit(STDLIB_UNIT))?;
+        // The bundled modules are ISO Modula-2 with gm2's optional parameters,
+        // the notation ISO's own COROUTINES definition uses.
+        let opts = || {
+            ParseOptions {
+                dialect: Dialect::Gm2Iso,
+                ..ParseOptions::iso()
+            }
+            .with_unit(STDLIB_UNIT)
+            .with_target(target)
+        };
+        let def_unit = parse_with_options(std_mod.def, opts())?;
         collect_unit_imports(&def_unit, &mut queue);
         let imp_unit = if !std_mod.imp.is_empty() && !provided_impls.contains(&name) {
-            let iu = parse_with_options(std_mod.imp, ParseOptions::iso().with_unit(STDLIB_UNIT))?;
+            let iu = parse_with_options(std_mod.imp, opts())?;
             collect_unit_imports(&iu, &mut queue);
             Some(iu)
         } else {
@@ -1156,25 +1176,30 @@ END EXCEPTIONS.
 
 const EXCEPTIONS_IMP: &str = "
 IMPLEMENTATION MODULE EXCEPTIONS;
-FROM SYSTEM IMPORT ADR;
+FROM SYSTEM IMPORT ADDRESS, ADR, CAST;
 IMPORT __M2RT;
 
 TYPE
-  ExceptionSource = LONGCARD;
+  ExceptionSource = ADDRESS;
+
+PROCEDURE Number(source: ExceptionSource): CARDINAL;
+BEGIN
+  RETURN VAL(CARDINAL, CAST(LONGCARD, source))
+END Number;
 
 PROCEDURE AllocateSource(VAR newSource: ExceptionSource);
 BEGIN
-  newSource := VAL(LONGCARD, __M2RT.ExcAllocSource())
+  newSource := CAST(ADDRESS, VAL(LONGCARD, __M2RT.ExcAllocSource()))
 END AllocateSource;
 
 PROCEDURE RAISE(source: ExceptionSource; number: ExceptionNumber; message: ARRAY OF CHAR);
 BEGIN
-  __M2RT.ExcRaise(VAL(CARDINAL, source), number, ADR(message[0]), HIGH(message) + 1)
+  __M2RT.ExcRaise(Number(source), number, ADR(message[0]), HIGH(message) + 1)
 END RAISE;
 
 PROCEDURE IsCurrentSource(source: ExceptionSource): BOOLEAN;
 BEGIN
-  RETURN __M2RT.ExcIsHandling() AND (__M2RT.ExcCurrentSource() = VAL(CARDINAL, source))
+  RETURN __M2RT.ExcIsHandling() AND (__M2RT.ExcCurrentSource() = Number(source))
 END IsCurrentSource;
 
 PROCEDURE CurrentNumber(source: ExceptionSource): ExceptionNumber;

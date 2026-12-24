@@ -249,7 +249,42 @@ fn ctfe_rejects_impure_and_nonterminating_calls() {
     );
 }
 
-fn compile_and_ipsccp(src: &str) -> (crate::Program, Vec<crate::c5::ir::FunctionSsa>, usize) {
+/// A compile-time evaluation that reaches a function of another unit or of
+/// the C library, directly, through the library's binding or through a
+/// pointer, is refused as the external call it is.
+#[test]
+fn ctfe_refuses_an_external_call_by_any_path() {
+    for body in [
+        "extern int ext_inc(int x);\n\
+         constexpr int f(int x) { return ext_inc(x); }",
+        "#include <stdlib.h>\n\
+         constexpr int f(int x) { return atoi(\"12\") + x; }",
+        "extern int ext(int x);\n\
+         constexpr int twice(int x) { return x * 2; }\n\
+         constexpr int f(int x) { return ext(x); }",
+        "constexpr int later(int x);\n\
+         constexpr int f(int x) { return later(x); }\n\
+         constexpr int twice(int x) { return x * 2; }",
+        "#include <string.h>\n\
+         constexpr int f(int x) {\n\
+             int (*fp)(const char *, const char *) = strcmp;\n\
+             return fp(\"a\", \"b\") + x;\n\
+         }",
+    ] {
+        assert_c23_err(
+            &format!("{body}\nconstexpr int g = f(1);\n"),
+            "CTFE: cannot call external function",
+        );
+    }
+}
+
+fn compile_and_ipsccp(
+    src: &str,
+) -> (
+    crate::Program,
+    Vec<crate::badc_codegen::ir::FunctionSsa>,
+    usize,
+) {
     let opts = CompileOptions::default()
         .with_std(CStd(Some(202311)))
         .with_optimize(true);
@@ -257,22 +292,23 @@ fn compile_and_ipsccp(src: &str) -> (crate::Program, Vec<crate::c5::ir::Function
         .compile()
         .unwrap_or_else(|e| panic!("compile failed: {e}\nsource:\n{src}"));
     let mut funcs =
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, Target::host(), false, true)
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&prog, Target::host(), false, true)
             .expect("produce_ssa_funcs");
     for f in &mut funcs {
-        crate::c5::codegen::ssa::mem2reg::run(f);
+        crate::badc_codegen::ssa::mem2reg::run(f);
     }
-    let res = crate::c5::codegen::passes::ipsccp::run(
+    let res = crate::badc_codegen::passes::ipsccp::run(
+        crate::badc_backend::vm::run_ctfe_call,
         &mut funcs,
         &prog,
         Target::host(),
         &Default::default(),
     );
     for f in &funcs {
-        crate::c5::codegen::ssa::verify::check(f)
+        crate::badc_codegen::ssa::verify::check(f)
             .unwrap_or_else(|e| panic!("SSA verify failed on `{}`: {e}", f.name));
     }
-    (prog, funcs, res.rewrites)
+    (prog, funcs, res.touched.len())
 }
 
 #[test]
@@ -296,11 +332,11 @@ fn ipsccp_opportunistic_ctfe_fixed_point_chain() {
             if (r != 120) unreachable_canary();\n\
             return r;\n\
         }\n";
-    let (_prog, funcs, rewrites) = compile_and_ipsccp(src);
-    assert!(rewrites > 0, "expected IPSCCP rewrites");
+    let (_prog, funcs, touched) = compile_and_ipsccp(src);
+    assert!(touched > 0, "expected IPSCCP to rewrite a function");
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let has_call_to_fgh = main_fn.insts.iter().any(|inst| {
-        matches!(inst, crate::c5::ir::Inst::Call { target_pc, .. }
+        matches!(inst, crate::badc_codegen::ir::Inst::Call { target_pc, .. }
             if funcs.iter().any(|f| f.ent_pc == *target_pc && matches!(f.name.as_str(), "f" | "g" | "h")))
     });
     assert!(
@@ -320,18 +356,18 @@ fn ipsccp_per_site_ctfe_with_distinct_arguments() {
         int main(void) {\n\
             return fib(10) + fib(8);\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let any_call = main_fn
         .insts
         .iter()
-        .any(|inst| matches!(inst, crate::c5::ir::Inst::Call { .. }));
+        .any(|inst| matches!(inst, crate::badc_codegen::ir::Inst::Call { .. }));
     assert!(!any_call, "expected both fib(10) and fib(8) to fold");
     assert!(
         main_fn
             .insts
             .iter()
-            .any(|inst| matches!(inst, crate::c5::ir::Inst::Imm(76))),
+            .any(|inst| matches!(inst, crate::badc_codegen::ir::Inst::Imm(76))),
         "expected fib(10) + fib(8) == 76"
     );
 }
@@ -351,12 +387,12 @@ fn ipsccp_path_sensitive_purity_preserves_impure_call() {
             int b = maybe_mutate(1);\n\
             return (a == 42 && b == 10 && g == 7) ? 0 : 1;\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let call_count = main_fn
         .insts
         .iter()
-        .filter(|inst| matches!(inst, crate::c5::ir::Inst::Call { .. }))
+        .filter(|inst| matches!(inst, crate::badc_codegen::ir::Inst::Call { .. }))
         .count();
     assert_eq!(
         call_count, 1,
@@ -378,13 +414,13 @@ fn ipsccp_trapping_call_does_not_error_or_fold() {
             if (ok != 5) bad = safe_div(1, 0);\n\
             return ok + bad == 5 ? 0 : 1;\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     assert!(
         main_fn
             .insts
             .iter()
-            .any(|inst| matches!(inst, crate::c5::ir::Inst::Imm(5))),
+            .any(|inst| matches!(inst, crate::badc_codegen::ir::Inst::Imm(5))),
         "expected safe_div(20, 4) to fold to 5"
     );
     assert_eq!(run_c23(src), 0);
@@ -403,16 +439,46 @@ fn ipsccp_parameter_range_lattice_settles_guard() {
         int main(void) {\n\
             return check(2) + check(5);\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let check_fn = funcs.iter().find(|f| f.name == "check").expect("check");
     // The entry block's branch `if (x > 10)` must be folded to an unconditional Jmp.
     assert!(
         matches!(
             check_fn.blocks[0].terminator,
-            crate::c5::ir::Terminator::Jmp(_)
+            crate::badc_codegen::ir::Terminator::Jmp(_)
         ),
         "expected parameter range [2, 5] to fold `x > 10` to an unconditional jump"
     );
+}
+
+/// A byte load carries [0, 255] and the add [2, 257] into the return of
+/// `len`, which bounds the parameter of `check`: both guards settle.
+#[test]
+fn ipsccp_return_range_of_a_loaded_byte_settles_the_callee_guards() {
+    let src = "\
+        extern void unreachable_canary(void);\n\
+        int sink;\n\
+        __attribute__((noinline)) static int len(const unsigned char *c) { return 2 + c[1]; }\n\
+        __attribute__((noinline)) static void check(int n) {\n\
+            if (n < 2 || n > 257) unreachable_canary();\n\
+            sink = n;\n\
+        }\n\
+        int main(int argc, char **argv) {\n\
+            (void)argc;\n\
+            check(len((const unsigned char *)argv[0]));\n\
+            return 0;\n\
+        }\n";
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
+    let check_fn = funcs.iter().find(|f| f.name == "check").expect("check");
+    let mut b = 0;
+    for _ in 0..check_fn.blocks.len() {
+        match check_fn.blocks[b].terminator {
+            crate::badc_codegen::ir::Terminator::Jmp(t) => b = t as usize,
+            crate::badc_codegen::ir::Terminator::Return(_) => return,
+            t => panic!("block {b} of `check` ends in {t:?}"),
+        }
+    }
+    panic!("`check` does not reach its return");
 }
 
 #[test]
@@ -432,12 +498,12 @@ fn ipsccp_addr_const_data_and_string_ctfe() {
             int b = cstrlen(\"hello\");\n\
             return a + b;\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let any_call = main_fn
         .insts
         .iter()
-        .any(|inst| matches!(inst, crate::c5::ir::Inst::Call { .. }));
+        .any(|inst| matches!(inst, crate::badc_codegen::ir::Inst::Call { .. }));
     assert!(
         !any_call,
         "expected dbl(TAB[2]) and cstrlen(\"hello\") to fold"
@@ -446,7 +512,7 @@ fn ipsccp_addr_const_data_and_string_ctfe() {
         main_fn
             .insts
             .iter()
-            .any(|inst| matches!(inst, crate::c5::ir::Inst::Imm(19))),
+            .any(|inst| matches!(inst, crate::badc_codegen::ir::Inst::Imm(19))),
         "expected dbl(7) + cstrlen(\"hello\") == 19"
     );
 }
@@ -465,21 +531,57 @@ fn ipsccp_known_bits_alignment_and_flags() {
             return low + set;\n\
         }\n\
         int main(int argc, char **argv) { (void)argv; return check_align(argc, argc); }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let f = funcs
         .iter()
         .find(|f| f.name == "check_align")
         .expect("check_align");
     assert!(
-        matches!(f.blocks[0].terminator, crate::c5::ir::Terminator::Jmp(_)),
+        matches!(
+            f.blocks[0].terminator,
+            crate::badc_codegen::ir::Terminator::Jmp(_)
+        ),
         "expected KnownBits to fold `((x << 3) & 7) != 0` to unconditional Jmp"
     );
     assert!(
         f.insts
             .iter()
-            .any(|inst| matches!(inst, crate::c5::ir::Inst::Imm(4))),
+            .any(|inst| matches!(inst, crate::badc_codegen::ir::Inst::Imm(4))),
         "expected `low + set` to fold to 4"
     );
+}
+
+#[test]
+fn ipsccp_a_kept_call_passes_its_arguments_to_the_callee() {
+    // `f(x, 1)` takes `f`'s unknown return while `x` is still unsettled;
+    // once `h` returns 0 the call evaluates to 0 at compile time, but its
+    // value is already unknown, so the call stays and `f`'s first parameter
+    // is not the 17188 the other call passes.
+    let src = "\
+        static volatile long vol = 3;\n\
+        __attribute__((noinline)) static long f(long a, long b) { return a * b; }\n\
+        __attribute__((noinline)) static long h(long p) { return p & 0; }\n\
+        int main(void) {\n\
+            long x = h(vol);\n\
+            long r1 = f(17188, vol);\n\
+            long r2 = f(x, 1);\n\
+            return r1 == 51564 && r2 == 0;\n\
+        }\n";
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
+    let f = funcs.iter().find(|f| f.name == "f").expect("f");
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let calls_f = (main_fn.insts.iter())
+        .filter(
+            |i| matches!(i, crate::badc_codegen::ir::Inst::Call { target_pc, .. } if *target_pc == f.ent_pc),
+        )
+        .count();
+    assert_eq!(calls_f, 2, "both calls of `f` stay");
+    assert_eq!(
+        f.const_params & 1,
+        0,
+        "`f`'s first parameter is not constant"
+    );
+    assert_eq!(run_c23(src), 1);
 }
 
 #[test]
@@ -496,12 +598,12 @@ fn ipsccp_replaces_uses_of_constant_returning_impure_call() {
             int r = bump_and_zero();\n\
             return r;\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let call_v = main_fn
         .insts
         .iter()
-        .position(|inst| matches!(inst, crate::c5::ir::Inst::Call { .. }))
+        .position(|inst| matches!(inst, crate::badc_codegen::ir::Inst::Call { .. }))
         .expect("impure call must be preserved") as u32;
     // The return terminator must no longer read `call_v` directly.
     let reads_call = main_fn
@@ -578,12 +680,12 @@ fn ctfe_rejects_reading_relocated_pointer_slot_in_const_struct() {
             return p->s[0];\n\
         }\n\
         int main(void) { return first_ch(&TAB) == 'h' ? 0 : 1; }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let has_call = main_fn
         .insts
         .iter()
-        .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. }));
+        .any(|i| matches!(i, crate::badc_codegen::ir::Inst::Call { .. }));
     assert!(
         has_call,
         "CTFE must not fold a call that reads a relocated pointer slot"
@@ -603,12 +705,12 @@ fn ipsccp_ctfe_does_not_fold_pointer_returning_helpers() {
             return (a[0] == 'h' && b[0] == 'e') ? 0 : 1;
         }
     "#;
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let has_call = main_fn
         .insts
         .iter()
-        .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. }));
+        .any(|i| matches!(i, crate::badc_codegen::ir::Inst::Call { .. }));
     assert!(
         has_call,
         "CTFE must not fold a pointer-returning call into a raw integer Imm"
@@ -625,13 +727,13 @@ fn ipsccp_keeps_the_calls_that_reach_a_weak_definition() {
         __attribute__((weak, noinline)) int pick(int x) { return x + 1; }\n\
         __attribute__((noinline)) static int twice(int x) { return 2 * pick(x); }\n\
         int main(void) { return pick(41) + twice(41); }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let calls: Vec<&str> = main_fn
         .insts
         .iter()
         .filter_map(|inst| match inst {
-            crate::c5::ir::Inst::Call { target_pc, .. } => funcs
+            crate::badc_codegen::ir::Inst::Call { target_pc, .. } => funcs
                 .iter()
                 .find(|f| f.ent_pc == *target_pc)
                 .map(|f| f.name.as_str()),
@@ -654,12 +756,12 @@ fn ctfe_evaluates_a_copy_larger_than_the_frame() {
             return y.a[k];\n\
         }\n\
         int main(void) { return f(3); }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let f = funcs.iter().find(|f| f.name == "f").expect("f");
     assert!(
         f.insts
             .iter()
-            .any(|i| matches!(i, crate::c5::ir::Inst::Mcpy { size: 4096, .. })),
+            .any(|i| matches!(i, crate::badc_codegen::ir::Inst::Mcpy { size: 4096, .. })),
         "the copy reaches the evaluation"
     );
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
@@ -667,7 +769,7 @@ fn ctfe_evaluates_a_copy_larger_than_the_frame() {
         !main_fn
             .insts
             .iter()
-            .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. })),
+            .any(|i| matches!(i, crate::badc_codegen::ir::Inst::Call { .. })),
         "f(3) folds"
     );
 }
@@ -689,13 +791,13 @@ fn ctfe_does_not_read_a_zero_initialized_mutable_object() {
             for (int i = 0; i < 180; i++) table[i] = i + 1;\n\
             return (int)ext(7);\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     assert!(
         main_fn
             .insts
             .iter()
-            .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. })),
+            .any(|i| matches!(i, crate::badc_codegen::ir::Inst::Call { .. })),
         "ext(7) reads `table` and stays a call"
     );
 }
@@ -785,13 +887,13 @@ fn ctfe_does_not_touch_another_units_objects() {
         extern int out;\n\
         __attribute__((noinline)) static void touch(void) { if (flag) out = 1; }\n\
         int main(void) { touch(); return out; }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     assert!(
         main_fn
             .insts
             .iter()
-            .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. })),
+            .any(|i| matches!(i, crate::badc_codegen::ir::Inst::Call { .. })),
         "touch() stays a call"
     );
 }
@@ -810,22 +912,46 @@ fn ipsccp_keeps_the_calls_of_a_hooked_entry() {
         .compile()
         .expect("compile");
     let mut funcs =
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, Target::host(), false, true)
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&prog, Target::host(), false, true)
             .expect("produce_ssa_funcs");
     for f in &mut funcs {
-        crate::c5::codegen::ssa::mem2reg::run(f);
+        crate::badc_codegen::ssa::mem2reg::run(f);
     }
     let ent = |name: &str| funcs.iter().find(|f| f.name == name).expect(name).ent_pc;
     let (add, mul) = (ent("add"), ent("mul"));
     let hooked = alloc::collections::BTreeSet::from([add]);
-    crate::c5::codegen::passes::ipsccp::run(&mut funcs, &prog, Target::host(), &hooked);
+    crate::badc_codegen::passes::ipsccp::run(
+        crate::badc_backend::vm::run_ctfe_call,
+        &mut funcs,
+        &prog,
+        Target::host(),
+        &hooked,
+    );
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let calls: Vec<usize> = (main_fn.insts.iter())
         .filter_map(|i| match i {
-            crate::c5::ir::Inst::Call { target_pc, .. } => Some(*target_pc),
+            crate::badc_codegen::ir::Inst::Call { target_pc, .. } => Some(*target_pc),
             _ => None,
         })
         .collect();
     assert!(calls.contains(&add), "the hooked call stays");
     assert!(!calls.contains(&mul), "the other folds");
+}
+
+/// A call whose result is floating point still reaches its callee, so the
+/// arguments the callee passes on join their callees' parameters.
+#[test]
+fn ipsccp_a_call_with_a_floating_point_result_reaches_its_callee() {
+    let src = "\
+        extern int sink(int);\n\
+        __attribute__((noinline)) static int shared(int x) { return sink(x) + x; }\n\
+        __attribute__((noinline)) static double via_fp(int y) { return (double)shared(y); }\n\
+        int main(void) { return shared(123) + (int)via_fp(456); }\n";
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
+    let shared = funcs.iter().find(|f| f.name == "shared").expect("shared");
+    assert!(
+        (shared.insts.iter())
+            .any(|i| matches!(i, crate::badc_codegen::ir::Inst::ParamRef { idx: 0, .. })),
+        "`shared` keeps its parameter: via_fp passes it 456"
+    );
 }

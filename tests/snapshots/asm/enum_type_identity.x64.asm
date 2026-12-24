@@ -35,12 +35,8 @@ Disassembly of section .text:
                	movl	%r10d, 0x8(%rax)
                	leaq	0x8(%rax), %rcx
                	subq	%rax, %rcx
-               	movq	%rcx, %rax
-               	sarq	$0x3f, %rax
-               	shrq	$0x3e, %rax
-               	addq	%rcx, %rax
-               	sarq	$0x2, %rax
-               	cmpq	$0x2, %rax
+               	sarq	$0x2, %rcx
+               	cmpq	$0x2, %rcx
                	jne	<addr>
                	movl	$0x2, 0x4(%rsp)
                	xorl	%eax, %eax

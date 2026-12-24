@@ -16,7 +16,8 @@ pub enum ErrorKind {
     Lex = 2,
     Parse = 3,
     Check = 4,
-    Lower = 5,
+    /// A broken invariant of badc's own, found after checking.
+    Internal = 5,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +57,7 @@ impl HareError {
             ErrorKind::Lex => 2,
             ErrorKind::Parse => 3,
             ErrorKind::Check => 4,
-            ErrorKind::Lower => 1,
+            ErrorKind::Internal => 1,
         }
     }
 
@@ -124,7 +125,7 @@ impl fmt::Display for HareError {
             ErrorKind::Lex => "syntax error",
             ErrorKind::Parse => "syntax error",
             ErrorKind::Check => "error",
-            ErrorKind::Lower => "codegen error",
+            ErrorKind::Internal => "internal compiler error",
         };
         if self.loc.line > 0 {
             write!(

@@ -132,6 +132,10 @@ pub enum UnitKind {
 #[derive(Debug, Clone)]
 pub struct DefinitionModule {
     pub name: Ident,
+    /// Declared `DEFINITION MODULE FOR "C"`.
+    pub for_c: bool,
+    /// Bound to C by `FOR "C"`, a language tag, or `FOREIGN MODULE`.
+    pub foreign: bool,
     pub imports: Vec<Import>,
     pub export: Option<Export>,
     pub decls: Vec<DeclId>,
@@ -256,6 +260,11 @@ pub struct ParamSection {
     pub allow_nil: bool,
     pub names: Vec<Ident>,
     pub ty: FormalType,
+    /// GNU Modula-2's optional parameter, `[x: T = v]`, or `[x: T]` where
+    /// a prior declaration gives the default `v` that a call omitting it
+    /// passes.
+    pub optional: bool,
+    pub default: Option<ExprId>,
     pub span: Span,
 }
 
@@ -296,6 +305,8 @@ pub enum TypeKind {
     },
     Record {
         fields: Vec<FieldList>,
+        /// gm2's `<* bytealignment (n) *>` before the first field.
+        default_align: Option<ExprId>,
     },
     Set {
         packed: bool,
@@ -308,6 +319,11 @@ pub enum TypeKind {
         params: Vec<ProcTypeParam>,
         return_type: Option<QualIdent>,
         optional_return: bool,
+    },
+    /// A declared type followed by gm2's `<* bytealignment (n) *>`.
+    Aligned {
+        inner: TypeId,
+        align: ExprId,
     },
 }
 
@@ -462,10 +478,12 @@ pub enum ExprKind {
         value: u128,
         radix: IntRadix,
     },
-    Real(f64),
+    /// The decimal spelling is kept until the dialect and target are known.
+    Real(String),
     Char(u32),
+    /// The bytes between the quotes.
     String {
-        value: String,
+        value: Vec<u8>,
         quote: QuoteKind,
     },
     Designator(Designator),

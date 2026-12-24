@@ -26,12 +26,12 @@ Disassembly of section .text:
                	int3
 
 <one>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <two>:
                	leaq	<rip>, %rax # <addr>
-               	shlq	%rdi
+               	shll	%edi
                	movl	%edi, <rip> # <addr>
                	retq
 

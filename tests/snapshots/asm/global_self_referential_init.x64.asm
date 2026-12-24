@@ -26,67 +26,59 @@ Disassembly of section .text:
                	int3
 
 <drop>:
-               	movq	%rdi, %rax
-               	negq	%rax
+               	movl	%edi, %eax
+               	negl	%eax
                	retq
 
 <main>:
                	pushq	%rax
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	0x10(%rcx), %rax
-               	movq	(%rax), %rdx
-               	cmpq	%rax, %rdx
+               	leaq	<rip>, %rax # <addr>
+               	leaq	0x10(%rax), %rcx
+               	cmpq	%rcx, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	%rax, %rdx
+               	cmpq	%rcx, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
                	retq
-               	leaq	0x30(%rcx), %rax
-               	movq	(%rax), %rdx
-               	cmpq	%rax, %rdx
+               	leaq	0x30(%rax), %rcx
+               	cmpq	%rcx, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
-               	leaq	0x50(%rcx), %rdx
-               	cmpq	%rdx, %rax
+               	movq	<rip>, %rcx # <addr>
+               	leaq	0x50(%rax), %rdx
+               	cmpq	%rdx, %rcx
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rdx, %rsi
+               	cmpq	%rdx, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%r11
                	retq
-               	subq	%rcx, %rax
+               	subq	%rax, %rcx
                	addq	%rcx, %rax
-               	movl	(%rax), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, (%rax)
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	movl	$0x3, %edi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$-0x3, %eax
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$-0x1, %eax
+               	cmpl	$-0x1, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x8, %eax
                	popq	%r11

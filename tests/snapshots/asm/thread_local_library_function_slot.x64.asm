@@ -40,18 +40,16 @@ Disassembly of section .text:
                	cmovneq	%rax, %rsi
                	testq	%rsi, %rsi
                	je	<addr>
-               	movq	(%rdx), %rax
                	leaq	<rip>, %rdi
-               	callq	*%rax
+               	callq	*(%rdx)
                	cmpq	$0x3, %rax
                	sete	%al
                	movzbq	%al, %rax
                	xorl	%ecx, %ecx
                	testq	%rax, %rax
                	je	<addr>
-               	movq	<rip>, %rax # <addr>
                	leaq	<rip>, %rdi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpq	$0x2, %rax
                	sete	%cl
                	movzbq	%cl, %rcx

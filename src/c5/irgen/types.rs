@@ -26,7 +26,7 @@ impl<'a> Walker<'a> {
 
     /// The register kind of a value of the SVE type `ty`, `None` for any
     /// other type.
-    pub(super) fn sve_kind(&self, ty: i64) -> Option<crate::c5::ir::LoadKind> {
+    pub(super) fn sve_kind(&self, ty: i64) -> Option<crate::badc_codegen::ir::LoadKind> {
         sve_kind_of(self.structs, ty)
     }
 
@@ -125,7 +125,11 @@ pub(super) fn extend_scalar_call_result(
 /// `promoted` (C99 6.5.2.2p6).
 pub(super) fn arg_width(ty: i64, target: Target, promoted: bool) -> u32 {
     if is_pointer_ty(ty) {
-        return 8;
+        return if crate::badc_codegen::types::is_ptr32_ty(ty) {
+            4
+        } else {
+            target.ptr_width_bytes() as u32
+        };
     }
     if is_float_ty(ty) {
         return if promoted { 8 } else { 4 };
@@ -145,13 +149,15 @@ pub(super) fn arg_width(ty: i64, target: Target, promoted: bool) -> u32 {
 /// Whether a parameter of type `ty` is read in the low 32 bits alone
 /// (`Inst::Call::low_word_args`).
 pub(super) fn low_word_param(ty: i64, target: Target) -> bool {
-    !is_floating_scalar(ty) && !is_pointer_ty(ty) && matches!(type_size_bytes(ty, target), 1..=4)
+    !is_floating_scalar(ty)
+        && !(is_pointer_ty(ty) && target.ptr_width_bytes() == 8)
+        && matches!(type_size_bytes(ty, target), 1..=4)
 }
 
 /// The `Inst::Extend` kind that sign-extends a `rs`-byte value.
 /// Callers gate on `rs` being 1, 2 or 4.
-pub(super) fn sign_extend_kind(rs: usize) -> crate::c5::ir::LoadKind {
-    use crate::c5::ir::LoadKind;
+pub(super) fn sign_extend_kind(rs: usize) -> crate::badc_codegen::ir::LoadKind {
+    use crate::badc_codegen::ir::LoadKind;
     match rs {
         1 => LoadKind::I8,
         2 => LoadKind::I16,
@@ -168,7 +174,7 @@ pub(super) fn sign_extend_kind(rs: usize) -> crate::c5::ir::LoadKind {
 pub(crate) fn arg_value_ty(e: &Expr) -> Option<i64> {
     match e {
         Expr::CompoundLiteral { ty, array_size, .. } if *array_size != 0 => {
-            Some(crate::c5::compiler::types::add_ptr_level(*ty))
+            Some(crate::badc_codegen::types::add_ptr_level(*ty))
         }
         _ => expr_ty(e),
     }
@@ -241,20 +247,20 @@ pub(crate) fn fold_const_int_binop(
 ) -> Option<i64> {
     let m = const_operand_mask(ast, target, op, ty, (lhs, rhs));
     let (l, r) = if m == 0 { (l, r) } else { (l & m, r & m) };
-    crate::c5::ir::eval_int_binop(op, l, r).ok()
+    crate::badc_codegen::ir::eval_int_binop(op, l, r).ok()
 }
 
 /// Byte size of a C type tag at the active target, mirroring
-/// `compiler::types::size_of_type` over the scalar, pointer and FP
+/// `crate::badc_codegen::types::size_of_type` over the scalar, pointer and FP
 /// cases. Zero for a width the walker does not compute -- a struct or
 /// function type, which it does not consume in a cast position.
 pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
     let stripped = strip_unsigned(ty);
     if is_pointer_ty(ty) {
-        return if crate::c5::compiler::types::is_ptr32_ty(ty) {
+        return if crate::badc_codegen::types::is_ptr32_ty(ty) {
             4
         } else {
-            8
+            target.ptr_width_bytes()
         };
     }
     if stripped == Ty::Bool as i64 || stripped == Ty::Char as i64 {
@@ -266,7 +272,7 @@ pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
     } else if stripped == Ty::Double as i64 {
         8
     } else if stripped == Ty::Long as i64 {
-        if target.is_windows() { 4 } else { 8 }
+        target.long_width_bytes()
     } else if stripped == Ty::LongLong as i64 {
         8
     } else {
@@ -278,7 +284,8 @@ pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
 /// signedness of `ty` (C99 6.3.1.3). Widths above 4 bytes and
 /// types `type_size_bytes` can't size keep the full 64-bit value.
 pub(super) fn narrow_const_to_ty(v: i64, ty: i64, target: Target) -> i64 {
-    let unsigned = is_unsigned_ty(ty);
+    let unsigned =
+        is_unsigned_ty(ty) || (is_pointer_ty(ty) && !crate::badc_codegen::types::is_ptr32_ty(ty));
     match type_size_bytes(ty, target) {
         1 => {
             if unsigned {
@@ -309,7 +316,8 @@ pub(super) fn narrow_const_to_ty(v: i64, ty: i64, target: Target) -> i64 {
 /// at translation time. The semantics are `ir::eval_int_binop`'s; a zero
 /// divisor is the caller's to exclude and panics here.
 pub(crate) fn fold_int_binop(op: BinOp, lhs: i64, rhs: i64) -> i64 {
-    crate::c5::ir::eval_int_binop(op, lhs, rhs).expect("fold_int_binop reached with a zero divisor")
+    crate::badc_codegen::ir::eval_int_binop(op, lhs, rhs)
+        .expect("fold_int_binop reached with a zero divisor")
 }
 
 pub(super) fn lvalue_shape_label(expr: &Expr) -> &'static str {
@@ -352,15 +360,15 @@ pub(super) fn lvalue_shape_label(expr: &Expr) -> &'static str {
 /// The register kind of a value of the SVE type `ty`, `None` for any
 /// other type.
 pub(super) fn sve_kind_of(
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[crate::badc_codegen::types::StructDef],
     ty: i64,
-) -> Option<crate::c5::ir::LoadKind> {
-    use crate::c5::compiler::SveType;
+) -> Option<crate::badc_codegen::ir::LoadKind> {
+    use crate::badc_codegen::types::SveType;
     if !is_struct_value_ty(ty) {
         return None;
     }
     match structs.get(struct_id_of(ty))?.sve? {
-        SveType::Predicate => Some(crate::c5::ir::LoadKind::SvePredicate),
-        SveType::Vector { .. } => Some(crate::c5::ir::LoadKind::SveVector),
+        SveType::Predicate => Some(crate::badc_codegen::ir::LoadKind::SvePredicate),
+        SveType::Vector { .. } => Some(crate::badc_codegen::ir::LoadKind::SveVector),
     }
 }

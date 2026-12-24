@@ -194,7 +194,7 @@ static double convert(const void *s, int wide, int is_float, size_t *used) {
     return v;
 }
 
-double strtod(const char *nptr, char **endptr) {
+double __c5_strtod(const char *nptr, char **endptr) {
     size_t n;
     double v = convert(nptr, 0, 0, &n);
     if (endptr)
@@ -202,7 +202,7 @@ double strtod(const char *nptr, char **endptr) {
     return v;
 }
 
-float strtof(const char *restrict nptr, char **restrict endptr) {
+float __c5_strtof(const char *restrict nptr, char **restrict endptr) {
     size_t n;
     float v = (float)convert(nptr, 0, 1, &n);
     if (endptr)
@@ -210,15 +210,15 @@ float strtof(const char *restrict nptr, char **restrict endptr) {
     return v;
 }
 
-long double strtold(const char *restrict nptr, char **restrict endptr) {
+long double __c5_strtold(const char *restrict nptr, char **restrict endptr) {
     return strtod(nptr, endptr);
 }
 
-double atof(const char *nptr) {
+double __c5_atof(const char *nptr) {
     return strtod(nptr, NULL);
 }
 
-double wcstod(const wchar_t *nptr, wchar_t **endptr) {
+double __c5_wcstod(const wchar_t *nptr, wchar_t **endptr) {
     size_t n;
     double v = convert(nptr, 1, 0, &n);
     if (endptr)
@@ -226,7 +226,7 @@ double wcstod(const wchar_t *nptr, wchar_t **endptr) {
     return v;
 }
 
-float wcstof(const wchar_t *restrict nptr, wchar_t **restrict endptr) {
+float __c5_wcstof(const wchar_t *restrict nptr, wchar_t **restrict endptr) {
     size_t n;
     float v = (float)convert(nptr, 1, 1, &n);
     if (endptr)
@@ -234,8 +234,25 @@ float wcstof(const wchar_t *restrict nptr, wchar_t **restrict endptr) {
     return v;
 }
 
-long double wcstold(const wchar_t *restrict nptr, wchar_t **restrict endptr) {
+long double __c5_wcstold(const wchar_t *restrict nptr, wchar_t **restrict endptr) {
     return wcstod(nptr, endptr);
 }
+
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5_atof) __c5_weak_atof __asm__("atof")
+    __attribute__((weak, alias("__c5_atof")));
+__typeof__(__c5_strtod) __c5_weak_strtod __asm__("strtod")
+    __attribute__((weak, alias("__c5_strtod")));
+__typeof__(__c5_strtof) __c5_weak_strtof __asm__("strtof")
+    __attribute__((weak, alias("__c5_strtof")));
+__typeof__(__c5_strtold) __c5_weak_strtold __asm__("strtold")
+    __attribute__((weak, alias("__c5_strtold")));
+__typeof__(__c5_wcstod) __c5_weak_wcstod __asm__("wcstod")
+    __attribute__((weak, alias("__c5_wcstod")));
+__typeof__(__c5_wcstof) __c5_weak_wcstof __asm__("wcstof")
+    __attribute__((weak, alias("__c5_wcstof")));
+__typeof__(__c5_wcstold) __c5_weak_wcstold __asm__("wcstold")
+    __attribute__((weak, alias("__c5_wcstold")));
 
 #endif

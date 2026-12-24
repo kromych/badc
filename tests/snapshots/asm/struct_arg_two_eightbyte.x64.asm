@@ -33,21 +33,19 @@ Disassembly of section .text:
                	movq	$0x2222, <rip> # imm = 0x2222
                                                 # <addr>
                	movl	$0x6, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x9, %eax
+               	cmpl	$0x9, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1111, %rax           # imm = 0x1111
+               	cmpq	$0x1111, <rip> # imm = 0x1111
+                                                # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x2222, %rax           # imm = 0x2222
+               	cmpq	$0x2222, <rip> # imm = 0x2222
+                                                # <addr>
                	jne	<addr>
                	movq	$0x1111, <rip> # imm = 0x1111
                                                 # <addr>
@@ -55,16 +53,15 @@ Disassembly of section .text:
                	movq	$0x2222, <rip> # imm = 0x2222
                                                 # <addr>
                	movl	$0x6, <rip> # <addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1111, %rax           # imm = 0x1111
+               	cmpq	$0x1111, <rip> # imm = 0x1111
+                                                # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x2222, %rax           # imm = 0x2222
+               	cmpq	$0x2222, <rip> # imm = 0x2222
+                                                # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	retq

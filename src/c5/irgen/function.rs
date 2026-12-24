@@ -4,8 +4,10 @@
 use super::access::{load_kind_for, seg_copy_bytes, store_kind_for};
 use super::types::{arg_width, is_floating_scalar, sve_kind_of};
 use super::*;
-use crate::c5::codegen::{ArgAgg, CallConv, CallPlan};
-use crate::c5::compiler::{StructDef, StructReturnAbi};
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::StructDef;
+use crate::badc_codegen::{ArgAgg, CallPlan};
+use crate::c5::compiler::StructReturnAbi;
 
 /// Run a per-function AST through `SsaBuilder`. `n_params` and
 /// `is_variadic` come from the declarator and `n_locals` is the
@@ -21,9 +23,9 @@ pub(crate) fn walk_function(
     target: Target,
     optimize: bool,
     jump_tables: bool,
-    named_refs: super::NamedRefs,
+    named_refs: crate::badc_codegen::NamedRefs,
     freestanding: bool,
-    (x86, no_fp_regs): (crate::c5::X86Features, bool),
+    (x86, no_fp_regs, wasm_simd128): (crate::badc_codegen::X86Features, bool, bool),
 ) -> Result<(FunctionSsa, alloc::vec::Vec<FunctionSsa>), WalkError> {
     let ast = &fun.ast;
     let mut b = SsaBuilder::new(fun.ent_pc, fun.n_params, fun.is_variadic);
@@ -78,8 +80,14 @@ pub(crate) fn walk_function(
         aligns: Default::default(),
         volatiles: Default::default(),
         call_temps: alloc::vec::Vec::new(),
-        returns_struct: fun.returns_struct,
-        return_struct_size: fun.return_struct_size,
+        returns_struct: fun.returns_struct || ret.outptr,
+        return_struct_size: if fun.returns_struct {
+            fun.return_struct_size
+        } else if ret.outptr && is_long_double_scalar(fun.return_ty) {
+            target.long_double().size() as i64
+        } else {
+            0
+        },
         ret_in_regs: ret.in_regs,
         ret_indirect: ret.indirect,
         scalar_return_ty: fun.return_ty,
@@ -91,6 +99,7 @@ pub(crate) fn walk_function(
         freestanding,
         x86,
         no_fp_regs,
+        wasm_simd128,
     };
     if !fun.is_naked {
         ctx.release_param_lock_words(&mut b);
@@ -147,11 +156,12 @@ impl ReturnAbi {
     ) -> Self {
         let abi = crate::c5::compiler::struct_return_abi_conv(structs, target, conv, return_ty);
         let agg = matches!(abi, StructReturnAbi::Regs(_) | StructReturnAbi::Indirect(_));
+        let outptr = matches!(abi, StructReturnAbi::OutPtr);
         if let StructReturnAbi::Regs(desc) | StructReturnAbi::Indirect(desc) = &abi {
             let idx = b.intern_agg_desc(desc.clone());
             b.set_ret_agg(idx);
         }
-        b.set_ret_is_fp(is_floating_scalar(return_ty) && !agg);
+        b.set_ret_is_fp(is_floating_scalar(return_ty) && !agg && !outptr);
         b.set_ret_type_tag(return_ty, target);
         let indirect = matches!(abi, StructReturnAbi::Indirect(_));
         if indirect {
@@ -159,7 +169,7 @@ impl ReturnAbi {
             b.set_indirect_result_slot(slot);
         }
         Self {
-            outptr: matches!(abi, StructReturnAbi::OutPtr),
+            outptr,
             in_regs: matches!(abi, StructReturnAbi::Regs(_)),
             indirect,
         }
@@ -217,9 +227,18 @@ impl<'a> ParamEntry<'a> {
         // convention's.
         let abi_target = target.abi_row(fun.conv);
         let param_tys = &fun.param_tys[..];
-        // System V AMD64 3.2.3 and Win64 pass the result address as integer
-        // argument 0, to a variadic definition as well.
-        let hidden = ret_outptr && matches!(abi_target, Target::LinuxX64 | Target::WindowsX64);
+        // System V AMD64 3.2.3, Win64, and Wasm pass the result address as
+        // integer argument 0, to a variadic definition as well.
+        let hidden = ret_outptr
+            && matches!(
+                abi_target,
+                Target::LinuxX64
+                    | Target::WindowsX64
+                    | Target::Wasm32
+                    | Target::Wasm32Wasi
+                    | Target::Wasm64
+                    | Target::Wasm64Wasi
+            );
         let shift = usize::from(hidden);
         b.set_n_params(shift + fun.n_params);
         b.set_restrict_params(fun.restrict_params.checked_shl(shift as u32).unwrap_or(0));
@@ -237,9 +256,8 @@ impl<'a> ParamEntry<'a> {
             aggs = alloc::vec![None; shift + param_tys.len()];
             arg_aggs = alloc::vec![None; shift + param_tys.len()];
             for (i, &pty) in param_tys.iter().enumerate() {
-                if let Some(desc) =
-                    crate::c5::compiler::host_abi_agg_desc_conv(structs, target, fun.conv, pty)
-                {
+                use crate::c5::compiler::{AggArg, aggregate_arg};
+                if let AggArg::Bytes(desc) = aggregate_arg(structs, target, fun.conv, pty, false) {
                     arg_aggs[shift + i] = Some(ArgAgg::new(&desc, abi_target.abi()));
                     let idx = b.intern_agg_desc(desc);
                     aggs[shift + i] = Some(idx);
@@ -282,12 +300,31 @@ impl<'a> ParamEntry<'a> {
                 }
             }
         }
-        let mut widths = crate::c5::ir::ArgWidths::default();
+        let mut widths = crate::badc_codegen::ir::ArgWidths::default();
+        let mut extra_widths = alloc::vec::Vec::new();
+        if hidden {
+            widths.set(0, target.ptr_width_bytes() as u32);
+        }
         for (i, &pty) in param_tys.iter().enumerate() {
             let arrives = fun.param_arrival_tys.get(i).copied().unwrap_or(pty);
-            widths.set(shift + i, arg_width(arrives, target, false));
+            let width = if is_struct_value_ty(arrives)
+                && aggs.get(shift + i).copied().flatten().is_none()
+            {
+                target.ptr_width_bytes() as u32
+            } else {
+                arg_width(arrives, target, false)
+            };
+            let pos = shift + i;
+            if pos < 64 {
+                widths.set(pos, width);
+            } else {
+                extra_widths.push(width as u8);
+            }
         }
         b.set_param_widths(widths);
+        if !extra_widths.is_empty() {
+            b.set_extra_param_widths(extra_widths);
+        }
         let plan = plan_param_regs_aggs(
             shift + param_tys.len(),
             b.param_fp_mask(),
@@ -316,6 +353,10 @@ impl<'a> ParamEntry<'a> {
     /// True when the plan placed parameter `i` in an FP argument register.
     /// One that overflowed to the host stack reads its c5 cdecl cell.
     fn in_fp_reg(&self, i: usize) -> bool {
+        if self.target.is_wasm() {
+            let bare = strip_unsigned(self.param_tys[i]);
+            return bare == Ty::Float as i64 || bare == Ty::Double as i64;
+        }
         matches!(
             self.plan.placements.get(self.shift + i),
             Some(ArgPlacement::FpReg(_))
@@ -356,13 +397,19 @@ impl<'a> ParamEntry<'a> {
                 // The register of one passed by address holds the address
                 // `emit_entry_copies` reads.
                 if self.aggs.get(self.shift + i).copied().flatten().is_none()
-                    && matches!(
-                        self.plan.placements.get(self.shift + i),
-                        Some(ArgPlacement::IntReg(_))
-                    )
+                    && (self.target.is_wasm()
+                        || matches!(
+                            self.plan.placements.get(self.shift + i),
+                            Some(ArgPlacement::IntReg(_))
+                        ))
                 {
-                    let pr = b.param_ref((self.shift + i) as u32, LoadKind::I64);
-                    b.store_local((i as i64) + self.arg_slot_base, pr, StoreKind::I64);
+                    let (lk, sk) = if self.target.ptr_width_bytes() == 4 {
+                        (LoadKind::U32, StoreKind::I32)
+                    } else {
+                        (LoadKind::I64, StoreKind::I64)
+                    };
+                    let pr = b.param_ref((self.shift + i) as u32, lk);
+                    b.store_local((i as i64) + self.arg_slot_base, pr, sk);
                 }
                 continue;
             }
@@ -389,10 +436,12 @@ impl<'a> ParamEntry<'a> {
             // register: an earlier aggregate can consume several,
             // pushing a later scalar that would fit by position onto the
             // host stack, where it is read through its parameter slot.
-            if !matches!(
-                self.plan.placements.get(self.shift + i),
-                Some(ArgPlacement::IntReg(_))
-            ) {
+            if !self.target.is_wasm()
+                && !matches!(
+                    self.plan.placements.get(self.shift + i),
+                    Some(ArgPlacement::IntReg(_))
+                )
+            {
                 continue;
             }
             // The home is written at the object's width, like the body's
@@ -401,6 +450,7 @@ impl<'a> ParamEntry<'a> {
             // takes the whole register, whose low bytes the loads read.
             let ref_kind = match load_kind_for(pty, self.target) {
                 k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
+                LoadKind::U32 if self.target.is_wasm() => LoadKind::U32,
                 _ => LoadKind::I64,
             };
             let arg_slot = (i as i64) + self.arg_slot_base;
@@ -428,7 +478,7 @@ impl<'a> ParamEntry<'a> {
             // An SVE parameter's object takes the vector length from the
             // arena, as an automatic one does, and the value it arrived as.
             if let Some(kind) = sve_kind_of(self.structs, pty) {
-                use crate::c5::op::Intrinsic as I;
+                use crate::badc_codegen::op::Intrinsic as I;
                 let (bytes, load, store) = if kind == LoadKind::SveVector {
                     (I::SveVlBytes, I::SveLoadZ, I::SveStoreZ)
                 } else {
@@ -474,7 +524,7 @@ impl<'a> ParamEntry<'a> {
                         false,
                     )
                 {
-                    b.add_owned_param(crate::c5::ir::OwnedParam {
+                    b.add_owned_param(crate::badc_codegen::ir::OwnedParam {
                         base: local_slot,
                         cells: (size + 7) / 8,
                         cell: arg_slot,
@@ -482,7 +532,12 @@ impl<'a> ParamEntry<'a> {
                     });
                 }
                 let dst = b.local_addr(local_slot);
-                let src = b.load_local(arg_slot, LoadKind::I64);
+                let ptr_load = if self.target.ptr_width_bytes() == 4 {
+                    LoadKind::U32
+                } else {
+                    LoadKind::I64
+                };
+                let src = b.load_local(arg_slot, ptr_load);
                 if is_volatile_ty(pty) {
                     let none = AsmSeg::None;
                     seg_copy_bytes(b, dst, none, src, none, size, align, false, true);

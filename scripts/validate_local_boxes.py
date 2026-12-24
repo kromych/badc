@@ -10,6 +10,13 @@ Building and running the integration targets adds ~1.5 min to a lane
 with a warm release build (measured on an idle linux-x64 box).
 
 Each lane:
+  0. On a Linux box, hold the box's `~/.badc-heavy.lock` and
+     `~/.badc-kernel.lock`, the locks its queue agents take, from before
+     the sync until the lane ends, fails or the run is stopped; a lane
+     waiting for them says who holds them and how long it waited. A lane
+     whose remote sets `remote.<lane>.badcHostVm` runs in a VM on this
+     host: it also holds this host's load lock (`host_load.py`) shared, and
+     exclusively while one of its steps holds the VM's lock exclusively.
   1. Push the commit to the git remote named after the lane and check it
      out on the box, leaving `target/` and the vendored demo caches to
      the remote side,
@@ -23,7 +30,9 @@ Each lane:
      it announced.
   4. On Linux lanes, rerun the lib suite under the register-pressure caps
      (`BADC_MAX_GPR=2 BADC_MAX_FPR=2`, `--lib --features "codegen_test full"`),
-     the same scope as CI's pressure matrix, which runs on Linux only.
+     the same scope as CI's pressure matrix, which runs on Linux only. The
+     reruns hand every unit's per-function work to four threads
+     (`BADC_POOL_THREADS=4`).
   5. Run the gating demos (`GATING_DEMOS` below) through
      `scripts/run_demos.py`, which runs them concurrently; every demo the
      lane's kind selects runs, `--demo-jobs` bounds only how many at once.
@@ -31,7 +40,9 @@ Each lane:
      `OPENSSL_ASSIGNMENTS` entry gives its architecture; consecutive runs
      alternate the entries (`--openssl-plan`, `--openssl-assignment`).
   6. Check the compile-throughput counters over the QuickJS corpus the
-     demos just fetched, as CI's perf job does.
+     demos just fetched, as CI's perf job does, and that the corpus lowers
+     to the same objects on one backend thread and on four
+     (`scripts/thread_parity.py`); the Windows lanes run the latter only.
   7. On Linux lanes, regenerate `tests/snapshots/` and fail on drift, as
      CI's `snapshots clean` job does. Skip with `--no-snapshots`.
   8. On Linux lanes, compile, link and boot the pinned `defconfig` kernel
@@ -64,7 +75,12 @@ A non-zero exit means at least one lane failed.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import os
+import secrets
 import shlex
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -72,6 +88,9 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
+
+import host_load
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -122,18 +141,23 @@ GATING_DEMOS = (
     ("demos/openssl/smoke.py@asm-untimed", LINUX),
     ("demos/openssl/smoke.py@timed", LINUX),
     ("demos/openssl/smoke.py@asm-timed", LINUX),
-    # badc's own Modula-2, Hare and C3 frontends, through the binary the
-    # lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite and
-    # ACK's Modula-2 sources everywhere; the Hare toolchain built with badc
-    # and `badc --hare` over harec's tests and the standard library's on
-    # Linux, Hare's target; C3's compiler built from C, and the C3 frontend
-    # over C3's test suite, unit tests and standard library, where a program
-    # importing that library links (the C3 driver adds no Windows system
-    # library yet).
+    # badc's own Modula-2, Hare, C3, Zig and Fortran frontends, through the binary
+    # the lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite
+    # and ACK's Modula-2 sources everywhere; `badc --hare` over harec's tests
+    # and the Hare standard library's everywhere, and the Hare toolchain built
+    # with badc on the POSIX lanes, as QBE has no Windows target, 111 to 482 s
+    # a lane; C3's compiler built from C, 58 s and 92 s on the Windows lanes,
+    # and the C3 frontend over C3's test suite, unit tests and standard
+    # library, 542 s and 752 s there, everywhere; the unit tests of eight Zig
+    # libraries everywhere, 6 to 12 s a lane; Reference BLAS and LAPACK,
+    # MINPACK, FFTPACK and QUADPACK built at -O with --verify-ssa, with their
+    # own tests, everywhere, 21 to 50 s a lane.
     ("demos/modula2/smoke.py", ALL),
-    ("demos/hare/smoke.py", LINUX),
-    ("demos/c3/smoke.py", POSIX),
-    ("demos/c3/frontend_smoke.py", POSIX),
+    ("demos/hare/smoke.py", ALL),
+    ("demos/c3/smoke.py", ALL),
+    ("demos/c3/frontend_smoke.py", ALL),
+    ("demos/zig/smoke.py", ALL),
+    ("demos/fortran/smoke.py", ALL),
     # The only demo that drives ./configure + make and replays the
     # Makefile's own compile lines through badc, and the only one
     # running an upstream suite (tests/all.tcl) against a zero-failure
@@ -192,6 +216,12 @@ GATING_DEMOS = (
     # object. Every other demo here compiled clean while this caught a
     # stale-value miscompile, so it gates too.
     ("demos/nasm/smoke.py", ALL),
+    # DOOM built by badc at -O0 and -O and by the lane's reference compiler
+    # (cc, cl on Windows) at -O0 and -O2, each playing Freedoom's four
+    # attract-mode demos headless, 24200 frames at 320x200; the first frame
+    # whose hash differs from the reference's fails it, written from both
+    # images. 24 to 67 s a lane, of which the badc runs take 7 to 29 s.
+    ("demos/doom/smoke.py", ALL),
     # The only demo feeding badc an amalgamation on stdin (`badc -`)
     # with #line markers driving DWARF file attribution.
     ("demos/bzip2/smoke.py", ALL),
@@ -292,6 +322,7 @@ class Box:
     host: str
     remote_path: str
     kind: str  # "linux" | "windows" | "macos"
+    host_vm: bool = False  # a VM on this host: `remote.<name>.badcHostVm`
 
     @property
     def short(self) -> str:
@@ -351,6 +382,10 @@ STEP_MARK = "--- lane step"
 # because a green board is read there and not in the middle of a lane's log.
 LANE_NOTES: dict[str, list[str]] = {}
 NOTE_MARK = "--- lane note"
+
+NODE_NOTE = f"{NOTE_MARK} no node: the tests that run WebAssembly modules skip"
+# Where a Windows box keeps node, off the account's PATH.
+WINDOWS_NODE = r"R:\tools\node-v*-win-*"
 
 # What a lane built that a green line does not otherwise state -- the kernel
 # release, which used to be whichever tree the cache happened to hold first.
@@ -551,7 +586,7 @@ STEP_FN = (
 )
 
 
-FRONTEND_FEATURES = "full modula2 hare c3"
+FRONTEND_FEATURES = "full modula2 hare c3 zig fortran"
 
 
 def frontend_commands(python: str) -> list[str]:
@@ -563,9 +598,23 @@ def frontend_commands(python: str) -> list[str]:
     cargo = f'--release --locked --target-dir {run_demos.FRONTENDS_TARGET} --features "{FRONTEND_FEATURES}"'
     return [
         f"cargo build {cargo}",
-        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3::",
-        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3",
+        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3:: zig:: fortran:: "
+        "c5::tests::vm_debugger c5::tests::wasm::frontends_",
+        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls",
     ]
+
+
+def frontend_debug_cli(python: str) -> str:
+    """The frontends' CLI tests in a debug build, where `debug_assert!`
+    holds, as CI's `frontends` job runs them on macOS."""
+    import run_demos
+
+    return (
+        f"{python} scripts/cargo_test.py --locked --target-dir {run_demos.FRONTENDS_TARGET} "
+        f'--features "{FRONTEND_FEATURES}" '
+        "--test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig "
+        "--test cli_variadic_calls"
+    )
 
 
 def kernel_steps(nested: bool = False) -> list[str]:
@@ -660,19 +709,27 @@ def posix_steps(
         # `cfg(target_os = "linux")` is not compiled on the macOS host the
         # hook runs on, so clippy cannot see it there at all -- a lint in a
         # Linux-gated path passes every local check and fails in CI. Debug
-        # profile, matching the `fmt + clippy` job.
-        steps.append("step cargo clippy --all-targets --features full -- -D warnings")
-        # The same job's documentation links: Linux-gated items are
-        # documented only here.
-        steps.append(
-            'step env "RUSTDOCFLAGS=-D warnings -A rustdoc::private_intra_doc_links" '
-            "cargo doc --no-deps --features full --document-private-items"
-        )
+        # profile, matching the `fmt + clippy` job. The same job's
+        # documentation links: Linux-gated items are documented only here.
+        # CI's `frontends` job lints and documents the opt-in frontends,
+        # which `full` leaves out, on Linux as well.
+        # The formatting of the commit under test, as CI's `fmt + clippy`
+        # and `feature combos` jobs check it; the pre-push hook checks only
+        # the commits it pushes.
+        steps.append("step cargo fmt --all -- --check")
+        steps.append("step cargo fmt --check --manifest-path playground/wasm/Cargo.toml")
+        for features in ("full", FRONTEND_FEATURES):
+            steps.append(f'step cargo clippy --all-targets --features "{features}" -- -D warnings')
+            steps.append(
+                'step env "RUSTDOCFLAGS=-D warnings -A rustdoc::private_intra_doc_links" '
+                f'cargo doc --no-deps --features "{features}" --document-private-items'
+            )
         # The harness self-checks of the same CI job.
         steps.append("step python3 scripts/harness_self_tests.py")
         # CI's `feature combos` job: every other build here is `full`, where
         # an item only a slimmer configuration leaves unused is still used.
         steps.append("step python3 scripts/feature_combos.py")
+        steps.append("step python3 scripts/backend_layers.py")
     # cargo passes a test binary that exits 0 before its last test, which a
     # test running C code in-process can make it do; cargo_test.py fails it.
     steps += [
@@ -687,6 +744,8 @@ def posix_steps(
         # the lane's own compiler: 200 programs, under two minutes.
         "step python3 scripts/shape_fuzz.py --count 20",
     ]
+    if box.kind == "macos":
+        steps.append(f"step {frontend_debug_cli('python3')}")
     if box.kind == "linux":
         # CI additionally runs the suite under register-pressure caps
         # (BADC_MAX_GPR / BADC_MAX_FPR over several N); N=2 is the value
@@ -696,7 +755,7 @@ def posix_steps(
         # optimization-strength property does not hold under a 2-register
         # bank. CI's pressure matrix is Linux-only, so this lane is too.
         steps.append(
-            "step env BADC_MAX_GPR=2 BADC_MAX_FPR=2 python3 scripts/cargo_test.py "
+            "step env BADC_MAX_GPR=2 BADC_MAX_FPR=2 BADC_POOL_THREADS=4 python3 scripts/cargo_test.py "
             '--release --lib --features "codegen_test full"'
         )
         # CI's scratch-first row: the x86-64 scratch pair first in a bank of
@@ -704,6 +763,7 @@ def posix_steps(
         # either architecture's lane.
         steps.append(
             "step env BADC_MAX_GPR=4 BADC_MAX_FPR=4 BADC_X86_SCRATCH_FIRST=1 BADC_VERIFY_ALLOC=1 "
+            "BADC_POOL_THREADS=4 "
             'python3 scripts/cargo_test.py --release --lib --features "codegen_test full"'
         )
     if demos:
@@ -715,6 +775,7 @@ def posix_steps(
         # own speed cancels and one set of ceilings covers every box;
         # CI's perf job runs the same check.
         steps.append("step python3 scripts/compile_throughput.py --check")
+        steps.append("step python3 scripts/thread_parity.py")
     # The macOS host regenerates snapshots after every commit through the
     # post-commit hook, so the drift check adds cover on the Linux lanes
     # only. The kernel corpus is Linux-only.
@@ -728,22 +789,24 @@ def posix_steps(
 
 def posix_script(
     box: Box, github_token: str, kernel: bool, demos: bool, snapshots: bool,
-    jobs: int, nested: bool = False, openssl: int = 0,
+    jobs: int, nested: bool = False, openssl: int = 0, relay: HostLoad | None = None,
 ) -> str:
     """The step script both POSIX lane kinds run, read by `bash -s` from
     stdin. A `--box` path usually starts with `~`, which expands only
-    unquoted; the host lane's path is REPO_ROOT and is quoted."""
+    unquoted; the host lane's path is REPO_ROOT and is quoted. `relay` is
+    the socket through which a VM lane's exclusive holders ask the host."""
     path = shlex.quote(box.remote_path) if box.kind == "macos" else box.remote_path
     return (
-        f"cd {path} && python3 scripts/lane_guard.py hold && "
+        f"cd {path} && python3 scripts/lane_guard.py hold && {relay_export(relay)}"
         f"export GITHUB_TOKEN={shlex.quote(github_token)} && "
+        f'{{ command -v node >/dev/null || echo "{NODE_NOTE}"; }} && '
         f"{STEP_FN}; "
         + " && ".join(posix_steps(box, kernel, demos, snapshots, jobs, nested, openssl))
         + " && python3 scripts/lane_guard.py release"
     )
 
 
-def windows_inner(box: Box, demos: bool, jobs: int) -> str:
+def windows_inner(box: Box, demos: bool, jobs: int, relay: HostLoad | None = None) -> str:
     """The Windows lane's `cmd /c` chain, which carries no secret: the
     token arrives on stdin and `set /p` reads it into the environment
     before the chain starts.
@@ -767,9 +830,22 @@ def windows_inner(box: Box, demos: bool, jobs: int) -> str:
     ]
     if demos:
         named.append(("demo phase", demo_command(box, jobs, "python")))
+        # The Windows demo set skips the QuickJS smoke before it fetches the
+        # corpus, so the step fetches it, as CI's perf job does.
+        named.append(("thread parity",
+                      r"python demos\quickjs\setup.py && python scripts\thread_parity.py"))
     # cmd has no `step()` equivalent, so each step announces itself as the
     # chain reaches it, and the last announcement names the step that failed.
-    parts = [f"cd /d {remote_path}", r"python scripts\lane_guard.py hold"]
+    parts = [
+        f"cd /d {remote_path}",
+        'set "RUSTFLAGS=-D warnings"',
+        r"python scripts\lane_guard.py hold",
+        # Parenthesized: a `for` takes the rest of the line as its body.
+        f'(for /d %d in ({WINDOWS_NODE}) do @set "PATH=%d;%PATH%")',
+        f"(node --version >NUL 2>NUL || echo {NODE_NOTE})",
+    ]
+    if relay:
+        parts.append(f"set {host_load.RELAY}={relay.remote}")
     for label, cmd in named:
         parts.append(f"echo {STEP_MARK} {label}")
         parts.append(cmd)
@@ -779,7 +855,7 @@ def windows_inner(box: Box, demos: bool, jobs: int) -> str:
 
 def lane_invocation(
     box: Box, github_token: str, kernel: bool, demos: bool, snapshots: bool,
-    jobs: int, nested: bool = False, openssl: int = 0,
+    jobs: int, nested: bool = False, openssl: int = 0, relay: HostLoad | None = None,
 ) -> tuple[list[str], str]:
     """The argv and the stdin text for a lane's test phase. The token is
     only ever in the stdin half: a command line is readable from the
@@ -791,13 +867,204 @@ def lane_invocation(
         # inner cd and the rest run in the login cwd, where there is no
         # Cargo.toml.
         return (
-            ["ssh", box.host, f'cmd /c "{windows_inner(box, demos, jobs)}"'],
+            [*ssh_argv(box, relay), f'cmd /c "{windows_inner(box, demos, jobs, relay)}"'],
             github_token + "\n",
         )
-    script = posix_script(box, github_token, kernel, demos, snapshots, jobs, nested, openssl)
+    script = posix_script(box, github_token, kernel, demos, snapshots, jobs, nested, openssl, relay)
     if box.kind == "macos":
         return ["bash", "-s"], script
-    return ["ssh", box.host, "bash -s"], script
+    return [*ssh_argv(box, relay), "bash -s"], script
+
+
+BOX_LOCKS = ("~/.badc-heavy.lock", "~/.badc-kernel.lock")
+
+# Run on the box by python3, which every Linux box has (flock(1) is missing
+# on the Mac, where the self-test runs it). It takes the locks its arguments
+# name in order, prints LOCKED, and exits once its stdin closes: at the end
+# of the lane, or when the driver or its ssh dies.
+BOX_LOCK_HOLDER = r'''
+import fcntl, os, sys, threading, time
+def holders(path):
+    try:
+        st = os.stat(path)
+        key = "%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+        with open("/proc/locks") as f:
+            pids = [l.split()[4] for l in f if "->" not in l and l.split()[5] == key]
+    except (OSError, IndexError):
+        return ""
+    def cmd(pid):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return f.read().replace(b"\0", b" ").decode(errors="replace").strip()[:160]
+        except OSError:
+            return "?"
+    return "".join(f", held by pid {p}: {cmd(p)}" for p in pids)
+threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
+start = time.time()
+for name in sys.argv[1:]:
+    path = os.path.expanduser(name)
+    fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o664)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"waiting for {name}{holders(path)}", flush=True)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+print(f"LOCKED {time.time() - start:.0f}", flush=True)
+threading.Event().wait()
+'''
+
+
+def box_lock_command(names: tuple[str, ...]) -> str:
+    return " ".join(["python3 -c", shlex.quote(BOX_LOCK_HOLDER), *map(shlex.quote, names)])
+
+
+@contextlib.contextmanager
+def box_locks(box: Box, argv: list[str] | None = None, names: tuple[str, ...] = BOX_LOCKS) -> Iterator[bool]:
+    """Hold a Linux box's locks `names` for the block; yields whether they
+    were taken. The lanes of one run that share a box take them in turn."""
+    if box.kind != "linux":
+        yield True
+        return
+    proc = subprocess.Popen(
+        argv or ["ssh", box.host, box_lock_command(names)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    taken = False
+    try:
+        for line in proc.stdout:
+            if line.startswith("LOCKED"):
+                taken = True
+                sys.stdout.write(f"[{box.short}] box locks: {' and '.join(names)} held "
+                                 f"after {line.split()[1]} s\n")
+                break
+            sys.stdout.write(f"[{box.short}] box locks: {line}")
+        if not taken:
+            sys.stdout.write(f"[{box.short}] box locks: not taken, the holder ended ({proc.wait()})\n")
+        sys.stdout.flush()
+        yield taken
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        if taken:
+            sys.stdout.write(f"[{box.short}] box locks: released\n")
+            sys.stdout.flush()
+
+
+class HostLoad:
+    """This host's load lock for a lane in a VM on it, whose steps lock only
+    the VM's: shared for the lane, and exclusive while a step asks through
+    the relay the lane's ssh forwards to `remote` (host_load.RELAY). The
+    exclusive grant lets the shared hold go before it waits, so neither
+    another lane's exclusive waiter nor this one waits on this lane's hold.
+    Under a caller's hold of the lock it takes none, as host_load.held does."""
+
+    def __init__(self, prefix: str, host: str = "", directory: Path | None = None, kind: str = "linux"):
+        self.prefix, self.host = prefix, host
+        self.hold = host_load.Hold(directory)
+        home = str(Path.home())
+        marked = host_load.held_directories(os.environ.get(host_load.HELD, ""), home)
+        self.outer = self.hold.where in marked
+        self.tmp = tempfile.mkdtemp(prefix="badc-relay-")
+        self.local = os.path.join(self.tmp, "s")
+        # Windows' cmd chain reaches it on a TCP port below its dynamic range.
+        self.remote = (f"127.0.0.1:{20000 + secrets.randbelow(20000)}" if kind == "windows"
+                       else f"/tmp/badc-host-load-{secrets.token_hex(8)}.sock")
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(self.local)
+        self.server.listen()
+        self.mutex = threading.Lock()
+        self.closed = False
+
+    def log(self, text: str) -> None:
+        sys.stdout.write(f"[{self.prefix}] host load lock: {text}\n")
+        sys.stdout.flush()
+
+    def take(self, exclusive: bool) -> str:
+        if self.outer:
+            return "under the caller's hold, not alone"
+        return f"after {self.hold.take(exclusive):.0f} s"
+
+    def __enter__(self) -> HostLoad:
+        self.log(f"shared, {self.take(False)}")
+        threading.Thread(target=self.serve, daemon=True).start()
+        return self
+
+    def serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.grant, args=(conn,), daemon=True).start()
+
+    def grant(self, conn: socket.socket) -> None:
+        with conn, self.mutex:
+            if conn.makefile("rb").readline() != b"exclusive\n" or self.closed:
+                return
+            self.log("a step asks for it exclusively; waiting for its other holders")
+            self.log(f"exclusive for the step, {self.take(True)}")
+            try:
+                conn.sendall(host_load.GRANTED)
+                while conn.recv(64):
+                    pass
+            except OSError:
+                pass
+            if self.closed:
+                self.hold.release()
+            else:
+                self.log(f"shared again, {self.take(False)}")
+
+    def __exit__(self, *exc: object) -> None:
+        self.closed = True
+        with contextlib.suppress(OSError):
+            self.server.shutdown(socket.SHUT_RDWR)
+        self.server.close()
+        # A grant still in progress lets the hold go itself when it ends.
+        if self.mutex.acquire(blocking=False):
+            self.hold.release()
+            self.mutex.release()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        if self.host and self.remote.startswith("/"):
+            subprocess.run(["ssh", self.host, f"rm -f {self.remote}"],
+                           stdin=subprocess.DEVNULL, capture_output=True)
+
+
+class LocksNotTaken(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def box_holds(
+    box: Box, names: tuple[str, ...] = BOX_LOCKS, lock_argv: list[str] | None = None,
+    directory: Path | None = None,
+) -> Iterator[HostLoad | None]:
+    """The box's locks, then, for a VM on this host, this host's load lock
+    (HostLoad), yielded. Every holder of both keeps this order: a VM lane
+    waits for this host's lock exclusively while it holds its box's, so one
+    who waits for a box's lock under a hold of this host's deadlocks it."""
+    with box_locks(box, lock_argv, names) as locked:
+        if not locked:
+            raise LocksNotTaken(box.short)
+        if not box.host_vm:
+            yield None
+            return
+        with HostLoad(box.short, box.host, directory, box.kind) as relay:
+            yield relay
+
+
+def ssh_argv(box: Box, relay: HostLoad | None) -> list[str]:
+    """ssh to the box, forwarding the relay's socket into it."""
+    forward = ["-o", "ExitOnForwardFailure=yes", "-R", f"{relay.remote}:{relay.local}"] if relay else []
+    return ["ssh", *forward, box.host]
+
+
+def relay_export(relay: HostLoad | None) -> str:
+    return f"export {host_load.RELAY}={shlex.quote(relay.remote)} && " if relay else ""
 
 
 def sync_none(box: Box, github_token: str) -> int:
@@ -816,6 +1083,18 @@ def run_box(
     box: Box, github_token: str, kernel: bool, demos: bool, snapshots: bool,
     jobs: int, nested: bool = False, openssl: int = 0,
 ) -> int:
+    try:
+        with box_holds(box) as relay:
+            return run_lane(box, github_token, kernel, demos, snapshots, jobs, nested, openssl, relay)
+    except LocksNotTaken:
+        sys.stdout.write(f"[{box.short}] FAIL: the box locks were not taken\n")
+        return 1
+
+
+def run_lane(
+    box: Box, github_token: str, kernel: bool, demos: bool, snapshots: bool,
+    jobs: int, nested: bool, openssl: int, relay: HostLoad | None,
+) -> int:
     sync = sync_none if box.kind == "macos" else sync_git
     rc = sync(box, github_token)
     if rc != 0:
@@ -823,7 +1102,7 @@ def run_box(
         return rc
     start = time.time()
     argv, stdin_text = lane_invocation(
-        box, github_token, kernel, demos, snapshots, jobs, nested, openssl
+        box, github_token, kernel, demos, snapshots, jobs, nested, openssl, relay
     )
     rc = stream(box.short, argv, stdin_text=stdin_text)
     sys.stdout.write(f"[{box.short}] lane wall clock {time.time() - start:.0f}s\n")
@@ -910,10 +1189,18 @@ def self_test() -> int:
     for box in boxes[1:]:
         assert openssl not in demo_command(box, DEMO_JOBS, "python3"), box.kind
     # A frontend demo runs the badc the lane builds with the frontends.
-    for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py"):
-        assert run_demos.DEMO_ENV[d] == run_demos.FRONTENDS, d
+    for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py",
+              "demos/zig/smoke.py", "demos/fortran/smoke.py"):
+        assert run_demos.DEMO_ENV[d].items() >= run_demos.FRONTENDS.items(), d
+    # Every lane builds the libgm2 helpers the Modula-2 smoke links.
+    assert run_demos.DEMO_ENV["demos/modula2/smoke.py"]["BADC_M2_REQUIRE_LIBGM2"] == "1"
     assert any("--target-dir target/frontends" in s for s in posix_steps(boxes[0], False, False, False, 1))
-    assert "--target-dir target/frontends" in windows_inner(boxes[1], True, DEMO_JOBS)
+    debug_cli = f"step {frontend_debug_cli('python3')}"
+    assert debug_cli in posix_steps(boxes[2], False, False, False, 1)
+    assert debug_cli not in posix_steps(boxes[0], False, False, False, 1)
+    win = windows_inner(boxes[1], True, DEMO_JOBS)
+    assert "--target-dir target/frontends" in win
+    assert win.index('set "RUSTFLAGS=-D warnings"') < win.index("cargo build")
     # `run_demos.py --lane KIND` schedules this roster, `--openssl` one
     # configuration of it.
     for kind, keep in (("linux", "both"), ("linux", "asm"), ("linux", "c"), ("windows", "both"),
@@ -995,6 +1282,9 @@ def self_test() -> int:
         assert f" && echo {STEP_MARK} {label} && " in f" && {inner} && ", label
     assert "run_demos.py" in inner
     assert "run_demos.py" not in windows_inner(win, False, DEMO_JOBS)
+    node = inner.index(WINDOWS_NODE)
+    assert node < inner.index(STEP_MARK) and f"|| echo {NODE_NOTE})" in inner
+    assert NODE_NOTE in posix_script(boxes[0], token, True, True, True, DEMO_JOBS)
 
     # A failing step has to leave the lane red with the failing step's own
     # status, and to leave its announcement in LANE_STEP for the summary. A
@@ -1047,8 +1337,173 @@ def self_test() -> int:
     prepare = box_prepare_command(win)
     assert "git init -q && git config core.autocrlf false" in prepare, prepare
     assert [k for k, _ in pack_commands(win)] == ["uploadpack", "receivepack"] and not pack_commands(lin)
+    if host_load.fcntl is not None:
+        self_test_box_locks(lin)
+        self_test_host_load(token)
     print("[validate_local_boxes] self-test OK")
     return 0
+
+
+def probe(directory: str, name: str, exclusive: bool) -> bool:
+    """Whether a lock in `directory` is free for one more holder in the mode."""
+    with open(os.path.join(directory, name), "a") as f:
+        try:
+            host_load.fcntl.flock(f, (host_load.fcntl.LOCK_EX if exclusive else host_load.fcntl.LOCK_SH)
+                                  | host_load.fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+
+def holder_argv(home: str) -> list[str]:
+    return ["env", f"HOME={home}", sys.executable, "-c", BOX_LOCK_HOLDER, *BOX_LOCKS]
+
+
+def self_test_box_locks(lin: Box) -> None:
+    """The holder waits for a held lock and says so, holds both until its
+    stdin closes, and goes when it closes during the wait as well."""
+    import io
+
+    names = [Path(n).name for n in BOX_LOCKS]
+    with tempfile.TemporaryDirectory() as home:
+        argv = holder_argv(home)
+        with open(os.path.join(home, names[0]), "a") as other:
+            host_load.fcntl.flock(other, host_load.fcntl.LOCK_EX)
+            gone = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            assert gone.stdout.readline().startswith(f"waiting for {BOX_LOCKS[0]}")
+            gone.stdin.close()
+            assert gone.wait(timeout=10) == 0
+            holder = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            waiting = holder.stdout.readline()
+            assert waiting.startswith(f"waiting for {BOX_LOCKS[0]}"), waiting
+            if Path("/proc/locks").exists():
+                assert f", held by pid {os.getpid()}: " in waiting, waiting
+        assert holder.stdout.readline().startswith("LOCKED "), "no LOCKED line"
+        assert not any(probe(home, n, True) for n in names)
+        holder.stdin.close()
+        holder.wait(timeout=10)
+        assert all(probe(home, n, True) for n in names)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with box_locks(lin, argv) as taken:
+                assert taken and not any(probe(home, n, True) for n in names)
+        assert all(probe(home, n, True) for n in names)
+        lines = out.getvalue().splitlines()
+        assert lines[0].startswith(f"[lin] box locks: {' and '.join(BOX_LOCKS)} held after "), lines
+        assert lines[-1] == "[lin] box locks: released", lines
+
+
+def self_test_host_load(token: str) -> None:
+    """A VM lane's exclusive step waits for an exclusive holder on the host
+    that queued while the lane held the host's lock shared, then holds it
+    exclusively itself; the lane is shared again afterwards. The ssh session
+    forwards the relay socket and the script names it."""
+    import io
+
+    lock = ".badc-load.lock"
+    scripts = str(Path(__file__).resolve().parent)
+    env = {k: v for k, v in os.environ.items() if k not in (host_load.HELD, host_load.RELAY)}
+    with tempfile.TemporaryDirectory() as host, tempfile.TemporaryDirectory() as vm:
+        def phase(directory: str, relay: str = "") -> subprocess.Popen:
+            code = (f"import sys, time, pathlib; sys.path.insert(0, {scripts!r}); import host_load\n"
+                    f"with host_load.held(True, pathlib.Path({directory!r})):\n"
+                    "    print(time.time(), flush=True); time.sleep(0.3); print(time.time(), flush=True)\n")
+            return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                                    env={**env, **({host_load.RELAY: relay} if relay else {})})
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), HostLoad("vm", directory=Path(host)) as relay:
+            assert probe(host, lock, False) and not probe(host, lock, True)
+            mac = phase(host)
+            time.sleep(0.5)
+            assert mac.poll() is None, "an exclusive holder ran beside the lane's shared hold"
+            step = phase(vm, relay.local)
+            mac_times, step_times = (
+                [float(t) for t in p.communicate(timeout=20)[0].splitlines() if t.replace(".", "", 1).isdigit()]
+                for p in (mac, step)
+            )
+            assert mac.returncode == step.returncode == 0
+            assert mac_times[1] <= step_times[0], (mac_times, step_times)
+            deadline = time.time() + 10
+            while "shared again" not in out.getvalue() and time.time() < deadline:
+                time.sleep(0.05)
+            assert probe(host, lock, False) and not probe(host, lock, True), out.getvalue()
+        assert probe(host, lock, True)
+        assert "exclusive for the step, after " in out.getvalue(), out.getvalue()
+
+        # A job that waits for the box's locks while the lane holds them
+        # holds none of the host's, so the lane's exclusive step proceeds.
+        with tempfile.TemporaryDirectory() as home:
+            vmbox = Box("vm", "", "~/src/compilers/badc/", "linux", host_vm=True)
+            entered, done = threading.Event(), threading.Event()
+
+            def job() -> None:
+                with box_holds(vmbox, lock_argv=holder_argv(home), directory=Path(host)):
+                    entered.set()
+                done.set()
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                with box_holds(vmbox, lock_argv=holder_argv(home), directory=Path(host)) as relay:
+                    threading.Thread(target=job, daemon=True).start()
+                    time.sleep(0.5)
+                    assert not entered.is_set()
+                    step = phase(vm, relay.local)
+                    step.communicate(timeout=20)
+                    assert step.returncode == 0
+                assert done.wait(20) and entered.is_set()
+            assert probe(host, lock, True)
+
+        box = Box("vm", "h", "~/src/compilers/badc/", "linux", host_vm=True)
+        with contextlib.redirect_stdout(io.StringIO()), HostLoad("vm", directory=Path(host)) as relay:
+            argv, script = lane_invocation(box, token, True, True, True, DEMO_JOBS, False, 0, relay)
+        assert argv[:5] == ["ssh", "-o", "ExitOnForwardFailure=yes", "-R", f"{relay.remote}:{relay.local}"], argv
+        assert not any(token in a for a in argv)
+        assert f"export {host_load.RELAY}={relay.remote} && " in script, script
+        assert subprocess.run(["bash", "-n"], input=script, text=True).returncode == 0
+
+        # A Windows lane reaches the relay on a TCP port, and its chain sets
+        # the address with the separator's space, which host_load strips.
+        wbox = Box("winvm", "h", "R:/src/compilers/badc", "windows", host_vm=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), HostLoad("winvm", directory=Path(host), kind="windows") as relay:
+            argv, _ = lane_invocation(wbox, token, True, True, True, DEMO_JOBS, False, 0, relay)
+            assert argv[:5] == ["ssh", "-o", "ExitOnForwardFailure=yes", "-R", f"{relay.remote}:{relay.local}"], argv
+            assert f" && set {host_load.RELAY}={relay.remote} && " in argv[-1], argv[-1]
+            listener = socket.create_server(("127.0.0.1", 0))
+            threading.Thread(target=forward, args=(listener, relay.local), daemon=True).start()
+            code = (f"import sys; sys.path.insert(0, {scripts!r}); import host_load; host_load.fcntl = None\n"
+                    "with host_load.held(True):\n    print('in', flush=True); sys.stdin.readline()\n")
+            step = subprocess.Popen(
+                [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                env={**env, host_load.RELAY: f"127.0.0.1:{listener.getsockname()[1]} "},
+            )
+            while (line := step.stdout.readline()) not in ("in\n", ""):
+                pass
+            assert line == "in\n" and not probe(host, lock, False), out.getvalue()
+            step.communicate("\n", timeout=20)
+            deadline = time.time() + 10
+            while "shared again" not in out.getvalue() and time.time() < deadline:
+                time.sleep(0.05)
+            assert step.returncode == 0 and probe(host, lock, False) and not probe(host, lock, True)
+            listener.close()
+    plain = lane_invocation(Box("lin", "h", "~/src/compilers/badc/", "linux"), token, True, True, True, DEMO_JOBS)
+    assert "-R" not in plain[0] and host_load.RELAY not in plain[1]
+
+
+def forward(listener: socket.socket, target: str) -> None:
+    """Carry one TCP connection to the Unix socket `target`, as ssh -R does."""
+    conn, _ = listener.accept()
+    up = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    up.connect(target)
+
+    def pipe(a: socket.socket, b: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            while data := a.recv(4096):
+                b.sendall(data)
+            b.shutdown(socket.SHUT_WR)
+
+    threading.Thread(target=pipe, args=(up, conn), daemon=True).start()
+    pipe(conn, up)
 
 
 def main() -> int:
@@ -1217,6 +1672,17 @@ def main() -> int:
     for box in selected:
         if box.kind != "macos" and not box_remote(box):
             return 2
+        if box.kind != "macos":
+            vm = git_out("config", "--type=bool", "--get", f"remote.{box.name}.badcHostVm")
+            box.host_vm = vm.stdout.strip() == "true"
+            if box.host_vm:
+                print(f"{box.name}: a VM on this host (remote.{box.name}.badcHostVm); the lane "
+                      "holds this host's load lock shared, and exclusively while a step "
+                      "holds the VM's exclusively")
+    for host in {b.host for b in selected if b.kind == "linux"}:
+        sharing = [b.name for b in selected if b.kind == "linux" and b.host == host]
+        if len(sharing) > 1:
+            print(f"lanes {', '.join(sharing)} run on {host}: they take its box locks in turn")
     global SYNC_COMMIT
     SYNC_COMMIT = lane_commit()
 

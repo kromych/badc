@@ -24,16 +24,16 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x40
-               	stur	x8, [x29, #-0x8]
+               	str	x8, [sp, #0x38]
                	mov	x2, x0
-               	sub	x0, x29, #0x38
+               	add	x0, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	ldr	x16, [x1, #0x10]
                	str	x16, [x0, #0x10]
-               	sub	x1, x29, #0x20
+               	add	x1, sp, #0x20
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
                	ldp	x16, x17, [x3]
@@ -45,10 +45,10 @@ Disassembly of section .text:
                	strh	w4, [x3, #0x20]
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
-               	stur	x3, [x29, #-0x40]
+               	str	x3, [sp]
                	cbz	w2, <addr>
                	mov	x16, x1
-               	ldur	x17, [x29, #-0x8]
+               	ldr	x17, [sp, #0x38]
                	ldp	x0, x1, [x16]
                	stp	x0, x1, [x17]
                	ldr	x0, [x16, #0x10]
@@ -58,7 +58,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x16, x0
-               	ldur	x17, [x29, #-0x8]
+               	ldr	x17, [sp, #0x38]
                	ldp	x0, x1, [x16]
                	stp	x0, x1, [x17]
                	ldr	x0, [x16, #0x10]
@@ -90,14 +90,12 @@ Disassembly of section .text:
                	mov	x9, #0xa                // =10
                	strh	w9, [x8, #0x20]
                	cbz	w0, <addr>
-               	str	x4, [x1]
-               	str	x2, [x1, #0x8]
+               	stp	x4, x2, [x1]
                	str	x3, [x1, #0x10]
-               	mov	x17, #0x64              // =100
-               	mul	x0, x4, x17
-               	mov	x17, #0xa               // =10
-               	mul	x1, x2, x17
-               	add	x0, x0, x1
+               	mov	x0, #0x64               // =100
+               	add	x1, x2, x2, lsl #2
+               	lsl	x1, x1, #1
+               	madd	x0, x4, x0, x1
                	add	x0, x0, x3
                	ret
                	mov	x2, x6

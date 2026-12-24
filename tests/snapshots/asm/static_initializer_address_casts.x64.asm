@@ -31,20 +31,15 @@ Disassembly of section .text:
 
 <main>:
                	leaq	<rip>, %rax # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq
@@ -52,8 +47,7 @@ Disassembly of section .text:
                	leaq	-<rip>, %rcx # <addr>
                	cmpq	%rcx, %rdx
                	jne	<addr>
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	%rcx, %rdx
+               	cmpq	%rcx, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
@@ -67,13 +61,11 @@ Disassembly of section .text:
                	addq	$0x4, %rdi
                	cmpq	%rdi, %rsi
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rdx, %rsi
+               	cmpq	%rdx, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	$0x4, %rsi
+               	cmpq	$0x4, <rip> # <addr>
                	jne	<addr>
                	movq	<rip>, %rsi # <addr>
                	leaq	<rip>, %rdi # <addr>
@@ -86,33 +78,25 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rax, %rsi
+               	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rcx, %rsi
+               	cmpq	%rcx, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rax, %rsi
+               	cmpq	%rax, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rax, %rsi
+               	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rcx, %rsi
+               	cmpq	%rcx, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rdx, %rcx
+               	cmpq	%rdx, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, <rip> # <addr>
                	je	<addr>
                	movl	$0x7, %eax
                	retq

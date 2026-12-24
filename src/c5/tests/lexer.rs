@@ -265,8 +265,8 @@ fn binding_names_seed_their_binding_slot_when_dylibs_provided() {
     // each binding's `local_name` undeclared, with `binding_slot` set to
     // the binding's flat index; a function declaration of the name makes
     // it the `Token::Sys` symbol a call lowers to `Inst::CallExt` with.
+    use crate::badc_codegen::program::{Binding, DylibSpec};
     use crate::c5::lexer::{Lexer, SymbolIndex, init_symbols};
-    use crate::c5::preprocessor::{Binding, DylibSpec};
 
     let dylibs = vec![DylibSpec {
         name: "libc".into(),
@@ -328,7 +328,7 @@ fn line_text_by_number_honors_line_markers() {
 /// the name they encode (C99 6.4.4.4, 6.4.3).
 #[test]
 fn a_line_marker_names_the_file_its_literal_spells() {
-    use crate::c5::lexer::parse_line_marker;
+    use crate::badc_codegen::line_marker::parse_line_marker;
     for (marker, file) in [
         (" 1 \"caf\u{e9}.c\"", "caf\u{e9}.c"),
         (" 1 \"caf\\303\\251.c\"", "caf\u{e9}.c"),

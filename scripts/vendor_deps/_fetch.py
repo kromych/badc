@@ -28,6 +28,7 @@ private.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -52,7 +53,9 @@ def _urlopen_retry(make_request: Callable[[], object], *, attempts: int = 4):
     job, so an occasional GitHub 5xx / 429 or a network blip would
     otherwise turn a whole lane red. HTTP 4xx other than 429 (notably
     404, the private-repo no-token case) are not transient and raise on
-    the first attempt."""
+    the first attempt. A connection the server closes or resets is
+    transient too: urlopen raises it as http.client.HTTPException or
+    OSError, not as URLError."""
     delay = 1.0
     for attempt in range(1, attempts + 1):
         try:
@@ -61,23 +64,43 @@ def _urlopen_retry(make_request: Callable[[], object], *, attempts: int = 4):
             if (e.code < 500 and e.code != 429) or attempt == attempts:
                 raise
             sys.stderr.write(f"fetch: HTTP {e.code}, retry {attempt}/{attempts - 1}\n")
-        except urllib.error.URLError as e:
+        except (http.client.HTTPException, OSError) as e:
             if attempt == attempts:
                 raise
-            sys.stderr.write(f"fetch: {e.reason}, retry {attempt}/{attempts - 1}\n")
+            reason = getattr(e, "reason", None) or repr(e)
+            sys.stderr.write(f"fetch: {reason}, retry {attempt}/{attempts - 1}\n")
         time.sleep(delay)
         delay *= 2
 
 
-def _open(url: str, *, accept: str | None = None):
-    """urlopen with optional token auth + Accept header."""
+def _request(url: str, *, accept: str | None = None) -> urllib.request.Request:
+    """A request with optional token auth + Accept header."""
     req = urllib.request.Request(url)
     tok = _token()
     if tok:
         req.add_header("Authorization", f"token {tok}")
     if accept:
         req.add_header("Accept", accept)
-    return _urlopen_retry(lambda: urllib.request.urlopen(req))
+    return req
+
+
+def _open(url: str, *, accept: str | None = None):
+    return _urlopen_retry(lambda: urllib.request.urlopen(_request(url, accept=accept)))
+
+
+def _transfer(req: urllib.request.Request, dst: Path) -> None:
+    """Stream the response to `req` into dst. The open and the read are
+    retried together. A body cut short by a dropped connection ends the
+    read without an error, so its length is checked against the header."""
+
+    def attempt() -> None:
+        with urllib.request.urlopen(req) as resp, dst.open("wb") as out:
+            shutil.copyfileobj(resp, out)
+            want = resp.headers.get("Content-Length")
+            if want is not None and out.tell() != int(want):
+                raise http.client.IncompleteRead(b"", int(want) - out.tell())
+
+    _urlopen_retry(attempt)
 
 
 def _api_asset_url(
@@ -97,10 +120,7 @@ def _api_asset_url(
 
 
 def _download_url(url: str, dst: Path) -> None:
-    with _urlopen_retry(lambda: urllib.request.urlopen(url)) as resp, dst.open(
-        "wb"
-    ) as out:
-        shutil.copyfileobj(resp, out)
+    _transfer(urllib.request.Request(url), dst)
 
 
 def _download(
@@ -117,15 +137,13 @@ def _download(
             sys.stderr.write(f"fetch: {asset_name} is not mirrored; fetching {fallback_url}\n")
             _download_url(fallback_url, dst)
             return
-        opener = lambda: _open(url, accept="application/octet-stream")
+        req = _request(url, accept="application/octet-stream")
     else:
-        public = (
+        req = urllib.request.Request(
             f"https://github.com/{REPO}/releases/download/{release_tag}/{asset_name}"
         )
-        opener = lambda: _urlopen_retry(lambda: urllib.request.urlopen(public))
     try:
-        with opener() as resp, dst.open("wb") as out:
-            shutil.copyfileobj(resp, out)
+        _transfer(req, dst)
     except urllib.error.HTTPError as e:
         if e.code == 404 and fallback_url:
             sys.stderr.write(f"fetch: {asset_name} is not mirrored; fetching {fallback_url}\n")

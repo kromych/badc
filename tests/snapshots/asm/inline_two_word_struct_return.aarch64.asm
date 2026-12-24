@@ -19,7 +19,7 @@ Disassembly of section .text:
                	sub	sp, sp, #0x80
                	mov	x0, #0x0                // =0
                	mov	x2, #0xa                // =10
-               	sub	x3, x29, #0x80
+               	mov	x3, sp
                	add	x1, x3, x0, lsl #4
                	mul	x4, x0, x2
                	mov	x5, #0x1                // =1
@@ -28,35 +28,35 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lt	<addr>
-               	ldursw	x0, [x29, #-0x80]
-               	ldur	x1, [x29, #-0x78]
+               	ldrsw	x0, [sp]
+               	ldr	x1, [sp, #0x8]
                	add	x0, x0, x1
-               	ldursw	x1, [x29, #-0x70]
-               	ldur	x2, [x29, #-0x68]
+               	ldrsw	x1, [sp, #0x10]
+               	ldr	x2, [sp, #0x18]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldursw	x1, [x29, #-0x60]
-               	ldur	x2, [x29, #-0x58]
+               	ldrsw	x1, [sp, #0x20]
+               	ldr	x2, [sp, #0x28]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldursw	x1, [x29, #-0x50]
-               	ldur	x2, [x29, #-0x48]
+               	ldrsw	x1, [sp, #0x30]
+               	ldr	x2, [sp, #0x38]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldursw	x1, [x29, #-0x40]
-               	ldur	x2, [x29, #-0x38]
+               	ldrsw	x1, [sp, #0x40]
+               	ldr	x2, [sp, #0x48]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldursw	x1, [x29, #-0x30]
-               	ldur	x2, [x29, #-0x28]
+               	ldrsw	x1, [sp, #0x50]
+               	ldr	x2, [sp, #0x58]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldursw	x1, [x29, #-0x20]
-               	ldur	x2, [x29, #-0x18]
+               	ldrsw	x1, [sp, #0x60]
+               	ldr	x2, [sp, #0x68]
                	add	x1, x1, x2
                	add	x0, x0, x1
-               	ldursw	x1, [x29, #-0x10]
-               	ldur	x2, [x29, #-0x8]
+               	ldrsw	x1, [sp, #0x70]
+               	ldr	x2, [sp, #0x78]
                	add	x1, x1, x2
                	add	x0, x0, x1
                	mov	x17, #0x6665            // =26213

@@ -1,7 +1,7 @@
 # c3 demo
 
-Builds the [C3](https://c3-lang.org/) compiler (`c3c`, pinned master commit
-`119c67b0`, 0.8.7 pre-release) in its no-LLVM C-backend configuration with
+Builds the [C3](https://c3-lang.org/) compiler (`c3c` 0.8.7, commit
+`90de6bba`) in its no-LLVM C-backend configuration with
 badc and runs its compiler self-tests and C3 standard-library/language unit
 suite through a full `badc -> c3c -> badc` pipeline.
 
@@ -72,23 +72,31 @@ pinned tree: every `test/test_suite` file checked with `-fsyntax-only` (one
 without `#error` directives must be accepted, one with them refused), each
 `test/unit` directory built with `--c3-test` and run, and every hosted
 `lib/std` module imported, built and linked, all with `--c3-stdlib lib/std`.
-The counts it measured are its floors (`FLOORS`, per host); a count below its
-floor, or a test file that crashes badc, fails it. Without the `c3` feature,
-or without the archive, it prints a skip and exits 0.
+Each file, directory, test and module has a verdict, compared with
+`expected/<host>.txt`, the sorted keys of those that pass on the host:
+`suite <file>`, `suite-lines <file>` (refused at every expected line), `unit
+<directory>`, `unit-test <directory> <test>` and `std <module>`. A listed key
+that does not pass, or a test file that crashes badc, fails it, as does a badc
+without the `c3` feature or an archive that cannot be fetched; a key that
+passes and is not listed is printed as newly passing, and a host kind
+without a list fails it. `python3 demos/c3/frontend_smoke.py --record`
+writes the host's list.
 
 | Host | Accepted | Refused (at every line) | `test/unit` | `lib/std` | Wall |
 | --- | --- | --- | --- | --- | --- |
-| macOS aarch64 | 1,032/1,036 | 720/725 (598) | 21/21 dirs, 2,169 tests | 159/159 | 298s |
-| Linux x64 | 1,032/1,036 | 720/725 (598) | 21/21 dirs, 2,157 tests | 159/159 | 484s |
-| Linux aarch64 | 1,032/1,036 | 720/725 (598) | 21/21 dirs, 2,157 tests | 159/159 | 248s |
-| Windows x64 | 1,032/1,036 | 720/725 (598) | 0/21 | 0/159 | 513s |
-| Windows arm64 | 1,032/1,036 | 720/725 (598) | 0/21 | 0/159 | 863s |
+| macOS aarch64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,226 tests | 160/160 | 170s |
+| Linux x64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,214 tests | 160/160 | 572s |
+| Linux aarch64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,214 tests | 160/160 | 265s |
+| Windows x64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,200 tests | 160/160 | 542s |
+| Windows arm64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,183 tests | 160/160 | 752s |
 
 `test_suite` targets badc has no backend for keep their architecture
 (macos-x64 is checked as linux-x64); riscv, wasm and 32-bit x86 files are
-skipped. On Windows a program importing `lib/std` does not link yet: the
-driver resolves `@link` but does not add the system libraries c3c links by
-default, dbghelp and the UCRT among them.
+skipped.
+
+`extern_names.py --c3c <c3c>` records the external names and `cname`
+strings c3c gives a table of declarations in
+`tests/fixtures/c3/extern_names.txt`, which badc's tests check without c3c.
 
 ## Requirements
 

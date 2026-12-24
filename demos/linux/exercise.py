@@ -76,7 +76,7 @@ DMESG_WARN = re.compile(r"WARNING:")
 
 def severe_lines(lines, ignore: re.Pattern | None = None) -> list[str]:
     """Lines the severe vocabulary matches, less those `ignore` names: what
-    a controller model answers on any kernel (packages.MODEL_SENSE)."""
+    a controller model answers on any kernel (package_common.MODEL_SENSE)."""
     return [l for l in lines
             if DMESG_SEVERE.search(l) and not (ignore and ignore.search(l))]
 

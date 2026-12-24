@@ -7,8 +7,8 @@ needed to build it.
 
 | path | what it does |
 |---|---|
-| `gen_isa.py` | generates the x86-64 encoder tables from asmjit's `isa_x86.json`: the general-purpose and system forms in `src/c5/codegen/x86_64/isa_x86_table.rs`, the SSE, AVX and opmask forms in `isa_x86_simd_table.rs` (`--simd-out`), and the AVX-512 forms in `isa_x86_evex_table.rs` (`--evex-out`) |
-| `gen_isa_a64.py` | generates the AArch64 encoder table `src/c5/codegen/aarch64/isa_a64_table.rs` from asmjit's `isa_aarch64.json` |
+| `gen_isa.py` | generates the x86-64 encoder tables from asmjit's `isa_x86.json`: the general-purpose and system forms in `src/badc_codegen/x86_64/isa_x86_table.rs`, the SSE, AVX and opmask forms in `isa_x86_simd_table.rs` (`--simd-out`), and the AVX-512 forms in `isa_x86_evex_table.rs` (`--evex-out`) |
+| `gen_isa_a64.py` | generates the AArch64 encoder table `src/badc_codegen/aarch64/isa_a64_table.rs` from asmjit's `isa_aarch64.json` |
 | `gen_sysreg_a64.py` | generates the AArch64 system-register and system-operation tables by disassembling every selector with a reference assembler |
 | `scaling_probe.py` | measures how compile time grows with input size, one generated input shape at a time |
 | `core-walker.py` | names the frames of a Linux x86-64 core dump when a debugger cannot |
@@ -40,6 +40,7 @@ The scripts used most:
 | script | what it does |
 |---|---|
 | `cargo_test.py` | runs `cargo test`, fails a test binary that stops before reporting every test, and stops the run, naming the test, when one is still running 30 minutes after libtest reports it as slow |
+| `backend_layers.py` | checks that `badc_codegen` compiles on its own and `badc_backend` compiles with it, with no frontend or driver |
 | `snapshots.py` | regenerates `tests/snapshots/`; `--check` fails on any difference |
 | `coverage.py` | line and function coverage of `src/` under the test suite |
 | `csmith_fuzz.py`, `c_reduce.py` | differential fuzzing with csmith, and reduction of a failing case |

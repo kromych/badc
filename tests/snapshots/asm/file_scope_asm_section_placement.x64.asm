@@ -28,22 +28,19 @@ Disassembly of section .text:
 <main>:
                	pushq	%rax
                	leaq	<rip>, %rax # <addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x11112222, %eax       # imm = 0x11112222
+               	cmpl	$0x11112222, (%rax)     # imm = 0x11112222
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
                	leaq	<rip>, %rax # <addr>
-               	movl	(%rax), %ecx
-               	cmpl	$0x33334444, %ecx       # imm = 0x33334444
+               	cmpl	$0x33334444, (%rax)     # imm = 0x33334444
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
                	retq
                	leaq	<rip>, %rcx # <addr>
-               	movl	(%rcx), %ecx
-               	cmpl	$0x55556666, %ecx       # imm = 0x55556666
+               	cmpl	$0x55556666, (%rcx)     # imm = 0x55556666
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11
@@ -55,7 +52,9 @@ Disassembly of section .text:
                	movl	$0x2a, %eax
                	popq	%r11
                	retq
-               	addb	%ah, 0x66(%rsi)
+               	addb	%al, (%rax)
+               	addb	%al, (%rax)
+               	addb	%al, (%rax)
 
 <asm_x_word>:
                	pushw	%bp

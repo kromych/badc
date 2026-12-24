@@ -27,8 +27,7 @@ Disassembly of section .text:
 
 <cl>:
                	movl	<rip>, %eax # <addr>
-               	movl	(%rdi), %ecx
-               	addq	%rcx, %rax
+               	addl	(%rdi), %eax
                	movl	%eax, <rip> # <addr>
                	retq
 
@@ -43,23 +42,23 @@ Disassembly of section .text:
 
 <on_break>:
                	subq	$0x18, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	xorl	%ebx, %ebx
-               	movq	%rbx, %r12
+               	movq	%rbx, %rbp
                	jmp	<addr>
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>
-               	incq	%rbx
+               	incl	%ebx
                	movl	%ebx, 0x18(%rsp)
-               	addq	$0x2, %r12
+               	addl	$0x2, %ebp
                	cmpl	$0x2, %ebx
                	jne	<addr>
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>
-               	movq	%r12, %rax
+               	movq	%rbp, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
 
@@ -77,33 +76,30 @@ Disassembly of section .text:
                	movl	$0x0, <rip> # <addr>
                	movl	$0x1, %edi
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, <rip> # <addr>
                	setne	%al
                	movzbq	%al, %rax
                	xorl	%ecx, %ecx
-               	movq	%rcx, %rbx
-               	orq	%rax, %rbx
+               	movl	%ecx, %ebx
+               	orl	%eax, %ebx
                	movl	$0x0, <rip> # <addr>
                	movl	$0x5, %edi
                	callq	<addr>
                	cmpl	$0x6, %eax
                	movl	$0x1, %eax
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	setne	%al
                	movzbq	%al, %rax
-               	shlq	%rax
-               	orq	%rax, %rbx
+               	shll	%eax
+               	orl	%eax, %ebx
                	movl	$0x0, <rip> # <addr>
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x64, %eax
+               	cmpl	$0x64, <rip> # <addr>
                	setne	%al
                	movzbq	%al, %rax
-               	shlq	$0x2, %rax
-               	orq	%rbx, %rax
+               	shll	$0x2, %eax
+               	orl	%ebx, %eax
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax

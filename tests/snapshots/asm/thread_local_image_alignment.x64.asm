@@ -30,7 +30,7 @@ Disassembly of section .text:
                	addq	$-0x20, %rax
                	testb	$0xf, %al
                	je	<addr>
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
                	movq	$0x3, (%rax)
                	movq	$0x4, 0x8(%rax)
@@ -45,13 +45,13 @@ Disassembly of section .text:
                	addq	%rdx, %rax
                	cmpq	$0x7, %rax
                	je	<addr>
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	retq
                	movsbq	(%rcx), %rax
-               	addq	$0x2, %rax
+               	addl	$0x2, %eax
                	cmpl	$0x3, %eax
                	je	<addr>
-               	leaq	0x3(%rdi), %rax
+               	leal	0x3(%rdi), %eax
                	retq
                	xorl	%eax, %eax
                	retq

@@ -87,12 +87,12 @@ Disassembly of section .text:
                	mov	x0, #0x4                // =4
                	movk	x0, #0xbeef, lsl #32
                	movk	x0, #0xdead, lsl #48
-               	stur	x0, [x29, #-0x10]
+               	str	x0, [sp]
                	mov	x0, #-0x4               // =-4
                	movk	x0, #0x5678, lsl #32
                	movk	x0, #0x1234, lsl #48
-               	stur	x0, [x29, #-0x8]
-               	ldur	x0, [x29, #-0x10]
+               	str	x0, [sp, #0x8]
+               	ldr	x0, [sp]
                	bl	<addr>
                	cmp	x0, #0xf
                	b.eq	<addr>
@@ -100,7 +100,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x8]
                	bl	<addr>
                	cmn	x0, #0x3
                	b.eq	<addr>
@@ -108,7 +108,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp]
                	bl	<addr>
                	cmp	x0, #0x3
                	b.eq	<addr>
@@ -116,8 +116,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x10]
-               	ldur	x1, [x29, #-0x8]
+               	ldr	x0, [sp]
+               	ldr	x1, [sp, #0x8]
                	bl	<addr>
                	cmn	x0, #0x1
                	b.eq	<addr>
@@ -128,7 +128,7 @@ Disassembly of section .text:
                	adrp	x0, <addr>
                	add	x0, x0, <lo12>
                	add	x0, x0, #0x20
-               	ldur	x1, [x29, #-0x10]
+               	ldr	x1, [sp]
                	bl	<addr>
                	cmp	x0, #0xd
                	b.eq	<addr>
@@ -136,7 +136,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x1, [x29, #-0x10]
+               	ldr	x1, [sp]
                	adrp	x0, <addr>
                	add	x0, x0, <lo12>
                	bl	<addr>

@@ -36,18 +36,15 @@ Disassembly of section .text:
                	movq	%rax, <rip> # <addr>
                	leaq	<rip>, %rax # <addr>
                	movq	%rax, <rip> # <addr>
-               	movq	<rip>, %rax # <addr>
                	leaq	<rip>, %rdi # <addr>
-               	callq	*%rax
-               	leaq	-0x61(%rax), %rbx
-               	movq	<rip>, %rax # <addr>
+               	callq	*<rip> # <addr>
+               	leal	-0x61(%rax), %ebx
                	leaq	<rip>, %rdi # <addr>
-               	callq	*%rax
-               	addq	%rbx, %rax
-               	subq	$0x62, %rax
+               	callq	*<rip> # <addr>
+               	addl	%ebx, %eax
+               	subl	$0x62, %eax
                	movq	<rip>, %rcx # <addr>
-               	movl	(%rcx), %ecx
-               	addq	%rcx, %rax
-               	subq	$0x2, %rax
+               	addl	(%rcx), %eax
+               	subl	$0x2, %eax
                	popq	%rbx
                	retq

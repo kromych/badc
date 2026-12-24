@@ -13,36 +13,12 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<fa>:
-               	mov	x0, #0x1                // =1
-               	ret
-
-<fb>:
-               	mov	x0, #0x2                // =2
-               	ret
-
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0xc]
                	cmp	w0, #0x63
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	bl	<addr>
-               	cmp	w0, #0x1
-               	b.eq	<addr>
-               	mov	x0, #0x4                // =4
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	bl	<addr>
-               	cmp	w0, #0x2
-               	b.eq	<addr>
-               	mov	x0, #0x5                // =5
-               	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
                	ret

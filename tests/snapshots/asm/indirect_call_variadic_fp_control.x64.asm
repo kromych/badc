@@ -56,11 +56,10 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	xorps	%xmm0, %xmm0
                	jmp	<addr>
-               	incq	%rax
-               	movl	-0xd0(%rbp), %ecx
-               	nop
-               	cmpl	%ecx, %eax
+               	incl	%eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
+               	nop
                	testb	$0x1, %al
                	jne	<addr>
                	leaq	-0x18(%rbp), %rcx

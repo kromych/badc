@@ -80,6 +80,45 @@ fn c3_native_exe_o0_and_opt() {
     }
 }
 
+/// `$$sysclock` reads the processor's counter in a native executable: nonzero,
+/// and not decreasing across a loop.
+#[test]
+fn c3_sysclock_reads_the_processors_counter_natively() {
+    let dir = TempDir::new("badc-cli-c3-sysclock");
+    let src = dir.join("clock.c3");
+    std::fs::write(
+        &src,
+        r#"
+        fn int main() {
+            ulong t1 = $$sysclock();
+            int x;
+            for (int i = 0; i < 10000; i++) x += i;
+            ulong t2 = $$sysclock();
+            if (t1 == 0) return 1;
+            return t2 >= t1 ? 100 : 2;
+        }
+        "#,
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("clock_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(100), "{tag}");
+    }
+}
+
 #[test]
 fn c3_jit_interp_and_stdin() {
     let dir = TempDir::new("badc-cli-c3-jit");
@@ -143,6 +182,143 @@ fn c3_jit_interp_and_stdin() {
     );
 }
 
+/// Initializers run in ascending priority and finalizers in descending
+/// priority, as GCC runs prioritized constructors and destructors; 65535 is
+/// the default, and finalizers of one priority run in reverse declaration
+/// order. The order holds natively, under `--jit`, and under `--interp`.
+#[test]
+fn c3_init_and_finalizer_priorities_order_the_calls() {
+    let dir = TempDir::new("badc-cli-c3-xtor-priority");
+    let src = dir.join("fin.c3");
+    std::fs::write(
+        &src,
+        r#"
+        module fin;
+        import std::io;
+        const PRIO = 30;
+        fn void lo() @finalizer(10) { io::printn("finalizer 10"); }
+        fn void hi() @finalizer(20) { io::printn("finalizer 20"); }
+        fn void dflt() @finalizer { io::printn("finalizer default"); }
+        fn void top() @finalizer(65535) { io::printn("finalizer 65535"); }
+        fn void named() @finalizer(PRIO) { io::printn("finalizer 30"); }
+        fn void late() @init(40) { io::printn("init 40"); }
+        fn void idflt() @init { io::printn("init default"); }
+        fn void early() @init(5) { io::printn("init 5"); }
+        fn int main() { io::printn("main"); return 0; }
+        "#,
+    )
+    .unwrap();
+    let want = "init 5\ninit 40\ninit default\nmain\nfinalizer 65535\nfinalizer default\n\
+                finalizer 30\nfinalizer 20\nfinalizer 10\n";
+    let exe = exe_path(&dir, "fin");
+    let build = badc().arg(&src).arg("-o").arg(&exe).output().unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let native = Command::new(&exe).output().unwrap();
+    for (how, out) in [
+        ("native", native),
+        ("jit", badc().arg("--jit").arg(&src).output().unwrap()),
+        ("interp", badc().arg("--interp").arg(&src).output().unwrap()),
+    ] {
+        assert!(
+            out.status.success(),
+            "{how}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(
+            stdout,
+            want,
+            "{how}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// A `-D` naming no declared feature warns in a C3-only build; in a build
+/// that also preprocesses C sources it defines a C macro there, and does not.
+#[test]
+fn c3_unknown_feature_define_warns_only_without_c_sources() {
+    let dir = TempDir::new("badc-cli-c3-unknown-feature");
+    let c3_file = dir.join("main.c3");
+    let c_file = dir.join("helper.c");
+    std::fs::write(
+        &c3_file,
+        "extern fn int helper();\nfn int main() => helper();\n",
+    )
+    .unwrap();
+    std::fs::write(&c_file, "int helper(void) { return NOPE; }\n").unwrap();
+    let alone = badc()
+        .args(["-DNOPE=3", "-fsyntax-only"])
+        .arg(&c3_file)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&alone.stderr);
+    assert!(alone.status.success(), "{err}");
+    assert!(
+        err.contains("an unknown feature 'NOPE' was defined"),
+        "{err}"
+    );
+    let bin = exe_path(&dir, "mixed");
+    let mixed = badc()
+        .arg("-DNOPE=3")
+        .arg(&c3_file)
+        .arg(&c_file)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&mixed.stderr);
+    assert!(mixed.status.success(), "{err}");
+    assert!(!err.contains("unknown feature"), "{err}");
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
+}
+
+/// A `-D` or `-U` naming a C3 built-in feature is a fatal error in a
+/// C3-only build; in a build that also preprocesses C sources it is for C,
+/// and C3 neither applies nor diagnoses it.
+#[test]
+fn c3_builtin_feature_define_is_for_c_in_a_mixed_build() {
+    let dir = TempDir::new("badc-cli-c3-builtin-feature");
+    let c3_file = dir.join("main.c3");
+    let c_file = dir.join("helper.c");
+    std::fs::write(
+        &c3_file,
+        "extern fn int helper();\nfn int main() => helper() + ($feat(ARCH_64_BIT) ? 10 : 0);\n",
+    )
+    .unwrap();
+    std::fs::write(&c_file, "int helper(void) { return LINUX; }\n").unwrap();
+    for (flag, want) in [
+        ("-DLINUX", "cannot be set with '-D'"),
+        ("-UARCH_64_BIT", "cannot be removed with '-U'"),
+    ] {
+        let alone = badc()
+            .args([flag, "-fsyntax-only"])
+            .arg(&c3_file)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&alone.stderr);
+        assert_eq!(alone.status.code(), Some(1), "{flag}: {err}");
+        assert!(err.contains(want), "{flag}: {err}");
+    }
+    let bin = exe_path(&dir, "mixed");
+    let mixed = badc()
+        .args(["-DLINUX=3", "-UARCH_64_BIT"])
+        .arg(&c3_file)
+        .arg(&c_file)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&mixed.stderr);
+    assert!(mixed.status.success(), "{err}");
+    assert!(!err.contains("built-in feature"), "{err}");
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(13));
+}
+
 #[test]
 fn c3_mixed_with_c_single_command_link() {
     let dir = TempDir::new("badc-cli-c3-mixed");
@@ -192,6 +368,43 @@ fn c3_mixed_with_c_single_command_link() {
         String::from_utf8_lossy(&out.stderr)
     );
 
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+}
+
+/// C calls exported C3 functions by their module-qualified names, so two
+/// modules export the same function name and the program links.
+#[test]
+fn c3_exported_names_are_module_qualified_for_c() {
+    let dir = TempDir::new("badc-cli-c3-exportname");
+    let c_file = dir.join("caller.c");
+    let c3_file = dir.join("lib.c3");
+    std::fs::write(
+        &c_file,
+        "int a_x__get(void);\nint a_y__get(void);\nint c_d__twice(int);\n\
+         int main(void) { return a_x__get() * 10 + a_y__get() + c_d__twice(10); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &c3_file,
+        "module a::x;\nfn int get() @export => 2;\nmodule a::y;\nfn int get() @export => 2;\n\
+         module c::d @export;\nfn int twice(int v) => v * 2;\n",
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "exportname");
+    let out = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg(&c_file)
+        .arg(&c3_file)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "C calling exported C3 failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let run = Command::new(&bin).output().unwrap();
     assert_eq!(run.status.code(), Some(42));
 }
@@ -323,6 +536,35 @@ fn c3_cross_target_object_emit_and_error_reporting() {
     assert!(stderr.contains("error:"), "expected diagnostic: {stderr}");
 }
 
+/// A Windows image links dbghelp's functions with no `@link`, as c3c links
+/// every program with that DLL, and the UCRT's `_aligned_recalloc`, which
+/// msvcrt.dll does not export, from badc's C library.
+#[test]
+fn c3_windows_link_takes_dbghelp_and_aligned_recalloc() {
+    let dir = TempDir::new("badc-cli-c3-win-defaults");
+    let src = dir.join("main.c3");
+    std::fs::write(
+        &src,
+        "extern fn int symCleanup(void* process) @cname(\"SymCleanup\");\n\
+         extern fn void* _aligned_recalloc(void* p, usz n, usz size, usz align);\n\
+         fn int main() => symCleanup(_aligned_recalloc(null, 1, 8, 16));\n",
+    )
+    .unwrap();
+    for target in ["windows-x64", "windows-arm64"] {
+        let out = badc()
+            .arg(format!("--target={target}"))
+            .arg(&src)
+            .arg("-o")
+            .arg(dir.join(format!("{target}.exe")))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{target}: {err}");
+        let image = std::fs::read(dir.join(format!("{target}.exe"))).unwrap();
+        assert!(image.windows(11).any(|w| w == b"dbghelp.dll"), "{target}");
+    }
+}
+
 #[test]
 fn c3_tlocal_and_archive_link() {
     let dir = TempDir::new("badc-cli-c3-tls-ar");
@@ -382,6 +624,97 @@ fn c3_tlocal_and_archive_link() {
     );
     let run = Command::new(&bin).output().unwrap();
     assert_eq!(run.status.code(), Some(42));
+}
+
+/// Symbols spelled with `.` and `$` link from an archive's index, stay
+/// under `--gc-sections`, and resolve through a shared library's exports.
+#[test]
+fn c3_dotted_and_dollar_names_link_through_archives_gc_and_shared_libraries() {
+    let dir = TempDir::new("badc-cli-c3-extern-names");
+    std::fs::write(
+        dir.join("lib.c3"),
+        "module a::b;\nstruct Sx { int v; }\nfn int Sx.meth(&self) @export => self.v + 1;\n\
+         module g <Type> @export;\nfn Type gf(Type x) => x * 2;\n\
+         module u;\nimport g;\nfn int use() @export => g::gf{int}(20);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("m.c3"),
+        "struct Sx { int v; }\nextern fn int meth(Sx* s) @cname(\"a.b.Sx__meth\");\n\
+         extern fn int gfi(int x) @cname(\"g__gf$int$\");\n\
+         extern fn int use() @cname(\"u__use\");\n\
+         fn int main() { Sx s = { 40 }; return meth(&s) + gfi(0) + use() - 81; }\n",
+    )
+    .unwrap();
+    let build = |args: &[&str]| {
+        let out = badc().args(args).current_dir(&*dir).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "badc {args:?}:\n{err}");
+    };
+    let run = |exe: &std::path::Path| {
+        let status = Command::new(exe)
+            .env("LD_LIBRARY_PATH", &*dir)
+            .env("DYLD_LIBRARY_PATH", &*dir)
+            .current_dir(&*dir)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0), "{}", exe.display());
+    };
+    let exe = |stem: &str| exe_path(&dir, stem).to_string_lossy().into_owned();
+    build(&["--ar", "lib.c3", "-o", "libn.a"]);
+    build(&["m.c3", "libn.a", "-o", &exe("from_archive")]);
+    run(&exe_path(&dir, "from_archive"));
+    build(&["--gc-sections", "m.c3", "lib.c3", "-o", &exe("gc")]);
+    run(&exe_path(&dir, "gc"));
+    let lib = if cfg!(windows) {
+        "n.dll"
+    } else if cfg!(target_os = "macos") {
+        "libn.dylib"
+    } else {
+        "libn.so"
+    };
+    build(&["--shared", "lib.c3", "-o", lib]);
+    build(&["m.c3", "-L.", "-ln", "-o", &exe("from_shared")]);
+    run(&exe_path(&dir, "from_shared"));
+}
+
+/// A definition of the standard library's `libc` module is local to each
+/// unit that uses it, as `std::` ones are: a program and an archive that
+/// both carry it link.
+#[test]
+fn c3_libc_module_definitions_are_local_to_each_unit() {
+    let dir = TempDir::new("badc-cli-c3-libc-local");
+    let std_dir = dir.join("custom").join("std");
+    std::fs::create_dir_all(std_dir.join("core")).unwrap();
+    std::fs::create_dir_all(std_dir.join("libc")).unwrap();
+    std::fs::write(
+        std_dir.join("core").join("builtin.c3"),
+        "module std::core::builtin;\nconst int UNUSED @builtin = 1;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        std_dir.join("libc").join("libc.c3"),
+        "module libc;\nfn int errno_like() => 7;\n",
+    )
+    .unwrap();
+    let lib = "module l;\nimport libc;\n\
+               fn int twice() @export(\"twice\") => libc::errno_like() * 2;\n";
+    let main = "module m;\nimport libc;\nextern fn int twice();\n\
+                fn int main() => twice() + libc::errno_like() - 21;\n";
+    std::fs::write(dir.join("l.c3"), lib).unwrap();
+    std::fs::write(dir.join("m.c3"), main).unwrap();
+    let build = |args: &[&str]| {
+        let out = (badc().args(["--c3-stdlib", "custom/std"]).args(args))
+            .current_dir(&*dir)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "badc {args:?}:\n{err}");
+    };
+    build(&["--ar", "l.c3", "-o", "libl.a"]);
+    let exe = exe_path(&dir, "app");
+    build(&["m.c3", "libl.a", "-o", &exe.to_string_lossy()]);
+    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(0));
 }
 
 #[test]
@@ -536,6 +869,84 @@ fn c3_c_abi_aggregate_interop() {
             "C <-> C3 ABI run ({tag}) failed: status={:?}",
             run.status
         );
+    }
+}
+
+#[test]
+fn c3_inner_aggregate_layout_matches_c() {
+    // A member after an inner struct or union starts past the inner type's
+    // padded size, as in C; the structs cross the C ABI by value and by
+    // pointer, and C reports its offsets.
+    let dir = TempDir::new("badc-cli-c3-inner-layout");
+    let c_file = dir.join("c_side.c");
+    let c3_file = dir.join("c3_side.c3");
+    std::fs::write(
+        &c_file,
+        r#"
+        #include <stddef.h>
+        struct Anon { struct { int a; char b; }; char c; };
+        struct Named { char a; struct { int b; char c; } inner; char d; };
+        struct Uni { union { long long a; char b[9]; }; char c; };
+
+        long long c_layout(void) {
+            return offsetof(struct Anon, c) * 1000000 + sizeof(struct Anon) * 10000
+                + offsetof(struct Named, d) * 100 + offsetof(struct Uni, c);
+        }
+        struct Anon c_bump_anon(struct Anon s) { s.a += 1; s.b += 2; s.c += 3; return s; }
+        void c_set_named(struct Named *n) { n->inner.c = 6; n->d = 7; }
+        int c_read_uni(struct Uni u) { return u.b[8] * 100 + u.c; }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        &c3_file,
+        r#"
+        struct Anon { struct { int a; char b; } char c; }
+        struct Named { char a; struct inner { int b; char c; } char d; }
+        struct Uni { union { long a; char[9] b; } char c; }
+
+        extern fn long c_layout();
+        extern fn Anon c_bump_anon(Anon s);
+        extern fn void c_set_named(Named* n);
+        extern fn int c_read_uni(Uni u);
+
+        fn int main() {
+            long mine = $reflect(Anon.c).offset * 1000000 + Anon::size * 10000
+                + $reflect(Named.d).offset * 100 + $reflect(Uni.c).offset;
+            if (c_layout() != mine || mine != 8120000 + 1200 + 16) return 1;
+            Anon a = c_bump_anon({ .a = 10, .b = 20, .c = 30 });
+            if (a.a != 11 || a.b != 22 || a.c != 33) return 2;
+            Named n;
+            n.a = 1;
+            n.inner.b = 5;
+            c_set_named(&n);
+            if (n.a != 1 || n.inner.b != 5 || n.inner.c != 6 || n.d != 7) return 3;
+            Uni u;
+            u.b[8] = 4;
+            u.c = 9;
+            if (c_read_uni(u) != 409) return 4;
+            return 42;
+        }
+        "#,
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("inner_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&c3_file)
+            .arg(&c_file)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "C <-> C3 inner layout link ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(42), "inner layout run ({tag})");
     }
 }
 
@@ -862,7 +1273,7 @@ fn c3_cross_tu_interfaces_typeid_faultdef_init_and_mixed_archive() {
 
         Circle g_circle = { 4, 7 };
         fn Shape get_circle_shape() @export("get_circle_shape") => &g_circle;
-        fn typeid remote_circle_typeid() @export("remote_circle_typeid") => Circle.typeid;
+        fn typeid remote_circle_typeid() @export("remote_circle_typeid") => Circle::typeid;
         "#,
     )
     .unwrap();
@@ -880,8 +1291,8 @@ fn c3_cross_tu_interfaces_typeid_faultdef_init_and_mixed_archive() {
             if (v != 33) return 1;
 
             // Cross-TU `typeid` stability
-            if (s.type != Circle.typeid) return 2;
-            if (Circle.typeid != circle_impl::remote_circle_typeid()) return 3;
+            if (s.type != Circle::typeid) return 2;
+            if (Circle::typeid != circle_impl::remote_circle_typeid()) return 3;
 
             // Cross-TU `faultdef` equality
             int? bad = shape_api::check_dim(-5);
@@ -1061,9 +1472,81 @@ fn c3_cli_defines_embed_printfn_and_dwarf() {
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert_eq!(
         stdout.trim(),
-        "emb=EMBED! tag=ON c=world n=-7 hex=002a f=1.50 b=true %",
+        "emb=EMBED! tag=ON c=world n=-7 hex=002a f=1.50 b=1 %",
         "unexpected printfn output: {stdout:?}"
     );
+}
+
+/// The bundled `std::io` formats as the C3 library's `Formatter` does: each
+/// integer type at its limits, each float type in every float conversion, and
+/// `%s` of a small integer as its value. The C3 library, when present, prints
+/// the same bytes.
+#[test]
+fn c3_printf_formats_every_integer_and_float_type() {
+    let dir = TempDir::new("badc-cli-c3-printf-types");
+    let src = dir.join("fmt.c3");
+    std::fs::write(
+        &src,
+        r#"
+        import std::io;
+        fn int main() {
+            ulong x = 9223372036854775808;
+            int128 z = int128::min;
+            short s = -1;
+            io::printfn("%d|%d|%s|%s|%d", x, z, s, 1.5, 2.5);
+            io::printfn("%d %d|%d %d|%d %d|%d %d|%d %d", ichar::min, ichar::max, short::min, short::max,
+                        int::min, int::max, long::min, long::max, int128::min, int128::max);
+            io::printfn("%d %d|%d %d|%d %d|%d %d|%d %d", char::min, char::max, ushort::min, ushort::max,
+                        uint::min, uint::max, ulong::min, ulong::max, uint128::min, uint128::max);
+            io::printfn("%s %x %o|%s %x|%s %X|%s %#x|%s %b", ichar::min, ichar::min, ichar::max, short::min, short::max,
+                        int::min, int::max, long::min, long::max, int128::min, (ichar)5);
+            io::printfn("%s %x|%s %x|%s %x|%s %X|%s %x", char::max, char::max, ushort::max, ushort::max,
+                        uint::max, uint::max, ulong::max, ulong::max, uint128::max, uint128::max);
+            io::printfn("%f %e %g %s %a", (float16)-65504.0, (float16)0.000061035, (float16)1.5, (float16)2.5, (float16)-3.0);
+            io::printfn("%f %e %g %s %a", (bfloat)-1.5, (bfloat)3.3895313892515355e38, (bfloat)0.1, (bfloat)2.5, (bfloat)-3.0);
+            io::printfn("%f %e %g %s %a", float::max, float::min, (float)0.1, (float)-2.5, (float)1e-45);
+            io::printfn("%.3f %e %.17g %s %a", double::max, double::min, 0.1, -0.0, 5e-324);
+            io::printfn("%f|%F|%e|%g|%10.4s|%-8d|%08.3f|%+.2e|%#.0f|%.3a", double::inf, -double::inf, double::nan,
+                        1e-5, 3.14159, -42, -3.14159, 12345.678, 2.5, 1.0 / 3);
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+    let expected = concat!(
+        "9223372036854775808|-170141183460469231731687303715884105728|-1|1.500000|2\n",
+        "-128 127|-32768 32767|-2147483648 2147483647|-9223372036854775808 9223372036854775807|-170141183460469231731687303715884105728 170141183460469231731687303715884105727\n",
+        "0 255|0 65535|0 4294967295|0 18446744073709551615|0 340282366920938463463374607431768211455\n",
+        "-128 -80 177|-32768 7fff|-2147483648 7FFFFFFF|-9223372036854775808 0x7fffffffffffffff|-170141183460469231731687303715884105728 101\n",
+        "255 ff|65535 ffff|4294967295 ffffffff|18446744073709551615 FFFFFFFFFFFFFFFF|340282366920938463463374607431768211455 ffffffffffffffffffffffffffffffff\n",
+        "-65504.000000 6.103516e-05 1.5 2.500000 -0x1.8p+1\n",
+        "-1.500000 3.389531e+38 0.100098 2.500000 -0x1.8p+1\n",
+        "340282346638528859811704183484516925440.000000 -3.402823e+38 0.1 -2.500000 0x1p-149\n",
+        "179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.000 -1.797693e+308 0.10000000000000001 -0.000000 0x1p-1074\n",
+        "inf|-INF|nan|1e-05|  3.141590|-42     |-003.142|+1.23e+04|2.|0x1.554p-2\n",
+    );
+    let c3_std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demos/c3/src/lib/std");
+    let mut libraries = vec![None];
+    if c3_std.is_dir() {
+        libraries.push(Some(c3_std));
+    }
+    for library in libraries {
+        let exe = exe_path(&dir, "fmt");
+        let mut cmd = badc();
+        if let Some(std_dir) = &library {
+            cmd.arg("--c3-stdlib").arg(std_dir);
+        }
+        let comp = cmd.arg(&src).arg("-o").arg(&exe).output().unwrap();
+        assert!(
+            comp.status.success(),
+            "compile with {library:?} failed:\n{}",
+            String::from_utf8_lossy(&comp.stderr)
+        );
+        let run = Command::new(&exe).output().unwrap();
+        assert_eq!(run.status.code(), Some(0));
+        let stdout = String::from_utf8(run.stdout).unwrap().replace("\r\n", "\n");
+        assert_eq!(stdout, expected, "output with {library:?}");
+    }
 }
 
 #[test]
@@ -1142,8 +1625,238 @@ fn c3_separate_compile_c_o_shared_globals_and_printfn_precision() {
     assert_eq!(run.status.code(), Some(44));
     assert_eq!(
         String::from_utf8_lossy(&run.stdout).trim(),
-        "abc|  abc|(null)|A|true"
+        "abc|  abc|(null)|A|100000000"
     );
+}
+
+/// A constset member defined by an earlier member's name has that member's
+/// value: in the C3 stdlib, `Errno.EWOULDBLOCK` is `EAGAIN` on macOS and
+/// Linux and a value of its own on Windows, for every native target.
+#[test]
+fn c3_errno_members_naming_others_take_their_values() {
+    let c3_std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demos/c3/src/lib/std");
+    if !c3_std.is_dir() {
+        return;
+    }
+    let dir = TempDir::new("badc-cli-c3-errno");
+    let src = dir.join("errno.c3");
+    for (target, would_block, again) in [
+        ("macos-aarch64", 35, 35),
+        ("linux-x64", 11, 11),
+        ("linux-aarch64", 11, 11),
+        ("windows-x64", 140, 11),
+        ("windows-arm64", 140, 11),
+    ] {
+        std::fs::write(
+            &src,
+            format!(
+                "import libc;\n$assert (int)libc::Errno.EWOULDBLOCK == {would_block};\n\
+                 $assert (int)libc::Errno.EAGAIN == {again};\nfn int main() => 0;\n"
+            ),
+        )
+        .unwrap();
+        let out = badc()
+            .arg("-fsyntax-only")
+            .arg(format!("--target={target}"))
+            .arg("--c3-stdlib")
+            .arg(&c3_std)
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{target}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// A member whose `@feat` does not hold on the target is dropped before the
+/// rest are numbered: in the C3 stdlib, `SocketOption.REUSEPORT` is
+/// `@feat(!WIN32)`, so on Windows the members after it move down one.
+#[test]
+fn c3_socket_options_are_numbered_without_the_disabled_member() {
+    let c3_std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demos/c3/src/lib/std");
+    if !c3_std.is_dir() {
+        return;
+    }
+    let dir = TempDir::new("badc-cli-c3-sockopt");
+    let src = dir.join("sockopt.c3");
+    for target in [
+        "macos-aarch64",
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+    ] {
+        let (keepalive, dontroute, defined, len) = match target.starts_with("windows") {
+            true => (1, 4, "!", 5),
+            false => (2, 5, "", 6),
+        };
+        std::fs::write(
+            &src,
+            format!(
+                "import std::net;\n$assert (int)net::SocketOption.REUSEADDR == 0;\n\
+                 $assert (int)net::SocketOption.KEEPALIVE == {keepalive};\n\
+                 $assert (int)net::SocketOption.DONTROUTE == {dontroute};\n\
+                 $assert {defined}$defined(net::SocketOption.REUSEPORT);\n\
+                 $assert net::SocketOption::values.len == {len};\nfn int main() => 0;\n"
+            ),
+        )
+        .unwrap();
+        let out = badc()
+            .arg("-fsyntax-only")
+            .arg(format!("--target={target}"))
+            .arg("--c3-stdlib")
+            .arg(&c3_std)
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{target}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// An array associated value is a constant: the SHA-512 and SHA-384
+/// initial states read at compile time, and the SHA-512 digest of "abc"
+/// (FIPS 180-4) computed at run time from them.
+#[test]
+fn c3_sha512_reads_its_initial_state_from_an_associated_value() {
+    let c3_std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demos/c3/src/lib/std");
+    if !c3_std.is_dir() {
+        return;
+    }
+    let dir = TempDir::new("badc-cli-c3-sha512");
+    let src = dir.join("sha.c3");
+    std::fs::write(
+        &src,
+        "import std::hash::sha512;\n\
+         $assert sha512::HashTruncationType.SHA512.initial_state[0] == 0x6a09e667f3bcc908;\n\
+         $assert sha512::HashTruncationType.SHA384.initial_state[7] == 0x47b5481dbefa4fa4;\n\
+         fn int main() {\n  char[64] d = sha512::hash(\"abc\");\n\
+         char[64] want = x\"ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+         2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f\";\n\
+         return d == want ? 100 : 1;\n}\n",
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "sha");
+    let out = badc()
+        .arg("--c3-stdlib")
+        .arg(&c3_std)
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(100));
+}
+
+/// What makes a definition the standard library's is its file, bundled or
+/// under `--c3-stdlib`, not its module's name: a user's `libc::` or `std::`
+/// module, and a method a user adds to `String`, are defined in their own
+/// object, compiled with the program or apart from it.
+#[test]
+fn c3_user_modules_with_standard_names_are_defined_in_their_own_object() {
+    let dir = TempDir::new("badc-cli-c3-user-std-names");
+    let std_dir = dir.join("custom").join("std");
+    std::fs::create_dir_all(std_dir.join("core")).unwrap();
+    std::fs::write(
+        std_dir.join("core").join("builtin.c3"),
+        "module std::core::builtin;\nconst int UNUSED @builtin = 1;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib.c3"),
+        "module libc::extra;\nfn int twice(int x) => 2 * x;\n\
+         module std::mine;\nfn int thrice(int x) => 3 * x;\n\
+         module ext;\nfn int String.dlen(self) => (int)self.len * 2;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("app.c3"),
+        "module app;\nimport libc::extra, std::mine, ext;\n\
+         fn int main() => extra::twice(4) + mine::thrice(1) + \"abc\".dlen() - 17;\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("custom"), dir.join("linked")).unwrap();
+    let libs = [
+        None,
+        Some(std_dir),
+        #[cfg(unix)]
+        Some(dir.join("linked").join("std")),
+    ];
+    let exe = |name: String| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    for (i, lib) in libs.iter().enumerate() {
+        let run = |args: &[&str]| {
+            let mut cmd = badc();
+            cmd.current_dir(&dir);
+            if let Some(l) = lib {
+                cmd.arg("--c3-stdlib").arg(l);
+            }
+            cmd.args(args).output().unwrap()
+        };
+        let ok = |out: std::process::Output, what: &str| {
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{what} with {lib:?}:\n{err}");
+        };
+        let runs = |name: &str| Command::new(dir.join(name)).status().unwrap().code();
+        let (together, apart) = (exe(format!("together{i}")), exe(format!("apart{i}")));
+        ok(run(&["lib.c3", "app.c3", "-o", &together]), "together");
+        assert_eq!(runs(&together), Some(0), "together with {lib:?}");
+        ok(run(&["-c", "lib.c3", "app.c3"]), "-c both");
+        ok(run(&["-c", "lib.c3", "-o", "alone.o"]), "-c lib");
+        ok(run(&["app.o", "alone.o", "-o", &apart]), "link");
+        assert_eq!(runs(&apart), Some(0), "apart with {lib:?}");
+        let only = run(&["app.o", "-o", &exe(String::from("only"))]);
+        assert!(
+            !only.status.success(),
+            "app.o carries the library's definitions"
+        );
+    }
+}
+
+/// A `.c3i` interface file declares definitions another object holds:
+/// its variables and bodiless functions, methods and generic functions
+/// included, take the names their definitions have, an `@export` its
+/// external name, and an `extern fn` its C name.
+#[test]
+fn c3_interface_declarations_link_to_their_definitions() {
+    let dir = TempDir::new("badc-cli-c3-interface");
+    let lib = "module mylib::extra;\nimport g;\nint counter = 5;\nstruct Foo { int v; }\n\
+               fn int Foo.get(&self) => self.v;\nfn int twice(int x) => 2 * x;\n\
+               fn int ex1() @export => 11;\nfn int ex2() @export(\"ex_two\") => 12;\n\
+               fn int use_id() @export => g::id{int}(1);\n\
+               module g <Type> @export;\nfn Type id(Type x) => x;\n";
+    let iface = "module mylib::extra;\nint counter;\nstruct Foo { int v; }\n\
+                 fn int Foo.get(&self);\nfn int twice(int x);\nfn int ex1() @export;\n\
+                 fn int ex2() @export(\"ex_two\");\nextern fn int abs(int x);\n\
+                 module g <Type> @export;\nfn Type id(Type x);\n";
+    let app = "module app;\nimport mylib::extra, g;\nfn int main() {\n\
+               Foo f = { 3 };\n\
+               return extra::twice(4) + extra::counter + f.get() + extra::ex1() + extra::ex2()\n\
+               + extra::abs(-2) + g::id{int}(5) - 46;\n}\n";
+    std::fs::write(dir.join("lib.c3"), lib).unwrap();
+    std::fs::write(dir.join("lib.c3i"), iface).unwrap();
+    std::fs::write(dir.join("app.c3"), app).unwrap();
+    let build = |args: &[&str]| {
+        let out = badc().args(args).current_dir(&*dir).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "badc {args:?}:\n{err}");
+    };
+    build(&["-c", "lib.c3", "-o", "lib.o"]);
+    let exe = exe_path(&dir, "app");
+    build(&["app.c3", "lib.c3i", "lib.o", "-o", &exe.to_string_lossy()]);
+    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(0));
 }
 
 #[test]
@@ -1628,4 +2341,78 @@ fn c3_freestanding_export_leaves_the_image_static() {
         !p_types.contains(&PT_INTERP) && !p_types.contains(&PT_DYNAMIC),
         "{p_types:x?}"
     );
+}
+
+/// `float16` and `bfloat` conversions from `float` and `double` round once to
+/// nearest even, and a NaN keeps its sign and leading payload and is quiet, as
+/// compiler-rt's truncation gives; a `float16` widens exactly, a NaN quieted.
+#[test]
+fn c3_half_conversions_round_once_and_quiet_a_nan() {
+    let dir = TempDir::new("badc-cli-c3-half");
+    let src = dir.join("half.c3");
+    std::fs::write(
+        &src,
+        r#"
+        fn ushort h32(float f) => bitcast((float16)f, ushort);
+        fn ushort h64(double d) => bitcast((float16)d, ushort);
+        fn ushort b32(float f) => bitcast((bfloat)f, ushort);
+        fn ushort b64(double d) => bitcast((bfloat)d, ushort);
+        fn uint w16(ushort h) => bitcast((float)bitcast(h, float16), uint);
+
+        fn int main() {
+            uint[2][12] hs = {
+                { 0x7fc00000, 0x7e00 }, { 0x7f800001, 0x7e00 }, { 0xffc12345, 0xfe09 },
+                { 0x7f800000, 0x7c00 }, { 0x33000000, 0x0000 }, { 0x33400000, 0x0001 },
+                { 0x33c00000, 0x0002 }, { 0x3f801000, 0x3c00 }, { 0x3f803000, 0x3c02 },
+                { 0x477ff000, 0x7c00 }, { 0x477fefff, 0x7bff }, { 0x80000001, 0x8000 },
+            };
+            ulong[2][7] hd = {
+                { 0x3ff0020000010000, 0x3c01 }, { 0x3ff0020000000000, 0x3c00 },
+                { 0x7ff8000000000000, 0x7e00 }, { 0xfff0000000000001, 0xfe00 },
+                { 0x3e60000000000000, 0x0000 }, { 0x3e60000000000001, 0x0001 },
+                { 0x40effdffffffffff, 0x7bff },
+            };
+            uint[2][11] bs = {
+                { 0x7fc00000, 0x7fc0 }, { 0x7f800001, 0x7fc0 }, { 0xffc12345, 0xffc1 },
+                { 0x3f808000, 0x3f80 }, { 0x3f818000, 0x3f82 }, { 0x3f808001, 0x3f81 },
+                { 0x7f7f8000, 0x7f80 }, { 0x00010000, 0x0001 }, { 0x00018000, 0x0002 },
+                { 0x00008000, 0x0000 }, { 0x80000001, 0x8000 },
+            };
+            ulong[2][8] bd = {
+                { 0x3ff0100000000000, 0x3f80 }, { 0x3ff0100000000001, 0x3f81 },
+                { 0x3ff0100000010000, 0x3f81 }, { 0x7ff8000000000000, 0x7fc0 },
+                { 0xfff0000000000001, 0xffc0 }, { 0x47efffffffffffff, 0x7f80 },
+                { 0x3800000000000000, 0x0040 }, { 0x37f0000000000000, 0x0020 },
+            };
+            uint[2][4] ws = {
+                { 0x7c01, 0x7fc02000 }, { 0xfd55, 0xffeaa000 }, { 0x0001, 0x33800000 },
+                { 0x03ff, 0x387fc000 },
+            };
+            foreach (i, c : hs) if (h32(bitcast(c[0], float)) != c[1]) return 1 + (int)i;
+            foreach (i, c : hd) if (h64(bitcast(c[0], double)) != c[1]) return 20 + (int)i;
+            foreach (i, c : bs) if (b32(bitcast(c[0], float)) != c[1]) return 30 + (int)i;
+            foreach (i, c : bd) if (b64(bitcast(c[0], double)) != c[1]) return 50 + (int)i;
+            foreach (i, c : ws) if (w16((ushort)c[0]) != c[1]) return 60 + (int)i;
+            return 42;
+        }
+        "#,
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("half_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc ({tag}): {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(42), "{tag}");
+    }
 }

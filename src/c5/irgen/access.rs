@@ -7,7 +7,7 @@ use crate::c5::ast::{expr_ty, mem_transfer_unit};
 
 impl<'a> Walker<'a> {
     /// Alignment the address of the member at `field_off` in the
-    /// aggregate `obj` names is proven to satisfy, as [`Inst::Load`](crate::c5::ir::Inst::Load)
+    /// aggregate `obj` names is proven to satisfy, as [`Inst::Load`](crate::badc_codegen::ir::Inst::Load)
     /// records it: zero when it already covers `width`. C99 6.3.2.3p7
     /// lets the aggregate's own alignment stand for the base address,
     /// and an unresolved layout keeps the natural assumption.
@@ -147,20 +147,14 @@ impl<'a> Walker<'a> {
         Ok(dst)
     }
 
-    /// The 16-byte object a `long double` value `v` of `ty` crosses a call
-    /// as where the ABI moves it that way (`long_double_agg_desc`): the
-    /// value in the storage format. Yields its address.
-    pub(super) fn long_double_image(&self, b: &mut SsaBuilder, v: ValueId, ty: i64) -> ValueId {
-        let slot = b.alloc_synthetic_struct(16, 16);
-        let addr = b.local_addr(slot);
-        b.store(addr, v, store_kind_for(ty, self.target));
-        addr
-    }
-
     /// Whether a value of type `ty` crosses a call on `conv`, as an argument
     /// or the result, in the FP register bank rather than as a `long double`
     /// image.
-    pub(super) fn crosses_in_fp_reg(&self, conv: crate::c5::codegen::CallConv, ty: i64) -> bool {
+    pub(super) fn crosses_in_fp_reg(
+        &self,
+        conv: crate::badc_codegen::target::CallConv,
+        ty: i64,
+    ) -> bool {
         super::types::is_floating_scalar(ty)
             && !(is_long_double_scalar(ty)
                 && crate::c5::compiler::long_double_agg_desc(self.target, conv).is_some())
@@ -178,7 +172,7 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// Alignment `at` as [`Inst::Load`](crate::c5::ir::Inst::Load) records it for a `width`-byte
+/// Alignment `at` as [`Inst::Load`](crate::badc_codegen::ir::Inst::Load) records it for a `width`-byte
 /// access: zero once it already covers the width.
 pub(super) fn access_align(at: u32, width: u32) -> u8 {
     if at >= width { 0 } else { at as u8 }
@@ -206,7 +200,7 @@ pub(super) fn store_kind_for_width(width: u32) -> StoreKind {
 }
 
 /// Map a c5 type tag to the matching `LoadKind`. Mirrors
-/// `compiler::types::load_op_for`.
+/// `crate::badc_codegen::types::load_op_for`.
 pub(super) fn load_kind_for(ty: i64, target: Target) -> LoadKind {
     // A wide-format `long double` object narrows to the f64 the
     // compute path carries as it loads.
@@ -388,7 +382,7 @@ pub(super) fn store_kind_for(ty: i64, target: Target) -> StoreKind {
     // `__seg_fs`-qualified type classifies by its underlying width.
     let stripped = strip_unsigned(ty);
     if is_pointer_ty(ty) {
-        return if crate::c5::compiler::types::is_ptr32_ty(ty) {
+        return if crate::badc_codegen::types::is_ptr32_ty(ty) || target.ptr_width_bytes() == 4 {
             StoreKind::I32
         } else {
             StoreKind::I64
@@ -404,7 +398,7 @@ pub(super) fn store_kind_for(ty: i64, target: Target) -> StoreKind {
         StoreKind::F32
     } else if stripped == Ty::Double as i64 {
         StoreKind::F64
-    } else if stripped == Ty::Long as i64 && target.is_windows() {
+    } else if stripped == Ty::Long as i64 && target.long_width_bytes() == 4 {
         StoreKind::I32
     } else {
         StoreKind::I64

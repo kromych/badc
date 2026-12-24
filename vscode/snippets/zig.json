@@ -1,0 +1,65 @@
+{
+  "Zig Main": {
+    "prefix": "main",
+    "body": [
+      "const std = @import(\"std\");",
+      "",
+      "pub fn main() !void {",
+      "    std.debug.print(\"${1:Hello, Zig!}\\n\", .{});",
+      "    $0",
+      "}"
+    ],
+    "description": "Zig program entry point"
+  },
+  "Zig Test": {
+    "prefix": "test",
+    "body": [
+      "test \"${1:name}\" {",
+      "    try std.testing.expect(${2:true});",
+      "    $0",
+      "}"
+    ],
+    "description": "Zig test block (run with --zig-test)"
+  },
+  "Zig Struct": {
+    "prefix": "struct",
+    "body": [
+      "const ${1:Point} = struct {",
+      "    ${2:x}: ${3:i32},",
+      "",
+      "    pub fn ${4:init}(${2:x}: ${3:i32}) ${1:Point} {",
+      "        return .{ .${2:x} = ${2:x} };",
+      "    }",
+      "};"
+    ],
+    "description": "Zig struct with an init function"
+  },
+  "Zig For": {
+    "prefix": "for",
+    "body": [
+      "for (${1:items}, 0..) |${2:item}, ${3:i}| {",
+      "    $0",
+      "}"
+    ],
+    "description": "Zig for loop over a slice with its index"
+  },
+  "Zig While": {
+    "prefix": "while",
+    "body": [
+      "while (${1:i} < ${2:n}) : (${1:i} += 1) {",
+      "    $0",
+      "}"
+    ],
+    "description": "Zig while loop with a continue expression"
+  },
+  "Zig Error-Union Function": {
+    "prefix": "fn!",
+    "body": [
+      "fn ${1:name}(${2:x}: ${3:u32}) !${4:u32} {",
+      "    if (${2:x} == 0) return error.${5:Invalid};",
+      "    return ${2:x};$0",
+      "}"
+    ],
+    "description": "Zig function returning an error union"
+  }
+}

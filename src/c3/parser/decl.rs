@@ -9,9 +9,9 @@ use alloc::vec::Vec;
 use super::Parser;
 use crate::c3::ast::{
     AliasDecl, AliasTarget, AttrDefDecl, BitstructDecl, BitstructField, ConstDecl, CtIfTop,
-    DocContractSpec, EnumDecl, EnumVariant, FaultDefDecl, FnBody, FnDecl, InterfaceDecl, MacroDecl,
-    MacroParam, MacroParamKind, Param, StructDecl, StructMember, TopDecl, TypeExpr, TypeExprKind,
-    TypedefDecl, VarDecl,
+    DocContractSpec, EnumDecl, EnumVariant, FaultDefDecl, FeatDefDecl, FnBody, FnDecl,
+    InterfaceDecl, MacroDecl, MacroParam, MacroParamKind, Param, StructDecl, StructMember, TopDecl,
+    TypeExpr, TypeExprKind, TypedefDecl, VarDecl,
 };
 use crate::c3::token::TokenKind;
 
@@ -122,10 +122,12 @@ impl Parser {
             TokenKind::CtSwitch => Some(self.parse_ct_switch_top()),
             TokenKind::CtError => {
                 let start = self.bump().span;
-                let msg = self.parse_expr();
+                let (msg, args) = self.parse_ct_message();
                 let end = self.expect(&TokenKind::Semi, "`;`");
-                Some(TopDecl::CtError {
-                    msg,
+                Some(TopDecl::CtAssert {
+                    cond: None,
+                    msg: Some(msg),
+                    args,
                     span: start.merge(end),
                 })
             }
@@ -137,6 +139,18 @@ impl Parser {
                     expr,
                     span: start.merge(end),
                 })
+            }
+            TokenKind::CtIdent(s) if s == "featdef" => {
+                if let Some(spec) = doc_opt
+                    && !spec.clauses.is_empty()
+                {
+                    let at = spec.span.unwrap_or(self.peek().span);
+                    self.err(
+                        at,
+                        "Contracts are only used for modules, functions and macros.",
+                    );
+                }
+                Some(TopDecl::FeatDef(self.parse_featdef()))
             }
             TokenKind::CtIdent(s) if s == "expand" => {
                 let start = self.bump().span;
@@ -154,15 +168,17 @@ impl Parser {
             TokenKind::CtAssert => {
                 let start = self.bump().span;
                 let cond = self.parse_expr();
-                let msg = if self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon) {
-                    Some(self.parse_expr())
+                let (msg, args) = if self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon) {
+                    let (m, args) = self.parse_ct_message();
+                    (Some(m), args)
                 } else {
-                    None
+                    (None, Vec::new())
                 };
                 let end = self.expect(&TokenKind::Semi, "`;`");
                 Some(TopDecl::CtAssert {
-                    cond,
+                    cond: Some(cond),
                     msg,
+                    args,
                     span: start.merge(end),
                 })
             }
@@ -191,6 +207,35 @@ impl Parser {
             true
         } else {
             false
+        }
+    }
+
+    fn parse_featdef(&mut self) -> FeatDefDecl {
+        let start = self.bump().span;
+        let name = match self.peek_kind().clone() {
+            TokenKind::ConstIdent(n) => {
+                self.bump();
+                n
+            }
+            _ => {
+                let at = self.peek().span;
+                self.err(at, "Expected a feature name, like '$featdef MY_FEATURE;'.");
+                while !self.at_eof() && !self.eat(&TokenKind::Semi) {
+                    self.bump();
+                }
+                return FeatDefDecl {
+                    name: String::new(),
+                    derived: None,
+                    span: start.merge(self.prev_span()),
+                };
+            }
+        };
+        let derived = self.eat(&TokenKind::Eq).then(|| self.parse_expr());
+        let end = self.expect(&TokenKind::Semi, "`;`");
+        FeatDefDecl {
+            name,
+            derived,
+            span: start.merge(end),
         }
     }
 
@@ -574,6 +619,7 @@ impl Parser {
                     is_kw_only: false,
                     is_optional_ellipsis: false,
                     default: None,
+                    default_text: String::new(),
                     span: pstart.merge(pend),
                 });
                 if !self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::Semi {
@@ -639,14 +685,15 @@ impl Parser {
                     self.err(pstart, "Parameters may not be optional.");
                 }
             }
-            let (default, is_optional_ellipsis) = if self.eat(&TokenKind::Eq) {
+            let (default, default_text, is_optional_ellipsis) = if self.eat(&TokenKind::Eq) {
                 if self.eat(&TokenKind::Ellipsis) {
-                    (None, true)
+                    (None, String::new(), true)
                 } else {
-                    (Some(self.parse_expr()), false)
+                    let (e, text) = self.parse_expr_with_text();
+                    (Some(e), text, false)
                 }
             } else {
-                (None, false)
+                (None, String::new(), false)
             };
             let pend = self.prev_span();
             params.push(MacroParam {
@@ -657,6 +704,7 @@ impl Parser {
                 is_kw_only: is_variadic && !is_vararg_typed,
                 is_optional_ellipsis,
                 default,
+                default_text,
                 span: pstart.merge(pend),
             });
             if !self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::Semi {
@@ -848,7 +896,7 @@ impl Parser {
             self.validate_non_callable_contracts(spec, true);
         }
         let start = self.bump().span;
-        let (name, _) = self.expect_any_ident("struct name");
+        let (name, name_span) = self.expect_any_ident("struct name");
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -872,6 +920,7 @@ impl Parser {
         let end = self.prev_span();
         StructDecl {
             name,
+            name_span,
             is_union,
             generic_params,
             interfaces,
@@ -1053,6 +1102,7 @@ impl Parser {
                 let vend = self.prev_span();
                 variants.push(EnumVariant {
                     name: vname,
+                    attrs: vattrs,
                     value,
                     assoc_values,
                     span: vstart.merge(vend),
@@ -1065,6 +1115,9 @@ impl Parser {
         } else {
             self.expect(&TokenKind::LBrace, "`{`")
         };
+        if !is_constset && variants.is_empty() {
+            self.err(end, "An enum must have at least one value.");
+        }
         EnumDecl {
             name,
             is_constset,
@@ -1080,7 +1133,7 @@ impl Parser {
 
     fn parse_bitstruct_decl(&mut self) -> BitstructDecl {
         let start = self.expect(&TokenKind::Bitstruct, "`bitstruct`");
-        let (name, _) = self.expect_any_ident("bitstruct name");
+        let (name, name_span) = self.expect_any_ident("bitstruct name");
         let mut interfaces = Vec::new();
         if self.eat(&TokenKind::LParen) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
@@ -1098,6 +1151,7 @@ impl Parser {
         let end = self.prev_span();
         BitstructDecl {
             name,
+            name_span,
             interfaces,
             backing,
             attrs,
@@ -1475,6 +1529,7 @@ impl Parser {
         ConstDecl {
             ty,
             name,
+            name_span: nsp,
             generic_params,
             value,
             attrs,

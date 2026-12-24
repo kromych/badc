@@ -39,8 +39,8 @@ Disassembly of section .text:
                	sxtw	x1, w1
                	add	x1, x1, x2
                	add	x0, x0, x1, lsl #1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x2, x17
+               	lsl	x17, x2, #3
+               	sub	x1, x17, x2
                	add	x1, x1, #0x9
                	add	x1, x1, x1, lsl #1
                	add	x7, x0, x1
@@ -87,8 +87,8 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	ret
-               	mov	x17, #0x7               // =7
-               	mul	x0, x2, x17
+               	lsl	x17, x2, #3
+               	sub	x0, x17, x2
                	add	x0, x0, #0x9
                	cmp	x0, #0x1e
                	b.eq	<addr>

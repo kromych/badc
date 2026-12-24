@@ -1,0 +1,52 @@
+name: add DOOM to the playground
+description: >-
+  Bundles the DOOM ports of kromych/AllYouNeedIsDoom as playground examples and
+  puts Freedoom's data beside the page. playground/build.py has run.
+inputs:
+  ref:
+    description: the commit or branch to bundle
+    required: true
+  token:
+    description: a token that reads this repository's releases
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: kromych/AllYouNeedIsDoom
+        ref: ${{ inputs.ref }}
+        path: _aynid
+        persist-credentials: false
+    # tools/playground.py writes one directory per example, in the layout of
+    # playground/examples/.
+    - name: bundle the sources
+      shell: bash
+      run: |
+        python3 _aynid/tools/playground.py --out _aynid_examples
+        python3 playground/build.py --examples-only --extra-examples _aynid_examples
+    - name: check that each version is there
+      shell: bash
+      run: |
+        cat > _aynid_check.mjs <<'EOF'
+        import { EXAMPLE_SOURCES } from "./playground/site/examples.js";
+        const doom = EXAMPLE_SOURCES.find((example) => example.id === "doom");
+        const missing = ["zig", "c3", "modula2", "hare"].filter((lang) => !doom?.variants[lang]);
+        if (missing.length) throw new Error(`DOOM has no version in ${missing.join(", ")}`);
+        EOF
+        node _aynid_check.mjs
+    - name: fetch Freedoom
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        ZIP: freedoom-0.13.0-3f9b264f.zip
+        SHA: 3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59
+      run: |
+        gh release download vendor-deps-v1 -R "$GITHUB_REPOSITORY" -p "$ZIP" -D _freedoom
+        echo "$SHA  _freedoom/$ZIP" | sha256sum -c -
+        mkdir -p playground/site/data
+        unzip -j "_freedoom/$ZIP" 'freedoom-0.13.0/freedoom1.wad' \
+          'freedoom-0.13.0/COPYING.txt' -d playground/site/data
+        # GitHub Pages sends a .wad uncompressed.
+        gzip -9n playground/site/data/freedoom1.wad
+        mv playground/site/data/COPYING.txt playground/site/data/FREEDOOM-COPYING.txt

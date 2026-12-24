@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 // `wint_t` and `WEOF` mirror <wchar.h> (C99 7.25.1). A repeated
 // same-type typedef is harmless when both headers are included.
 typedef __WINT_TYPE__ wint_t;
@@ -75,18 +77,14 @@ typedef const int *wctrans_t;
 #ifdef _WIN32
 #include <__badc_wctype.h>
 // msvcrt.dll exports none of the property and mapping lookups;
-// ucrtbase.dll does, with msvcrt's class bits.
-#pragma dylib(ucrtbase, "ucrtbase.dll")
-#pragma binding(ucrtbase::wctype,    "wctype")
-#pragma binding(ucrtbase::wctrans,   "wctrans")
-#pragma binding(ucrtbase::towctrans, "towctrans")
+// libc/lib/wctype_ext.c defines them over its classification and mapping.
 #endif
 
 // Classification (C99 7.25.2.1). Each returns nonzero when `wc` belongs
 // to the named class in the current locale.
 int iswalnum(wint_t wc);
 int iswalpha(wint_t wc);
-int iswblank(wint_t wc);
+int iswblank(wint_t wc) __BADC_CRT(iswblank);
 int iswcntrl(wint_t wc);
 int iswdigit(wint_t wc);
 int iswgraph(wint_t wc);
@@ -99,13 +97,13 @@ int iswxdigit(wint_t wc);
 
 // Extensible classification (C99 7.25.2.2).
 int iswctype(wint_t wc, wctype_t desc);
-wctype_t wctype(const char *property);
+wctype_t wctype(const char *property) __BADC_CRT(wctype);
 
 // Case mapping (C99 7.25.3.1) and extensible mapping (C99 7.25.3.2).
 wint_t towlower(wint_t wc);
 wint_t towupper(wint_t wc);
-wint_t towctrans(wint_t wc, wctrans_t desc);
-wctrans_t wctrans(const char *property);
+wint_t towctrans(wint_t wc, wctrans_t desc) __BADC_CRT(towctrans);
+wctrans_t wctrans(const char *property) __BADC_CRT(wctrans);
 
 #if defined(__APPLE__) || defined(__linux__)
 #ifndef __BADC_LOCALE_T

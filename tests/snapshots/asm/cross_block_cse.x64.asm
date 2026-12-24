@@ -43,12 +43,10 @@ Disassembly of section .text:
                	shrq	$0x20, %rdx
                	imulq	$0xa, %rdx, %rdi
                	subq	%rdi, %rax
-               	movl	0x8(%rsp,%rax,4), %eax
-               	addq	%rax, %rcx
+               	addl	0x8(%rsp,%rax,4), %ecx
                	cmpl	$0xc8, %ecx
                	jg	<addr>
                	movq	%rdx, %rax
-               	nopl	(%rax)
                	testl	%eax, %eax
                	jg	<addr>
                	cmpl	$0x23, %ecx
@@ -62,9 +60,7 @@ Disassembly of section .text:
                	shrq	$0x20, %rdx
                	imulq	$0xa, %rdx, %rdi
                	subq	%rdi, %rax
-               	movl	0x8(%rsp,%rax,4), %eax
-               	addq	%rax, %rcx
-               	nopw	%cs:(%rax,%rax)
+               	addl	0x8(%rsp,%rax,4), %ecx
                	cmpl	$0xc8, %ecx
                	jg	<addr>
                	movq	%rdx, %rax
@@ -76,7 +72,7 @@ Disassembly of section .text:
                	addq	$0x38, %rsp
                	retq
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x1, %eax
                	je	<addr>

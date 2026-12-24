@@ -42,12 +42,11 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x5, %eax
                	jl	<addr>
                	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq
-               	incq	%rax
+               	incl	%eax
                	addq	$0x18, %rsp
                	retq

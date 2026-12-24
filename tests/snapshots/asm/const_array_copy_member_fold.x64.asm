@@ -48,37 +48,25 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x1, %edx
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movzbq	<rip>, %rax # <addr>
                	movzbq	<rip>, %rcx # <addr>
                	movzbq	<rip>, %rdx # <addr>
                	movzbq	<rip>, %rsi # <addr>
                	cmpl	$0x7, %eax
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	cmpl	$0x5, %ecx
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	testl	%edx, %edx
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	cmpl	$0x1, %esi
                	je	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
                	addq	$0x18, %rsp
                	retq
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	jmp	<addr>

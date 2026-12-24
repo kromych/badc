@@ -19,8 +19,8 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x0, #0xff               // =255
                	movk	x0, #0xff, lsl #16
-               	stur	w0, [x29, #-0x10]
-               	ldur	w1, [x29, #-0x10]
+               	str	w0, [sp]
+               	ldr	w1, [sp]
                	fmov	s16, w1
                	cnt	v16.8b, v16.8b
                	addv	b16, v16.8b
@@ -31,7 +31,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	w1, [x29, #-0x10]
+               	ldr	w1, [sp]
                	clz	w1, w1
                	cmp	w1, #0x8
                	b.eq	<addr>
@@ -39,7 +39,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	w1, [x29, #-0x10]
+               	ldr	w1, [sp]
                	rbit	w1, w1
                	clz	w1, w1
                	cbz	w1, <addr>
@@ -47,8 +47,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	stur	x0, [x29, #-0x8]
-               	ldur	x0, [x29, #-0x8]
+               	str	x0, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
                	fmov	d16, x0
                	cnt	v16.8b, v16.8b
                	addv	b16, v16.8b
@@ -59,7 +59,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x8]
                	rbit	x0, x0
                	clz	x0, x0
                	cbz	w0, <addr>

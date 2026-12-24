@@ -8,11 +8,13 @@ name: pages
 # source.
 #
 # The artifact is the documentation and nothing else: README.md as the landing
-# page, LICENSE, `doc/` under its own name, every markdown file under `demos/`
+# page, LICENSE, `doc/`, the frontend READMEs, every markdown file under `demos/`
 # at its own path, which is what the landing page and `doc/` link to, and the
 # performance page from `.github/pages/` at `/performance/`, and the
 # playground -- `playground/site/` with the module `playground/build.py`
 # builds from this tree -- at `/playground/`.
+# A deployment replaces the whole site, so each one also carries the newest
+# development playground (playground-dev.yml) at `/playground-dev/`.
 # The build is the Jekyll one Pages runs itself, so the relative links between
 # these files resolve as they do on GitHub, and the markdown is copied in
 # beside the rendered pages because the links spell the `.md` names. The custom
@@ -38,9 +40,15 @@ on:
       - build.rs
       - Cargo.toml
       - Cargo.lock
+  # A branch's build of the playground is ready: publish the site again, from
+  # master, with that build at `/playground-dev/`.
+  workflow_run:
+    workflows: [playground-dev]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -51,8 +59,18 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+env:
+  # The commit of kromych/AllYouNeedIsDoom the live playground bundles, in
+  # full; empty leaves DOOM out.
+  AYNID_COMMIT: 1ee56dca295f3c81472d792bc42ab321f7c1977d
+
 jobs:
   build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -61,17 +79,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      # check_ui.mjs drives the browser through Node's WebSocket (Node 22).
+      # The checks run programs as WebAssembly that suspend through
+      # WebAssembly.Suspending, which Node 26 has.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
       # build.py shrinks the module with binaryen's `wasm-opt -Oz`.
       - name: build the playground's module
         run: |
           sudo apt-get install -y --no-install-recommends binaryen
           python3 playground/build.py
-      # Every example the page offers runs in each of its languages, with
-      # the output of its C version.
+      # The WebAssembly engine: WASI, graphics calls, faults, the choice of
+      # the engine, and the worker.
+      - name: check the playground's WebAssembly engine
+        run: node playground/check_program.mjs
+      # Every example the page offers runs in each of its languages under both
+      # engines, with the output of its C version.
       - name: check the playground's examples
         run: node playground/check_examples.mjs
       # Each color scheme sets every color and meets its contrast floors.
@@ -81,6 +104,14 @@ jobs:
       # variables, and malformed requests.
       - name: check the playground's debugger
         run: node playground/check_debugger.mjs
+      # What a host other than the page uses: the project caps it sets, and
+      # the worker's init message.
+      - name: check the playground's host interface
+        run: node playground/check_host.mjs
+      # The graphics of <playground.h>: the frames the module encodes, runs
+      # that stop at each frame, and the page's renderers over mock contexts.
+      - name: check the playground's graphics
+        run: node playground/check_gfx.mjs
       # The debugger's page in the runner's Chrome: keyboard and focus, the
       # live region, the stop fallback, touch targets, forced colors.
       - name: check the playground's debugger page
@@ -88,14 +119,32 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: node playground/check_ui.mjs
+      # The MCP server over stdio and HTTP, its Host and Origin checks, and
+      # the sync of its state with a page in the runner's Chrome.
+      - name: check the playground's MCP server
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: node playground/check_mcp.mjs
+      # After the checks, which run every example to its end.
+      - name: add DOOM
+        if: env.AYNID_COMMIT != ''
+        uses: ./.github/actions/aynid
+        with:
+          ref: ${{ env.AYNID_COMMIT }}
+          token: ${{ github.token }}
       - name: stage the documentation
         run: |
           mkdir -p _src
           # The legacy build took these from the repository's metadata; an
-          # artifact build has no such injection, so the theme, the title and
-          # the tagline the site carries are named here.
+          # artifact build has no such injection, so the theme, the title, the
+          # tagline the landing page's title carries, the description of the
+          # pages that give none, and the URL of the canonical links are
+          # named here.
           printf '%s\n' 'theme: jekyll-theme-primer' 'title: badc' \
-              'description: Former bad C compiler' > _src/_config.yml
+              'tagline: Compiler for C, C3, Hare, Modula-2, Fortran, and Zig' \
+              'description: Compilers for C, C3, Fortran, Hare, Modula-2, and Zig with a shared optimizer, assembler, and linker. Build native programs for Linux, macOS, and Windows or WebAssembly modules with or without WASI.' \
+              'url: https://badc.dev' > _src/_config.yml
           # The theme's own layout ends every page with an edit link built
           # from the staged path, which exists in no branch of this
           # repository; this one carries the theme's styling and says
@@ -104,7 +153,7 @@ jobs:
           cp .github/pages/layout.html _src/_layouts/default.html
           # The landing page's title is the site's own, so the theme adds no
           # heading of its own above it and the browser title stays
-          # `<title> | <description>`; the page's first heading is the
+          # `<title> | <tagline>`; the page's first heading is the
           # README's, with its links.
           printf '%s\n' '---' 'title: badc' '---' > _src/index.md
           cat README.md >> _src/index.md
@@ -115,7 +164,7 @@ jobs:
           # The page that charts the CI benchmark runs, served at /performance/.
           mkdir -p _src/performance
           cp .github/pages/performance.md _src/performance/index.md
-          find demos -name '*.md' -not -path '*/.cache/*' | while read -r f
+          find demos src -name '*.md' -not -path '*/.cache/*' | while read -r f
           do
             mkdir -p "_src/$(dirname "$f")"
             cp "$f" "_src/$f"
@@ -137,6 +186,18 @@ jobs:
           # Copied after the Jekyll build, so the module is not scanned as
           # a page.
           cp -R playground/site _site/playground
+      - name: add the development playground
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow playground-dev.yml \
+                 --event push --status success --limit 1 \
+                 --json databaseId --jq '.[0].databaseId // empty' || true)
+          if [ -z "$id" ] || ! gh run download "$id" -R "$GITHUB_REPOSITORY" \
+               -n playground-dev -D _site/playground-dev; then
+            rm -rf _site/playground-dev
+            echo "::notice::no development playground to publish"
+          fi
       - uses: actions/upload-pages-artifact@v3
 
   deploy:

@@ -13,8 +13,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v0   AllocaInit(0)                                    -> -
     v1   Undef                                            -> -
     v2   Imm(0)                                           -> -
-    v3   ImmData(0)                                       -> x0
-    v4   Load { addr=v3, disp=0, kind=I64 }               -> x0
+    v3   ImmData(0)                                       -> -
+    v4   Load { addr=v3, disp=0, kind=I64 pc_rel }        -> x0
     v5   StoreLocal { off=-1, value=v4, kind=I64 }        -> -
     v6   LocalAddr(-1)                                    -> -
     v7   Intrinsic { kind=StackPointer, args=[] }         -> x0
@@ -31,8 +31,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=1
     v0   AllocaInit(0)                                    -> -
     v1   Undef                                            -> -
     v2   Imm(0)                                           -> -
-    v3   ImmData(0)                                       -> x0
-    v4   Load { addr=v3, disp=0, kind=I64 }               -> x0
+    v3   ImmData(0)                                       -> -
+    v4   Load { addr=v3, disp=0, kind=I64 pc_rel }        -> x0
     v5   StoreLocal { off=-1, value=v4, kind=I64 }        -> -
     v6   LocalAddr(-1)                                    -> -
     v7   Intrinsic { kind=StackPointer, args=[] }         -> x0

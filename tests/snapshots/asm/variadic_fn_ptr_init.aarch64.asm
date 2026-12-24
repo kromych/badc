@@ -34,7 +34,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x2, x29, #0x20
+               	mov	x2, sp
                	add	x0, x29, #0x18
                	mov	x16, x2
                	add	x17, x29, #0xd0
@@ -76,7 +76,7 @@ Disassembly of section .text:
                	ldrsw	x3, [x29, #0x18]
                	cmp	w0, w3
                	b.lt	<addr>
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	ldr	x0, [x29, #0x10]
                	str	w1, [x0]
                	mov	x0, #0x0                // =0
@@ -90,13 +90,13 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #-0x1               // =-1
-               	stur	w0, [x29, #-0x8]
-               	sub	x0, x29, #0x8
+               	str	w0, [sp, #0x8]
+               	add	x0, sp, #0x8
                	mov	x1, #0x2                // =2
                	mov	x2, #0x64               // =100
                	mov	x3, #0x17               // =23
                	bl	<addr>
-               	ldursw	x0, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0x8]
                	cmp	w0, #0x7b
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
@@ -104,14 +104,14 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #-0x1               // =-1
-               	stur	w0, [x29, #-0x8]
-               	sub	x0, x29, #0x8
+               	str	w0, [sp, #0x8]
+               	add	x0, sp, #0x8
                	mov	x1, #0x3                // =3
                	mov	x2, #0x32               // =50
                	mov	x3, #0x46               // =70
                	mov	x4, #0x3                // =3
                	bl	<addr>
-               	ldursw	x0, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0x8]
                	cmp	w0, #0x7b
                	b.eq	<addr>
                	mov	x0, #0x2                // =2

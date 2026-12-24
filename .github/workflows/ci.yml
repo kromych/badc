@@ -993,7 +993,8 @@ jobs:
     # (BADC_MAX_GPR / BADC_MAX_FPR). Value-checking tests and the
     # demos must produce the same result at any pressure; exact-shape
     # tests pin their own pressure through with_pool_size_override, so
-    # the global cap does not affect them. N=1 is excluded: it leaves
+    # the global cap does not affect them. Every unit's per-function
+    # work runs on four threads (BADC_POOL_THREADS). N=1 is excluded: it leaves
     # a single register per bank, which the lua VM call path cannot
     # yet satisfy (tracked with a TODO in the allocator).
     name: pressure N=${{ matrix.pressure }} (${{ matrix.os }})
@@ -1016,6 +1017,7 @@ jobs:
     env:
       BADC_MAX_GPR: ${{ matrix.pressure }}
       BADC_MAX_FPR: ${{ matrix.pressure }}
+      BADC_POOL_THREADS: 4
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -1049,7 +1051,7 @@ jobs:
     if: needs.verified.outputs.run == ''
     name: feature combos
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -1065,6 +1067,8 @@ jobs:
       # local gate's Linux lanes run it too.
       - name: every feature configuration
         run: python3 scripts/feature_combos.py
+      - name: code generation and backend without frontends
+        run: python3 scripts/backend_layers.py
       # `cargo publish` verifies the tarball with default features only;
       # this builds it with the feature-gated modules `cargo install` uses.
       - name: cargo package --all-features
@@ -1072,18 +1076,21 @@ jobs:
       # The playground links the library for wasm32-unknown-unknown, whose
       # std starts no thread and has no clock or dynamic loader; a change
       # that needs one there fails here rather than in the pages build.
+      # The pre-push hook runs this step on the host.
       - name: the playground for wasm32
         working-directory: playground/wasm
         run: |
           cargo fmt --check
           cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
-  # badc's Modula-2, Hare and C3 frontends, each an opt-in feature outside
-  # `full`: their lints and documentation links, their unit and CLI tests,
-  # and each frontend over its language's vendored suites. One runner per
-  # object format. Hare targets Linux; a C3 program importing C3's standard
-  # library does not link on Windows yet (the C3 driver adds no Windows
-  # system library), so C3's suites run on Linux and macOS.
+  # badc's Modula-2, Hare, C3, Zig and Fortran frontends, each an opt-in
+  # feature outside `full`: their lints and documentation links, their unit
+  # and CLI tests, and the Modula-2, Hare and C3 frontends over their
+  # languages' vendored suites. One runner per object format. The Hare smoke
+  # runs on Linux here; the local gate runs it on macOS and Windows as well.
+  # A C3 program importing C3's standard library does not link on Windows yet
+  # (the C3 driver adds no Windows system library), so C3's suites run on
+  # Linux and macOS.
   frontends:
     needs: verified
     if: needs.verified.outputs.run == ''
@@ -1093,12 +1100,14 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
+          - ubuntu-24.04-arm
           - windows-latest
+          - windows-11-arm
           - macos-latest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 80
     env:
-      FRONTENDS: full modula2 hare c3
+      FRONTENDS: full modula2 hare c3 zig fortran
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -1111,21 +1120,28 @@ jobs:
         with:
           key: frontends-${{ matrix.os }}
       - name: cargo clippy (frontends)
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --all-targets --features "${{ env.FRONTENDS }}" -- -D warnings
       - name: cargo doc (frontends' links)
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-latest'
         run: cargo doc --no-deps --features "${{ env.FRONTENDS }}" --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
       - name: badc with the frontends
         run: cargo build --release --locked --features "${{ env.FRONTENDS }}"
       - name: frontend unit tests
-        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3::'
+        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_'
       - name: frontend CLI tests
-        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3
+        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
+      # A debug build, where the compiler's `debug_assert!`s hold.
+      - name: frontend CLI tests (debug)
+        if: runner.os == 'macOS'
+        run: python scripts/cargo_test.py --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_variadic_calls
+      # Each runner builds the libgm2 helpers with its C++ compiler.
       - name: Modula-2 suites (gm2, ACK)
         run: python demos/modula2/smoke.py
+        env:
+          BADC_M2_REQUIRE_LIBGM2: "1"
       - name: Hare toolchain built with badc, and badc --hare over its tests
         if: runner.os == 'Linux'
         run: python demos/hare/smoke.py
@@ -1277,6 +1293,11 @@ jobs:
           # The table reaches the summary either way; the step's status
           # is the check's, which a pipe into `tee` would discard.
           exit $rc
+      - name: thread parity
+        # The QuickJS units lower to the same objects for every target on
+        # one backend thread and on four.
+        shell: bash
+        run: python scripts/thread_parity.py
       - name: build tcc for the host
         if: runner.os == 'Linux'
         run: bash tests/perf/build_tcc.sh
@@ -2191,6 +2212,10 @@ jobs:
         run: chmod +x target/release/badc*
       - name: qemu setup (fetch source + build config)
         run: python demos/qemu/setup.py
+      # A stalled boot's capture attaches gdb to the emulator, which Yama's
+      # ptrace_scope 1 on the runner allows only to the emulator's parent.
+      - name: let the stall capture attach
+        run: sudo sysctl -w kernel.yama.ptrace_scope=0
       - name: qemu smoke (badc build + self-link + boot)
         # The step cap bounds a hang in the compile/link/boot chain well below
         # the job cap; each boot is separately bounded by BADC_QEMU_BOOT_TIMEOUT.

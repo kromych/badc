@@ -110,6 +110,8 @@ pub struct TypedGlobal {
     pub is_extern: bool,
     pub is_exported: bool,
     pub is_external_linkage: bool,
+    /// `@nostrip`: kept in its unit's object when nothing references it.
+    pub is_nostrip: bool,
     pub is_stdlib: bool,
     /// The name as C3 qualifies it, `module::name`; a static local's is its
     /// identifier.
@@ -172,6 +174,7 @@ pub struct LocalInfo {
     pub name: String,
     pub ty: TypeId,
     pub is_param: bool,
+    pub is_runtime_binding: bool,
     /// Source offset of the statement declaring the local.
     pub decl: u32,
     /// Source offset where the local's scope ends, 0 for the end of the
@@ -189,12 +192,14 @@ pub struct TypedFn {
     pub ret: TypeId,
     pub is_exported: bool,
     pub is_external_linkage: bool,
+    pub is_nostrip: bool,
     pub is_stdlib: bool,
     pub is_noreturn: bool,
     pub is_test: bool,
     pub source_file: u32,
+    /// `@init` and `@finalizer`: the priority, None for the default.
     pub init_priority: Option<Option<u32>>,
-    pub is_finalizer: bool,
+    pub finalizer_priority: Option<Option<u32>>,
     pub body: Vec<TypedStmt>,
     pub span: Span,
 }
@@ -376,6 +381,36 @@ pub struct TypedExpr {
     pub span: Span,
 }
 
+/// A union a member access or initializer passes through: its offset in
+/// the object accessed and the direct member taken, `None` for an access
+/// into an anonymous struct or union member of the union.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnionPick {
+    pub offset: u64,
+    pub member: Option<u32>,
+}
+
+/// An initializer of a struct or union literal: the place it writes, the
+/// unions its designator passes through in order, and the value.
+#[derive(Debug, Clone)]
+pub struct FieldInit {
+    pub offset: u64,
+    pub bitfield: Option<BitFieldInfo>,
+    pub unions: Box<[UnionPick]>,
+    pub value: TypedExpr,
+}
+
+impl FieldInit {
+    pub fn new(offset: u64, bitfield: Option<BitFieldInfo>, value: TypedExpr) -> Self {
+        Self {
+            offset,
+            bitfield,
+            unions: Box::default(),
+            value,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypedExprKind {
     Const(ConstVal),
@@ -388,10 +423,14 @@ pub enum TypedExprKind {
     ExternFnRef(FnId),
     Deref(Box<TypedExpr>),
     AddrOf(Box<TypedExpr>),
+    /// A member: `member` indexes the flattened fields of the struct or
+    /// union `base` names it in, `None` for a member found through an
+    /// `inline` one or a part of a built-in aggregate.
     Field {
         base: Box<TypedExpr>,
         offset: u64,
         bitfield: Option<BitFieldInfo>,
+        member: Option<u32>,
     },
     Index {
         base: Box<TypedExpr>,
@@ -454,7 +493,7 @@ pub enum TypedExprKind {
         on_miss: Option<Box<TypedStmt>>,
     },
     StructLit {
-        fields: Vec<(u64, Option<BitFieldInfo>, TypedExpr)>,
+        fields: Vec<FieldInit>,
     },
     ArrayLit(Vec<TypedExpr>),
     VectorSplat(Box<TypedExpr>),

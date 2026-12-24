@@ -5,8 +5,8 @@
 use super::bitfield::{bitfield_mask_halves, extract_halves, insert_halves, sign_extend_halves};
 use super::types::{is_bool_scalar, is_float_ty, is_floating_scalar};
 use super::*;
+use crate::badc_codegen::ir::{BitCountOp, is_int_comparison_op};
 use crate::c5::ast::expr_ty;
-use crate::c5::ir::{BitCountOp, is_int_comparison_op};
 
 impl<'a> Walker<'a> {
     /// Load the two 64-bit halves of the 128-bit object at `addr`

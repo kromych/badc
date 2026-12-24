@@ -25,13 +25,13 @@
 //! "what counts as a valid name" and "we don't allow struct
 //! values in this position."
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 use alloc::format;
 
-use super::super::error::C5Error;
 use super::super::token::Token;
 use super::Compiler;
-use super::types::is_decl_modifier;
+use crate::badc_codegen::error::C5Error;
+use crate::c5::token::is_decl_modifier;
 
 /// One derivation an abstract declarator spells (C99 6.7.6).
 pub(super) enum Derivation {
@@ -44,8 +44,8 @@ pub(super) enum Derivation {
     /// A function with its parameters, when captured, and the calling
     /// convention the attributes of the group before it name.
     Function(
-        Option<super::function::ParsedParams>,
-        Option<crate::c5::codegen::CallConv>,
+        Option<alloc::boxed::Box<super::function::ParsedParams>>,
+        Option<crate::badc_codegen::target::CallConv>,
     ),
 }
 
@@ -202,7 +202,7 @@ impl Compiler {
     /// declaration's own attributes do not take.
     fn skip_attributes_for_conv(
         &mut self,
-    ) -> Result<Option<crate::c5::codegen::CallConv>, C5Error> {
+    ) -> Result<Option<crate::badc_codegen::target::CallConv>, C5Error> {
         let outer = self.pending.attrs.call_conv.take();
         self.skip_attribute_specifiers()?;
         Ok(core::mem::replace(&mut self.pending.attrs.call_conv, outer))
@@ -271,7 +271,10 @@ impl Compiler {
             } else if let Some(quals) = ptrs.last_mut() {
                 uptr |= self.symbols[self.lex.curr_id_idx].name == "__uptr";
                 *quals |= self.lex_qualifier_bits();
-                if uptr && *quals & super::types::SEG_MASK == super::types::PTR32_SPACE {
+                if uptr
+                    && *quals & crate::badc_codegen::types::SEG_MASK
+                        == crate::badc_codegen::types::PTR32_SPACE
+                {
                     return Err(self.compile_err(
                         Code::UNSUPPORTED,
                         "a zero-extended (`__uptr`) `__ptr32` pointer is not supported",
@@ -308,7 +311,7 @@ impl Compiler {
         &mut self,
         capture_proto: bool,
         d: &mut AbstractDecl,
-        mut conv: Option<crate::c5::codegen::CallConv>,
+        mut conv: Option<crate::badc_codegen::target::CallConv>,
     ) -> Result<(), C5Error> {
         loop {
             let step = if self.lex.tk == '(' {
@@ -325,7 +328,7 @@ impl Compiler {
                     self.pending.parsing_fn_ptr_proto = true;
                     let pp = self.parse_function_params();
                     self.pending.parsing_fn_ptr_proto = saved;
-                    Derivation::Function(Some(pp?), conv.take())
+                    Derivation::Function(Some(alloc::boxed::Box::new(pp?)), conv.take())
                 }
             } else if self.lex.tk == Token::Brak {
                 self.next()?;
@@ -487,6 +490,7 @@ impl Compiler {
         &mut self,
         base: i64,
     ) -> Result<(usize, i64, i64, bool), C5Error> {
+        self.pending.declarator_name_at = None;
         let declared = self.parse_declarator(base)?;
         match declared.0 {
             usize::MAX => Err(self.compile_err(
@@ -529,6 +533,19 @@ impl Compiler {
         self.with_nesting("declarator", |c| c.parse_declarator_inner(base))
     }
 
+    /// Block pointers (`RET (^name)(args)`, clang's blocks) parse where
+    /// Aro's do: a Zig translation for a Darwin target, which predefines
+    /// `__BLOCKS__`.
+    pub(super) fn blocks(&self) -> bool {
+        self.zig.is_some() && self.target == crate::badc_codegen::target::Target::MacOSAarch64
+    }
+
+    /// The token at the cursor is the `^` of a block pointer, which opens
+    /// a group's declarator, not an entity's.
+    fn at_block_pointer(&self, entity_start: bool) -> bool {
+        self.lex.tk == Token::XorOp && !entity_start && self.blocks()
+    }
+
     /// A declarator that opens a group, `( declarator )`: a function
     /// pointer `RET (*Name)(args)`, nested or abstract. `ty` is the type
     /// this frame's pointers gave the base; `own_levels` and `path_levels`
@@ -553,9 +570,11 @@ impl Compiler {
         self.pending.declarator_in_group = true;
         self.pending.declarator_path_levels = path_levels;
         let frame_conv = self.pending.group_conv.take();
+        let frame_block = core::mem::take(&mut self.pending.group_block);
         let (idx, mut inner_ty, inner_array_size, inner_ptr_levels) =
             self.parse_declarator_levels(ty)?;
         let mut inner_conv = core::mem::replace(&mut self.pending.group_conv, frame_conv);
+        let inner_block = core::mem::replace(&mut self.pending.group_block, frame_block);
         let inner_resolved = core::mem::take(&mut self.pending.fn_ptr_group_resolved);
         // Pending count right after the inner declarator: a fn-pointer
         // typedef base seeded it and the inner leading `*`s added to
@@ -706,11 +725,12 @@ impl Compiler {
                         Self::restore_shadowed_symbol(&mut self.symbols[pidx]);
                     }
                     let conv = inner_conv.take();
-                    self.pending.fn_ptr_type = Some(crate::c5::symbol::FnType {
+                    self.pending.fn_ptr_type = Some(crate::badc_codegen::symbol::FnType {
                         params: pp.fn_params(),
                         conv: conv.unwrap_or_default(),
                         conv_named: conv.is_some(),
                         ret: None,
+                        block: inner_block,
                     });
                     self.pending.fn_own_sig = true;
                     self.pending.fn_chain_levels = inner_ptr_levels;
@@ -729,11 +749,12 @@ impl Compiler {
                         + core::mem::take(&mut self.pending.fn_chain_array_levels);
                     self.pending.fn_chain_levels = inner_ptr_levels;
                     let conv = inner_conv.take();
-                    let f = crate::c5::symbol::FnType {
+                    let f = crate::badc_codegen::symbol::FnType {
                         params: pp.fn_params(),
                         conv: conv.unwrap_or_default(),
                         conv_named: conv.is_some(),
                         ret: None,
+                        block: inner_block,
                     };
                     self.pending.fn_ret_chain.push((f, depth));
                 }
@@ -908,9 +929,9 @@ impl Compiler {
                 self.param_sizes.push(size);
             }
             inner_ty = (self.ptr_levels(pointee, inner_ptr_levels))
-                | super::types::ptr_quals_over_array(
+                | crate::badc_codegen::types::ptr_quals_over_array(
                     inner_ty,
-                    super::types::ptr_depth_of(outer_ty_before_inner),
+                    crate::badc_codegen::types::ptr_depth_of(outer_ty_before_inner),
                 );
         }
         Ok((idx, inner_ty, inner_array_size, own_levels + group_levels))
@@ -935,6 +956,7 @@ impl Compiler {
             self.pending.fn_decl_base = self.carriers_fn_type();
             self.pending.base_array_taken = false;
             self.pending.group_conv = None;
+            self.pending.group_block = false;
         }
         let mut ty = base;
         // A calling-convention decoration may precede the declarator
@@ -960,7 +982,9 @@ impl Compiler {
         let mut outer_const = false;
         let mut outer_restrict = false;
         let mut decl_addr_space = (0u32, 0u8);
-        while self.lex.tk == Token::MulOp {
+        while self.lex.tk == Token::MulOp || self.at_block_pointer(entity_start) {
+            // A block pointer derives the type the way a pointer does.
+            self.pending.group_block |= self.lex.tk == Token::XorOp;
             self.next()?;
             ty = self.ptr_level(ty);
             leading_ptr_count += 1;
@@ -981,7 +1005,7 @@ impl Compiler {
                 } else if self.at_attribute_specifier() {
                     self.skip_declarator_attributes(entity_start)?;
                     if let Some(n) = self.pending.attrs.addr_space.take() {
-                        decl_addr_space = (n, super::types::ptr_depth_of(ty) as u8);
+                        decl_addr_space = (n, crate::badc_codegen::types::ptr_depth_of(ty) as u8);
                     }
                 } else {
                     break;
@@ -1045,7 +1069,10 @@ impl Compiler {
             self.pending.base_is_function_type = false;
         }
         if absorb_fn_type_ptr {
-            ty = super::types::absorb_function_level(ty, super::types::ptr_depth_of(base));
+            ty = crate::badc_codegen::types::absorb_function_level(
+                ty,
+                crate::badc_codegen::types::ptr_depth_of(base),
+            );
         }
         let own_levels = leading_ptr_count - i64::from(absorb_fn_type_ptr);
         // The pointers of this frame and the enclosing ones apply to the base
@@ -1087,6 +1114,7 @@ impl Compiler {
         // pointer-cum-declarator, `(` starts a nested parens group.
         if self.lex.tk == '('
             && (self.lex.peek_after_whitespace(b'*')
+                || (self.blocks() && self.lex.peek_after_whitespace(b'^'))
                 || self.lex.peek_after_whitespace(b'(')
                 || self.lex.peek_after_whitespace_starts_ident())
         {
@@ -1122,6 +1150,10 @@ impl Compiler {
         if self.pending.in_member_declarator && self.pending.member_decl_save.is_none() {
             self.pending.member_decl_save =
                 Some((idx, alloc::boxed::Box::new(self.symbols[idx].clone())));
+            self.zig_member_name();
+        }
+        if self.pending.declarator_name_at.is_none() {
+            self.pending.declarator_name_at = Some(self.site());
         }
         self.next()?;
 
@@ -1139,7 +1171,7 @@ impl Compiler {
             for &pidx in &pp.indices {
                 Self::restore_shadowed_symbol(&mut self.symbols[pidx]);
             }
-            self.pending.fn_ptr_type = Some(crate::c5::symbol::FnType {
+            self.pending.fn_ptr_type = Some(crate::badc_codegen::symbol::FnType {
                 params: pp.fn_params(),
                 ..Default::default()
             });

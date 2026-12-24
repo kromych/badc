@@ -68,15 +68,13 @@ Disassembly of section .text:
                	xorl	%esi, %esi
                	callq	<addr>
                	movslq	%eax, %rax
-               	movl	0x18(%rsp,%rax,4), %eax
-               	cmpl	$0x14, %eax
+               	cmpl	$0x14, 0x18(%rsp,%rax,4)
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq
-               	movl	0x18(%rsp), %eax
-               	cmpl	$0xa, %eax
+               	cmpl	$0xa, 0x18(%rsp)
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%rbx

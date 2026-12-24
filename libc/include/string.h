@@ -12,6 +12,10 @@
 
 #pragma once
 
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
+
 // C99 7.21: `<string.h>` exposes `size_t`. Pull `<stddef.h>`
 // so `size_t` reaches every TU that includes `<string.h>`,
 // matching the Linux C library / clang / MSVC.
@@ -61,6 +65,32 @@
 #pragma binding(libc::strerror_r, "_strerror_r")
 #pragma binding(libc::strcasestr, "_strcasestr")
 #pragma binding(libc::memmem,   "_memmem")
+// libSystem's checking entry points, which an object built with
+// _FORTIFY_SOURCE calls in place of the functions.
+#pragma binding(libc::__memccpy_chk, "___memccpy_chk")
+#pragma binding(libc::__memcpy_chk,  "___memcpy_chk")
+#pragma binding(libc::__memmove_chk, "___memmove_chk")
+#pragma binding(libc::__memset_chk,  "___memset_chk")
+#pragma binding(libc::__stpcpy_chk,  "___stpcpy_chk")
+#pragma binding(libc::__stpncpy_chk, "___stpncpy_chk")
+#pragma binding(libc::__strcat_chk,  "___strcat_chk")
+#pragma binding(libc::__strcpy_chk,  "___strcpy_chk")
+#pragma binding(libc::__strlcat_chk, "___strlcat_chk")
+#pragma binding(libc::__strlcpy_chk, "___strlcpy_chk")
+#pragma binding(libc::__strncat_chk, "___strncat_chk")
+#pragma binding(libc::__strncpy_chk, "___strncpy_chk")
+void *__memccpy_chk(void *, const void *, int, size_t, size_t);
+void *__memcpy_chk(void *, const void *, size_t, size_t);
+void *__memmove_chk(void *, const void *, size_t, size_t);
+void *__memset_chk(void *, int, size_t, size_t);
+char *__stpcpy_chk(char *, const char *, size_t);
+char *__stpncpy_chk(char *, const char *, size_t, size_t);
+char *__strcat_chk(char *, const char *, size_t);
+char *__strcpy_chk(char *, const char *, size_t);
+size_t __strlcat_chk(char *, const char *, size_t, size_t);
+size_t __strlcpy_chk(char *, const char *, size_t, size_t);
+char *__strncat_chk(char *, const char *, size_t, size_t);
+char *__strncpy_chk(char *, const char *, size_t, size_t);
 #endif
 
 #ifdef __linux__
@@ -217,7 +247,9 @@ char *strstr(const char *haystack, const char *needle);
 char *strcat(char *dst, const char *src);
 char *strncat(char *dst, const char *src, size_t n);
 char *strerror(int errnum);
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 char *strdup(const char *s);
+#endif
 // POSIX.1-2008 7.24.1.4 `strndup` -- C2x but not in C99
 // `<string.h>`. Bound on macOS / Linux; on Windows
 // `libc/lib/string_ext.c` defines it and joins the link on demand.
@@ -283,14 +315,16 @@ errno_t memcpy_s(void *dst, size_t dstsz, const void *src, size_t count);
 errno_t memmove_s(void *dst, size_t dstsz, const void *src, size_t count);
 char *_strupr_l(char *s, _locale_t locale);
 char *_strlwr_l(char *s, _locale_t locale);
-int stricmp(const char *a, const char *b);
 int _stricmp(const char *a, const char *b);
-int strnicmp(const char *a, const char *b, size_t n);
 int _strnicmp(const char *a, const char *b, size_t n);
-char *strlwr(char *s);
 char *_strlwr(char *s);
-char *strupr(char *s);
 char *_strupr(char *s);
+#if _CRT_INTERNAL_NONSTDC_NAMES
+int stricmp(const char *a, const char *b);
+int strnicmp(const char *a, const char *b, size_t n);
+char *strlwr(char *s);
+char *strupr(char *s);
+#endif
 // The bounds-checked forms <tchar.h>'s _s mappings reach, with mingw-w64's
 // prototypes (sec_api/*_s.h); msvcrt.dll exports each on both targets.
 #pragma binding(msvcrt::strcpy_s, "strcpy_s")

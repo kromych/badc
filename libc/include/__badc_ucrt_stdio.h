@@ -1,9 +1,11 @@
 // __badc_ucrt_stdio.h -- the UCRT's stdio entry points, which the inline
 // formatters and scanners of its <stdio.h> and <wchar.h> call, and the
-// standard-stream accessor its stdin, stdout and stderr expand to. Each is
-// ucrtbase.dll's alone; badc's own stdio is msvcrt.dll's, and these let an
-// object compiled against the UCRT's headers link. Prototypes as the UCRT's
-// corecrt_stdio.h and corecrt_wstdio.h give them.
+// standard-stream accessor its stdin, stdout and stderr expand to, so that
+// an object compiled against the UCRT's headers links. Those reading or
+// writing memory are ucrtbase.dll's; the accessor and those taking a stream
+// are the UCRT's when the link names it, else libc/lib's over msvcrt.dll's
+// streams.
+// Prototypes as the UCRT's corecrt_stdio.h and corecrt_wstdio.h give them.
 
 #pragma once
 
@@ -14,18 +16,13 @@
 struct __c5_FILE;
 
 #pragma dylib(ucrtbase, "ucrtbase.dll")
-#pragma binding(ucrtbase::__acrt_iob_func, "__acrt_iob_func")
 struct __c5_FILE *__acrt_iob_func(unsigned _Index);
-#pragma binding(ucrtbase::__stdio_common_vfprintf, "__stdio_common_vfprintf")
 int __stdio_common_vfprintf(unsigned long long _Options, struct __c5_FILE *_Stream, char const *_Format,
     _locale_t _Locale, __builtin_va_list _ArgList);
-#pragma binding(ucrtbase::__stdio_common_vfprintf_s, "__stdio_common_vfprintf_s")
 int __stdio_common_vfprintf_s(unsigned long long _Options, struct __c5_FILE *_Stream, char const *_Format,
     _locale_t _Locale, __builtin_va_list _ArgList);
-#pragma binding(ucrtbase::__stdio_common_vfprintf_p, "__stdio_common_vfprintf_p")
 int __stdio_common_vfprintf_p(unsigned long long _Options, struct __c5_FILE *_Stream, char const *_Format,
     _locale_t _Locale, __builtin_va_list _ArgList);
-#pragma binding(ucrtbase::__stdio_common_vfscanf, "__stdio_common_vfscanf")
 int __stdio_common_vfscanf(unsigned long long _Options, struct __c5_FILE *_Stream, char const *_Format,
     _locale_t _Locale, __builtin_va_list _ArgList);
 #pragma binding(ucrtbase::__stdio_common_vsprintf, "__stdio_common_vsprintf")
@@ -44,16 +41,12 @@ int __stdio_common_vsnprintf_s(unsigned long long _Options, char *_Buffer, __SIZ
 #pragma binding(ucrtbase::__stdio_common_vsscanf, "__stdio_common_vsscanf")
 int __stdio_common_vsscanf(unsigned long long _Options, char const *_Buffer, __SIZE_TYPE__ _BufferCount, char const *_Format,
     _locale_t _Locale, __builtin_va_list _ArgList);
-#pragma binding(ucrtbase::__stdio_common_vfwprintf, "__stdio_common_vfwprintf")
 int __stdio_common_vfwprintf(unsigned long long _Options, struct __c5_FILE *_Stream, wchar_t const *_Format,
     _locale_t _Locale, __builtin_va_list _ArgList);
-#pragma binding(ucrtbase::__stdio_common_vfwprintf_s, "__stdio_common_vfwprintf_s")
 int __stdio_common_vfwprintf_s(unsigned long long _Options, struct __c5_FILE *_Stream, wchar_t const *_Format,
     _locale_t _Locale, __builtin_va_list _ArgList);
-#pragma binding(ucrtbase::__stdio_common_vfwprintf_p, "__stdio_common_vfwprintf_p")
 int __stdio_common_vfwprintf_p(unsigned long long _Options, struct __c5_FILE *_Stream, wchar_t const *_Format,
     _locale_t _Locale, __builtin_va_list _ArgList);
-#pragma binding(ucrtbase::__stdio_common_vfwscanf, "__stdio_common_vfwscanf")
 int __stdio_common_vfwscanf(unsigned long long _Options, struct __c5_FILE *_Stream, wchar_t const *_Format,
     _locale_t _Locale, __builtin_va_list _ArgList);
 #pragma binding(ucrtbase::__stdio_common_vswprintf, "__stdio_common_vswprintf")

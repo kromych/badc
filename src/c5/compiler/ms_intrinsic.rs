@@ -5,14 +5,14 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::super::ast::{AtomicKind, Expr, ExprId};
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::ir::BinOp;
 use super::super::ms_intrinsic::{self, Op, Param, Scalar};
-use super::super::op::Intrinsic;
-use super::super::token::Ty;
 use super::Compiler;
-use super::types::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::ir::BinOp;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     CONST_BIT, VOLATILE_BIT, apply_qual_bits, plain_char_ty, unsigned_ty, void_ptr_ty, void_ty,
 };
 
@@ -256,7 +256,7 @@ impl Compiler {
     /// form's parameter takes `va_start`'s `-Wvarargs` checks; the arm64
     /// form takes none.
     fn parse_ms_va_start(&mut self, name: &str) -> Result<(), C5Error> {
-        self.require_variadic_function()?;
+        self.require_variadic_function("va_start")?;
         let list_ty = self.ptr_level(self.ptr_level(plain_char_ty(self.lex.char_signed)));
         let list = self.parse_builtin_value(name, 0, list_ty)?;
         let mut rest = alloc::vec::Vec::new();
@@ -278,12 +278,15 @@ impl Compiler {
                 [] | [_] => Some(alloc::string::String::from(
                     "takes the named argument's address and slot size",
                 )),
-                [addr, ..] if !super::types::is_pointer_ty(addr) => {
+                [addr, ..] if !crate::badc_codegen::types::is_pointer_ty(addr) => {
                     Some(alloc::string::String::from(
                         "takes the named argument's address as its second operand",
                     ))
                 }
-                [_, size, ..] if super::types::unqualified_object_ty(size) != self.size_t_ty() => {
+                [_, size, ..]
+                    if crate::badc_codegen::types::unqualified_object_ty(size)
+                        != self.size_t_ty() =>
+                {
                     Some(alloc::string::String::from(
                         "takes the slot size as `size_t`, its third operand",
                     ))

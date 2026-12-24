@@ -17,25 +17,25 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	stur	wzr, [x29, #-0x10]
-               	stur	wzr, [x29, #-0x8]
+               	str	wzr, [sp]
+               	str	wzr, [sp, #0x8]
                	mov	x17, #0x869f            // =34463
                	movk	x17, #0x1, lsl #16
                	cmp	w0, w17
                	b.le	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x10
+               	mov	x1, sp
                	bl	<addr>
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
                	ldr	x0, [x0]
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	sub	x2, x29, #0x8
+               	add	x2, sp, #0x8
                	bl	<addr>
-               	ldursw	x0, [x29, #-0x10]
-               	ldursw	x1, [x29, #-0x8]
+               	ldrsw	x0, [sp]
+               	ldrsw	x1, [sp, #0x8]
                	add	x0, x0, x1
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10

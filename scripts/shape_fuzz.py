@@ -14,6 +14,8 @@ The generators:
 
   initializers  nested designated initializers that override one another
                 (C17 6.7.9p19, p21), static, constant and at run time
+                The reference spells char array strings as character lists
+                so a later zero initializer replaces the corresponding byte.
   dropped       a relocated static declared in an operand that is parsed and
                 not evaluated (`sizeof`, `_Generic`, `typeof`, ...)
   layout        the bytes and bits of structures: bit-fields, zero widths,
@@ -30,6 +32,16 @@ The generators:
                 types
   vla           variable-length arrays, over-aligned locals, `alloca`
   permute       loops that permute many live variables, with calls between
+  regions       loops, `if`s and `switch`es in sequence and nested, with many
+                variables live across all of them and calls between: the
+                regions the register allocator saves values around
+  returns       structures returned by inline functions into frame slots,
+                kept on one arm, copied, partly rewritten and read back
+  masks         selects and branches on the low word, or a narrower part, of
+                `x & m` for 64-bit masks with bits on both sides of bit 31,
+                some of them sign-extended 32-bit immediates
+  rotates       32- and 64-bit rotates whose count `w - c` a return, a switch
+                or another operation also reads
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -43,20 +55,72 @@ The generators:
 A mismatch saves the program under `--keep` and fails the run. The reference
 is `--cc`, else the first of `clang`, `gcc`, `cc` on PATH. `calls` links every
 pairing with `badc`, which reads the reference compiler's objects on each
-host. TODO: a `cl` reference for the Windows hosts.
+host. On x86-64 Linux, where the reference is clang and gcc is on PATH, a
+`calls` program gcc and clang pass differently, which badc passes as gcc
+does in every pairing with gcc, is counted apart and fails nothing. TODO: a `cl`
+reference for the Windows hosts.
 """
 
 import argparse
 import itertools
 import os
+import platform
 import random
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 RUN_TIMEOUT = 20
+# A module with a 64-bit memory and a 64-bit table, as wasm64 output declares
+# them: limits flag 0x04 of the memory64 proposal, no maximum.
+WASM64_PROBE = bytes([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 4, 4, 1, 0x70, 4, 0, 5, 3, 1, 4, 0])
+
+
+def node_runs_wasm64() -> bool:
+    """Whether node validates WASM64_PROBE, so runs wasm64 output."""
+    js = f"process.exit(WebAssembly.validate(new Uint8Array({list(WASM64_PROBE)})) ? 0 : 1)"
+    return subprocess.run(["node", "-e", js], capture_output=True).returncode == 0
+
+
+NODE_WASI_RUN_JS = (
+    "const fs=require('node:fs');const {WASI}=require('node:wasi');"
+    "const b=fs.readFileSync(process.argv[1]);"
+    "if(!WebAssembly.validate(b)){new WebAssembly.Module(b);process.exit(2);}"
+    "const m=new WebAssembly.Module(b);"
+    "const w=new WASI({version:'preview1',returnOnExit:true,args:[process.argv[1]]});"
+    "const i=new WebAssembly.Instance(m,w.getImportObject());"
+    "process.exit((w.start(i)||0)&0xff);"
+)
+# The generators whose output depends on the data model: without a clang that
+# builds for the Wasm target, their cases compare badc -O0 with -O.
+WASM_SELF_CHECK_GENERATORS = {"layout", "constexpr", "calls", "int128", "vla", "permute"}
+
+
+def setup_wasm_ref(badc, cc, target, root):
+    """The include directory of badc's installed WASI headers, when `target`
+    is WebAssembly and `cc --target=<target>` builds objects against them."""
+    if not target.startswith("wasm") or not cc:
+        return None
+    hdr_root = os.path.join(root, "wasi-headers")
+    inst = subprocess.run([badc, "--install", hdr_root], capture_output=True, text=True)
+    if inst.returncode != 0:
+        return None
+    inc = os.path.join(hdr_root, "include")
+    probe_c = os.path.join(root, "probe.c")
+    probe_o = os.path.join(root, "probe.o")
+    with open(probe_c, "w") as f:
+        f.write("#include <stdio.h>\nint main(void) { return 0; }\n")
+    chk = subprocess.run(
+        [cc, f"--target={target}", "-O0", "-w", "-isystem", inc, "-c", probe_c, "-o", probe_o],
+        capture_output=True,
+        text=True,
+    )
+    if chk.returncode != 0 or not os.path.isfile(probe_o):
+        return None
+    return inc
 
 
 class Case:
@@ -87,6 +151,17 @@ static int pv(int *p) { return p == &g0 ? 0 : p == &g1 ? 1 : p == &g2 ? 2 : p ? 
 static int fv(int (*f)(void)) { return f ? f() : -1; }
 static int sv(const char *s) { return s ? s[0] : -1; }
 """
+
+
+def initializer_reference(src):
+    # Clang can drop a zero store after copying a string into a large
+    # automatic aggregate. Spell out the same char[4] (C17 6.7.9p14, p21)
+    # for the reference only. Keep pointer initializers and overrides intact.
+    def chars(match):
+        values = [repr(c) for c in match[1]]
+        return ".name = { " + ", ".join(values + ["0"] * (4 - len(values))) + " }"
+
+    return re.sub(r'\.name = "([a-z]{1,3})"', chars, src)
 
 
 def gen_initializers(rnd):
@@ -185,7 +260,8 @@ def gen_initializers(rnd):
     for i in range(6):
         reads = node_reads(f"t{i}")
         src += f'    printf("t{i}:' + " %d" * len(reads) + '\\n", ' + ", ".join(reads) + ");\n"
-    return Case({"main.c": src + "    return 0;\n}\n"})
+    src += "    return 0;\n}\n"
+    return Case({"main.c": src, "reference.c": initializer_reference(src)})
 
 
 # --- dropped --------------------------------------------------------------
@@ -315,6 +391,14 @@ PROMOTED = {
 }
 
 
+# A bit-field's type and its width in bits on every host; `long` is left at
+# 32 bits for LLP64.
+BITFIELD_WIDTHS = {
+    "int": 32, "unsigned": 32, "unsigned char": 8, "short": 16, "unsigned short": 16,
+    "unsigned long": 32, "long": 32, "long long": 64, "unsigned long long": 64, "_Bool": 1,
+}
+
+
 def gen_calls(rnd):
     scalars = CALL_SCALARS + ["long double", "__int128"]
 
@@ -352,11 +436,16 @@ def gen_calls(rnd):
     )
     makers, sums, layout = "", "", ""
     structs = []  # (name, keyword, passes through `...`)
+
+    def member_packed():
+        return " __attribute__((packed))" if rnd.random() < 0.1 else ""
+
     for si in range(rnd.randint(4, 8)):
         name = f"S{si}"
         union = rnd.random() < 0.12
         kw = "union" if union else "struct"
         attr = rnd.choice(["", "", "", "", "", " __attribute__((packed))", " __attribute__((aligned(16)))"])
+        pack = rnd.choice([1, 2, 4]) if not attr and rnd.random() < 0.15 else 0
         members, sets, cks, offs, n = [], "", "", "", 0
         for mi in range(rnd.randint(1, 6)):
             m = f"m{mi}"
@@ -372,28 +461,36 @@ def gen_calls(rnd):
                 offs += at
             elif k == 6 and structs and not union:
                 inner, inner_kw, _ = rnd.choice(structs)
-                members.append(f"{inner_kw} {inner} {m};")
-                sets += f"    s.{m} = mk_{inner}(k + {n});\n"
-                cks += f"    h = h * 31 + ck_{inner}(s.{m});\n"
+                count = rnd.choice([1, 1, 2, 3])
+                dims = f"[{count}]" if count > 1 else ""
+                members.append(f"{inner_kw} {inner} {m}{dims}{member_packed()};")
+                for e in range(count):
+                    at_e = f"{m}[{e}]" if dims else m
+                    sets += f"    s.{at_e} = mk_{inner}(k + {n + e});\n"
+                    cks += f"    h = h * 31 + ck_{inner}(s.{at_e});\n"
                 offs += at
             elif k in (7, 8) and not union:
-                ty = rnd.choice(["int", "unsigned", "unsigned char", "short", "unsigned long", "long", "_Bool"])
-                width = rnd.randint(1, {"unsigned char": 8, "short": 16, "_Bool": 1}.get(ty, 32))
+                ty = rnd.choice(list(BITFIELD_WIDTHS))
+                full = BITFIELD_WIDTHS[ty]
+                # gcc lays out a field of an integer mode's width as that integer.
+                modes = [w for w in (8, 16, 32, 64) if w <= full]
+                width = rnd.choice(modes) if modes and rnd.random() < 0.3 else rnd.randint(1, full)
                 if rnd.random() < 0.08:
                     members.append(f"{ty} : 0;")
-                members.append(f"{ty} {m} : {width};")
+                members.append(f"{ty} {m} : {width}{member_packed()};")
                 mask = min((1 << (width - 1)) - 1, 1000) if width > 1 else 1
                 sets += f"    s.{m} = ({ty})((k + {n}) & {mask});\n"
                 cks += f"    h = h * 31 + (unsigned long)(long)s.{m};\n"
             else:
                 ty = rnd.choice(scalars)
-                members.append(f"{ty} {m};")
+                members.append(f"{ty} {m}{member_packed()};")
                 # A union is read through the member it was written through.
                 if not union or mi == 0:
                     sets += set_leaf(f"s.{m}", ty, n)
                     cks += sum_leaf(f"s.{m}", ty)
                 offs += at
-        hdr += f"{kw} {name} {{ " + " ".join(members) + f" }}{attr};\n"
+        body = f"{kw} {name} {{ " + " ".join(members) + f" }}{attr};\n"
+        hdr += f"#pragma pack(push, {pack})\n{body}#pragma pack(pop)\n" if pack else body
         makers += (
             f"static inline {kw} {name} mk_{name}(unsigned k) {{\n    {kw} {name} s;\n"
             f"    __builtin_memset(&s, 0, sizeof s);\n{sets}    return s;\n}}\n"
@@ -929,6 +1026,186 @@ def gen_permute(rnd):
     return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"])
 
 
+def gen_regions(rnd):
+    n = rnd.choice([12, 20, 24, 28, 32, 40])
+    v = [f"a{i}" for i in range(n)]
+
+    def stmt(ind, depth, top=False):
+        c = rnd.randrange(10 if not top else 6)
+        i, j = rnd.sample(range(n), 2)
+        if c <= 1 and depth < 3:
+            body = "".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(1, 3)))
+            out = f"({v[i]} & 15) == {rnd.randrange(16)}"
+            exit = f"{ind}    if ({out}) break;\n" if rnd.random() < 0.5 else ""
+            k = f"i{depth}"
+            return f"{ind}for (unsigned {k} = 0; {k} < {rnd.randint(1, 5)}; {k}++) {{\n{body}{exit}{ind}}}\n"
+        if c == 2 and depth < 3:
+            arms = ["".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(lo, 2))) for lo in (1, 0)]
+            return f"{ind}if ({v[i]} & {1 << rnd.randrange(5)}) {{\n{arms[0]}{ind}}} else {{\n{arms[1]}{ind}}}\n"
+        if c == 3 and depth < 3:
+            text = f"{ind}switch ({v[i]} & 7) {{\n"
+            for case in rnd.sample(range(8), rnd.randint(2, 5)):
+                text += f"{ind}case {case}:\n" + stmt(ind + "    ", depth + 1)
+                text += f"{ind}    break;\n" if rnd.random() < 0.8 else ""
+            return text + f"{ind}default:\n{ind}    {v[j]} ^= {rnd.randrange(1, 255)};\n{ind}}}\n"
+        if c == 4:
+            return f"{ind}{v[i]} += ext({v[j]});\n"
+        if c == 5:
+            return f"{ind}{v[i]} = {v[i]} * 31 + ({v[j]} >> {rnd.randrange(1, 9)});\n"
+        return f"{ind}{v[i]} ^= {v[j]} + {rnd.randrange(1000)};\n"
+
+    src = "#include <stdio.h>\n__attribute__((noinline)) unsigned long ext(unsigned long x) { return x * 3 + 1; }\n"
+    src += "__attribute__((noinline)) unsigned long f(unsigned long s) {\n"
+    src += "".join(f"    unsigned long {x} = s * {rnd.randrange(3, 99)} + {rnd.randrange(1000)};\n" for x in v)
+    src += "".join(stmt("    ", 0, True) for _ in range(rnd.randint(20, 90)))
+    src += "    unsigned long long h = 0;\n" + "".join(f"    h = h * 1099511628211ULL + {x};\n" for x in v)
+    src += "    return (unsigned long)h;\n}\nint main(void) {\n"
+    src += "".join(f'    printf("f({k}) = %lx\\n", f({k}UL));\n' for k in (0, 1, 2, 7, 100))
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"])
+
+
+def gen_returns(rnd):
+    widths = ["unsigned char", "unsigned short", "unsigned int", "unsigned long", "double"]
+    fields = [rnd.choice(widths) for _ in range(rnd.randint(1, 4))]
+    m = rnd.randint(2, 5)
+
+    def value(t, x):
+        return f"(double)(({x}) & 1023) / 4" if t == "double" else f"({t})({x})"
+
+    def read(e, t):
+        return f"(unsigned long)(long)({e} * 4)" if t == "double" else f"(unsigned long){e}"
+
+    def args():
+        i, j = rnd.randrange(m), rnd.randrange(m)
+        k, l = rnd.randrange(len(fields)), rnd.randrange(len(fields))
+        return f"{read(f'r{i}.f{k}', fields[k])} + u", f"{read(f'r{j}.f{l}', fields[l])} ^ {rnd.randrange(999)}"
+
+    def stmt(ind, depth):
+        c = rnd.randrange(10)
+        i, j = rnd.sample(range(m), 2)
+        k = rnd.randrange(len(fields))
+        mk = rnd.choice(["mk", "mk", "mk_call"])
+        if c <= 2:
+            keep = f"r{i} = t;" if rnd.random() < 0.7 else f"r{i}.f{k} = t.f{k};"
+            other = f"r{j}.f{k} = {value(fields[k], read(f't.f{k}', fields[k]) + ' + 3')};"
+            return f"{ind}{{ struct S t = {mk}({', '.join(args())}); if (u & {1 << rnd.randrange(4)}) {{ {keep} }} else {{ {other} }} }}\n"
+        if c == 3:
+            return f"{ind}r{i} = r{j};\n"
+        if c == 4:
+            return f"{ind}r{i}.f{k} = {value(fields[k], 'u * 7 + ' + str(rnd.randrange(99)))};\n"
+        if c == 5:
+            return f"{ind}u = u * 31 + {read(f'r{i}.f{k}', fields[k])};\n"
+        if c == 6:
+            return f"{ind}r{i} = pick(r{i}, r{j}, u);\n"
+        if c == 7 and rnd.random() < 0.3:
+            return f"{ind}u += sink(&r{i});\n"
+        if c == 8 and depth < 2:
+            body = "".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(1, 3)))
+            return f"{ind}for (unsigned j = 0; j < (u & 3); j++) {{\n{body}{ind}}}\n"
+        if c == 9 and depth < 2:
+            arms = ["".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(lo, 2))) for lo in (1, 0)]
+            return f"{ind}if (u & {1 << rnd.randrange(5)}) {{\n{arms[0]}{ind}}} else {{\n{arms[1]}{ind}}}\n"
+        return f"{ind}r{i} = {mk}({', '.join(args())});\n"
+
+    src = "#include <stdio.h>\nstruct S { " + " ".join(f"{t} f{k};" for k, t in enumerate(fields)) + " };\n"
+    body = "".join(f"    s.f{k} = {value(t, f'x * {rnd.randrange(3, 99)} + y + {k}')};\n" for k, t in enumerate(fields))
+    for name, attr in (("mk", "static inline __attribute__((always_inline))"), ("mk_call", "__attribute__((noinline))")):
+        src += f"{attr} struct S {name}(unsigned long x, unsigned long y) {{\n    struct S s;\n{body}    return s;\n}}\n"
+    src += "static inline struct S pick(struct S a, struct S b, unsigned long u) { return u & 8 ? a : b; }\n"
+    src += "__attribute__((noinline)) unsigned long sink(struct S *p) {\n    unsigned long h = 0;\n"
+    src += "".join(f"    h = h * 31 + {read(f'p->f{k}', t)};\n" for k, t in enumerate(fields))
+    src += f"    p->f0 = {value(fields[0], 'h')};\n    return h;\n}}\n"
+    src += "__attribute__((noinline)) unsigned long f(unsigned long s) {\n    unsigned long u = s;\n"
+    src += "".join(f"    struct S r{i} = mk(s + {i}, s ^ {rnd.randrange(99)});\n" for i in range(m))
+    src += "".join(stmt("    ", 0) for _ in range(rnd.randint(8, 40)))
+    src += "".join(f"    u = u * 1099511628211UL + {read(f'r{i}.f{k}', t)};\n" for i in range(m) for k, t in enumerate(fields))
+    src += "    return u;\n}\nint main(void) {\n"
+    src += "".join(f'    printf("f({k}) = %lx\\n", f({k}UL));\n' for k in (0, 1, 2, 7, 100))
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
+
+def mask_constant(rnd):
+    """A 64-bit mask: random bits, one bit, a run, one word, bits in both words,
+    or what a sign-extended 32-bit immediate holds."""
+    kind = rnd.randrange(7)
+    if kind == 0:
+        return rnd.getrandbits(64)
+    if kind == 1:
+        return 1 << rnd.randrange(64)
+    if kind == 2:
+        lo = rnd.randrange(64)
+        return (2 << rnd.randrange(lo, 64)) - (1 << lo)
+    if kind == 3:
+        return rnd.getrandbits(32) << rnd.choice([0, 32])
+    if kind == 4:
+        return rnd.getrandbits(32) << 32 | 1 << rnd.randrange(32)
+    if kind == 5:
+        return 0xFFFFFFFF80000000 | rnd.getrandbits(31)
+    bit = 1 << rnd.randrange(32)
+    return bit | bit << 32
+
+
+def gen_masks(rnd):
+    def function(k):
+        m = f"0x{mask_constant(rnd):x}ULL"
+        cast = rnd.choice(["int", "unsigned", "short", "unsigned char", "long long"])
+        test = rnd.choice(["", " != 0", " == 0"])
+        part = f"({cast})(x & {m})"
+        shape = rnd.randrange(4)
+        if shape == 0:
+            body = f"return {part}{test} ? a : b;"
+        elif shape == 1:
+            body = f"{cast} t = {part}; long r = t{test} ? a : b; return r ^ (long)(t & 1);"
+        elif shape == 2:
+            body = f"if ({part}{test}) return a; return b;"
+        else:
+            body = f"long p = {part}{test} ? a : b; long q = {part}{test} ? b : a; return p * 3 + q;"
+        return f"__attribute__((noinline)) long f{k}(unsigned long long x, long a, long b) {{ {body} }}\n"
+
+    edges = [0, 1, 0x80000000, 0xFFFFFFFF, 0x100000000, 0x8000000000000000, (1 << 64) - 1, 0x7FFFFFFF80000001]
+    xs = edges + [rnd.getrandbits(64) for _ in range(8)]
+    src = "#include <stdio.h>\n" + "".join(function(k) for k in range(8))
+    src += "static volatile unsigned long long xs[] = {" + ", ".join(f"0x{x:x}ULL" for x in xs) + "};\n"
+    src += "int main(void) {\n    for (unsigned i = 0; i < sizeof xs / sizeof xs[0]; i++) {\n"
+    src += "".join(f'        printf("f{k}(%llx) = %ld\\n", xs[i], f{k}(xs[i], 3, -5));\n' for k in range(8))
+    return Case({"main.c": src + "    }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
+def gen_rotates(rnd):
+    def function(k):
+        w = rnd.choice([32, 64])
+        t = "unsigned" if w == 32 else "unsigned long long"
+        # The count is in 1..w-1, so neither shift reaches the width.
+        out = f"__attribute__((noinline)) unsigned long long f{k}(unsigned long long x, unsigned long long n) {{\n"
+        out += f"    unsigned long long c = n % {w - 1} + 1, s = {w} - c;\n    {t} v = ({t})x;\n"
+        left, right = f"({t})(v << c)", f"({t})(v >> s)"
+        if rnd.random() < 0.3:
+            left, right = f"({t})(v >> c)", f"({t})(v << s)"
+        terms = [left, right]
+        rnd.shuffle(terms)
+        out += f"    sink ^= {terms[0]} {rnd.choice(['|', '^'])} {terms[1]};\n"
+        r = rnd.randrange(1, w - 1)
+        reader = rnd.randrange(4)
+        if reader == 0:
+            out += "    return s;\n"
+        elif reader == 1:
+            out += f"    if (s == {r}) return 7;\n    return s;\n"
+        elif reader == 2:
+            out += f"    switch (s) {{\n    case {r}: return 1;\n    case {w - 1}: return 2;\n    default: return s;\n    }}\n"
+        else:
+            out += f"    return s * {rnd.randrange(2, 9)} + c;\n"
+        return out + "}\n"
+
+    xs = [0, 1, 0x80000000, 0x12345678, 0x8000000000000001] + [rnd.getrandbits(64) for _ in range(3)]
+    src = "#include <stdio.h>\nunsigned long long sink;\n" + "".join(function(k) for k in range(8))
+    src += "static volatile unsigned long long xs[] = {" + ", ".join(f"0x{x:x}ULL" for x in xs) + "};\n"
+    src += "int main(void) {\n    for (unsigned i = 0; i < sizeof xs / sizeof xs[0]; i++)\n"
+    src += "        for (unsigned long long n = 0; n < 70; n += 3) {\n"
+    src += "".join(f'            printf("f{k}(%llx, %llu) = %llu\\n", xs[i], n, f{k}(xs[i], n));\n' for k in range(8))
+    src += '        }\n    printf("sink = %llx\\n", sink);\n'
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -951,7 +1228,8 @@ DERIVED = ("mutated", "assembly")
 def gen_mutated(rnd):
     name = rnd.choice([n for n in GENERATORS if n not in DERIVED])
     files = generate(name, rnd.randrange(1 << 16)).files
-    tokens = TOKEN.findall(files[rnd.choice(sorted(f for f in files if f.endswith(".c")))])
+    units = sorted(f for f in files if f.endswith(".c") and f != "reference.c")
+    tokens = TOKEN.findall(files[rnd.choice(units)])
     for _ in range(rnd.randint(1, 3)):
         solid = [i for i, t in enumerate(tokens) if not t.isspace()]
         if not solid:
@@ -981,6 +1259,7 @@ def gen_mutated(rnd):
 def gen_assembly(rnd):
     name = rnd.choice([n for n in GENERATORS if n not in DERIVED and n != "calls"])
     case = generate(name, rnd.randrange(1 << 16))
+    case.files.pop("reference.c", None)
     return Case(case.files, case.ref_flags, assembly=True)
 
 
@@ -995,6 +1274,10 @@ GENERATORS = {
     "switch": gen_switch,
     "vla": gen_vla,
     "permute": gen_permute,
+    "regions": gen_regions,
+    "returns": gen_returns,
+    "masks": gen_masks,
+    "rotates": gen_rotates,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }
@@ -1017,34 +1300,62 @@ def first_error(result):
     return (lines or [result.stderr.strip()[-160:] or "no message"])[0][:200]
 
 
-def output_of(exe, cwd):
-    """What `exe` prints, or the way it failed to end."""
+class RunFailure(str):
+    """How a program that was built failed to end, as against a failure to
+    build or link it."""
+
+
+def output_of(exe, cwd, wasm=False):
+    """What `exe` prints, or the RunFailure of how it failed to end."""
+    argv = ["node", "--no-warnings", "-e", NODE_WASI_RUN_JS, exe] if wasm else [exe]
     try:
-        done = subprocess.run([exe], cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return None, "timed out"
+        return None, RunFailure("timed out")
     if done.returncode != 0:
-        return None, f"exit status {done.returncode}"
+        return None, RunFailure(f"exit status {done.returncode}")
     return done.stdout, None
 
 
-def check_run(case, cc, badc, cwd):
+def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=None):
     """`(verdict, detail)` for a single-unit case: "ok", "skip" or "differ"."""
-    built = run([cc, "-w", *case.ref_flags, "main.c", "-o", "ref"], cwd)
-    if built.returncode != 0:
-        return "skip", "reference: " + first_error(built)
-    want, failure = output_of("./ref", cwd)
-    if want is None:
-        return "skip", "reference: " + failure
+    wasm = target.startswith("wasm")
+    tflags = [f"--target={target}"] if target else []
+    ref_src = "reference.c" if "reference.c" in case.files else "main.c"
+    want = None
+    if wasm and wasm_ref_inc is not None:
+        ref_flags = [f for f in case.ref_flags if not f.startswith("-fsanitize")]
+        built = run([cc, f"--target={target}", "-O0", "-w", *ref_flags, "-isystem", wasm_ref_inc, "-c", ref_src, "-o", "ref.o"], cwd)
+        if built.returncode != 0:
+            return "skip", "reference: " + first_error(built)
+        linked = run([badc, "-q", *tflags, "--entry=__main_void", "ref.o", "-o", "ref.wasm"], cwd)
+        if linked.returncode != 0:
+            return "skip", "reference link: " + first_error(linked)
+        want, failure = output_of("ref.wasm", cwd, wasm=True)
+        if want is None:
+            return "skip", "reference: " + failure
+    elif not self_check:
+        built = run([cc, "-w", *case.ref_flags, ref_src, "-o", "ref"], cwd)
+        if built.returncode != 0:
+            return "skip", "reference: " + first_error(built)
+        want, failure = output_of("./ref", cwd)
+        if want is None:
+            return "skip", "reference: " + failure
+    # A contracted multiply-add rounds once (C17 6.5p8). A bitwise
+    # comparison needs the same contraction setting on both sides.
+    contract = [f for f in case.ref_flags if f.startswith("-ffp-contract=")]
+    out_name = "out.wasm" if wasm else "out"
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"
-        built = run([badc, "-q", *opt, "main.c", "-o", "out"], cwd)
+        built = run([badc, "-q", *tflags, *opt, *contract, "main.c", "-o", out_name], cwd)
         if built.returncode != 0:
             return "differ", f"badc {level}: " + first_error(built)
-        got, failure = output_of("./out", cwd)
+        got, failure = output_of(out_name if wasm else "./out", cwd, wasm=wasm)
         if got is None:
             return "differ", f"badc {level}: {failure}"
-        if got != want:
+        if want is None:
+            want = got
+        elif got != want:
             return "differ", f"badc {level}: " + first_difference(want, got)
     return "ok", ""
 
@@ -1056,9 +1367,129 @@ def first_difference(want, got):
     return "the outputs differ in length"
 
 
-def check_calls(case, cc, badc, cwd):
+def compiler_family(cc):
+    """"clang" or "gcc", by what `cc --version` prints, else None."""
+    try:
+        text = run([cc, "--version"], None).stdout.lower()
+    except OSError:
+        return None
+    return "clang" if "clang" in text else "gcc" if "free software foundation" in text else None
+
+
+def followed_reference(cc):
+    """gcc, where `cc` is clang on x86-64 Linux: where the two pass an
+    aggregate differently there, badc passes it as gcc does. None elsewhere:
+    on aarch64 Linux, 300 seeds showed no program gcc 16 and clang 23 pass
+    differently."""
+    if not sys.platform.startswith("linux") or platform.machine() != "x86_64" or compiler_family(cc) != "clang":
+        return None
+    gcc = shutil.which("gcc")
+    return gcc if gcc and compiler_family(gcc) == "gcc" else None
+
+
+def judge_calls(pairing, reference, plain, optimized, followed=None):
+    """The verdict on a calls program from `pairing(callee, caller)`, which
+    gives what the pairing prints, or None and how it failed. A failure of a
+    badc pairing is "differ". A value difference is "disagree" only where
+    `followed` is given, builds and runs alone, links with the reference
+    either way, one of the three pairings prints differently from the
+    reference alone or fails at run time, and every badc pairing with
+    `followed` prints what `followed` alone does."""
+    want, failure = pairing(reference, reference)
+    if want is None:
+        return "skip", "reference: " + failure
+
+    def fault(ref, expect):
+        for name, callee, caller in (
+            ("badc callee", plain, ref),
+            ("badc caller", ref, plain),
+            ("badc -O callee", optimized, ref),
+            ("badc -O caller", ref, optimized),
+            ("badc both", plain, optimized),
+        ):
+            got, failure = pairing(callee, caller)
+            if got is None:
+                return f"{name}: {failure}", True
+            if got != expect:
+                return f"{name}: " + first_difference(expect, got), False
+        return None, False
+
+    found, failed = fault(reference, want)
+    if found is None:
+        return "ok", ""
+    if failed or followed is None:
+        return "differ", found
+    alone, _ = pairing(followed, followed)
+    mixed = [pairing(followed, reference), pairing(reference, followed)]
+    if alone is None or any(got is None and not isinstance(why, RunFailure) for got, why in mixed):
+        return "differ", found
+    if alone == want and all(got == want for got, _ in mixed):
+        return "differ", found
+    also, _ = fault(followed, alone)
+    if also is not None:
+        return "differ", f"{found}; with {os.path.basename(followed[0])}, {also}"
+    names = os.path.basename(followed[0]), os.path.basename(reference[0])
+    return "disagree", "{} and {} pass it differently, and badc passes it as {}".format(*names, names[0])
+
+
+def check_calls(case, cc, badc, cwd, target="", wasm_ref_inc=None, followed=None):
     """`check_run` for a callee and a caller built by each compiler in turn,
-    every pairing linked by badc."""
+    every pairing linked by badc, judged by `judge_calls`."""
+    wasm = target.startswith("wasm")
+    tflags = [f"--target={target}"] if target else []
+    if wasm:
+        plain, optimized = [badc, "-q", *tflags], [badc, "-q", *tflags, "-O"]
+        ref_cc = (
+            [cc, f"--target={target}", "-w", "-O1", "-isystem", wasm_ref_inc]
+            if wasm_ref_inc is not None
+            else None
+        )
+
+        def pairing(callee, caller, caller_is_ref=False):
+            for compiler, unit in ((callee, "callee"), (caller, "caller")):
+                built = run([*compiler, "-c", unit + ".c", "-o", unit + ".o"], cwd)
+                if built.returncode != 0:
+                    return None, f"{os.path.basename(compiler[0])} {unit}: " + first_error(built)
+            entry_flag = ["--entry=__main_void"] if caller_is_ref else []
+            linked = run([badc, "-q", *tflags, *entry_flag, "callee.o", "caller.o", "-o", "out.wasm"], cwd)
+            if linked.returncode != 0:
+                return None, "link: " + first_error(linked)
+            return output_of("out.wasm", cwd, wasm=True)
+
+        if ref_cc is not None:
+            want, failure = pairing(ref_cc, ref_cc, caller_is_ref=True)
+            if want is None:
+                return "skip", "reference: " + failure
+            pairings = (
+                ("badc callee", plain, ref_cc, True),
+                ("badc caller", ref_cc, plain, False),
+                ("badc -O callee", optimized, ref_cc, True),
+                ("badc -O caller", ref_cc, optimized, False),
+                ("badc both", plain, optimized, False),
+            )
+            for name, callee, caller, cref in pairings:
+                got, failure = pairing(callee, caller, caller_is_ref=cref)
+                if got is None:
+                    return "differ", f"{name}: {failure}"
+                if got != want:
+                    return "differ", f"{name}: " + first_difference(want, got)
+            return "ok", ""
+
+        want, failure = pairing(plain, plain)
+        if want is None:
+            return "differ", f"badc -O0 both: {failure}"
+        for name, callee, caller in (
+            ("badc -O callee", optimized, plain),
+            ("badc -O caller", plain, optimized),
+            ("badc -O both", optimized, optimized),
+        ):
+            got, failure = pairing(callee, caller)
+            if got is None:
+                return "differ", f"{name}: {failure}"
+            if got != want:
+                return "differ", f"{name}: " + first_difference(want, got)
+        return "ok", ""
+
     # badc links a position-independent executable; not every host compiler
     # emits code for one by default.
     reference, plain, optimized = [cc, "-w", "-O1", "-fPIE"], [badc, "-q"], [badc, "-q", "-O"]
@@ -1073,32 +1504,18 @@ def check_calls(case, cc, badc, cwd):
             return None, "link: " + first_error(linked)
         return output_of("./out", cwd)
 
-    want, failure = pairing(reference, reference)
-    if want is None:
-        return "skip", "reference: " + failure
-    pairings = (
-        ("badc callee", plain, reference),
-        ("badc caller", reference, plain),
-        ("badc -O callee", optimized, reference),
-        ("badc -O caller", reference, optimized),
-        ("badc both", plain, optimized),
-    )
-    for name, callee, caller in pairings:
-        got, failure = pairing(callee, caller)
-        if got is None:
-            return "differ", f"{name}: {failure}"
-        if got != want:
-            return "differ", f"{name}: " + first_difference(want, got)
-    return "ok", ""
+    other = [followed, "-w", "-O1", "-fPIE"] if followed else None
+    return judge_calls(pairing, reference, plain, optimized, other)
 
 
-def check_ends(case, _cc, badc, cwd):
+def check_ends(case, _cc, badc, cwd, target=""):
     """`check_run` for a program that need not be valid: `badc` ends with a
     diagnostic or an object."""
+    tflags = [f"--target={target}"] if target else []
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"
         try:
-            argv = [badc, "-q", "-w", *opt, "-c", "main.c", "-o", "main.o"]
+            argv = [badc, "-q", "-w", *tflags, *opt, "-c", "main.c", "-o", "main.o"]
             done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
         except subprocess.TimeoutExpired:
             return "differ", f"badc {level}: timed out"
@@ -1151,26 +1568,50 @@ def fuzz(args):
         print("shape_fuzz: no reference compiler", file=sys.stderr)
         return 2
     badc = os.path.abspath(args.badc)
+    target = args.target
+    wasm = target.startswith("wasm")
+    if wasm and shutil.which("node") is None:
+        print("shape_fuzz: node not found; required for --target=wasm*", file=sys.stderr)
+        return 2
+    if target.startswith("wasm64") and not node_runs_wasm64():
+        print("shape_fuzz: node rejects 64-bit memories or tables; required for --target=wasm64*",
+              file=sys.stderr)
+        return 2
     names = args.only or list(GENERATORS)
+    followed = None if wasm else followed_reference(cc)
     failed = False
-    for name in names:
-        if name == "assembly" and not sys.platform.startswith("linux"):
-            print("shape_fuzz: assembly: not run, the host's assembly is not ELF")
+    wasm_ref_root = tempfile.mkdtemp(prefix="shape-fuzz-wasmref-") if wasm else None
+    wasm_ref_inc = setup_wasm_ref(badc, cc, target, wasm_ref_root) if wasm_ref_root else None
+    try:
+      for name in names:
+        if name == "assembly" and (wasm or not sys.platform.startswith("linux")):
+            print("shape_fuzz: assembly: not run, target is not native ELF")
             continue
-        tally = {"ok": 0, "skip": 0, "differ": 0}
+        tally = {"ok": 0, "skip": 0, "differ": 0, "disagree": 0}
         for seed in range(args.seed, args.seed + args.count):
             case = generate(name, seed)
             with tempfile.TemporaryDirectory(prefix="shape-fuzz-") as cwd:
                 for path, text in case.files.items():
                     with open(os.path.join(cwd, path), "w") as f:
                         f.write(text)
-                check = (
-                    check_ends if case.mutated
-                    else check_assembly if case.assembly
-                    else check_calls if case.calls
-                    else check_run
-                )
-                verdict, detail = check(case, cc, badc, cwd)
+                if case.mutated:
+                    verdict, detail = check_ends(case, cc, badc, cwd, target=target)
+                elif case.assembly:
+                    verdict, detail = check_assembly(case, cc, badc, cwd)
+                elif case.calls:
+                    verdict, detail = check_calls(
+                        case, cc, badc, cwd, target=target, wasm_ref_inc=wasm_ref_inc, followed=followed
+                    )
+                else:
+                    verdict, detail = check_run(
+                        case,
+                        cc,
+                        badc,
+                        cwd,
+                        target=target,
+                        self_check=wasm and wasm_ref_inc is None and name in WASM_SELF_CHECK_GENERATORS,
+                        wasm_ref_inc=wasm_ref_inc,
+                    )
                 tally[verdict] += 1
                 if verdict == "differ":
                     print(f"shape_fuzz: {name} seed {seed}: {detail}")
@@ -1179,15 +1620,37 @@ def fuzz(args):
                         os.makedirs(kept, exist_ok=True)
                         for path in case.files:
                             shutil.copy(os.path.join(cwd, path), kept)
+                elif verdict == "disagree" and args.verbose:
+                    print(f"shape_fuzz: {name} seed {seed}: {detail}")
                 elif verdict == "skip" and args.verbose:
                     print(f"shape_fuzz: {name} seed {seed}: skipped, {detail}")
-        print(f"shape_fuzz: {name}: {tally['ok']} agree, {tally['differ']} differ, {tally['skip']} skipped")
+        counts = f"{tally['ok']} agree, {tally['differ']} differ, {tally['skip']} skipped"
+        if tally["disagree"]:
+            counts += f", {tally['disagree']} that {cc} and {followed} pass differently"
+        print(f"shape_fuzz: {name}: {counts}")
         failed |= tally["differ"] > 0
-        # A generator the reference rejects wholesale checks nothing.
-        if tally["ok"] == 0 and tally["differ"] == 0:
-            print(f"shape_fuzz: {name}: the reference built none of its programs", file=sys.stderr)
+        # A reference disagreement includes a comparison with GCC.
+        if not (tally["ok"] or tally["differ"] or tally["disagree"]):
+            print(f"shape_fuzz: {name}: no programs were checked", file=sys.stderr)
             failed = True
+    finally:
+        if wasm_ref_root:
+            shutil.rmtree(wasm_ref_root, ignore_errors=True)
     return 1 if failed else 0
+
+
+def calls_model(changes=None):
+    """Pairings for `judge_calls` without a compiler: the reference alone
+    prints "a", badc and gcc in any pairing "b", the reference with either of
+    them "c"; `changes` replaces some."""
+    names = ("ref", "badc", "badc-O", "gcc")
+    table = {}
+    for callee in names:
+        for caller in names:
+            refs = {callee == "ref", caller == "ref"}
+            table[(callee, caller)] = ("a" if refs == {True} else "b" if refs == {False} else "c"), None
+    table.update(changes or {})
+    return table
 
 
 def self_test():
@@ -1197,6 +1660,21 @@ def self_test():
         if got != want:
             failures.append(f"{what}: got {got!r}, want {want!r}")
 
+    def builds_for(case):
+        compile_unit = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+        with mock.patch.dict(globals(), run=compile_unit, output_of=mock.Mock(return_value=("", None))):
+            check_run(case, "cc", "badc", ".")
+        return [call.args[0] for call in compile_unit.call_args_list]
+
+    check("a designated zero overrides a byte of the char array",
+          initializer_reference('.name = "xy", .s = "q", .name[0] = 0'),
+          ".name = { 'x', 'y', 0, 0 }, .s = \"q\", .name[0] = 0")
+    init = generate("initializers", 90194)
+    check("badc sees the string initializer", '.name = "xy"' in init.files["main.c"])
+    check("the reference sees the same bytes", init.files["reference.c"], initializer_reference(init.files["main.c"]))
+    check("only the reference compiles the character list",
+          [arg for argv in builds_for(init) for arg in argv if arg.endswith(".c")],
+          ["reference.c", "main.c", "main.c"])
     for name in GENERATORS:
         first, again, other = generate(name, 3), generate(name, 3), generate(name, 4)
         check(f"{name} is a function of its seed", first.files, again.files)
@@ -1207,11 +1685,55 @@ def self_test():
             check(f"{name} balances its braces", all(t.count("{") == t.count("}") for t in first.files.values()))
         if name != "dropped":
             check(f"{name} varies with its seed", first.files != other.files)
+    builds = builds_for(generate("floats", 94149))
+    check("floats disables contraction for the reference and both badc builds",
+          [argv[0] for argv in builds if "-ffp-contract=off" in argv], ["cc", "badc", "badc"])
     calls = generate("calls", 1)
     check("calls writes its three units", sorted(calls.files), ["abi.h", "callee.c", "caller.c"])
     check("calls declares what it defines", calls.files["abi.h"].count("callee"), 8)
     check("calls keeps an over-aligned aggregate out of `...`",
           all("aligned" not in line or "va_arg" not in line for line in calls.files["callee.c"].splitlines()))
+    shapes = "".join(generate("calls", seed).files["abi.h"] for seed in range(60))
+    check("calls packs a structure by #pragma pack", "#pragma pack(push, " in shapes)
+    check("calls packs a member", re.search(r"m\d+(\[\d\])?( : \d+)? __attribute__\(\(packed\)\);", shapes) is not None)
+    check("calls nests an array of structures", re.search(r"(struct|union) S\d+ m\d+\[\d\]", shapes) is not None)
+    check("calls has a bit-field of an integer mode's width", re.search(r" m\d+ : (16|32|64)[ ;]", shapes) is not None)
+    check("a missing compiler is followed by none", followed_reference("/nonexistent/cc"), None)
+    for machine, want in (("x86_64", "/usr/bin/gcc"), ("aarch64", None)):
+        with mock.patch.object(sys, "platform", "linux"), mock.patch("platform.machine", return_value=machine), \
+                mock.patch("shutil.which", return_value="/usr/bin/gcc"), \
+                mock.patch.dict(globals(), compiler_family=os.path.basename):
+            check(f"clang on {machine} Linux is followed by {want}", followed_reference("clang"), want)
+    gcc_apart = {("gcc", "gcc"): ("a", None), ("gcc", "ref"): ("a", None), ("ref", "gcc"): ("a", None)}
+    crash = (None, RunFailure("exit status -11"))
+    # gcc prints what the reference does, but the reference's callee with
+    # gcc's caller fails at run time, and badc differs from the reference.
+    crash_apart = {key: ("a", None) for key in calls_model()}
+    with_badc = ({"ref", "badc"}, {"ref", "badc-O"})
+    crash_apart.update({(e, r): ("b", None) for e, r in calls_model() if {e, r} in with_badc})
+    crash_apart[("ref", "gcc")] = crash
+    for what, table, followed, verdict in (
+        ("a program gcc and clang pass differently, badc as gcc", calls_model(), ["gcc"], "disagree"),
+        ("a badc pairing that fails", calls_model({("badc", "ref"): crash}), ["gcc"], "differ"),
+        ("gcc alone that fails at run time", calls_model({("gcc", "gcc"): crash}), ["gcc"], "differ"),
+        ("a cross pairing that fails at run time, badc as gcc", crash_apart, ["gcc"], "disagree"),
+        ("a cross pairing that fails to link",
+         {**crash_apart, ("ref", "gcc"): (None, "link: undefined `f`")}, ["gcc"], "differ"),
+        ("a cross pairing that fails at run time, a badc pairing with gcc that differs",
+         {**crash_apart, ("gcc", "badc-O"): ("d", None)}, ["gcc"], "differ"),
+        ("a badc pairing with gcc that differs", calls_model({("gcc", "badc-O"): ("d", None)}), ["gcc"], "differ"),
+        ("no compiler to follow", calls_model(), None, "differ"),
+        ("references that agree", calls_model(gcc_apart), ["gcc"], "differ"),
+        ("every pairing alike", {key: ("a", None) for key in calls_model()}, ["gcc"], "ok"),
+    ):
+        got = judge_calls(lambda callee, caller, t=table: t[(callee[0], caller[0])], ["ref"], ["badc"], ["badc-O"], followed)
+        check(f"calls judges {what}", got[0], verdict)
+    args = argparse.Namespace(cc="clang", badc="badc", target="", only=["calls"],
+                              seed=1, count=1, keep=None, verbose=False)
+    for verdict, status in (("disagree", 0), ("differ", 1), ("skip", 1)):
+        with mock.patch.dict(globals(), reference_compiler=lambda cc: cc, followed_reference=lambda _: "gcc",
+                             check_calls=mock.Mock(return_value=(verdict, "")), print=mock.Mock()):
+            check(f"a single calls verdict of {verdict}", fuzz(args), status)
     dropped = {generate("dropped", seed).files["main.c"] for seed in range(400)}
     check("dropped reaches every static in every operand", len(dropped), len(DROPPED_STATICS) * len(DROPPED_OPERANDS))
     check("the first difference names both sides", first_difference("a\nb\n", "a\nc\n"), "reference `b`, badc `c`")
@@ -1227,12 +1749,13 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--badc", default="target/release/badc")
+    parser.add_argument("--target", default="", help="the target badc builds for, such as wasm32-wasi")
     parser.add_argument("--cc", help="the reference compiler (default: clang, gcc or cc)")
     parser.add_argument("--seed", type=int, default=1, help="the first seed (default 1)")
     parser.add_argument("--count", type=int, default=10, help="seeds per generator (default 10)")
     parser.add_argument("--only", action="append", choices=list(GENERATORS), help="run this generator")
     parser.add_argument("--keep", help="directory that takes the programs that differ")
-    parser.add_argument("--verbose", action="store_true", help="name each skipped program")
+    parser.add_argument("--verbose", action="store_true", help="report skipped programs and reference disagreements")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     return self_test() if args.self_test else fuzz(args)

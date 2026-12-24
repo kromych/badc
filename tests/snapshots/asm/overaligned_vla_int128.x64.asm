@@ -52,9 +52,7 @@ Disassembly of section .text:
                	movq	%rsi, -0x18(%rbp)
                	testb	$0xf, %dl
                	je	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	orq	$0x1, %rcx
-               	movl	%ecx, <rip> # <addr>
+               	orl	$0x1, <rip> # <addr>
                	movl	$0x3, (%rax)
                	movl	$0x6, 0x8(%rax)
                	movq	-0x20(%rbp), %rcx

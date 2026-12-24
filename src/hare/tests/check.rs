@@ -880,7 +880,7 @@ fn a_match_that_leaves_a_type_unselected_is_reported() {
     let check = |body: &str| check_with(body, None);
     for (body, missing) in [
         (
-            "(p: nullable *int) int = { match (p) { case null => return 0; }; return 1; };",
+            "(p: nullable *int) int = { match (p) { case null => void; }; return 1; };",
             "*int",
         ),
         (
@@ -920,6 +920,10 @@ fn a_match_that_leaves_a_type_unselected_is_reported() {
             "null",
         ),
         (
+            "(x: nullable *(int | void)) void = match (x) { case null => void; case void => void; };",
+            "*int",
+        ),
+        (
             "(x: (void | !void)) void = match (x) { case void => void; };",
             "!void",
         ),
@@ -957,6 +961,7 @@ fn a_match_that_leaves_a_type_unselected_is_reported() {
         "(x: *(int | f64 | void)) void = match (x) { case void => void; case *(int | f64) => void; };",
         "(x: *(int | f64 | void)) void = match (x) { case *(int | f64 | void) => void; };",
         "(x: nullable *(int | void)) void = match (x) { case null => void; case *(int | void) => void; };",
+        "(x: nullable *(int | void)) void = match (x) { case null => void; case *int => void; case void => void; };",
         "(x: (void | !void)) void = match (x) { case void => void; case !void => void; };",
     ] {
         let got = check(body);
@@ -967,7 +972,7 @@ fn a_match_that_leaves_a_type_unselected_is_reported() {
 #[test]
 fn a_failed_check_keeps_the_warnings_reported_before_it() {
     use crate::diag::Code;
-    let warned = "fn f(p: nullable *int) int = {\n\tmatch (p) {\n\tcase null => return 0;\n\t};\n\treturn 1;\n};\n";
+    let warned = "fn f(p: nullable *int) int = {\n\tmatch (p) {\n\tcase null => void;\n\t};\n\treturn 1;\n};\n";
     let wrong = "export fn main() void = { let x: int = \"s\"; };\n";
     for (src, warning_line, error_line) in [
         (format!("{warned}{wrong}"), 2, 7),
@@ -985,5 +990,878 @@ fn a_failed_check_keeps_the_warnings_reported_before_it() {
                 && w[0].source_line.as_deref() == Some("\tmatch (p) {"),
             "{src}: {w:?}"
         );
+    }
+}
+
+/// `null` compares with a nullable pointer only: the null type promotes to
+/// a nullable pointer type and to no other pointer type (specification
+/// 6.7.41.6, 6.8.8). harec 0.26.3 also accepts `p == null` for a `*u8` p.
+#[test]
+fn null_compares_with_a_nullable_pointer_only() {
+    let ok = "fn f(p: *u8, q: nullable *u8) bool = null != q || q == p;\n";
+    parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    for bad in [
+        "fn f(p: *u8) bool = p == null;\n",
+        "fn f(p: *u8, q: *i32) bool = p == q;\n",
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(
+            format!("{err}").contains("incompatible pointer comparison"),
+            "{err}"
+        );
+    }
+}
+
+/// A type test or match case selects the member its type equals when both
+/// are dealiased (specification 6.7.36.14, 6.7.46.3): `int` against two
+/// aliases of `int` selects two and is refused, and against one it selects
+/// that alias.
+#[test]
+fn a_type_test_equal_to_two_members_is_refused() {
+    let ok = "type myint = int;\n\
+              fn f(v: (myint | str)) bool = v is int;\n\
+              fn g(v: (myint | str)) int = match (v) { case int => yield 1; case => yield 2; };\n";
+    parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let two = "type myint = int;\ntype yourint = int;\n";
+    for (bad, msg) in [
+        (
+            "fn f(v: (myint | yourint | str)) bool = v is int;\n",
+            "invalid type test",
+        ),
+        (
+            "fn f(v: (myint | yourint | str)) int = match (v) { case int => yield 1; case => yield 2; };\n",
+            "invalid match case type",
+        ),
+    ] {
+        let src = format!("{two}{bad}");
+        let err = parse_and_check(&[("bad.ha", &src)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{err}");
+    }
+}
+
+/// A constant read of a union member whose bytes hold an address, known only
+/// once linked, is refused rather than folded to a value.
+#[test]
+fn a_constant_read_over_an_address_is_refused() {
+    let src = "let G: int = 1;\n\
+               type u = union { p: *int, n: uintptr };\n\
+               def U: u = u { p = &G };\n\
+               def N: uintptr = U.n;\n";
+    let err = parse_and_check(&[("a.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .map(|_| ())
+        .expect_err("address read");
+    assert!(
+        format!("{err}").contains("cannot reinterpret constant bytes as 'uintptr'"),
+        "{err}"
+    );
+}
+
+/// Only an append, insert, delete or free of the for-each subject itself is
+/// refused (specification 6.7.44.15): the elements it holds, other slices,
+/// and a subject that is an element may change.
+#[test]
+fn a_for_each_refuses_only_mutation_of_its_subject() {
+    for ok in [
+        "fn f(s: [][]int) void = { for (let r .. s) append(s[0], len(r): int)!; };",
+        "fn f(s: [][]int) void = { for (let r .. s) free(s[0]); };",
+        "fn f(s: [][]int) void = { for (let r .. s) insert(s[0][0], 1)!; };",
+        "fn f(s: [][]int) void = { for (let x .. s[0]) delete(s[1]); };",
+        "fn f(s: [][]int) void = { for (let x .. s[0]) append(s, s[1])!; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for (bad, msg) in [
+        (
+            "fn f(s: []int) void = { for (let x .. s) append(s, x)!; };",
+            "cannot modify slice while iterating over it",
+        ),
+        (
+            "fn f(s: []int) void = { for (let x .. s) insert(s[0], x)!; };",
+            "cannot modify slice while iterating over it",
+        ),
+        (
+            "fn f(s: []int) void = { for (let x .. s) delete(s[0]); };",
+            "cannot delete from slice while iterating over it",
+        ),
+        (
+            "fn f(s: []int) void = { for (let x .. s) delete(s[1..]); };",
+            "cannot delete from slice while iterating over it",
+        ),
+        (
+            "fn f(s: []int) void = { for (let x .. s) free(s); };",
+            "cannot free slice while iterating over it",
+        ),
+        (
+            "fn f(p: *[]int) void = { for (let x .. p) append(p, x)!; };",
+            "cannot modify slice while iterating over it",
+        ),
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{bad}: {err}");
+    }
+}
+
+/// Only the last expression of a compound expression or a case body may have
+/// the type never (6.7.50.6); a yield or return there, or a never-typed
+/// branch of an if, is not followed.
+#[test]
+fn an_expression_of_type_never_ends_its_expression_list() {
+    for ok in [
+        "fn f() void = { abort(); };",
+        "fn f(x: int) int = { if (x > 0) return 1; return 0; };",
+        "fn f(x: int) int = { let y = { if (x > 0) yield 1; yield 2; }; return y; };",
+        "fn f(x: int) void = switch (x) { case 1 => abort(); case => void; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in [
+        "fn f() void = { abort(); abort(); };",
+        "fn f() int = { return 1; return 2; };",
+        "fn f(x: int) int = { let y = { yield 1; x; }; return y; };",
+        "fn f(x: int) void = switch (x) { case 1 => abort(); x; case => void; };",
+        "fn f(x: (int | str)) void = match (x) { case let i: int => abort(); i; case str => void; };",
+        "fn f() void = for (true) { break; void; };",
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(
+            format!("{err}").contains("type never may not be followed"),
+            "{bad}: {err}"
+        );
+    }
+}
+
+/// `e1 op= e2` is `e1 = e1 op e2` with `e2` assignable to `e1` (6.7.47); a
+/// switch value is an integer, str, bool, or rune (6.7.45.2).
+#[test]
+fn an_enum_value_is_assignable_as_its_storage_type() {
+    let r = "type r = enum rune { A = 'a', B = 'b' };";
+    let u = "type u = enum u8 { A = 7, B = 9 };";
+    for ok in [
+        format!("{r} fn f() rune = {{ let x: rune = r::A; return x; }};"),
+        format!("{r} fn f() r = {{ let x: r = 'b'; return x; }};"),
+        format!("{u} fn f() u16 = {{ let x: u16 = u::A; return x; }};"),
+        format!("{u} fn f() u = {{ let x: u = 9; return x; }};"),
+        "type i = enum { A = 5 }; fn f() i64 = { let x: i64 = i::A; return x; };".into(),
+    ] {
+        parse_and_check(&[("ok.ha", &ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in [
+        format!("{r} fn f() u32 = {{ let x: u32 = r::A; return x; }};"),
+        format!("{r} fn f(c: rune) r = {{ let x: r = c; return x; }};"),
+        format!("{u} fn f() i8 = {{ let x: i8 = u::A; return x; }};"),
+        "type i = enum { A = 5 }; fn f(n: int) i = { let x: i = n; return x; };".into(),
+    ] {
+        let err = parse_and_check(&[("bad.ha", &bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(&bad);
+        assert!(format!("{err}").contains("not assignable"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn a_compound_assignment_takes_a_value_assignable_to_the_object() {
+    for ok in [
+        "fn f(y: i8) i64 = { let x: i64 = 1; x += y; return x; };",
+        "fn f(g: f32) f64 = { let x = 0.5; x += g; return x; };",
+        "fn f(b: bool) int = { let x = 1; if (b) x += return 7; return x; };",
+        "type e = enum uint { A = 1, B = 2 }; fn f() e = { let x = e::A; x |= e::B; return x; };",
+        "fn f() u32 = { let x: u32 = 8; x <<= -1; return x; };",
+        "fn f(n: u8) u64 = { let x: u64 = 1; x <<= n; return x; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for (bad, msg) in [
+        (
+            "fn f(n: u64) void = { let x: u8 = 1; x <<= n; };",
+            "not assignable",
+        ),
+        (
+            "fn f(n: i32) void = { let x: u32 = 1; x <<= n; };",
+            "not assignable",
+        ),
+        (
+            "fn f(y: i64) void = { let x: i32 = 1; x += y; };",
+            "not assignable",
+        ),
+        (
+            "fn f() void = { let b = true; b &&= 1; };",
+            "not assignable",
+        ),
+        (
+            "fn f() void = { let x = 0.5; x %= 2.0; };",
+            "invalid type 'f64'",
+        ),
+        (
+            "fn f() void = { let x = 1; x &&= true; };",
+            "invalid type 'int'",
+        ),
+        (
+            "fn f(p: nullable *int) int = switch (p) { case null => yield 1; case => yield 2; };",
+            "cannot switch on type",
+        ),
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{bad}: {err}");
+    }
+}
+
+/// `HirExpr::for_each_child_mut` visits each child of each variant once, in
+/// order: every child of the samples is a distinct constant, and `variant`
+/// has no wildcard arm, so a new variant does not compile until it is added.
+#[test]
+fn the_hir_walker_visits_every_child_of_every_variant() {
+    use crate::hare::ast::{AllocKind, BinOp, CastKind, ForKind, UnOp};
+    use crate::hare::hir::{
+        ConstVal, FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind as K, HirIterTarget,
+        HirMatchCase, HirSwitchCase, LocalId, ScopeId, SymId,
+    };
+    use crate::hare::types::TypeId;
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
+
+    fn variant(k: &K) -> usize {
+        match k {
+            K::Const(_) => 0,
+            K::GlobalRef(_) => 1,
+            K::FuncRef(_) => 2,
+            K::LocalRef(_) => 3,
+            K::Field { .. } => 4,
+            K::TupleIndex { .. } => 5,
+            K::Index { .. } => 6,
+            K::Slice { .. } => 7,
+            K::Unary { .. } => 8,
+            K::Binary { .. } => 9,
+            K::Cast { .. } => 10,
+            K::Assign { .. } => 11,
+            K::Call { .. } => 12,
+            K::ArrayLit { .. } => 13,
+            K::TupleLit(_) => 14,
+            K::StructLit { .. } => 15,
+            K::Compound { .. } => 16,
+            K::Binding(_) => 17,
+            K::If { .. } => 18,
+            K::IfLet { .. } => 19,
+            K::For { .. } => 20,
+            K::Switch { .. } => 21,
+            K::Match { .. } => 22,
+            K::Break { .. } => 23,
+            K::Continue { .. } => 24,
+            K::Yield { .. } => 25,
+            K::Return { .. } => 26,
+            K::Defer(_) => 27,
+            K::Assert { .. } => 28,
+            K::Alloc { .. } => 29,
+            K::Free(_) => 30,
+            K::Append { .. } => 31,
+            K::Insert { .. } => 32,
+            K::Delete { .. } => 33,
+            K::Len(_) => 34,
+            K::VaStart => 35,
+            K::VaArg { .. } => 36,
+            K::VaEnd(_) => 37,
+        }
+    }
+    let next = core::cell::Cell::new(0i128);
+    let e = || {
+        next.set(next.get() + 1);
+        HirExpr {
+            loc: Default::default(),
+            ty: TypeId::INT,
+            kind: K::Const(ConstVal::Int(next.get())),
+        }
+    };
+    let b = || Box::new(e());
+    let s = ScopeId(0);
+    let samples: Vec<K> = vec![
+        K::Const(ConstVal::Void),
+        K::GlobalRef(SymId(0)),
+        K::FuncRef(SymId(0)),
+        K::LocalRef(LocalId(0)),
+        K::Field {
+            obj: b(),
+            offset: 0,
+            auto_deref: false,
+            packed: false,
+        },
+        K::TupleIndex {
+            obj: b(),
+            offset: 0,
+            auto_deref: false,
+            packed: false,
+        },
+        K::Index {
+            obj: b(),
+            index: b(),
+            bounds_checked: false,
+            packed: false,
+        },
+        K::Slice {
+            obj: b(),
+            start: Some(b()),
+            end: Some(b()),
+            bounds_checked: false,
+        },
+        K::Unary {
+            op: UnOp::Neg,
+            operand: b(),
+        },
+        K::Binary {
+            op: BinOp::Add,
+            lhs: b(),
+            rhs: b(),
+        },
+        K::Cast {
+            kind: CastKind::Cast,
+            value: b(),
+            target: TypeId::INT,
+            tag: None,
+            conv: None,
+        },
+        K::Assign {
+            op: None,
+            target: Some(b()),
+            value: b(),
+        },
+        K::Call {
+            callee: b(),
+            args: vec![e(), e()],
+        },
+        K::ArrayLit {
+            elems: vec![e(), e()],
+            expand: false,
+        },
+        K::TupleLit(vec![(0, e()), (8, e())]),
+        K::StructLit {
+            fields: vec![(0, e()), (8, e())],
+            autofill_zero: false,
+        },
+        K::Compound {
+            scope: s,
+            stmts: vec![e(), e()],
+        },
+        K::Binding(vec![
+            HirBinding {
+                dest: HirBindDest::Discard,
+                init: e(),
+            },
+            HirBinding {
+                dest: HirBindDest::Discard,
+                init: e(),
+            },
+        ]),
+        K::If {
+            cond: b(),
+            then_br: b(),
+            else_br: Some(b()),
+        },
+        K::IfLet {
+            local: None,
+            expected_ty: TypeId::INT,
+            tag: None,
+            init: b(),
+            then_br: b(),
+            else_br: Some(b()),
+        },
+        K::For {
+            scope: s,
+            kind: ForKind::EachValue,
+            bindings: Some(b()),
+            iter_target: Some(HirIterTarget {
+                dest: HirBindDest::Discard,
+                elem_ty: TypeId::INT,
+                source: b(),
+                bind: Some(b()),
+                done_tag: None,
+                elem_tag: None,
+            }),
+            cond: Some(b()),
+            afterthought: Some(b()),
+            body: b(),
+            else_br: Some(b()),
+        },
+        K::Switch {
+            scope: s,
+            value: b(),
+            cases: vec![
+                HirSwitchCase {
+                    options: Vec::new(),
+                    body: e(),
+                },
+                HirSwitchCase {
+                    options: Vec::new(),
+                    body: e(),
+                },
+            ],
+        },
+        K::Match {
+            scope: s,
+            value: b(),
+            cases: vec![
+                HirMatchCase {
+                    local: None,
+                    ty: None,
+                    tag: None,
+                    body: e(),
+                },
+                HirMatchCase {
+                    local: None,
+                    ty: None,
+                    tag: None,
+                    body: e(),
+                },
+            ],
+        },
+        K::Break {
+            target: s,
+            value: Some(b()),
+        },
+        K::Continue { target: s },
+        K::Yield {
+            target: s,
+            value: Some(b()),
+        },
+        K::Return { value: Some(b()) },
+        K::Defer(b()),
+        K::Assert {
+            cond: Some(b()),
+            message: Some(b()),
+            fixed: FixedAbort::Unreachable,
+        },
+        K::Alloc {
+            kind: AllocKind::Object,
+            init: b(),
+            cap: Some(b()),
+            expand_len: false,
+        },
+        K::Free(b()),
+        K::Append {
+            object: b(),
+            value: b(),
+            length: Some(b()),
+            is_static: false,
+            is_multi: false,
+        },
+        K::Insert {
+            object: b(),
+            index: b(),
+            value: b(),
+            length: Some(b()),
+            is_static: false,
+            is_multi: false,
+        },
+        K::Delete {
+            expr: b(),
+            is_static: false,
+        },
+        K::Len(b()),
+        K::VaStart,
+        K::VaArg { ap: b() },
+        K::VaEnd(b()),
+    ];
+    let mut covered = [false; 38];
+    let mut seen = Vec::new();
+    for kind in samples {
+        covered[variant(&kind)] = true;
+        let mut node = HirExpr {
+            loc: Default::default(),
+            ty: TypeId::INT,
+            kind,
+        };
+        node.for_each_child_mut(&mut |c| match c.kind {
+            K::Const(ConstVal::Int(n)) => seen.push(n),
+            _ => panic!("a child that is not a sample constant"),
+        });
+    }
+    assert!(covered.iter().all(|&c| c), "a variant has no sample");
+    assert_eq!(seen, (1..=next.get()).collect::<Vec<_>>());
+}
+
+/// A member access records whether it may be misaligned: a member of a packed
+/// struct, of a less aligned container, or of such a member, not through a pointer.
+#[test]
+fn an_access_records_whether_it_may_be_misaligned() {
+    use crate::hare::hir::{HirExpr, HirExprKind as K};
+    use alloc::vec::Vec;
+    let src = "\
+type pk = struct @packed { a: u8, x: u32, arr: [2]u32, n: nest };
+type nest = struct { y: u64 };
+type pl = struct { a: u8, x: u32 };
+fn f1(p: pk) u32 = p.x;
+fn f2(p: pk) u32 = p.arr[1];
+fn f3(p: pk) u64 = p.n.y;
+fn f4(p: *pk) u32 = p.x;
+fn f5(p: pl) u32 = p.x;
+fn f6(q: *pk) u64 = { let r = &q.n; yield r.y; };
+fn f7(t: (u8, u32)) u32 = t.1;
+fn f8(a: [2]pl) u32 = a[1].x;
+";
+    fn visit(e: &mut HirExpr, out: &mut Vec<bool>) {
+        if matches!(
+            e.kind,
+            K::Field { .. } | K::TupleIndex { .. } | K::Index { .. }
+        ) {
+            out.push(e.is_packed());
+        }
+        e.for_each_child_mut(&mut |c| visit(c, out));
+    }
+    let (mut unit, _) = parse_and_check(&[("p.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let got: Vec<Vec<bool>> = unit
+        .funcs
+        .iter_mut()
+        .map(|f| {
+            let mut out = Vec::new();
+            visit(&mut f.body, &mut out);
+            out
+        })
+        .collect();
+    let want = [
+        vec![true],
+        vec![true, true],
+        vec![true, true],
+        vec![true],
+        vec![false],
+        vec![true, false],
+        vec![false],
+        vec![false, false],
+    ];
+    assert_eq!(got, want);
+}
+
+/// A type test or match case records the members it reaches in a tagged union:
+/// one, one within another, or those a case that is a tagged union holds.
+#[test]
+fn a_type_test_records_the_members_it_reaches() {
+    use crate::hare::ast::CastKind;
+    use crate::hare::hir::{HirExpr, HirExprKind as K};
+    use crate::hare::types::{CaseMember, TagPath, TypeStore};
+    use alloc::vec::Vec;
+    let src = "\
+type ab = (int | str);
+type nest = (ab | void | f64);
+type deep = (nest | u8);
+type pv = (int | f64 | void);
+fn t1(x: nest) bool = x is int;
+fn t2(x: nest) bool = x is (void | f64);
+fn t3(x: deep) bool = x is str;
+fn t4(x: deep) bool = x is (void | f64);
+fn t5(x: *pv) bool = x is *int;
+fn t6(x: *pv) bool = x is *pv;
+fn t7(x: nest) int = match (x) { case ab => yield 1; case => yield 0; };
+";
+    fn members(ts: &TypeStore, ms: &[CaseMember]) -> String {
+        let mut v: Vec<String> = (ms.iter())
+            .map(|c| match c {
+                CaseMember::Is(m) => ts.format_type(*m),
+                CaseMember::Holds(m, inner) => {
+                    format!("{} {{{}}}", ts.format_type(*m), members(ts, inner))
+                }
+            })
+            .collect();
+        v.sort();
+        v.join(", ")
+    }
+    fn show(ts: &TypeStore, p: Option<&TagPath>) -> String {
+        match p {
+            None => "-".into(),
+            Some(TagPath::Member(m)) => ts.format_type(*m),
+            Some(TagPath::Within(m, inner)) => {
+                format!("{} > {}", ts.format_type(*m), show(ts, Some(inner)))
+            }
+            Some(TagPath::Any(ms)) => format!("{{{}}}", members(ts, ms)),
+        }
+    }
+    fn visit(e: &mut HirExpr, out: &mut Vec<Option<TagPath>>) {
+        match &e.kind {
+            K::Cast {
+                kind: CastKind::Test,
+                tag,
+                ..
+            } => out.push(tag.clone()),
+            K::Match { cases, .. } => out.extend(cases.iter().map(|c| c.tag.clone())),
+            _ => {}
+        }
+        e.for_each_child_mut(&mut |c| visit(c, out));
+    }
+    let (mut unit, _) = parse_and_check(&[("t.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut paths = Vec::new();
+    for f in &mut unit.funcs {
+        visit(&mut f.body, &mut paths);
+    }
+    let got: Vec<String> = paths
+        .iter()
+        .map(|p| show(&unit.types, p.as_ref()))
+        .collect();
+    let want = [
+        "ab > int",
+        "{f64, void}",
+        "nest > ab > str",
+        "{nest {f64, void}}",
+        "int",
+        "-",
+        "ab",
+        "-",
+    ];
+    assert_eq!(got, want);
+}
+
+/// A for loop whose condition evaluates to true as a constant has type never
+/// unless it breaks.
+#[test]
+fn a_loop_whose_condition_is_constant_true_never_ends() {
+    for ok in [
+        "fn f(n: int) int = { for (!false) { if (n > 3) return n; }; };",
+        "def T = true; fn f(n: int) int = { for (T && 1 < 2) { if (n > 3) return n; }; };",
+        "fn f(n: int) int = { let i = 0; for (!false) { i += 1; if (i > n) break; }; return i; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    let bad = "fn f(n: int) int = { for (!false) { if (n > 3) break; }; };";
+    let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+        .map(|_| ())
+        .expect_err(bad);
+    assert!(format!("{err}").contains("not assignable"), "{bad}: {err}");
+}
+
+/// A flexible constant casts as its promotion to the target (6.7.36.7), a
+/// flexible integer to a float or rune and a flexible float to an integer
+/// through its default type; a negated flexible integer stays within a
+/// flexible integer's range (6.7.35.3).
+#[test]
+fn a_flexible_constant_casts_as_its_promotion() {
+    for ok in [
+        "fn f() u32 = -1: u32;",
+        "fn f() f64 = 1: f64;",
+        "fn f() rune = 65: rune;",
+        "fn f() int = 2.5: int;",
+        "fn f() (u8 | str) = 5: (u8 | str);",
+        "fn f() u64 = 18446744073709551615: u64;",
+        "fn f() i64 = -(9223372036854775808);",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for (bad, msg) in [
+        ("fn f() u32 = 5000000001: u32;", "cannot cast"),
+        ("fn f() u8 = 256: u8;", "cannot cast"),
+        ("fn f() i64 = 9223372036854775808: i64;", "cannot cast"),
+        ("fn f() u8 = '\\u1234': u8;", "cannot cast"),
+        (
+            "fn f() void = { let x = -18446744073709551615; };",
+            "negation overflow",
+        ),
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{bad}: {err}");
+    }
+}
+
+/// `@defined` and an access search the same scopes, command-line definitions
+/// included, and `@defined` resolves no declaration: a definition that the
+/// type it tests depends on is not a cycle.
+#[test]
+fn defined_and_access_search_the_same_scopes() {
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    opts.defines = vec![String::from("foo::X: int = 3"), String::from("Y: int = 4")];
+    let src = "\
+def D: [2]bool = [@defined(T::P), @defined(B::Q)];
+type T = [len(D)]int;
+type B = A;
+type A = E;
+type E = enum { P = 2, Q };
+def G: [3]bool = [@defined(F::R), @defined(F::S), @defined(T)];
+type F = enum { R = len(G): int };
+fn f(l: int) void = {
+\tstatic assert(@defined(l) && @defined(f) && @defined(E::P) && E::P: int == 2);
+\tstatic assert(@defined(B::Q) && B::Q: int == 3 && !@defined(B::Z));
+\tstatic assert(@defined(foo::X) && foo::X == 3 && @defined(Y) && Y == 4);
+\tstatic assert(!D[0] && D[1] && G[0] && !G[1] && G[2] && F::R: int == 3);
+\tstatic assert(!@defined(nothing) && !@defined(foo::nothing) && !@defined(T::P));
+};
+";
+    parse_and_check(&[("d.ha", src)], opts).expect("check");
+}
+
+/// A block's type reduces the types of the values yielded to it; its type
+/// hint types those values but is not its result type (6.7.50.2, 6.7.50.8),
+/// unlike that of an if, for, switch, or match.
+#[test]
+fn a_block_type_reduces_its_yields_without_its_hint() {
+    let opts = || {
+        let mut o = CheckOptions::new(Target::LinuxX64);
+        o.read_env_tds = false;
+        o
+    };
+    for ok in [
+        "fn f(c: bool) void = { let x: (u8 | str) = { if (c) yield 3u8; yield \"a\"; }; };",
+        "fn f() void = { let x: (u8 | str) = { yield 3; }; };",
+        "fn f() void = { let x: []u8 = { yield []; }; };",
+        "fn f() void = { let x: u16 = { yield 5u8; }; };",
+        "fn f(c: bool) void = { let x: (u8 | str) = if (c) { yield 3; } else { yield \"a\"; }; };",
+        "fn f(c: bool) void = { let x: (u8 | str) = for (true) { if (c) break 3; break \"a\"; }; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], opts()).unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in [
+        "fn f(c: bool) void = { let x: (u8 | str) = { if (c) yield 3; yield \"a\"; }; };",
+        "fn f(c: bool) void = { let x: u16 = { if (c) yield 1u8; yield 2u16; }; };",
+        "fn f(c: bool) void = { let x: (u8 | str) = :o { if (c) { yield :o, 3; }; yield :o, \"a\"; }; };",
+        "fn r(c: bool) (u8 | str) = { if (c) yield 3; yield \"a\"; };",
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], opts())
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains("not assignable"), "{bad}: {err}");
+    }
+}
+
+/// A tagged branch value whose members the result type reduction (6.10) takes into
+/// the construct's type converts member by member, each to its image there.
+#[test]
+fn a_branch_value_records_each_members_image_in_its_reduced_type() {
+    use crate::hare::hir::{HirExpr, HirExprKind as K};
+    use crate::hare::types::{TagConv, TypeStore};
+    use alloc::vec::Vec;
+    let src = "\
+type ab = (int | str);
+fn f(c: bool, a: (*int | void), b: nullable *int) void = { let r = if (c) a else b; };
+fn g(c: bool, x: (ab | *int), y: nullable *int) void = { let r = if (c) x else y; };
+fn h(x: (*int | nullable *int | void)) void = {
+\tlet y = match (x) { case let p: (*int | nullable *int) => yield p; case void => abort(); };
+};
+";
+    fn visit(ts: &TypeStore, e: &mut HirExpr, out: &mut Vec<String>) {
+        if let K::Cast {
+            conv: Some(TagConv::Remap(pairs)),
+            ..
+        } = &e.kind
+        {
+            let mut v: Vec<String> = (pairs.iter())
+                .map(|&(m, t)| format!("{} -> {}", ts.format_type(m), ts.format_type(t)))
+                .collect();
+            v.sort();
+            out.push(v.join(", "));
+        }
+        e.for_each_child_mut(&mut |c| visit(ts, c, out));
+    }
+    let (mut unit, _) = parse_and_check(&[("t.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut got = Vec::new();
+    for f in &mut unit.funcs {
+        visit(&unit.types, &mut f.body, &mut got);
+    }
+    let want = [
+        "*int -> nullable *int, void -> void",
+        "*int -> nullable *int, ab -> ab",
+        "*int -> nullable *int, nullable *int -> nullable *int",
+    ];
+    assert_eq!(got, want);
+}
+
+/// Shift operands of different signedness do not promote (6.8.4), so the
+/// shift is refused, as in harec 0.26.3.
+#[test]
+fn a_shift_of_operands_of_different_signedness_is_refused() {
+    for (l, r) in [("i8", "u8"), ("u32", "i32"), ("u8", "int")] {
+        let src = format!("fn f(x: {l}, n: {r}) void = {{ let y = x << n; }};\n");
+        let err = parse_and_check(&[("t.ha", &src)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(&src);
+        assert!(
+            format!("{err}").contains(&format!("incompatible operand types '{l}' and '{r}'")),
+            "{src}: {err}"
+        );
+    }
+}
+
+/// An if expression is outside the translation compatible subset (6.9.1), with or
+/// without a branch that the result type reduction converts member by member.
+#[test]
+fn an_if_expression_in_a_global_initializer_is_refused() {
+    let srcs = [
+        "def A: (*int | void) = void;\ndef B: nullable *int = null;\n\
+         let r: (void | nullable *int) = if (true) A else B;\n",
+        "def A: (int | void) = 5;\ndef B: u8 = 2;\n\
+         let r: (int | void | u8) = if (true) A else B;\n",
+    ];
+    for src in srcs {
+        let err = parse_and_check(&[("t.ha", src)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(src);
+        assert!(
+            format!("{err}").contains("cannot be evaluated at compile time"),
+            "{src}: {err}"
+        );
+    }
+}
+
+/// A type test on a nullable pointer names null or a pointer to the same
+/// type (specification 6.7.36.14).
+#[test]
+fn a_nullable_pointer_type_test_names_its_referent() {
+    for bad in [
+        "fn f(p: nullable *int) bool = p is *u8;",
+        "fn f(p: nullable *int) bool = p is nullable *u8;",
+        "fn f(p: nullable *int) nullable *u8 = p as nullable *u8;",
+    ] {
+        let Err(err) = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+        else {
+            panic!("{bad}: accepted");
+        };
+        assert!(format!("{err}").contains("invalid type"), "{bad}: {err}");
+    }
+}
+
+/// A constant takes a hint's type only where a hint reaches it: a binding
+/// without a type gives none, a block reduces its yields' types without
+/// the hint (specification 6.7.50.8), a float literal is flexible whatever
+/// the hint (6.7.6), and a constant outside the hint's range keeps its
+/// default type.
+#[test]
+fn a_constant_without_a_hint_keeps_its_default_type() {
+    for (bad, msg) in [
+        (
+            "fn f(r: i32) u32 = { const x = if (r < 0) 0 else r; return x: u32; };",
+            "'(i32 | int)'",
+        ),
+        (
+            "fn f(r: i32) i32 = { const x = if (r < 0) 0 else r; return x; };",
+            "'(i32 | int)'",
+        ),
+        (
+            "fn f(r: i32) u32 = (if (r < 0) 5000000000 else r): u32;",
+            "cannot cast '(i32 | i64)' to 'u32'",
+        ),
+        (
+            "fn f(c: bool, v: f64) bool = (:l { if (c) yield :l, 0.5; yield v; }) is f32;",
+            "invalid type test",
+        ),
+    ] {
+        let Err(err) = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+        else {
+            panic!("{bad}: accepted");
+        };
+        assert!(format!("{err}").contains(msg), "{bad}: {err}");
     }
 }

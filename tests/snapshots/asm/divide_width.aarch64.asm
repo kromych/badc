@@ -64,9 +64,8 @@ Disassembly of section .text:
                	sxtw	x3, w2
                	msub	x2, x2, x1, x0
                	sxtw	x2, w2
-               	mov	x17, #0x3e8             // =1000
-               	mul	x4, x3, x17
-               	add	x4, x4, x2
+               	mov	x4, #0x3e8              // =1000
+               	madd	x4, x3, x4, x2
                	madd	x1, x3, x1, x2
                	cmp	w1, w0
                	cset	x0, eq

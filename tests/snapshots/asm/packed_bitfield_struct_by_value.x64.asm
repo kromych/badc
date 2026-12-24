@@ -38,15 +38,15 @@ Disassembly of section .text:
                	movq	%rax, (%rcx)
                	movq	<rip>, %rax # <addr>
                	sarq	$0x1d, %rax
-               	andq	$0x3fffffff, %rax       # imm = 0x3FFFFFFF
+               	andl	$0x3fffffff, %eax       # imm = 0x3FFFFFFF
                	cmpl	$0x2aaaaaaa, %eax       # imm = 0x2AAAAAAA
                	je	<addr>
                	movl	$0x3, %eax
                	addq	$0x28, %rsp
                	retq
                	movl	<rip>, %eax # <addr>
-               	andq	$-0x20000000, %rax      # imm = 0xE0000000
-               	orq	$0x1ffffffb, %rax       # imm = 0x1FFFFFFB
+               	andl	$0xe0000000, %eax       # imm = 0xE0000000
+               	orl	$0x1ffffffb, %eax       # imm = 0x1FFFFFFB
                	movl	%eax, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
                	movabsq	$-0x7ffffffe0000001, %r11 # imm = 0xF80000001FFFFFFF
@@ -70,8 +70,8 @@ Disassembly of section .text:
                	retq
                	leaq	<rip>, %rcx # <addr>
                	movl	<rip>, %eax # <addr>
-               	andq	$-0x100000, %rax        # imm = 0xFFF00000
-               	orq	$0xfffff, %rax          # imm = 0xFFFFF
+               	andl	$0xfff00000, %eax       # imm = 0xFFF00000
+               	orl	$0xfffff, %eax          # imm = 0xFFFFF
                	movl	%eax, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
                	movabsq	$-0xfffffffffff1, %r11  # imm = 0xFFFF00000000000F
@@ -80,8 +80,8 @@ Disassembly of section .text:
                	orq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
-               	andq	$-0x100000, %rax        # imm = 0xFFF00000
-               	orq	$0xabcde, %rax          # imm = 0xABCDE
+               	andl	$0xfff00000, %eax       # imm = 0xFFF00000
+               	orl	$0xabcde, %eax          # imm = 0xABCDE
                	movl	%eax, <rip> # <addr>
                	movb	$0x9, <rip> # <addr>
                	leaq	0x10(%rsp), %rax
@@ -90,14 +90,14 @@ Disassembly of section .text:
                	movl	0x8(%rcx), %r10d
                	movl	%r10d, 0x8(%rax)
                	movzbq	<rip>, %rax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movb	%al, 0x1b(%rsp)
                	movq	0x10(%rsp), %rcx
                	movl	0x18(%rsp), %eax
                	movq	%rcx, (%rsp)
                	movl	%eax, 0x8(%rsp)
                	movl	(%rsp), %ecx
-               	andq	$0xfffff, %rcx          # imm = 0xFFFFF
+               	andl	$0xfffff, %ecx          # imm = 0xFFFFF
                	cmpl	$0xfffff, %ecx          # imm = 0xFFFFF
                	jne	<addr>
                	movq	0x2(%rsp), %rcx
@@ -107,11 +107,10 @@ Disassembly of section .text:
                	movabsq	$0x7ffffffffff, %r11    # imm = 0x7FFFFFFFFFF
                	cmpq	%r11, %rcx
                	jne	<addr>
-               	andq	$0xfffff, %rax          # imm = 0xFFFFF
+               	andl	$0xfffff, %eax          # imm = 0xFFFFF
                	cmpl	$0xabcde, %eax          # imm = 0xABCDE
                	jne	<addr>
-               	movzbq	0xb(%rsp), %rax
-               	cmpl	$0xa, %eax
+               	cmpb	$0xa, 0xb(%rsp)
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x28, %rsp

@@ -1,8 +1,9 @@
 //! Statement and control-flow lowering from Hare HIR to `badc` SSA.
 
+use alloc::format;
 use alloc::vec::Vec;
 
-use crate::c5::ir::{BinOp as SsaBinOp, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ir::{BinOp as SsaBinOp, LoadKind, StoreKind, ValueId};
 
 use super::super::ast::{BinOp, ForKind};
 use super::super::error::Loc;
@@ -34,7 +35,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         res_ty: TypeId,
     ) -> EvalVal {
         self.b.switch_to(end_bb);
-        if self.ts().dealias(res_ty) == TypeId::NEVER {
+        // Branches that all end leave a hint's type without a value (6.7.43.11).
+        if self.ts().dealias(res_ty) == TypeId::NEVER || !self.b.is_branch_target(end_bb) {
             self.b.unreachable();
             return EvalVal::Void;
         }
@@ -92,6 +94,16 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
     }
 
+    /// Binds a for-each loop's element, then the pattern its declared type takes.
+    fn bind_iter_elem(&mut self, it: &HirIterTarget, val: EvalVal, val_ty: TypeId) {
+        self.bind_value(&it.dest, val, val_ty);
+        if let Some(b) = &it.bind
+            && self.b.is_block_open()
+        {
+            let _ = self.lower_expr(b);
+        }
+    }
+
     fn bind_value(&mut self, dest: &HirBindDest, val: EvalVal, val_ty: TypeId) {
         match dest {
             HirBindDest::Discard => {}
@@ -141,7 +153,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.lower_slice_assign(targ, value);
             return;
         }
-        let align = u8::from(self.is_packed_access(targ));
+        let align = u8::from(targ.is_packed());
         let addr = self.lower_lvalue(targ);
         if !self.b.is_block_open() {
             return;
@@ -182,7 +194,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
         let ls = self.as_scalar(cur_v);
         let rs = self.as_scalar(rv);
-        let new_val = self.emit_scalar_binop(targ.ty, targ.ty, bop, ls, rs);
+        let new_val = if matches!(bop, BinOp::Shl | BinOp::Shr) {
+            self.emit_shift(targ.ty, value.ty, bop, ls, rs)
+        } else {
+            self.emit_scalar_binop(targ.ty, targ.ty, bop, ls, rs)
+        };
         let sk = abi::store_kind(self.ts(), targ.ty);
         self.b.store_at(addr, new_val, sk, false, align);
     }
@@ -197,10 +213,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if !self.b.is_block_open() {
             return;
         }
-        let elem_ty = match self.ts().get(self.ts().dealias(targ.ty)).kind {
-            TyKind::Slice(e) => e,
-            _ => TypeId::U8,
-        };
+        let elem_ty = self.slice_elem_of(targ.ty);
         let esz = self.elem_size_of(elem_ty);
         let (dst_ptr, dst_len) = self.load_slice_ptr_len(lhs_addr, 0);
 
@@ -274,15 +287,20 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         self.finish_scope_result(merge_bb, res_slot, res_ty)
     }
 
-    pub(crate) fn lower_if_let(
-        &mut self,
-        local: Option<LocalId>,
-        expected_ty: TypeId,
-        init: &HirExpr,
-        then_br: &HirExpr,
-        else_br: Option<&HirExpr>,
-        res_ty: TypeId,
-    ) -> EvalVal {
+    pub(crate) fn lower_if_let(&mut self, expr: &HirExpr) -> EvalVal {
+        let HirExprKind::IfLet {
+            local,
+            expected_ty,
+            tag,
+            init,
+            then_br,
+            else_br,
+        } = &expr.kind
+        else {
+            self.internal_error("if-let lowering of another expression");
+            return EvalVal::Void;
+        };
+        let (local, expected_ty, tag, res_ty) = (*local, *expected_ty, tag.as_ref(), expr.ty);
         let init_v = self.lower_expr(init);
         if !self.b.is_block_open() {
             return EvalVal::Void;
@@ -301,7 +319,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 ) =>
             {
                 let p = self.as_scalar(init_v);
-                let ok = self.emit_ptr_tagged_test(p, nullable, referent, expected_ty);
+                let ok = self.emit_ptr_tagged_test(p, nullable, referent, expected_ty, tag);
                 (ok, IfLetExtract::PtrTagged { ptr: p, referent })
             }
             TyKind::Pointer { nullable: true, .. } => {
@@ -316,10 +334,14 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             }
             TyKind::Tagged(_) => {
                 let addr = self.materialize_addr(init_v, init.ty);
-                let ok = self.emit_tag_matches(addr, init.ty, expected_ty);
+                let ok = self.emit_recorded_test(addr, tag);
                 (ok, IfLetExtract::Tagged(addr))
             }
-            _ => (self.b.imm(1), IfLetExtract::Val(init_v)),
+            _ => {
+                let t = self.ts().format_type(init.ty);
+                self.internal_error(format!("if-let on '{t}'"));
+                (self.b.imm(1), IfLetExtract::Val(init_v))
+            }
         };
 
         self.b.branch_zero(matched, else_bb, then_bb);
@@ -335,9 +357,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     }
                 }
                 IfLetExtract::PtrTagged { ptr, referent } => {
-                    self.emit_ptr_tagged_extract(ptr, referent, expected_ty)
+                    self.emit_ptr_tagged_extract(ptr, referent, expected_ty, tag)
                 }
-                IfLetExtract::Tagged(addr) => self.extract_tagged_value(addr, init.ty, expected_ty),
+                IfLetExtract::Tagged(addr) => self.extract_recorded(addr, expected_ty, tag),
                 IfLetExtract::Val(v) => v,
             };
             self.store_local_var(lid, val, expected_ty);
@@ -478,10 +500,10 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 };
                 if let Some(it) = args.iter_target {
                     if by_ptr {
-                        self.bind_value(&it.dest, EvalVal::Scalar(eaddr), it.elem_ty);
+                        self.bind_iter_elem(it, EvalVal::Scalar(eaddr), it.elem_ty);
                     } else {
                         let ev = self.read_val_from_addr_aligned(eaddr, elem_ty, elem_align);
-                        self.bind_value(&it.dest, ev, elem_ty);
+                        self.bind_iter_elem(it, ev, elem_ty);
                     }
                 }
                 self.b.jmp(body_bb);
@@ -491,22 +513,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     let iv = self.lower_expr(&it.source);
                     if self.b.is_block_open() {
                         let addr = self.materialize_addr(iv, it.source.ty);
-                        let done_member = match &self.ts().get(self.ts().dealias(it.source.ty)).kind
-                        {
-                            TyKind::Tagged(ms) => ms
-                                .iter()
-                                .copied()
-                                .find(|&m| self.ts().dealias(m) == TypeId::DONE)
-                                .unwrap_or(TypeId::DONE),
-                            _ => TypeId::DONE,
-                        };
-                        let is_done = self.emit_tag_matches(addr, it.source.ty, done_member);
+                        let is_done = self.emit_recorded_test(addr, it.done_tag.as_ref());
                         let bind_bb = self.b.new_block();
                         self.b.branch_nonzero(is_done, else_bb, bind_bb);
                         self.b.switch_to(bind_bb);
                         let rem_ty = it.elem_ty;
-                        let ev = self.extract_tagged_value(addr, it.source.ty, rem_ty);
-                        self.bind_value(&it.dest, ev, rem_ty);
+                        let ev = self.extract_recorded(addr, rem_ty, it.elem_tag.as_ref());
+                        self.bind_iter_elem(it, ev, rem_ty);
                         self.b.jmp(body_bb);
                     }
                 }
@@ -552,8 +565,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.b.jmp(cond_bb);
         }
 
-        // Else branch (normal loop termination without `break`).
+        // Else branch (normal termination), unreachable for a loop without a condition.
         self.b.switch_to(else_bb);
+        if args.kind == ForKind::Accumulator && args.cond.is_none() {
+            self.b.unreachable();
+        }
         self.run_defers_down_to(outer_sc_idx);
         if self.b.is_block_open() {
             if let Some(eb) = args.else_br {
@@ -583,15 +599,16 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             cur_ty = self.ts().dealias(referent);
             ptr_depth += 1;
         }
-        let packed_src = ptr_depth == 0 && self.is_packed_access(src);
+        let packed_src = ptr_depth == 0 && src.is_packed();
         let base_addr = if ptr_depth > 0 {
             let sv = self.lower_expr(src);
             if !self.b.is_block_open() {
                 return (self.b.imm(0), self.b.imm(0), TypeId::U8, 0);
             }
             let mut p = self.as_scalar(sv);
+            let ptr_lk = self.ptr_load_kind();
             for _ in 1..ptr_depth {
-                p = self.b.load(p, LoadKind::I64);
+                p = self.b.load(p, ptr_lk);
             }
             p
         } else {
@@ -610,7 +627,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 elem,
                 kind: ArrayKind::Bounded(n) | ArrayKind::Expandable(n),
             } => (base_addr, self.b.imm(n as i64), elem, u8::from(packed_src)),
-            _ => (base_addr, self.b.imm(0), TypeId::U8, 0),
+            _ => {
+                let t = self.ts().format_type(src.ty);
+                self.internal_error(format!("for-each over '{t}'"));
+                (base_addr, self.b.imm(0), TypeId::U8, 0)
+            }
         }
     }
 
@@ -677,7 +698,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if let Some(dbb) = default_bb {
             self.b.jmp(dbb);
         } else {
-            self.emit_abort_fixed(value.loc, FixedAbort::Unreachable);
+            self.emit_abort_text(value.loc, "no switch case matches the value");
         }
 
         for (i, c) in cases.iter().enumerate() {
@@ -713,7 +734,6 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         enum MatchScrut {
             Tagged {
                 addr: ValueId,
-                ty: TypeId,
             },
             PtrTagged {
                 ptr: ValueId,
@@ -750,7 +770,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             },
             _ => {
                 let addr = self.materialize_addr(mv, value.ty);
-                MatchScrut::Tagged { addr, ty: value.ty }
+                MatchScrut::Tagged { addr }
             }
         };
 
@@ -800,8 +820,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     ptr,
                     nullable,
                     referent,
-                } => self.emit_ptr_tagged_test(ptr, nullable, referent, cty),
-                MatchScrut::Tagged { addr, ty } => self.emit_tag_matches(addr, ty, cty),
+                } => self.emit_ptr_tagged_test(ptr, nullable, referent, cty, c.tag.as_ref()),
+                MatchScrut::Tagged { addr } => self.emit_recorded_test(addr, c.tag.as_ref()),
             };
             let next_check = self.b.new_block();
             self.b.branch_nonzero(matched, case_bbs[i], next_check);
@@ -810,7 +830,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         match default_bb {
             _ if complete => {}
             Some(dbb) => self.b.jmp(dbb),
-            None => self.emit_abort_fixed(value.loc, FixedAbort::Unreachable),
+            None => self.emit_abort_text(value.loc, "no match case selects the value's type"),
         }
 
         for (i, c) in cases.iter().enumerate() {
@@ -824,9 +844,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                             EvalVal::Scalar(ptr)
                         }
                     }
-                    MatchScrut::Tagged { addr, ty } => self.extract_tagged_value(addr, ty, cty),
+                    MatchScrut::Tagged { addr } => self.extract_recorded(addr, cty, c.tag.as_ref()),
                     MatchScrut::PtrTagged { ptr, referent, .. } => {
-                        self.emit_ptr_tagged_extract(ptr, referent, cty)
+                        self.emit_ptr_tagged_extract(ptr, referent, cty, c.tag.as_ref())
                     }
                 };
                 self.store_local_var(lid, bound, cty);
@@ -944,8 +964,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         self.b.switch_to(ok_bb);
     }
 
-    /// Store `val` (of type `from_ty`) into `slot` (of type `to_ty`), wrapping into
-    /// a tagged union or converting scalar/array/slice representations when `from_ty != to_ty`.
+    /// Stores `val`, which the checker converted to `to_ty`, into `slot`.
     pub(crate) fn store_coerced_to_slot(
         &mut self,
         slot: i64,
@@ -956,50 +975,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if abi::is_zero_sized(self.ts(), to_ty) {
             return;
         }
-        let from_d = self.ts().dealias(from_ty);
-        let to_d = self.ts().dealias(to_ty);
-        if from_d == to_d {
-            self.store_val_to_slot(slot, val, to_ty);
+        let ts = self.ts();
+        if ts.dealias(from_ty) != ts.dealias(to_ty) {
+            let (t, f) = (ts.format_type(to_ty), ts.format_type(from_ty));
+            self.internal_error(format!("'{f}' stored in '{t}' without conversion"));
             return;
         }
-        if matches!(self.ts().get(to_d).kind, TyKind::Tagged(_)) {
-            let direct_member = self.ts().tagged_direct_member(to_ty, from_ty);
-            if direct_member.is_none()
-                && matches!(self.ts().get(from_d).kind, TyKind::Tagged(_))
-                && (self.ts().tagged_subset_compat(to_ty, from_ty)
-                    || self.ts().tagged_subset_compat(from_ty, to_ty))
-            {
-                let src = self.materialize_addr(val, from_ty);
-                let copied = self.copy_tagged_to_tagged(src, from_ty, to_ty);
-                self.store_val_to_slot(slot, copied, to_ty);
-                return;
-            }
-            let matched = direct_member
-                .or_else(|| self.ts().tagged_select_subtype(to_ty, from_ty, true))
-                .unwrap_or(from_ty);
-            let dst = self.b.local_addr(slot);
-            let tag = self.b.imm(self.ts().hash_of(matched) as i64);
-            self.b.store(dst, tag, StoreKind::I32);
-            if !abi::is_zero_sized(self.ts(), matched) {
-                let poff = self.ts().tagged_payload_offset(matched) as i64;
-                let paddr = self.b.binop_imm(SsaBinOp::Add, dst, poff);
-                let md = self.ts().dealias(matched);
-                if md != from_d && matches!(self.ts().get(md).kind, TyKind::Tagged(_)) {
-                    let msz = self.ts().size_of(matched) as i64;
-                    let mal = self.ts().align_of(matched).max(1) as i64;
-                    let sub_slot = self.b.alloc_synthetic_struct(msz, mal);
-                    self.store_coerced_to_slot(sub_slot, val, from_ty, matched);
-                    let sub_addr = self.b.local_addr(sub_slot);
-                    self.b.mcpy(paddr, sub_addr, msz, mal as u32);
-                } else {
-                    let coerced = self.convert_eval_val(val, from_ty, matched);
-                    self.write_val_to_addr(paddr, coerced, matched);
-                }
-            }
-            return;
-        }
-        let converted = self.convert_eval_val(val, from_ty, to_ty);
-        self.store_val_to_slot(slot, converted, to_ty);
+        self.store_val_to_slot(slot, val, to_ty);
     }
 }
 

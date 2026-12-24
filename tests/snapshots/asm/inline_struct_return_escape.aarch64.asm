@@ -22,13 +22,13 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	stur	xzr, [x29, #-0x8]
+               	str	xzr, [sp, #0x8]
                	mov	x0, #0x2a               // =42
-               	sub	x1, x29, #0x8
+               	add	x1, sp, #0x8
                	bl	<addr>
                	cmp	x0, #0x2a
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x8]
                	cmp	x0, #0x2a
                	b.ne	<addr>
                	mov	x0, #0x0                // =0

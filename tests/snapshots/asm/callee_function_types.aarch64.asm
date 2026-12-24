@@ -54,7 +54,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x2, x29, #0x20
+               	mov	x2, sp
                	add	x0, x29, #0x10
                	mov	x16, x2
                	add	x17, x29, #0xd0
@@ -96,7 +96,7 @@ Disassembly of section .text:
                	ldrsw	x3, [x29, #0x10]
                	cmp	w0, w3
                	b.lt	<addr>
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	mov	x0, x1
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
@@ -107,33 +107,15 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x30]!
                	stp	x29, x30, [sp, #0x20]
                	add	x29, sp, #0x20
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	fcmp	d0, d1
-               	mov	x16, #0x1               // =1
-               	csel	x20, x16, xzr, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	orr	x0, x20, #0x4
-               	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	orr	x0, x20, #0x8
-               	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	x0, [x0, #0x8]
                	fmov	d0, #3.00000000
                	blr	x0
                	fmov	d1, #1.50000000
-               	orr	x0, x20, #0x20
                	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
+               	mov	x16, #0x20              // =32
+               	csel	x20, x16, xzr, ne
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
                	fmov	d0, #3.00000000
@@ -157,18 +139,6 @@ Disassembly of section .text:
                	blr	x0
                	fmov	d1, #1.50000000
                	orr	x0, x20, #0x100
-               	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	orr	x0, x20, #0x200
-               	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	orr	x0, x20, #0x400
                	fcmp	d0, d1
                	csel	x20, x0, x20, ne
                	adrp	x0, <page>
@@ -248,79 +218,6 @@ Disassembly of section .text:
                	csel	x0, x0, x20, ne
                	cbz	w0, <addr>
                	mov	x0, #0x3                // =3
-               	ldp	x29, x30, [sp, #0x20]
-               	ldr	x20, [sp], #0x30
-               	ret
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	fcmp	d0, d1
-               	mov	x16, #0x1               // =1
-               	csel	x20, x16, xzr, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	orr	x0, x20, #0x2
-               	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	orr	x0, x20, #0x4
-               	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	orr	x0, x20, #0x8
-               	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	str	d0, [sp, #0x18]
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	ldr	d16, [sp, #0x18]
-               	fadd	d0, d16, d0
-               	fmov	d1, #12.00000000
-               	orr	x0, x20, #0x10
-               	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	str	d0, [sp, #0x18]
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	ldr	d16, [sp, #0x18]
-               	fadd	d0, d16, d0
-               	fmov	d1, #12.00000000
-               	orr	x0, x20, #0x20
-               	fcmp	d0, d1
-               	csel	x20, x0, x20, ne
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	fcmp	d0, d1
-               	b.ne	<addr>
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	fcmp	d0, d1
-               	b.eq	<addr>
-               	orr	x20, x20, #0x40
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	fcmp	d0, d1
-               	b.ne	<addr>
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	fmov	d1, #6.00000000
-               	fcmp	d0, d1
-               	b.eq	<addr>
-               	orr	x20, x20, #0x80
-               	cbz	w20, <addr>
-               	mov	x0, #0x4                // =4
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x20, [sp], #0x30
                	ret

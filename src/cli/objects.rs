@@ -12,9 +12,9 @@ pub(crate) fn compile_objects(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
     let Inputs {
         sources, archives, ..
     } = inputs;
-    if !archives.is_empty() || cli.link.lib_names().next().is_some() {
+    if !archives.is_empty() || cli.link.names_libraries() {
         eprintln!(
-            "badc: -c is incompatible with archive inputs / -l flags \
+            "badc: -c is incompatible with archive inputs / -l and -framework flags \
              (object emit doesn't involve linking)"
         );
         std::process::exit(1);
@@ -172,6 +172,24 @@ fn dump_units(
     flag: &str,
     entries: fn(&badc::Program) -> Vec<(String, String)>,
 ) {
+    let tabbed = |p: &badc::Program| {
+        (entries(p).iter())
+            .map(|(name, text)| format!("{name}\t{text}\n"))
+            .chain(["\n".to_string()])
+            .collect::<String>()
+    };
+    render_units(cli, inputs, stdin, flag, tabbed);
+}
+
+/// Each C source through the front end, then the text `render` makes of
+/// its program.
+fn render_units(
+    cli: &Cli,
+    inputs: &Inputs,
+    stdin: &StdinSource,
+    flag: &str,
+    render: impl Fn(&badc::Program) -> String + Sync,
+) {
     let sources = &inputs.sources;
     if sources.is_empty() {
         eprint_diagnostic(format!(
@@ -187,15 +205,11 @@ fn dump_units(
     let workers = worker_count(cli.jobs, sources.len());
     let dumps = compile_units(sources, workers, |_, src| {
         let mut log = TuLog::default();
-        let res = translate_tu(src, None, &cfg, &mut log).map(|p| {
-            (entries(&p).iter())
-                .map(|(name, text)| format!("{name}\t{text}\n"))
-                .collect::<String>()
-        });
+        let res = translate_tu(src, None, &cfg, &mut log).map(|p| render(&p));
         (log, res)
     });
     for dump in dumps {
-        outln!("{dump}");
+        out!("{dump}");
     }
 }
 
@@ -205,6 +219,36 @@ pub(crate) fn dump_prototypes(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
     dump_units(cli, inputs, stdin, "--dump-prototypes", |p| {
         p.prototypes.clone()
     });
+}
+
+/// `--zig-translate-c`: each source's declarations and macros as a Zig
+/// module.
+#[cfg(feature = "zig")]
+pub(crate) fn zig_translate_c(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
+    render_units(cli, inputs, stdin, "--zig-translate-c", |p| {
+        p.zig_translation.clone()
+    });
+}
+
+/// The Zig translation of the C header `path` a Zig module binds, under
+/// the C options; its diagnostics are written and an error exits.
+#[cfg(feature = "zig")]
+pub(crate) fn zig_translate_header(cli: &Cli, path: &str) -> String {
+    let mut front = cli.front.clone();
+    front.zig_translate_c = true;
+    let sources = [path.to_string()];
+    let reloc_opts =
+        cli.codegen
+            .relocatable_options(cli.front.optimize, pic_link_default(cli), &cli.front.diag);
+    let mut cfg = CompileCfg::new(cli, reloc_opts, &sources, None);
+    (cfg.front, cfg.deps) = (&front, None);
+    let mut log = TuLog::default();
+    let res = translate_tu(path, None, &cfg, &mut log);
+    log.flush();
+    match res {
+        Ok(p) => p.zig_translation,
+        Err(()) => std::process::exit(1),
+    }
 }
 
 /// `--dump-enumerators`: one `<name>\t<value>` line per enumeration
@@ -330,7 +374,7 @@ pub(crate) fn build_archive(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
     build_archive_inner(cli, inputs, stdin, Vec::new());
 }
 
-#[cfg(feature = "modula2")]
+#[cfg(any(feature = "modula2", feature = "fortran"))]
 pub(crate) fn build_archive_with_prebuilt(
     cli: &Cli,
     inputs: &Inputs,
@@ -352,9 +396,9 @@ fn build_archive_inner(
         archives,
         ..
     } = inputs;
-    if !archives.is_empty() || cli.link.lib_names().next().is_some() {
+    if !archives.is_empty() || cli.link.names_libraries() {
         eprintln!(
-            "badc: --ar can't be combined with archive inputs / -l flags \
+            "badc: --ar can't be combined with archive inputs / -l and -framework flags \
              (the archive is an output, not a link target)"
         );
         std::process::exit(1);

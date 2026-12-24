@@ -28,7 +28,6 @@
 #endif
 
 /* C99 7.1.4p1: a library function may also be defined as a macro. */
-#undef atexit
 #undef longjmp
 
 /* C99 7.4 <ctype.h> */

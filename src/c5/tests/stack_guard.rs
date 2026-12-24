@@ -9,7 +9,7 @@
 //! whole fixture corpus and asserts the property holds instruction by
 //! instruction.
 
-use crate::c5::codegen::ssa::emit_common::{MAX_UNPROBED_STACK_STEP, STACK_PROBE_PAGE};
+use crate::badc_codegen::ssa::emit_common::{MAX_UNPROBED_STACK_STEP, STACK_PROBE_PAGE};
 use crate::{Compiler, NativeOptions, Target};
 
 /// One stack-pointer decrement found in emitted text.
@@ -25,7 +25,9 @@ struct Decrement {
 /// Decode every `sub rsp, imm` in `text`. `48 81 EC id` is the imm32
 /// form the prologue and the call-argument lowering emit; `48 83 EC ib`
 /// is the sign-extended imm8 form the table-driven path can pick. A
-/// following `48 C7 04 24 id` is the probe store (`movq $0, (%rsp)`).
+/// following `48 C7 04 24 id` is the probe store (`movq $0, (%rsp)`), after
+/// any `es`, `cs`, `ss` or `ds` prefixes, which 64-bit mode ignores and
+/// branch-group padding places.
 ///
 /// `and rsp, -A` (`48 83 E4 ib` / `48 81 E4 id`), the over-aligned-object
 /// realignment, is counted as a decrement of its worst case `A - 1` bytes:
@@ -55,10 +57,13 @@ fn x86_64_decrements(text: &[u8]) -> Vec<Decrement> {
             }
         };
         let after = i + len;
+        let segments = (text[after..].iter())
+            .take_while(|&&b| matches!(b, 0x26 | 0x2E | 0x36 | 0x3E))
+            .count();
         out.push(Decrement {
             at: i,
             bytes,
-            probed: text[after..].starts_with(PROBE),
+            probed: text[after + segments..].starts_with(PROBE),
         });
         i = after;
     }
@@ -126,7 +131,7 @@ fn text_for(src: &str, target: Target) -> Option<Vec<u8>> {
         optimize: true,
         ..NativeOptions::default()
     };
-    crate::c5::codegen::lower_for(&program, target, opts)
+    crate::badc_codegen::lower_for(&program, target, opts)
         .ok()
         .map(|b| b.text)
 }

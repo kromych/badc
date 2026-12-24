@@ -1,11 +1,8 @@
 /* A frame that reserves its outgoing argument area once shares it
- * between a call with stack arguments and the binary128 conversions,
- * which save the registers they borrow at [sp, #0] (AAPCS64 Linux).
- * Fourteen values are computed before the conversions and read after
- * them, six of them in borrowed registers at -O, and the call that
- * follows stores its stack arguments in the same bytes. Returns 0
- * when every value matches; where long double is not binary128 the
- * conversions are plain moves and the same values result. */
+ * between a call with stack arguments and the `long double` conversions
+ * around it. Fourteen values are computed before the conversions and
+ * read after them, and the call that follows stores its stack arguments
+ * in the same bytes. Returns 0 when every value matches. */
 
 long double ld[3] = {1.5L, 0.0L, 1e300L};
 static volatile long va = 3, vb = 5;

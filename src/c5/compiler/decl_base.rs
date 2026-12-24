@@ -16,16 +16,22 @@
 //! (cast, `sizeof`, `_Generic`, member, parameter) passes none, and
 //! there a storage-class keyword ends the specifier run.
 
+use crate::c5::token::is_decl_modifier;
 use alloc::format;
+use alloc::string::ToString;
 
-use super::super::codegen::CallConv;
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
-use super::types::{
-    self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
-    is_decl_modifier, long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
+use super::stmt::StmtAttrs;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::symbol::Disuse;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
+    CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
+    long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
 };
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
@@ -150,14 +156,14 @@ impl IntModifiers {
     /// Pick the `char` tag: `signed char`, `unsigned char`, or plain
     /// `char`, the third character type of C99 6.2.5p15, whose loads
     /// extend by the target's implementation-defined signedness
-    /// ([`Target::plain_char_signed`](crate::c5::codegen::Target::plain_char_signed)).
+    /// ([`Target::plain_char_signed`](crate::badc_codegen::target::Target::plain_char_signed)).
     pub fn char_tag(&self, plain_char_signed: bool) -> i64 {
         if self.saw_signed {
             Ty::Char as i64
         } else if self.saw_unsigned {
             unsigned_ty(Ty::Char as i64)
         } else {
-            super::types::plain_char_ty(plain_char_signed)
+            crate::badc_codegen::types::plain_char_ty(plain_char_signed)
         }
     }
 }
@@ -259,11 +265,12 @@ impl Compiler {
         // An attribute may sit between the keyword and the tag
         // (`struct __attribute__((packed)) name`).
         let leading_dllimport = self.pending.attrs.dllimport;
-        let packed = self.skip_attribute_specifiers()?;
+        let (packed, head_deprecated) = self.own_deprecated(Self::skip_attribute_specifiers)?;
         self.dllimport_on_type(leading_dllimport);
         let head_transparent = core::mem::take(&mut self.pending.attrs.transparent_union);
         let head_designated = core::mem::take(&mut self.pending.attrs.designated_init);
         let mut anonymous = false;
+        let name_at = self.site();
         let name = if self.lex.tk == Token::Id {
             let n = self.symbols[self.lex.curr_id_idx].name.clone();
             self.next()?;
@@ -282,20 +289,29 @@ impl Compiler {
             self.structs[id].is_anonymous = anonymous;
             // `struct name { ... } __attribute__((...))`: the attributes
             // follow the body and apply to the aggregate just laid out.
-            self.apply_post_body_attributes(id)?;
+            let ((), post) = self.own_deprecated(|c| c.apply_post_body_attributes(id))?;
             if head_transparent {
                 self.mark_transparent_union(id);
             }
             if head_designated {
                 self.mark_designated_init(id)?;
             }
-            self.settle_tag_redefinition(id, prior)?
+            let id = self.settle_tag_redefinition(id, prior)?;
+            self.deprecate_tag(id, "", head_deprecated.or(post));
+            self.zig_block_tag(id);
+            id
         } else {
             // A trailing attribute on a tag use without a body
             // (`struct name __attribute__((...))`); consume it.
             self.skip_attribute_specifiers()?;
             let standalone = self.lex.tk == ';';
-            self.find_or_forward_declare_struct(&name, is_union, standalone)?
+            let id = self.find_or_forward_declare_struct(&name, is_union, standalone)?;
+            match head_deprecated {
+                Some(_) => self.deprecate_tag(id, "", head_deprecated),
+                None if !standalone => self.note_tag_use(id, name_at),
+                None => {}
+            }
+            id
         };
         self.pending.attrs.align = self.pending.attrs.align.max(leading_align);
         self.pending.attrs.alignas = self.pending.attrs.alignas.max(leading_alignas);
@@ -357,9 +373,9 @@ impl Compiler {
             Some("an array type")
         } else if name.names_function() {
             Some("a function type")
-        } else if super::types::is_atomic_object_ty(name.ty) {
+        } else if crate::badc_codegen::types::is_atomic_object_ty(name.ty) {
             Some("an atomic type")
-        } else if super::types::unqualified_version_ty(name.ty) != name.ty {
+        } else if crate::badc_codegen::types::unqualified_version_ty(name.ty) != name.ty {
             Some("a qualified type")
         } else {
             None
@@ -371,7 +387,7 @@ impl Compiler {
             ));
         }
         self.seed_type_name_carriers(&name)?;
-        let atomic = apply_qual_bits(name.ty, super::types::ATOMIC_BIT);
+        let atomic = apply_qual_bits(name.ty, crate::badc_codegen::types::ATOMIC_BIT);
         self.check_atomic_type(atomic)?;
         Ok(Some(atomic))
     }
@@ -379,10 +395,12 @@ impl Compiler {
     /// Record an `_Atomic` type the unit forms, refusing a qualifier past
     /// the levels the tag records. TODO: those levels.
     pub(super) fn check_atomic_type(&mut self, ty: i64) -> Result<(), C5Error> {
-        if super::types::is_atomic_object_ty(ty) && !self.atomic_types_formed.contains(&ty) {
+        if crate::badc_codegen::types::is_atomic_object_ty(ty)
+            && !self.atomic_types_formed.contains(&ty)
+        {
             self.atomic_types_formed.push(ty);
         }
-        if super::types::atomic_unrecorded(ty) {
+        if crate::badc_codegen::types::atomic_unrecorded(ty) {
             return Err(self.compile_err(
                 Code::UNSUPPORTED,
                 "an `_Atomic` qualifier on a pointer derivation past the fourth is not supported",
@@ -416,6 +434,9 @@ impl Compiler {
     /// reads, as a typedef of the named type would: an array's bounds, the
     /// function type the name denotes or leads to, the alignment.
     fn seed_type_name_carriers(&mut self, name: &super::expr::TypeName) -> Result<(), C5Error> {
+        if name.typedef.is_some() {
+            self.pending.spell_base_typedef = name.typedef;
+        }
         // TODO: a declaration through a variably modified type, whose size
         // the declaration would store when it is reached.
         if name.vla.is_some() {
@@ -768,14 +789,14 @@ impl Compiler {
         label: alloc::string::String,
     ) -> Result<(), C5Error> {
         let format = self.target.binary_format();
-        let name = crate::c5::asm::asm_symbol_name(format, &label).into_owned();
+        let name = crate::badc_codegen::asm::asm_symbol_name(format, &label).into_owned();
         if let Some(prev) = &self.symbols[id_idx].asm_name
             && *prev != name
         {
             let msg = format!(
                 "conflicting assembler name `{label}` for `{}`, already declared as `{}`",
                 self.symbols[id_idx].name,
-                crate::c5::asm::asm_symbol_spelling(format, prev)
+                crate::badc_codegen::asm::asm_symbol_spelling(format, prev)
             );
             return Err(self.compile_err(Code::INVALID_DECLARATION, msg));
         }
@@ -797,7 +818,7 @@ impl Compiler {
         static_duration: bool,
     ) -> Result<
         (
-            Option<crate::c5::symbol::AsmRegister>,
+            Option<crate::badc_codegen::symbol::AsmRegister>,
             Option<alloc::string::String>,
         ),
         C5Error,
@@ -842,7 +863,7 @@ impl Compiler {
         is_extern: bool,
     ) -> Result<
         (
-            Option<crate::c5::symbol::AsmRegister>,
+            Option<crate::badc_codegen::symbol::AsmRegister>,
             Option<alloc::string::String>,
         ),
         C5Error,
@@ -856,9 +877,9 @@ impl Compiler {
     /// initializer before the declaration parse consumes it.
     pub(super) fn check_register_asm_init(
         &self,
-        reg: Option<crate::c5::symbol::AsmRegister>,
+        reg: Option<crate::badc_codegen::symbol::AsmRegister>,
     ) -> Result<(), C5Error> {
-        use crate::c5::symbol::AsmRegister as R;
+        use crate::badc_codegen::symbol::AsmRegister as R;
         if matches!(reg, Some(R::StackPointer | R::FramePointer)) && self.lex.tk == Token::Assign {
             return Err(self.compile_err(
                 Code::INVALID_DECLARATION,
@@ -880,7 +901,7 @@ impl Compiler {
         &mut self,
         id_idx: usize,
         ty: i64,
-        reg: crate::c5::symbol::AsmRegister,
+        reg: crate::badc_codegen::symbol::AsmRegister,
     ) -> Result<(), C5Error> {
         // A function block-scope declarations left on the slot is a prior
         // declaration too.
@@ -907,10 +928,10 @@ impl Compiler {
         }
         // The platform register is read at the variable's width, which its
         // 64-bit `x18` and 32-bit `w18` views give an integer or pointer.
-        let fits = !super::types::is_struct_value_ty(ty)
-            && !super::types::is_float_ty(ty)
+        let fits = !crate::badc_codegen::types::is_struct_value_ty(ty)
+            && !crate::badc_codegen::types::is_float_ty(ty)
             && matches!(self.size_of_type(ty), 4 | 8);
-        if matches!(reg, crate::c5::symbol::AsmRegister::Gp(_)) && !fits {
+        if matches!(reg, crate::badc_codegen::symbol::AsmRegister::Gp(_)) && !fits {
             return Err(self.compile_err(
                 Code::INVALID_DECLARATION,
                 "size of register `x18` does not match variable size",
@@ -932,7 +953,7 @@ impl Compiler {
         // The binding is the outermost scope: make the saved binding the
         // binding itself so the per-function `Loc` cleanup restore (and any
         // block-scope shadowing) round-trips back to it.
-        sym.outer = crate::c5::symbol::ScopedBinding::of(sym);
+        sym.outer = crate::badc_codegen::symbol::ScopedBinding::of(sym);
         Ok(())
     }
 
@@ -944,7 +965,8 @@ impl Compiler {
     /// aarch64 the encoders stage large immediates and veneers through
     /// x16 / x17 unconditionally and x18 is the platform register on the
     /// supported OS ABIs, so a block-scope binding of those three is
-    /// rejected. Non-general-purpose registers are rejected on both.
+    /// rejected. A block-scope binding may also name a SIMD register,
+    /// `xmm0`-`xmm15` or AArch64 `vN` / `qN` / `dN` / `sN`.
     ///
     /// A file-scope binding holds its register for the whole unit, so it
     /// takes only a register no function allocates: the stack and frame
@@ -954,8 +976,14 @@ impl Compiler {
         &self,
         name: &str,
         file_scope: bool,
-    ) -> Result<crate::c5::symbol::AsmRegister, C5Error> {
-        use crate::c5::symbol::AsmRegister as R;
+    ) -> Result<crate::badc_codegen::symbol::AsmRegister, C5Error> {
+        use crate::badc_codegen::symbol::AsmRegister as R;
+        if self.target.is_wasm() {
+            return Err(self.compile_err(
+                Code::UNSUPPORTED,
+                "explicit register variables are not supported for WebAssembly",
+            ));
+        }
         let n = name.trim_start_matches('%');
         let aarch64 = matches!(
             self.target,
@@ -997,7 +1025,7 @@ impl Compiler {
                             }
                             Some(R::Gp(i))
                         } else {
-                            None
+                            simd_number(m, &["v", "q", "d", "s"], 31).map(R::Simd)
                         }
                     }
                 }
@@ -1019,7 +1047,7 @@ impl Compiler {
                     "r13" | "r13d" => Some(R::Gp(13)),
                     "r14" | "r14d" => Some(R::Gp(14)),
                     "r15" | "r15d" => Some(R::Gp(15)),
-                    _ => None,
+                    _ => simd_number(n, &["xmm"], 15).map(R::Simd),
                 }
             };
         let reg = resolved.ok_or_else(|| {
@@ -1034,6 +1062,7 @@ impl Compiler {
         let reserved = match reg {
             R::StackPointer | R::FramePointer => true,
             R::Gp(i) => aarch64 && i == 18 && self.target.reserves_platform_register(),
+            R::Simd(_) => false,
         };
         if file_scope && !reserved {
             return Err(self.compile_err(
@@ -1097,23 +1126,9 @@ impl Compiler {
         Ok(ty)
     }
 
-    /// Set the flag naming the attribute at the cursor. Other names are
-    /// ignored. The caller passes a fresh set per attribute: the three
-    /// flags that take an operand must be read back before the next name.
-    fn note_attribute_name(&self, f: &mut AttrFlags) {
-        use crate::c5::attr::{Attr, attribute};
-        // Under <stdnoreturn.h> the `noreturn` attribute name expands to
-        // the `_Noreturn` keyword; otherwise it is an identifier.
-        if self.lex.tk == Token::Noreturn {
-            f.noreturn = true;
-            return;
-        }
-        if self.lex.tk != Token::Id {
-            return;
-        }
-        let Some(a) = attribute(&self.symbols[self.lex.curr_id_idx].name) else {
-            return;
-        };
+    /// Record a recognized attribute before parsing its operands.
+    fn note_attribute_name(&self, f: &mut AttrFlags, a: crate::c5::attr::Attr) {
+        use crate::c5::attr::Attr;
         match a {
             Attr::Packed => f.packed = true,
             Attr::Unused => f.maybe_unused = true,
@@ -1137,7 +1152,8 @@ impl Compiler {
             Attr::Weak => f.weak = true,
             // A weak reference on Darwin; ignored on other object formats.
             Attr::WeakImport => {
-                f.weak |= self.target.binary_format() == super::super::codegen::BinaryFormat::MachO
+                f.weak |=
+                    self.target.binary_format() == crate::badc_codegen::target::BinaryFormat::MachO
             }
             Attr::Selectany => f.selectany = true,
             Attr::Used => f.used = true,
@@ -1164,19 +1180,17 @@ impl Compiler {
             | Attr::Nonnull
             | Attr::ReturnsNonnull
             | Attr::AddressSpace
+            | Attr::Deprecated
+            | Attr::Availability
+            | Attr::Unavailable
+            | Attr::ImportModule
+            | Attr::ImportName
+            | Attr::ExportName
+            | Attr::Fallthrough
             | Attr::Accepted => {}
         }
     }
 
-    /// Consume a run of declaration decorators -- GNU C
-    /// `__attribute__ (( ... ))` / `__declspec ( ... )` / `_Alignas
-    /// ( ... )` and C23 `[[ ... ]]` -- if any. Returns true when one
-    /// names the `packed` attribute, which sets an aggregate's layout;
-    /// `maybe_unused` / `unused` is recorded on `pending.attrs.maybe_unused`.
-    /// Every other decorator is an advisory hint the dialect does not act
-    /// on and is discarded. The payload is matched by balance, so any
-    /// parenthesis depth and content -- nested calls, string literals,
-    /// comma lists -- is consumed.
     /// True when the cursor is at an attribute-specifier: a GNU/MSVC
     /// keyword (`__attribute__`, `__declspec`, `_Alignas`) or a C23
     /// `[[` sequence (6.7.13). `[[` is unambiguous -- no C99 declarator
@@ -1187,7 +1201,16 @@ impl Compiler {
             || (self.lex.tk == Token::Brak && self.lex.peek_after_whitespace(b'['))
     }
 
+    /// Consume the declaration's attribute specifiers and report `packed`.
     pub(super) fn skip_attribute_specifiers(&mut self) -> Result<bool, C5Error> {
+        self.parse_attribute_specifiers(None)
+    }
+
+    /// At a block item or statement, record the statement attributes too.
+    pub(super) fn parse_attribute_specifiers(
+        &mut self,
+        stmt: Option<&mut StmtAttrs>,
+    ) -> Result<bool, C5Error> {
         if !self.at_attribute_specifier() {
             return Ok(false);
         }
@@ -1197,7 +1220,7 @@ impl Compiler {
         // untouched (`typeof("") d __attribute__((aligned(sizeof(T))))`
         // keeps its array type).
         let carriers = self.pending.take_decl_type_carriers();
-        let r = self.skip_attribute_specifiers_inner();
+        let r = self.skip_attribute_specifiers_inner(stmt);
         self.pending.restore_decl_type_carriers(carriers);
         r
     }
@@ -1209,16 +1232,29 @@ impl Compiler {
     fn parse_attribute_item(
         &mut self,
         attrs: &mut AttrFlags,
+        stmt: Option<&mut StmtAttrs>,
         align: &mut i64,
         vector_size: &mut i64,
         init_priority: &mut Option<u32>,
     ) -> Result<(), C5Error> {
-        // Read the name before the `&mut self` calls below
-        // release the symbol borrow.
-        let named = (self.lex.tk == Token::Id)
-            .then(|| crate::c5::attr::attribute(&self.symbols[self.lex.curr_id_idx].name))
-            .flatten();
-        use crate::c5::attr::Attr;
+        use crate::c5::attr::{Attr, attribute};
+        let item = if self.lex.tk == Token::Id {
+            attribute(&self.symbols[self.lex.curr_id_idx].name)
+        } else if self.lex.tk == Token::Noreturn {
+            // <stdnoreturn.h> expands `noreturn` to the keyword.
+            Some(("noreturn", Attr::Noreturn))
+        } else {
+            None
+        };
+        let mut seen = AttrFlags::default();
+        if let Some((name, attr)) = item {
+            self.note_attribute_name(&mut seen, attr);
+            attrs.merge_names(&seen);
+            if let Some(stmt) = stmt {
+                stmt.push((name, attr, self.site()));
+            }
+        }
+        let named = item.map(|(_, attr)| attr);
         let is_vector_size = named == Some(Attr::VectorSize);
         let is_mode = named == Some(Attr::Mode);
         let is_cleanup = named == Some(Attr::Cleanup);
@@ -1227,6 +1263,15 @@ impl Compiler {
         let is_visibility = named == Some(Attr::Visibility);
         let is_patchable_entry = named == Some(Attr::PatchableFunctionEntry);
         let is_address_space = named == Some(Attr::AddressSpace);
+        let is_deprecated = named == Some(Attr::Deprecated);
+        let is_availability = named == Some(Attr::Availability);
+        let is_unavailable = named == Some(Attr::Unavailable);
+        let wasm_str_attr = match named {
+            Some(Attr::ImportModule) => Some("import_module"),
+            Some(Attr::ImportName) => Some("import_name"),
+            Some(Attr::ExportName) => Some("export_name"),
+            _ => None,
+        };
         // Where `nonnull` / `returns_nonnull` is written, which
         // a sanitizer report's note names.
         let nonnull_at = matches!(named, Some(Attr::Nonnull | Attr::ReturnsNonnull)).then(|| {
@@ -1235,9 +1280,6 @@ impl Compiler {
         });
         let call_diagnostic = (named == Some(Attr::CallDiagnostic))
             .then(|| self.symbols[self.lex.curr_id_idx].name.trim_matches('_') == "error");
-        let mut seen = AttrFlags::default();
-        self.note_attribute_name(&mut seen);
-        attrs.merge_names(&seen);
         self.next()?;
         if seen.aligned {
             if self.lex.tk == '(' {
@@ -1280,14 +1322,65 @@ impl Compiler {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `mode` operand"));
             }
             self.next()?;
+        } else if is_availability && self.lex.tk == '(' {
+            self.parse_availability()?;
+        } else if is_unavailable {
+            let mut why = alloc::string::String::new();
+            if self.lex.tk == '(' {
+                self.next()?;
+                why = self.parse_attribute_string_operand("unavailable")?;
+                if self.lex.tk != ')' {
+                    let text = "`)` expected after `unavailable` operand";
+                    return Err(self.compile_err(Code::SYNTAX, text));
+                }
+                self.next()?;
+            }
+            self.note_disuse(Disuse {
+                unavailable: true,
+                message: why.into(),
+            });
+        } else if is_deprecated {
+            let mut message = alloc::string::String::new();
+            if self.lex.tk == '(' {
+                self.next()?;
+                message = self.parse_attribute_string_operand("deprecated")?;
+                if self.lex.tk != ')' {
+                    let text = "`)` expected after `deprecated` operand";
+                    return Err(self.compile_err(Code::SYNTAX, text));
+                }
+                self.next()?;
+            }
+            self.note_disuse(Disuse {
+                unavailable: false,
+                message: message.into(),
+            });
         } else if is_section && self.lex.tk == '(' {
             // `section("name")`: place the declared symbol's
             // bytes in the named object section.
             self.next()?; // `(`
             let name = self.parse_attribute_string_operand("section")?;
+            let name = self.section_operand(name)?;
             self.pending.attrs.section = Some(name);
             if self.lex.tk != ')' {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `section` operand"));
+            }
+            self.next()?;
+        } else if let Some(attr_name) = wasm_str_attr
+            && self.lex.tk == '('
+        {
+            self.next()?; // `(`
+            let val = self.parse_attribute_string_operand(attr_name)?;
+            match named {
+                Some(Attr::ImportModule) => self.pending.attrs.import_module = Some(val),
+                Some(Attr::ImportName) => self.pending.attrs.import_name = Some(val),
+                Some(Attr::ExportName) => self.pending.attrs.export_name = Some(val),
+                _ => {}
+            }
+            if self.lex.tk != ')' {
+                return Err(self.compile_err(
+                    Code::SYNTAX,
+                    format!("`)` expected after `{attr_name}` operand"),
+                ));
             }
             self.next()?;
         } else if let Some(error) = call_diagnostic
@@ -1380,7 +1473,7 @@ impl Compiler {
             // `#pragma GCC visibility` extent.
             self.next()?; // `(`
             let vis = self.parse_attribute_string_operand("visibility")?;
-            let Some(vis) = crate::c5::program::SymVisibility::from_gcc_name(&vis) else {
+            let Some(vis) = crate::badc_codegen::program::SymVisibility::from_gcc_name(&vis) else {
                 return Err(self.compile_err(
                     Code::INVALID_DECLARATION,
                     format!(
@@ -1433,7 +1526,10 @@ impl Compiler {
         Ok(())
     }
 
-    fn skip_attribute_specifiers_inner(&mut self) -> Result<bool, C5Error> {
+    fn skip_attribute_specifiers_inner(
+        &mut self,
+        mut stmt: Option<&mut StmtAttrs>,
+    ) -> Result<bool, C5Error> {
         let mut attrs = AttrFlags::default();
         let mut align: i64 = 0;
         let mut alignas_align: i64 = 0;
@@ -1510,6 +1606,9 @@ impl Compiler {
                     } else if depth == list_depth && self.lex.tk == ',' {
                         listed = false;
                         self.next()?;
+                    } else if depth > list_depth.max(1) {
+                        // An operand of an attribute the item did not read.
+                        self.next()?;
                     } else {
                         if depth == list_depth {
                             if listed {
@@ -1519,6 +1618,7 @@ impl Compiler {
                         }
                         self.parse_attribute_item(
                             &mut attrs,
+                            stmt.as_deref_mut(),
                             &mut align,
                             &mut vector_size,
                             &mut init_priority,
@@ -1558,15 +1658,17 @@ impl Compiler {
                         break;
                     } else if self.lex.tk == 0 {
                         return Err(self.compile_err(Code::SYNTAX, "unterminated `[[` attribute"));
+                    } else if depth > 0 {
+                        // An operand of an attribute the item did not read.
+                        self.next()?;
                     } else {
-                        if depth == 0 {
-                            if listed {
-                                return Err(self.attribute_separator_error("]]"));
-                            }
-                            listed = true;
+                        if listed {
+                            return Err(self.attribute_separator_error("]]"));
                         }
+                        listed = true;
                         self.parse_attribute_item(
                             &mut attrs,
+                            stmt.as_deref_mut(),
                             &mut align,
                             &mut vector_size,
                             &mut init_priority,
@@ -1692,7 +1794,7 @@ impl Compiler {
     /// is `("...")`. The current token is the opening `"`; on return
     /// the cursor is at the token after the literal. Adjacent literals
     /// concatenate (C99 5.1.1.2 phase 6).
-    fn parse_attribute_string_operand(
+    pub(super) fn parse_attribute_string_operand(
         &mut self,
         attr: &str,
     ) -> Result<alloc::string::String, C5Error> {
@@ -1713,6 +1815,28 @@ impl Compiler {
             bytes.pop();
         }
         Ok(alloc::string::String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// A `section` operand as the target reads it: on Mach-O, one with a
+    /// comma is a section specifier, kept in one spelling.
+    fn section_operand(
+        &self,
+        name: alloc::string::String,
+    ) -> Result<alloc::string::String, C5Error> {
+        use crate::badc_codegen::target::BinaryFormat;
+        if self.target.binary_format() != BinaryFormat::MachO || !name.contains(',') {
+            return Ok(name);
+        }
+        let spec = crate::badc_codegen::mach_o_name::MachOSection::parse(&name).map_err(|why| {
+            let text = format!(
+                "argument to `section` is not valid for this target: \
+                 mach-o section specifier {why}"
+            );
+            self.compile_err(Code::INVALID_DECLARATION, text)
+        })?;
+        spec.elf_form(false)
+            .map_err(|text| self.compile_err(Code::UNSUPPORTED, text))?;
+        Ok(spec.to_string())
     }
 
     /// Parse the operand of `__attribute__((mode(M)))` and return the
@@ -1802,7 +1926,7 @@ impl Compiler {
             // `VOID_BIT` (see `types::void_ty`); `base_was_void` feeds
             // the function-decl path's `returns_void`.
             self.pending.base_was_void = true;
-            super::types::void_ty()
+            crate::badc_codegen::types::void_ty()
         } else if self.lex.tk == Token::Float {
             self.next()?;
             Ty::Float as i64
@@ -1834,10 +1958,10 @@ impl Compiler {
         match self.symbols[self.lex.curr_id_idx].name.as_str() {
             "volatile" | "__volatile" | "__volatile__" => VOLATILE_BIT,
             "const" | "__const" | "__const__" => CONST_BIT,
-            "_Atomic" => super::types::ATOMIC_BIT,
+            "_Atomic" => crate::badc_codegen::types::ATOMIC_BIT,
             "__seg_gs" => SEG_GS_BIT,
             "__seg_fs" => SEG_FS_BIT,
-            "__ptr32" => super::types::PTR32_SPACE,
+            "__ptr32" => crate::badc_codegen::types::PTR32_SPACE,
             _ => 0,
         }
     }
@@ -1854,7 +1978,7 @@ impl Compiler {
         *uptr |= self.symbols[self.lex.curr_id_idx].name == "__uptr";
         let ty = apply_qual_bits(ty, self.lex_qualifier_bits());
         self.check_atomic_type(ty)?;
-        if *uptr && super::types::is_ptr32_ty(ty) {
+        if *uptr && crate::badc_codegen::types::is_ptr32_ty(ty) {
             return Err(self.compile_err(
                 Code::UNSUPPORTED,
                 "a zero-extended (`__uptr`) `__ptr32` pointer is not supported",
@@ -1866,7 +1990,7 @@ impl Compiler {
 
     /// C: `__ptr32` follows the `*` of the pointer it narrows.
     pub(super) fn check_ptr32_placement(&self, ty: i64) -> Result<(), C5Error> {
-        match super::types::ptr32_misplaced(ty) {
+        match crate::badc_codegen::types::ptr32_misplaced(ty) {
             Some(text) => Err(self.compile_err(Code::INVALID_DECLARATION, text)),
             None => Ok(()),
         }
@@ -1905,10 +2029,10 @@ impl Compiler {
     /// once the moment the base type is complete. The second call has
     /// to precede the declarator, which can nest a parse of its own
     /// (an inner parameter list, a `sizeof` in an array bound).
-    pub(super) fn take_base_spelling(&mut self) -> crate::c5::symbol::DeclSpelling {
+    pub(super) fn take_base_spelling(&mut self) -> crate::badc_codegen::symbol::DeclSpelling {
         let (addr_space, addr_space_level) =
             core::mem::take(&mut self.pending.spell_base_addr_space);
-        crate::c5::symbol::DeclSpelling {
+        crate::badc_codegen::symbol::DeclSpelling {
             typedef: self.pending.spell_base_typedef.take(),
             base_const: core::mem::take(&mut self.pending.spell_base_const),
             base_restrict: core::mem::take(&mut self.pending.spell_base_restrict),
@@ -1924,14 +2048,14 @@ impl Compiler {
     /// derivation.
     pub(super) fn decl_spelling(
         &self,
-        base: crate::c5::symbol::DeclSpelling,
-    ) -> crate::c5::symbol::DeclSpelling {
+        base: crate::badc_codegen::symbol::DeclSpelling,
+    ) -> crate::badc_codegen::symbol::DeclSpelling {
         let (addr_space, addr_space_level) = if self.pending.declarator_addr_space.0 != 0 {
             self.pending.declarator_addr_space
         } else {
             (base.addr_space, base.addr_space_level)
         };
-        crate::c5::symbol::DeclSpelling {
+        crate::badc_codegen::symbol::DeclSpelling {
             outer_const: self.pending.declarator_outer_const,
             outer_restrict: self.pending.declarator_outer_restrict,
             addr_space,
@@ -2066,23 +2190,31 @@ impl Compiler {
             // `enum [Tag] [{ ... }]` is `int`, or the packed underlying type
             // for `enum __attribute__((packed))`; the shared parse_enum_decl
             // captures the tag + body for DWARF.
+            let at = self.zig_site();
             let (ty, tag) = self.parse_enum_decl()?;
+            self.zig_note_tag(ty, at);
             enum_tag = tag;
             ty
         } else if self.lex.tk == Token::Struct || self.lex.tk == Token::Union {
-            self.parse_aggregate_base_type()?
+            let at = self.zig_site();
+            let ty = self.parse_aggregate_base_type()?;
+            self.zig_note_tag(ty, at);
+            ty
         } else if self.is_lex_int128_spelling() {
             // GNU C `__int128` / `__int128_t` / `__uint128_t` (and, through the
             // modifier soup, `unsigned __int128`): a 16-byte integer type,
             // modeled as a 16-byte aggregate for layout / sizeof / copy.
             let tag = self.lex_int128_tag(m.saw_unsigned);
+            self.zig_spell_implicit_typedef(tag);
             self.next()?;
             tag
         } else if self.is_lex_va_list_spelling() {
             // GNU C `__builtin_va_list`: the target's `va_list`
             // representation, usable with no header.
+            let tag = self.builtin_va_list_tag();
+            self.zig_spell_implicit_typedef(tag);
             self.next()?;
-            self.builtin_va_list_tag()
+            tag
         } else if let Some(sve) = self.lex_sve_type() {
             let tag = self.sve_type_tag(sve);
             self.next()?;
@@ -2249,7 +2381,7 @@ impl Compiler {
     pub(super) fn report_implicit_int(
         &mut self,
         what: ImplicitInt,
-        at: super::Site,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<(), C5Error> {
         let name = |c: &Self, idx: usize| c.symbols[idx].name.clone();
         let text = match what {
@@ -2285,6 +2417,10 @@ impl Compiler {
     /// Consumes the identifier.
     pub(super) fn typedef_name_base_type(&mut self) -> Result<(i64, Option<u32>), C5Error> {
         let idx = self.lex.curr_id_idx;
+        if let Some(m) = self.symbols[idx].binding.deprecated.clone() {
+            let name = self.symbols[idx].name.clone();
+            self.note_deprecated_type(&name, &m, self.site());
+        }
         let (aliased, enum_tag) = (
             self.symbols[idx].type_,
             self.symbols[idx].incomplete_enum_tag,
@@ -2365,4 +2501,12 @@ impl Compiler {
         }
         Ok((saw_int_mod, qual_bits))
     }
+}
+
+/// The number of SIMD register `name` with one of the `prefixes`, up to
+/// `last`.
+fn simd_number(name: &str, prefixes: &[&str], last: u8) -> Option<u8> {
+    let digits = prefixes.iter().find_map(|p| name.strip_prefix(p))?;
+    let plain = !digits.is_empty() && (digits == "0" || !digits.starts_with('0'));
+    digits.parse().ok().filter(|&i| plain && i <= last)
 }

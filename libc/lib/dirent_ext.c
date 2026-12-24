@@ -10,7 +10,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 struct __c5_DIR {
     HANDLE find;           // the search, INVALID_HANDLE_VALUE when none is open

@@ -1,18 +1,27 @@
-// <uchar.h>'s conversions (C17 7.28.1) on macOS and Windows, whose C
-// libraries define none of them. The multibyte encodings both libraries
+// <uchar.h>'s conversions (C17 7.28.1) on macOS and Windows, where neither
+// libSystem nor msvcrt.dll defines them. The multibyte encodings both
 // provide are stateless, so each conversion runs `mbrtowc` / `wcrtomb` from
 // the initial state; the caller's `mbstate_t` holds what spans calls: the
 // bytes of an incomplete character, the low surrogate `mbrtoc16` still owes
 // and the high surrogate `c16rtomb` waits to pair. Elsewhere the file is
 // empty; the link offers it like an archive member.
 
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__wasi__)
 
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
 #include <uchar.h>
 #include <wchar.h>
+
+// On Windows <uchar.h> names the conversions `__c5_X` (__badc_crt.h); on
+// macOS they keep their names.
+#ifndef _WIN32
+#define __c5_mbrtoc16 mbrtoc16
+#define __c5_c16rtomb c16rtomb
+#define __c5_mbrtoc32 mbrtoc32
+#define __c5_c32rtomb c32rtomb
+#endif
 
 struct state {
     unsigned char held;
@@ -71,7 +80,7 @@ static size_t encode(char *s, char32_t c) {
     return wcrtomb(s, (wchar_t)c, &initial);
 }
 
-size_t mbrtoc32(char32_t *pc32, const char *s, size_t n, mbstate_t *ps) {
+size_t __c5_mbrtoc32(char32_t *pc32, const char *s, size_t n, mbstate_t *ps) {
     static mbstate_t internal;
     struct state *st = state_of(ps, &internal);
     if (!s) {
@@ -86,7 +95,7 @@ size_t mbrtoc32(char32_t *pc32, const char *s, size_t n, mbstate_t *ps) {
     return r;
 }
 
-size_t mbrtoc16(char16_t *pc16, const char *s, size_t n, mbstate_t *ps) {
+size_t __c5_mbrtoc16(char16_t *pc16, const char *s, size_t n, mbstate_t *ps) {
     static mbstate_t internal;
     struct state *st = state_of(ps, &internal);
     if (!s) {
@@ -113,7 +122,7 @@ size_t mbrtoc16(char16_t *pc16, const char *s, size_t n, mbstate_t *ps) {
     return r;
 }
 
-size_t c32rtomb(char *s, char32_t c32, mbstate_t *ps) {
+size_t __c5_c32rtomb(char *s, char32_t c32, mbstate_t *ps) {
     char buf[MB_LEN_MAX];
     (void)ps;
     if (!s) {
@@ -123,7 +132,7 @@ size_t c32rtomb(char *s, char32_t c32, mbstate_t *ps) {
     return encode(s, c32);
 }
 
-size_t c16rtomb(char *s, char16_t c16, mbstate_t *ps) {
+size_t __c5_c16rtomb(char *s, char16_t c16, mbstate_t *ps) {
     static mbstate_t internal;
     struct state *st = state_of(ps, &internal);
     char buf[MB_LEN_MAX];
@@ -144,5 +153,18 @@ size_t c16rtomb(char *s, char16_t c16, mbstate_t *ps) {
     }
     return encode(s, c16);
 }
+
+#ifdef _WIN32
+// The plain names, which answer a program that declares one itself when no
+// library on the line exports it (__badc_crt.h).
+__typeof__(__c5_c16rtomb) __c5_weak_c16rtomb __asm__("c16rtomb")
+    __attribute__((weak, alias("__c5_c16rtomb")));
+__typeof__(__c5_c32rtomb) __c5_weak_c32rtomb __asm__("c32rtomb")
+    __attribute__((weak, alias("__c5_c32rtomb")));
+__typeof__(__c5_mbrtoc16) __c5_weak_mbrtoc16 __asm__("mbrtoc16")
+    __attribute__((weak, alias("__c5_mbrtoc16")));
+__typeof__(__c5_mbrtoc32) __c5_weak_mbrtoc32 __asm__("mbrtoc32")
+    __attribute__((weak, alias("__c5_mbrtoc32")));
+#endif
 
 #endif

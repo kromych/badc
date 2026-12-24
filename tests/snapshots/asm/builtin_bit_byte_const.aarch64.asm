@@ -37,8 +37,8 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x0, #0x5678             // =22136
                	movk	x0, #0x1234, lsl #16
-               	stur	w0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldr	w0, [sp, #0x8]
                	rev	w0, w0
                	mov	x17, #0x3412            // =13330
                	movk	x17, #0x7856, lsl #16
@@ -49,8 +49,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x1234             // =4660
-               	sturh	w0, [x29, #-0x10]
-               	ldurh	w0, [x29, #-0x10]
+               	strh	w0, [sp]
+               	ldrh	w0, [sp]
                	rev	w0, w0
                	lsr	w0, w0, #16
                	mov	x17, #0x3412            // =13330

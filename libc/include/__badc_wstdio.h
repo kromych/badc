@@ -2,9 +2,10 @@
 // <stdio.h> and <wchar.h> both include, with its prototypes; mingw-w64
 // declares them in both headers too. Each binds to msvcrt.dll, which exports
 // it on both targets, but for these:
-// - The twelve C99 formatters and scanners are libc/lib/printf_ext.c's and
+// - The twelve C99 formatters and scanners are libc/lib/wprintf_ext.c's and
 //   libc/lib/scanf_ext.c's.
-// - _getws comes from ucrtbase.dll on arm64, whose msvcrt.dll lacks it.
+// - On arm64, whose msvcrt.dll lacks _getws, libc/lib/ucrt_stdio.c
+//   defines it.
 // _swprintf and _vswprintf are msvcrt.dll's forms without a count. The
 // UCRT's stdio entry points (__stdio_common_*) are <__badc_ucrt_stdio.h>'s;
 // its _nolock forms and _getws_s are ucrtbase.dll's alone and are not
@@ -12,6 +13,8 @@
 // behind them.
 
 #pragma once
+
+#include <__badc_crt.h>
 
 #ifdef _WIN32
 
@@ -43,10 +46,7 @@ wint_t _fputwchar(wchar_t _Character);
 wchar_t *fgetws(wchar_t *_Buffer, int _BufferCount, struct __c5_FILE *_Stream);
 #pragma binding(msvcrt::fputws, "fputws")
 int fputws(const wchar_t *_Buffer, struct __c5_FILE *_Stream);
-#if defined(__aarch64__)
-#pragma dylib(ucrtbase, "ucrtbase.dll")
-#pragma binding(ucrtbase::_getws, "_getws")
-#else
+#ifndef __aarch64__
 #pragma binding(msvcrt::_getws, "_getws")
 #endif
 wchar_t *_getws(wchar_t *_Buffer);
@@ -80,18 +80,20 @@ wchar_t *_wtmpnam(wchar_t *_Buffer);
 #pragma binding(msvcrt::_wtmpnam_s, "_wtmpnam_s")
 errno_t _wtmpnam_s(wchar_t *_Buffer, size_t _BufferCount);
 
-int fwprintf(struct __c5_FILE *_Stream, const wchar_t *_Format, ...);
-int vfwprintf(struct __c5_FILE *_Stream, const wchar_t *_Format, __builtin_va_list _ArgList);
-int wprintf(const wchar_t *_Format, ...);
-int vwprintf(const wchar_t *_Format, __builtin_va_list _ArgList);
-int swprintf(wchar_t *_Buffer, size_t _BufferCount, const wchar_t *_Format, ...);
+int fwprintf(struct __c5_FILE *_Stream, const wchar_t *_Format, ...) __BADC_CRT(fwprintf);
+int vfwprintf(struct __c5_FILE *_Stream, const wchar_t *_Format,
+              __builtin_va_list _ArgList) __BADC_CRT(vfwprintf);
+int wprintf(const wchar_t *_Format, ...) __BADC_CRT(wprintf);
+int vwprintf(const wchar_t *_Format, __builtin_va_list _ArgList) __BADC_CRT(vwprintf);
+int swprintf(wchar_t *_Buffer, size_t _BufferCount, const wchar_t *_Format,
+             ...) __BADC_CRT(swprintf);
 int vswprintf(wchar_t *_Buffer, size_t _BufferCount, const wchar_t *_Format,
-              __builtin_va_list _ArgList);
-int fwscanf(struct __c5_FILE *_Stream, const wchar_t *_Format, ...);
+              __builtin_va_list _ArgList) __BADC_CRT(vswprintf);
+int fwscanf(struct __c5_FILE *_Stream, const wchar_t *_Format, ...) __BADC_CRT(fwscanf);
 int vfwscanf(struct __c5_FILE *_Stream, const wchar_t *_Format, __builtin_va_list _ArgList);
-int wscanf(const wchar_t *_Format, ...);
+int wscanf(const wchar_t *_Format, ...) __BADC_CRT(wscanf);
 int vwscanf(const wchar_t *_Format, __builtin_va_list _ArgList);
-int swscanf(const wchar_t *_Buffer, const wchar_t *_Format, ...);
+int swscanf(const wchar_t *_Buffer, const wchar_t *_Format, ...) __BADC_CRT(swscanf);
 int vswscanf(const wchar_t *_Buffer, const wchar_t *_Format, __builtin_va_list _ArgList);
 
 #pragma binding(msvcrt::_fwprintf_l, "_fwprintf_l")

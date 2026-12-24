@@ -28,7 +28,7 @@ Disassembly of section .text:
 <g_init>:
                	leaq	<rip>, %rax # <addr>
                	movq	%rax, (%rdi)
-               	leaq	(%rdx,%rcx), %rax
+               	leal	(%rdx,%rcx), %eax
                	movl	%eax, 0x8(%rdi)
                	xorl	%eax, %eax
                	retq
@@ -36,7 +36,7 @@ Disassembly of section .text:
 <g_generate>:
                	movq	%rdx, %rax
                	movl	0x8(%rdi), %ecx
-               	addq	$0x64, %rcx
+               	addl	$0x64, %ecx
                	movl	%ecx, (%rsi)
                	retq
 
@@ -45,17 +45,15 @@ Disassembly of section .text:
                	leaq	0x10(%rsp), %rdi
                	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%rdi)
-               	movq	<rip>, %rax # <addr>
                	leaq	<rip>, %rsi # <addr>
                	movl	$0x1, %edx
                	movl	$0x64, %ecx
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	movq	0x10(%rsp), %rax
-               	movq	0x8(%rax), %rax
                	leaq	0x10(%rsp), %rdi
                	leaq	0x8(%rsp), %rsi
                	movl	$0x1, %edx
-               	callq	*%rax
+               	callq	*0x8(%rax)
                	movl	0x8(%rsp), %eax
                	addq	$0x28, %rsp
                	retq
@@ -65,17 +63,15 @@ Disassembly of section .text:
                	leaq	0x10(%rsp), %rdi
                	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%rdi)
-               	movq	<rip>, %rax # <addr>
                	leaq	<rip>, %rsi # <addr>
                	movl	$0x1, %edx
                	movl	$0x64, %ecx
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	movq	0x10(%rsp), %rax
-               	movq	0x8(%rax), %rax
                	leaq	0x10(%rsp), %rdi
                	leaq	0x8(%rsp), %rsi
                	movl	$0x1, %edx
-               	callq	*%rax
+               	callq	*0x8(%rax)
                	movl	0x8(%rsp), %eax
                	addq	$0x28, %rsp
                	retq

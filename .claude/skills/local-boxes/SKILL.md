@@ -52,8 +52,11 @@ refs that are not checked out needs no `receive.denyCurrentBranch` change.
 - Caches it keeps: `~/.cache/badc-kernel-gate` (the gate's kernel tree; nothing else
   touches it) and `~/.cache/badc-kernel-agent-<x>` (one per queue).
 - Memory decides concurrency: a box with 7 GB runs one kernel build or test suite at
-  a time. Queue agents and the gate serialize through `flock ~/.badc-heavy.lock`
-  (any heavy job) and `flock ~/.badc-kernel.lock` (kernel builds).
+  a time, and `scripts/cargo_test.py` builds with one job there. Queue agents and the
+  gate serialize through `flock ~/.badc-heavy.lock` (any heavy job) and `flock
+  ~/.badc-kernel.lock` (kernel builds); the gate holds both for each Linux lane.
+- When the aarch64 box is missing or busy, a VM on the Mac can stand in for it: the
+  linux-vm skill.
 
 ## A Windows box
 
@@ -65,7 +68,12 @@ refs that are not checked out needs no `receive.denyCurrentBranch` change.
 - rustup with the MSVC host toolchain. An interrupted `rustup self update` has left
   a 0-byte `rustup.exe`; copying `rustup-init.exe` over it restores it.
 - msys2 for debugging (`msys64\usr\bin\gdb.exe`, `objdump.exe`).
+- node for the WebAssembly tests, the version CI's runner of that architecture
+  uses, unpacked in `R:\tools\node-v<version>-win-<arch>` and not on PATH: the
+  gate's Windows lanes put the folder first on theirs. Keep one such folder.
 - A box whose cmd output is localized: no lane step may parse English messages.
+- A box that is a VM on the Mac carries `git config remote.<lane>.badcHostVm true`
+  on its remote, so its lane holds the Mac's load lock (pre-push-validation skill).
 - Microsoft Defender set up as on CI's Windows images (runner-images'
   `Configure-WindowsDefender.ps1`): cloud protection off, samples never sent, and the
   `R:` drive and the ssh account's `%TEMP%` excluded. The tests write each fixture

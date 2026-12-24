@@ -37,8 +37,7 @@ Disassembly of section .text:
                	callq	<addr>
                	leaq	<rip>, %rdi
                	callq	<addr>
-               	movsbq	(%rax), %rax
-               	cmpl	$0x66, %eax
+               	cmpb	$0x66, (%rax)
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
@@ -49,8 +48,7 @@ Disassembly of section .text:
                	callq	<addr>
                	leaq	<rip>, %rdi
                	callq	<addr>
-               	movsbq	(%rax), %rax
-               	cmpl	$0x74, %eax
+               	cmpb	$0x74, (%rax)
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11

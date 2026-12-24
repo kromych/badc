@@ -3,6 +3,29 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "cli_modula2/byte_alignment.rs"]
+mod byte_alignment;
+#[path = "cli_modula2/c_abi.rs"]
+mod c_abi;
+#[path = "cli_modula2/const_sweep.rs"]
+mod const_sweep;
+#[path = "cli_modula2/def_binding.rs"]
+mod def_binding;
+#[path = "cli_modula2/jit_c_library.rs"]
+mod jit_c_library;
+#[path = "cli_modula2/joined_units.rs"]
+mod joined_units;
+#[path = "cli_modula2/link_once.rs"]
+mod link_once;
+#[path = "cli_modula2/long_real.rs"]
+mod long_real;
+#[path = "cli_modula2/opaque.rs"]
+mod opaque;
+#[path = "cli_modula2/ordinal_operands.rs"]
+mod ordinal_operands;
+#[path = "cli_modula2/pragmas.rs"]
+mod pragmas;
+
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 struct TempDir {
@@ -357,7 +380,7 @@ fn cli_modula2_mixed_c_object_and_archive_linking() {
     let def_path = dir.write(
         "CBridge.def",
         "
-DEFINITION MODULE CBridge;
+DEFINITION MODULE FOR \"C\" CBridge;
 PROCEDURE c_mul_add(a, b, c: INTEGER): INTEGER;
 PROCEDURE c_scale(x: LONGREAL; k: INTEGER): LONGREAL;
 END CBridge.
@@ -644,6 +667,44 @@ END SubrangeCli.
     );
 }
 
+/// A C unit's definition of a C library function answers another C unit's
+/// call to it in a Modula-2 program's in-process run, as in an image: under
+/// `--interp` it outranks the interpreter's own function.
+#[test]
+fn cli_modula2_c_units_definition_of_a_library_function_answers_another_c_unit() {
+    let dir = TempDir::new("c_defines_strtod");
+    let caller = dir.write(
+        "caller.c",
+        "double strtod(const char *, char **);\n\
+         int parsed(void) { return strtod(\"1.5\", 0) == 2.5 ? 7 : 1; }\n",
+    );
+    let definer = dir.write(
+        "definer.c",
+        "double strtod(const char *s, char **e) { (void)s; (void)e; return 2.5; }\n",
+    );
+    let def = dir.write(
+        "CParse.def",
+        "DEFINITION MODULE FOR \"C\" CParse;\nPROCEDURE parsed(): INTEGER;\nEND CParse.\n",
+    );
+    let main = dir.write(
+        "ParseMain.mod",
+        "MODULE ParseMain;\nIMPORT CParse;\nBEGIN\n  HALT(CParse.parsed())\nEND ParseMain.\n",
+    );
+    for mode in ["--interp", "--jit"] {
+        let out = Command::new(badc_bin())
+            .arg(mode)
+            .args([&def, &main, &caller, &definer])
+            .output()
+            .expect("run");
+        assert_eq!(
+            out.status.code(),
+            Some(7),
+            "{mode} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 #[test]
 fn cli_modula2_mixed_c_jit_interp_and_c_owned_main() {
     let dir = TempDir::new("mixed_all");
@@ -656,7 +717,7 @@ fn cli_modula2_mixed_c_jit_interp_and_c_owned_main() {
     let bridge_def = dir.write(
         "CBridge.def",
         "
-DEFINITION MODULE CBridge;
+DEFINITION MODULE FOR \"C\" CBridge;
 PROCEDURE add_scaled(a, b: INTEGER): INTEGER;
 END CBridge.
 ",
@@ -1060,6 +1121,224 @@ END UseForeign.
     let run = Command::new(&exe).output().expect("run foreign var");
     assert_eq!(run.status.code(), Some(42));
     assert_eq!(stdout_text(&run), "r=42 x=2.5\n");
+}
+
+/// REAL is C's double and SHORTREAL C's float: a FOR "C" module declares
+/// the C library's sqrt with REAL and sqrtf with SHORTREAL, and a REAL
+/// passes to a variadic C function as a double.
+#[test]
+fn cli_modula2_real_is_c_double_in_foreign_calls() {
+    let dir = TempDir::new("real_double");
+    let def = dir.write(
+        "CMath.def",
+        "
+DEFINITION MODULE FOR \"C\" CMath;
+PROCEDURE sqrt(x: REAL): REAL;
+PROCEDURE sqrtf(x: SHORTREAL): SHORTREAL;
+PROCEDURE printf(fmt: ARRAY OF CHAR; ...): INTEGER;
+END CMath.
+",
+    );
+    let main_mod = dir.write(
+        "Roots.mod",
+        "
+MODULE Roots;
+IMPORT CMath;
+VAR r, x: REAL; s: SHORTREAL;
+BEGIN
+  r := CMath.sqrt(2.0);
+  s := CMath.sqrtf(2.0);
+  x := 0.1;
+  CMath.printf('%.9f %.5f %.17g%c', r, s, x, 10);
+  IF (r > 1.414213562) AND (r < 1.414213563) AND (s > 1.41421) AND (s < 1.41422) THEN
+    HALT(0)
+  ELSE
+    HALT(3)
+  END
+END Roots.
+",
+    );
+    let libm: &[&str] = if cfg!(windows) { &[] } else { &["-lm"] };
+    let sources = [def.to_str().unwrap(), main_mod.to_str().unwrap()];
+    let expected = "1.414213562 1.41421 0.10000000000000001\n";
+    let jit = Command::new(badc_bin())
+        .arg("--jit")
+        .args(sources)
+        .args(libm)
+        .output()
+        .expect("jit real double");
+    assert_eq!(
+        jit.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&jit.stderr)
+    );
+    assert_eq!(stdout_text(&jit), expected);
+    let exe = dir.path.join("real_double_bin");
+    let build = Command::new(badc_bin())
+        .args(sources)
+        .args(libm)
+        .args(["-o", exe.to_str().unwrap()])
+        .output()
+        .expect("build real double");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run real double");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(stdout_text(&run), expected);
+}
+
+/// GNU Modula-2 reads a string constant bound to an open-array parameter or
+/// variadic slot of a `FOR "C"` procedure with C's escape sequences; the same
+/// string passed to a Modula-2 procedure or under ADR, and every string in the
+/// PIM and ISO dialects, keeps its backslashes. The expected bytes are gm2
+/// 16.2.1's, under -fpim and -fiso.
+#[test]
+fn cli_modula2_gm2_for_c_string_arguments_read_c_escapes() {
+    let dir = TempDir::new("c_escapes");
+    let c = dir.write(
+        "cdump.c",
+        "#include <stdarg.h>
+#include <stdio.h>
+static void show(const unsigned char *s, int n) {
+    for (int i = 0; i < n; i++) printf(\" %02x\", s[i]);
+    printf(\"\\n\");
+}
+void esc_dump(const unsigned char *s, int n) { show(s, n); }
+void esc_adump(const unsigned char *s, int n) { show(s, n); }
+void esc_vdump(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    const unsigned char *s = va_arg(ap, const unsigned char *);
+    va_end(ap);
+    show(s, n);
+}
+",
+    );
+    let def = dir.write(
+        "CDump.def",
+        "DEFINITION MODULE FOR \"C\" CDump;
+FROM SYSTEM IMPORT ADDRESS;
+PROCEDURE esc_dump(s: ARRAY OF CHAR; n: INTEGER);
+PROCEDURE esc_adump(s: ADDRESS; n: INTEGER);
+PROCEDURE esc_vdump(n: INTEGER; ...);
+END CDump.
+",
+    );
+    let main_mod = dir.write(
+        "Esc.mod",
+        "MODULE Esc;
+IMPORT CDump;
+FROM SYSTEM IMPORT ADR;
+CONST K = \"x\\ny\" + \"\\000z\";
+PROCEDURE M(s: ARRAY OF CHAR);
+BEGIN
+  CDump.esc_dump(s, HIGH(s) + 1)
+END M;
+BEGIN
+  CDump.esc_dump(\"a\\nb\\tc\", 6);
+  CDump.esc_dump('a\\\"b\\\\c\\q\\v', 8);
+  CDump.esc_dump(\"\\101\\x41\\777\\e\\a\\b\\f\\r\", 9);
+  CDump.esc_dump(\"a\\000b\", 3);
+  CDump.esc_dump(K, 5);
+  CDump.esc_dump(\"ab\\\", 3);
+  CDump.esc_dump(\"\\\", 1);
+  CDump.esc_vdump(4, \"a\\nb\");
+  M(\"x\\ny\");
+  CDump.esc_adump(ADR(\"a\\nb\"), 5)
+END Esc.
+",
+    );
+    let gm2 = " 61 0a 62 09 63 00
+ 61 22 62 5c 63 71 76 00
+ 41 41 ff 1b 07 08 0c 0d 00
+ 61 62 00
+ 78 0a 79 7a 00
+ 61 62 00
+ 00
+ 61 0a 62 00
+ 78 5c 6e 79 00
+ 61 5c 6e 62 00
+";
+    let raw = " 61 5c 6e 62 5c 74
+ 61 5c 22 62 5c 5c 63 5c
+ 5c 31 30 31 5c 78 34 31 5c
+ 61 5c 30
+ 78 5c 6e 79 5c
+ 61 62 5c
+ 5c
+ 61 5c 6e 62
+ 78 5c 6e 79 00
+ 61 5c 6e 62 00
+";
+    let sources = [
+        def.to_str().unwrap(),
+        main_mod.to_str().unwrap(),
+        c.to_str().unwrap(),
+    ];
+    for (dialect, expected) in [
+        ("gm2-pim", gm2),
+        ("gm2-iso", gm2),
+        ("pim", raw),
+        ("iso", raw),
+    ] {
+        for mode in ["--interp", "--jit"] {
+            let out = Command::new(badc_bin())
+                .arg(format!("--m2-dialect={dialect}"))
+                .arg(mode)
+                .args(sources)
+                .output()
+                .expect("run c escapes");
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{dialect} {mode} stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(stdout_text(&out), expected, "{dialect} {mode}");
+        }
+    }
+    let exe = dir.path.join("c_escapes_bin");
+    let build = Command::new(badc_bin())
+        .arg("--m2-dialect=gm2-iso")
+        .args(sources)
+        .args(["-o", exe.to_str().unwrap()])
+        .output()
+        .expect("build c escapes");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run c escapes binary");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(stdout_text(&run), gm2);
+    // Malformed digit sequences read as in C; gm2 16 gives 01, nothing, 08, b,
+    // and an empty string.
+    let malformed = dir.write(
+        "Mal.mod",
+        "MODULE Mal;\nIMPORT CDump;\nBEGIN\n  CDump.esc_dump(\"a\\1b\", 4);\n  \
+         CDump.esc_dump(\"a\\0b\", 3);\n  CDump.esc_dump(\"a\\8b\", 4);\n  \
+         CDump.esc_dump(\"a\\xgb\", 5);\n  CDump.esc_dump(\"a\\x4g\", 4)\nEND Mal.\n",
+    );
+    let out = Command::new(badc_bin())
+        .args(["--m2-dialect=gm2-iso", "--jit"])
+        .args([sources[0], malformed.to_str().unwrap(), sources[2]])
+        .output()
+        .expect("run malformed escapes");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout_text(&out),
+        " 61 01 62 00\n 61 62 00\n 61 38 62 00\n 61 78 67 62 00\n 61 04 67 00\n"
+    );
 }
 
 #[test]
@@ -1889,6 +2168,48 @@ fn cli_modula2_uncaught_exception_writes_its_message() {
     }
 }
 
+/// A constant stored in a subrange that excludes it draws a warning that
+/// the `-W` options control as they control C's, and the statement raises
+/// when it runs.
+#[test]
+fn cli_modula2_range_exception_warning_follows_the_warning_options() {
+    let dir = TempDir::new("range-warning");
+    let src = dir.write(
+        "Month.mod",
+        "MODULE Month;\nVAR m: [1..12];\nBEGIN\n  m := 1;\n  m := 0\nEND Month.\n",
+    );
+    let path = src.to_str().unwrap();
+    let text = "the constant 0 is outside the subrange 1..12";
+    for mode in ["--interp", "--jit"] {
+        let out = run_with_stdin(badc_bin(), &[mode, path], "");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{mode}: {err}");
+        assert!(
+            err.contains(&format!("Month.mod:5: warning: {text}")),
+            "{mode}: {err}"
+        );
+        assert!(err.contains("[-Wrange-exception]"), "{mode}: {err}");
+        assert!(
+            err.contains("uncaught exception: value out of subrange bounds"),
+            "{mode}: {err}"
+        );
+    }
+    let out = run_with_stdin(badc_bin(), &["-Werror", "--jit", path], "");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(&format!("Month.mod:5: error: {text}")),
+        "{err}"
+    );
+    assert!(err.contains("warnings treated as errors"), "{err}");
+    assert!(!err.contains("uncaught exception"), "{err}");
+    for quiet in ["-w", "-Wno-range-exception"] {
+        let out = run_with_stdin(badc_bin(), &[quiet, "-fsyntax-only", path], "");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!((out.status.code(), err.as_ref()), (Some(0), ""), "{quiet}");
+    }
+}
+
 /// A diagnostic in an imported implementation module names that module's
 /// file and line, not the program module's.
 #[test]
@@ -1951,7 +2272,7 @@ fn cli_modula2_coroutine_keeps_its_rounding_mode() {
     let dir = TempDir::new("coro-fenv");
     dir.write(
         "Fenv.def",
-        "DEFINITION MODULE Fenv;\nPROCEDURE set_upward;\nPROCEDURE is_upward(): INTEGER;\nEND Fenv.\n",
+        "DEFINITION MODULE FOR \"C\" Fenv;\nPROCEDURE set_upward;\nPROCEDURE is_upward(): INTEGER;\nEND Fenv.\n",
     );
     let c_src = dir.write(
         "fenv_c.c",
@@ -2122,6 +2443,63 @@ fn cli_modula2_new_calls_an_allocate_compiled_separately() {
     assert_eq!(run.status.code(), Some(34));
 }
 
+/// A procedure of a module compiled separately is a procedure value: it is
+/// assigned, passed, and called through the variable and the parameter.
+#[test]
+fn cli_modula2_a_separately_compiled_procedure_is_a_procedure_value() {
+    let dir = TempDir::new("m2-cli-proc-value-separate");
+    dir.write(
+        "Procs.def",
+        "DEFINITION MODULE Procs;\nTYPE P = PROCEDURE (INTEGER): INTEGER;\n\
+         PROCEDURE Twice(x: INTEGER): INTEGER;\nEND Procs.\n",
+    );
+    let procs = dir.write(
+        "Procs.mod",
+        "IMPLEMENTATION MODULE Procs;\n\
+         PROCEDURE Twice(x: INTEGER): INTEGER;\nBEGIN RETURN 2 * x END Twice;\nEND Procs.\n",
+    );
+    let main = dir.write(
+        "UseProcs.mod",
+        "MODULE UseProcs;\nIMPORT Procs;\nVAR p: Procs.P;\n\
+         PROCEDURE Apply(f: Procs.P; x: INTEGER): INTEGER;\nBEGIN RETURN f(x) END Apply;\n\
+         BEGIN\n  p := Procs.Twice;\n  HALT(Apply(p, 10) + Apply(Procs.Twice, 1))\nEND UseProcs.\n",
+    );
+    for opt in [None, Some("-O")] {
+        let mut objs = Vec::new();
+        for src in [&main, &procs] {
+            let obj = src.with_extension("o");
+            let out = Command::new(badc_bin())
+                .args(opt)
+                .args(["-c", src.to_str().unwrap(), "-o", obj.to_str().unwrap()])
+                .output()
+                .expect("run badc -c");
+            assert!(
+                out.status.success(),
+                "-c stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            objs.push(obj);
+        }
+        let exe = dir.path.join(if cfg!(windows) {
+            "use_procs.exe"
+        } else {
+            "use_procs"
+        });
+        let link = Command::new(badc_bin())
+            .args([objs[0].to_str().unwrap(), objs[1].to_str().unwrap()])
+            .args(["-o", exe.to_str().unwrap()])
+            .output()
+            .expect("link");
+        assert!(
+            link.status.success(),
+            "link stderr: {}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+        let run = Command::new(&exe).output().expect("run");
+        assert_eq!(run.status.code(), Some(22), "{opt:?}");
+    }
+}
+
 /// The standard error channel of `StdChans` writes to the standard error
 /// stream, the standard output channel to the standard output stream.
 #[test]
@@ -2160,7 +2538,7 @@ fn cli_modula2_coroutine_runs_on_the_stack_its_teb_describes() {
     let dir = TempDir::new("coro-teb");
     dir.write(
         "Teb.def",
-        "DEFINITION MODULE Teb;\nPROCEDURE in_teb_stack(): INTEGER;\nEND Teb.\n",
+        "DEFINITION MODULE FOR \"C\" Teb;\nPROCEDURE in_teb_stack(): INTEGER;\nEND Teb.\n",
     );
     let c_src = dir.write(
         "teb_c.c",
@@ -2377,4 +2755,34 @@ fn cli_modula2_gm2_asm_statement_runs_interpreted_and_native() {
         .output()
         .expect("run badc");
     assert!(!iso.status.success());
+}
+
+/// Each byte of a source file between a string literal's quotes is one
+/// CHAR: a Latin-1 letter is one, a UTF-8 encoded one is two.
+#[test]
+fn cli_modula2_string_literals_hold_the_source_bytes() {
+    let dir = TempDir::new("srcbytes");
+    let program = |text: &[u8], len: u8| {
+        let mut src = b"MODULE Bytes;\nCONST s = \"".to_vec();
+        src.extend_from_slice(text);
+        src.extend_from_slice(b"\";\nVAR a: ARRAY [0..7] OF CHAR;\nBEGIN\n  a := s;\n");
+        src.extend_from_slice(
+            format!(
+                "  IF (LENGTH(s) = {len}) & (ORD(a[0]) = {}) THEN HALT(7) END\nEND Bytes.\n",
+                text[0]
+            )
+            .as_bytes(),
+        );
+        src
+    };
+    for (name, text, len) in [
+        ("Latin1.mod", &b"\xE9t\xE9"[..], 3),
+        ("Utf8.mod", &b"\xC3\xA9t\xC3\xA9"[..], 5),
+    ] {
+        let path = dir.path.join(name);
+        std::fs::write(&path, program(text, len)).expect("write source");
+        let out = run_with_stdin(badc_bin(), &["--jit", path.to_str().unwrap()], "");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(7), "{name}: {err}");
+    }
 }

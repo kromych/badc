@@ -28,14 +28,13 @@ Disassembly of section .text:
 <main>:
                	subq	$0x48, %rsp
                	movb	$0x0, (%rsp)
-               	movq	<rip>, %r9 # <addr>
                	leaq	(%rsp), %rdi
                	movl	$0x40, %esi
                	leaq	<rip>, %rdx
                	movl	$0x7, %ecx
                	leaq	<rip>, %r8
                	movb	$0x0, %al
-               	callq	*%r9
+               	callq	*<rip> # <addr>
                	leaq	(%rsp), %rdi
                	leaq	<rip>, %rsi
                	callq	<addr>

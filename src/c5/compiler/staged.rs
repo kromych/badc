@@ -5,14 +5,14 @@ use core::hash::Hash;
 
 /// A map that logs each value a write replaced, for [`Staged`].
 pub(super) struct LoggedMap<K, V> {
-    map: hashbrown::HashMap<K, V>,
+    map: crate::hash::HashMap<K, V>,
     log: Vec<(K, Option<V>)>,
 }
 
 impl<K, V> Default for LoggedMap<K, V> {
     fn default() -> Self {
         Self {
-            map: hashbrown::HashMap::new(),
+            map: crate::hash::HashMap::default(),
             log: Vec::new(),
         }
     }
@@ -70,13 +70,13 @@ impl<K: Hash + Eq + Clone, V> Staged for LoggedMap<K, V> {
     }
 }
 
-impl Staged for crate::c5::layout::ZeroRegion {
-    type Mark = crate::c5::layout::ZeroMark;
+impl Staged for crate::badc_codegen::layout::ZeroRegion {
+    type Mark = crate::badc_codegen::layout::ZeroMark;
     fn mark(&self) -> Self::Mark {
-        crate::c5::layout::ZeroRegion::mark(self)
+        crate::badc_codegen::layout::ZeroRegion::mark(self)
     }
     fn rewind(&mut self, mark: Self::Mark) {
-        crate::c5::layout::ZeroRegion::rewind(self, mark);
+        crate::badc_codegen::layout::ZeroRegion::rewind(self, mark);
     }
 }
 

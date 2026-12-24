@@ -1,6 +1,8 @@
-//! Modula-2 frontend: lexer, arena-backed AST, recursive-descent parser,
-//! semantic analyzer, and SSA IR lowering onto `badc::Program`.
+//! Modula-2 frontend with a lexer, arena-backed AST, recursive-descent parser,
+//! semantic analyzer, and SSA lowering to `badc::Program` for native code
+//! and WebAssembly.
 
+mod abi;
 pub mod ast;
 pub mod diag;
 pub mod dump;
@@ -23,7 +25,8 @@ mod tests;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::{Program, Target};
+use crate::badc_codegen::diag::{Diagnostic, Loc};
+use crate::{Program, Target};
 
 pub use ast::{
     AsmElement, AsmStmt, AsmString, AstArena, BinaryOp, BlockBody, CaseBranch, CaseLabel,
@@ -42,11 +45,11 @@ pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
     parse_with_options,
 };
-pub use sema::{analyze_modules, analyze_modules_opt, analyze_modules_with_external, analyze_unit};
+pub use sema::{analyze_modules, analyze_modules_for_target, analyze_modules_opt, analyze_unit};
 pub use span::{LineCol, LineMap, Span};
 pub use stdlib::{
     STDLIB_MODULE_NAMES, STDLIB_UNIT, is_stdlib_module, resolve_stdlib_modules,
-    resolve_stdlib_modules_opt,
+    resolve_stdlib_modules_for_target, resolve_stdlib_modules_opt,
 };
 pub use token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
 pub use types::{IntWidth, M2Type, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, TypeTable};
@@ -88,7 +91,7 @@ impl CompileOptions {
             parse: ParseOptions::iso().with_target(target),
             use_stdlib: true,
             runtime_checks: true,
-            hosted: true,
+            hosted: !matches!(target, Target::Wasm32 | Target::Wasm64),
             source_names: Vec::new(),
         }
     }
@@ -163,7 +166,7 @@ pub fn compile_parsed_modules(
     options: CompileOptions,
 ) -> Result<Program, Vec<ParseError>> {
     let (std_defs, std_impls) = if options.use_stdlib {
-        resolve_stdlib_modules_opt(def_units, impl_units, main_unit)?
+        resolve_stdlib_modules_for_target(def_units, impl_units, main_unit, options.target)?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -182,11 +185,11 @@ pub fn compile_parsed_modules(
     for u in impl_units {
         impl_refs.push(u);
     }
-    let external = alloc::collections::BTreeSet::new();
-    let typed =
-        analyze_modules_with_external(&def_refs, &impl_refs, main_unit, &external, options.target)?;
-    let units = def_refs.iter().chain(&impl_refs).copied();
-    let default_libs = link_pragmas(units.chain(main_unit))?;
+    let typed = analyze_modules_for_target(&def_refs, &impl_refs, main_unit, options.target)?;
+    let units: Vec<&CompilationUnit> = (def_refs.iter().chain(&impl_refs).copied())
+        .chain(main_unit)
+        .collect();
+    let default_libs = link_pragmas(units.iter().copied())?;
     let mut program = lower_to_program_named(
         &typed,
         options.target,
@@ -195,7 +198,26 @@ pub fn compile_parsed_modules(
         &options.source_names,
     );
     program.default_libs = default_libs;
+    program.warnings = warning_diagnostics(&typed, &units, &options.source_names);
     Ok(program)
+}
+
+/// `typed`'s warnings as diagnostics, each in the file `names` gives its unit.
+fn warning_diagnostics(
+    typed: &TypedProgram,
+    units: &[&CompilationUnit],
+    names: &[(u32, String)],
+) -> Vec<Diagnostic> {
+    let diagnostic = |w: &ParseError| {
+        let unit = w.span.unit;
+        let line = (units.iter().find(|u| u.span.unit == unit))
+            .map_or(0, |u| u.line_map.line_of(w.span.start));
+        let file = (names.iter().find(|(n, _)| *n == unit)).map_or("<modula2>", |(_, f)| f);
+        let code = w.kind.diag_code();
+        let loc = Loc::in_unit(file, line, w.span.start);
+        Diagnostic::new(code, code.default_level(), Some(loc), w.message.clone())
+    };
+    typed.warnings.iter().map(diagnostic).collect()
 }
 
 /// The libraries the `<* LINK "name" {, "name"} *>` pragmas of the compiled

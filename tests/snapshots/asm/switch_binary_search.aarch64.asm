@@ -42,8 +42,7 @@ Disassembly of section .text:
                	ret
                	cmn	w0, #0x3
                	b.lt	<addr>
-               	cmp	w0, #0x0
-               	b.lt	<addr>
+               	tbnz	w0, #0x1f, <addr>
                	mov	x0, #0x3                // =3
                	ret
                	cmn	w0, #0x3
@@ -62,8 +61,7 @@ Disassembly of section .text:
                	mov	x17, #0x80000000        // =2147483648
                	cmp	w0, w17
                	b.lo	<addr>
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.lo	<addr>
                	mov	x0, #0x5                // =5
                	ret

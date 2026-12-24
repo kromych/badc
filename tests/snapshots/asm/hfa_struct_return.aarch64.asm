@@ -16,8 +16,7 @@ Disassembly of section .text:
 <main>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	s0, [x0]
-               	ldr	s1, [x0, #0x4]
+               	ldp	s0, s1, [x0]
                	fadd	s0, s0, s1
                	ldr	s1, [x0, #0x8]
                	fadd	s0, s0, s1

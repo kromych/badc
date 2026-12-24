@@ -32,13 +32,10 @@ Disassembly of section .text:
                	cvtss2sd	%xmm0, %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
                	cvtsd2ss	%xmm0, %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movss	0x18(%rsp), %xmm0
                	cvtss2sd	%xmm0, %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
                	cvtsd2ss	%xmm0, %xmm0
                	movss	%xmm0, 0x18(%rsp)
-               	movss	0x18(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
@@ -52,12 +49,10 @@ Disassembly of section .text:
                	movss	<rip>, %xmm0
                	cvtss2sd	%xmm0, %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
-               	cvtsd2ss	%xmm0, %xmm0
-               	movss	%xmm0, 0x10(%rsp)
+               	vcvtsd2ss	%xmm0, %xmm0, %xmm1
                	movsd	0x18(%rsp), %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x18(%rsp)
-               	movss	0x10(%rsp), %xmm1
                	ucomiss	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>
@@ -84,15 +79,14 @@ Disassembly of section .text:
                	movq	0x10(%rcx), %r10
                	movq	%r10, 0x10(%rax)
                	movsd	<rip>, %xmm0
+               	vaddsd	<rip>, %xmm0, %xmm1
+               	movsd	0x18(%rsp), %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
-               	movsd	%xmm0, 0x10(%rsp)
-               	movsd	0x18(%rsp), %xmm1
-               	vaddsd	<rip>, %xmm1, %xmm1
-               	movsd	%xmm1, 0x18(%rsp)
-               	ucomisd	<rip>, %xmm0
+               	movsd	%xmm0, 0x18(%rsp)
+               	ucomisd	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>
-               	ucomisd	<rip>, %xmm1
+               	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x8, %eax

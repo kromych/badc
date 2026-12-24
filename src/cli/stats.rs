@@ -42,15 +42,22 @@ impl LinkStats {
 }
 
 /// The register allocator's work over the run, reported to stderr when
-/// `BADC_ALLOC_STATS` is set: allocations, the colorings they took, and
-/// the most one took.
+/// `BADC_ALLOC_STATS` is set. Preserve the scratch-round prefix for
+/// throughput checks and report every coloring and the retry causes.
 pub(crate) fn report_allocations() {
     if std::env::var_os("BADC_ALLOC_STATS").is_none() {
         return;
     }
     let s = badc::allocation_stats();
     eprintln!(
-        "badc: allocation stats: allocations={} rounds={} most={}",
-        s.allocations, s.rounds, s.most_rounds
+        "badc: allocation stats: allocations={} rounds={} most={} colorings={} most_colorings={} density={} callee={} asm={}",
+        s.allocations,
+        s.rounds,
+        s.most_rounds,
+        s.colorings,
+        s.most_colorings,
+        s.density_trials,
+        s.callee_retries,
+        s.asm_retries
     );
 }

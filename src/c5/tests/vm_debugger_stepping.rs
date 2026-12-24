@@ -55,6 +55,16 @@ fn targets() -> Vec<Target> {
     targets
 }
 
+/// `text` as the target's C library writes it to a text stream: CR before
+/// each LF on Windows.
+fn written(text: &str, target: Target) -> String {
+    if target.is_windows() {
+        text.replace('\n', "\r\n")
+    } else {
+        text.to_string()
+    }
+}
+
 fn compile(src: &str, target: Target) -> crate::Program {
     let opts = CompileOptions::default().with_source_label("main.c");
     Compiler::with_options(src.to_string(), target, opts)
@@ -128,7 +138,7 @@ fn stop<H: Host>(dbg: &VmDebugger<H>, stop: DebugStop) -> Stop {
         DebugStop::Paused {
             reason, location, ..
         } => Stop::Paused(reason, location.map_or(0, |l| l.line), stack()),
-        DebugStop::Yielded { .. } => Stop::Yielded,
+        DebugStop::Yielded { .. } | DebugStop::HostSuspended { .. } => Stop::Yielded,
         DebugStop::Exited { code, .. } => Stop::Exited(code),
         DebugStop::Faulted { error, .. } => Stop::Faulted(error, stack()),
     }
@@ -539,7 +549,7 @@ int main(void) {
 }
 ";
     for target in targets() {
-        assert_eq!(run_c(src, target), (Ok(12), "12\n".to_string()));
+        assert_eq!(run_c(src, target), (Ok(12), written("12\n", target)));
         let mut dbg = debug_c(src, target);
         breakpoints(&mut dbg, &[4, 7, 10]);
         assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 4, &["first"]));
@@ -549,15 +559,18 @@ int main(void) {
         assert_eq!(dbg.host().stdout, "");
         // The destructor's last line returns to no caller.
         assert_eq!(go(&mut dbg, StepOver), Stop::Exited(12));
-        assert_eq!(dbg.host().stdout, "12\n");
+        assert_eq!(dbg.host().stdout, written("12\n", target));
 
         let mut dbg = debug_c(src, target);
         assert_eq!(go(&mut dbg, StartPaused), paused(Entry, 4, &["first"]));
     }
 }
 
+/// C17 7.22.4.4: `exit` calls the functions `atexit` registered, latest
+/// first, a function registered meanwhile next; then the destructors run.
+/// `abort` ends the program where it is (C17 7.22.4.1).
 #[test]
-fn an_exit_ends_the_run_where_it_is_called() {
+fn an_exit_runs_the_atexit_functions_then_the_destructors() {
     let in_init = "\
 #include <stdlib.h>
 __attribute__((constructor)) static void init(void) {
@@ -570,11 +583,35 @@ int main(void) {
     let in_main = "\
 #include <stdio.h>
 #include <stdlib.h>
+static void late(void) {
+    puts(\"late\");
+}
+static void bye(void) {
+    puts(\"bye\");
+    atexit(late);
+}
 __attribute__((destructor)) static void last(void) {
     puts(\"fini\");
 }
-int main(void) {
+static void deep(int n) {
+    if (n)
+        deep(n - 1);
     exit(4);
+}
+int main(void) {
+    atexit(bye);
+    deep(3);
+}
+";
+    let aborted = "\
+#include <stdio.h>
+#include <stdlib.h>
+static void bye(void) {
+    puts(\"bye\");
+}
+int main(void) {
+    atexit(bye);
+    abort();
 }
 ";
     for target in targets() {
@@ -583,11 +620,68 @@ int main(void) {
         breakpoints(&mut dbg, &[6]);
         assert_eq!(go(&mut dbg, Continue), Stop::Exited(7));
 
-        assert_eq!(run_c(in_main, target), (Ok(4), String::new()));
+        let output = written("bye\nlate\nfini\n", target);
+        assert_eq!(run_c(in_main, target), (Ok(4), output.clone()));
         let mut dbg = debug_c(in_main, target);
-        breakpoints(&mut dbg, &[4]);
+        breakpoints(&mut dbg, &[4, 7, 11]);
+        assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 7, &["bye"]));
+        assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 4, &["late"]));
+        assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 11, &["last"]));
         assert_eq!(go(&mut dbg, Continue), Stop::Exited(4));
-        assert_eq!(dbg.host().stdout, "");
+        assert_eq!(dbg.host().stdout, output);
+
+        let status = if target.is_windows() { 3 } else { 134 };
+        assert_eq!(run_c(aborted, target), (Ok(status), String::new()));
+    }
+}
+
+/// [`super::ATEXIT_BY_ADDRESS`] on every native target, `atexit` the
+/// interpreter's.
+#[test]
+fn atexit_is_a_function_on_every_target() {
+    for target in Target::NATIVE {
+        let run = run_c(super::ATEXIT_BY_ADDRESS, target);
+        assert_eq!(run, (Ok(0), String::new()), "{target:?}");
+    }
+}
+
+/// Constructors and destructors of three priorities, each constructor
+/// registering an `atexit` handler.
+const PRIORITIES: &str = "\
+#include <stdio.h>
+#include <stdlib.h>
+static void h1(void) { puts(\"h1\"); }
+static void h2(void) { puts(\"h2\"); }
+static void h3(void) { puts(\"h3\"); }
+__attribute__((constructor(101))) static void c1(void) { puts(\"c1\"); atexit(h1); }
+__attribute__((destructor(101))) static void d1(void) { puts(\"d1\"); }
+__attribute__((destructor(200))) static void d2(void) { puts(\"d2\"); }
+__attribute__((constructor(200))) static void c2(void) { puts(\"c2\"); atexit(h2); }
+__attribute__((destructor)) static void d3(void) { puts(\"d3\"); }
+__attribute__((destructor)) static void d4(void) { puts(\"d4\"); }
+__attribute__((constructor)) static void c3(void) { puts(\"c3\"); atexit(h3); }
+int main(void) { puts(\"main\"); return 0; }
+";
+
+/// [`PRIORITIES`] on every native target. On Mach-O each destructor is registered
+/// after its priority's constructors, as Apple clang registers them, so it
+/// runs before the handlers those registered; elsewhere every destructor
+/// runs after the handlers, as the C library walks `.fini_array` last.
+#[test]
+fn destructors_run_where_the_targets_runtime_registers_them() {
+    for target in Target::NATIVE {
+        let order = if target.binary_format() == crate::badc_codegen::target::BinaryFormat::MachO {
+            "c1 c2 c3 main d4 d3 h3 d2 h2 d1 h1"
+        } else {
+            "c1 c2 c3 main h3 h2 h1 d4 d3 d2 d1"
+        };
+        let (status, out) = run_c(PRIORITIES, target);
+        assert_eq!(status, Ok(0), "{target:?}");
+        assert_eq!(
+            out.split_whitespace().collect::<Vec<_>>().join(" "),
+            order,
+            "{target:?}"
+        );
     }
 }
 
@@ -884,7 +978,7 @@ static char big[1LL << 32];
 __attribute__((noinline)) static int sq(int x) { return x * x; }
 int main(void) { big[0] = 1; return sq(7) + big[0]; }
 ";
-    use crate::c5::codegen::{passes::ipsccp, ssa};
+    use crate::badc_codegen::{passes::ipsccp, ssa};
     for target in targets() {
         let opts = CompileOptions::default().with_optimize(true);
         let prog = Compiler::with_options(src.to_string(), target, opts)
@@ -895,11 +989,17 @@ int main(void) { big[0] = 1; return sq(7) + big[0]; }
         for f in &mut funcs {
             ssa::mem2reg::run(f);
         }
-        ipsccp::run(&mut funcs, &prog, target, &Default::default());
+        ipsccp::run(
+            crate::badc_backend::vm::run_ctfe_call,
+            &mut funcs,
+            &prog,
+            target,
+            &Default::default(),
+        );
         let sq = funcs.iter().find(|f| f.name == "sq").expect("sq").ent_pc;
         let main = funcs.iter().find(|f| f.name == "main").expect("main");
         let calls_sq = (main.insts.iter())
-            .any(|i| matches!(i, crate::c5::ir::Inst::Call { target_pc, .. } if *target_pc == sq));
+            .any(|i| matches!(i, crate::badc_codegen::ir::Inst::Call { target_pc, .. } if *target_pc == sq));
         assert!(calls_sq, "{target:?}");
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! Built by the parser (`c5::compiler`) one function at a time and
 //! consumed by `c5::irgen` to drive
-//! `c5::codegen::ssa::build::SsaBuilder`. The canonical
+//! `badc_codegen::ssa::build::SsaBuilder`. The canonical
 //! function-shaped IR the walker descends to produce
 //! `FunctionSsa`.
 //!
@@ -12,7 +12,7 @@
 //!
 //! Type tags on each `Expr` keep the same `i64` encoding the
 //! single-pass parser already computes into `self.ty` (see
-//! `c5::token::Ty` for the band scheme: pointers add to the base,
+//! `badc_codegen::types::Ty` for the band scheme: pointers add to the base,
 //! `Ty::Long` is a target-width tag, `Ty::LongLong` is always
 //! 64-bit, etc.). Symbol references are resolved at parse time and
 //! stored as a symbol-table index, so the walker never re-runs name
@@ -20,7 +20,7 @@
 
 use alloc::vec::Vec;
 
-use super::ir::{BinOp, MemOrder};
+use crate::badc_codegen::ir::{BinOp, MemOrder};
 
 /// Index into [`Ast::exprs`].
 pub(crate) type ExprId = u32;
@@ -55,9 +55,10 @@ pub(crate) struct SrcPos {
 }
 
 impl SrcPos {
-    pub(crate) fn inst_src(self) -> crate::c5::ir::InstSrc {
-        crate::c5::ir::InstSrc {
+    pub(crate) fn inst_src(self) -> crate::badc_codegen::ir::InstSrc {
+        crate::badc_codegen::ir::InstSrc {
             line: self.line,
+            col: 0,
             file: u32::from(self.file),
             offset: self.offset,
         }
@@ -182,11 +183,6 @@ pub(crate) fn mem_transfer_chunks(size: i64, align: u32) -> Vec<(i64, u32)> {
     }
     chunks
 }
-
-/// Largest number of stores a fill is expanded to inline. Past it the
-/// `__builtin_memset` expansion calls the library, and a non-zero local
-/// fill or an `Inst::Mzero` runs as a loop.
-pub(crate) const MAX_MEM_FILL_ACCESSES: i64 = 32;
 
 /// C11 7.17 generic atomic operation. The operand width is the
 /// pointee type of the first argument; the walker lowers the load and
@@ -557,7 +553,7 @@ pub(crate) enum Expr {
         ty: i64,
     },
     /// x86 SIMD intrinsic (`__builtin_ia32_*`). `op` indexes
-    /// [`crate::c5::x86_simd::OPS`]; `args` are the operand expressions in
+    /// [`crate::badc_codegen::x86_simd::OPS`]; `args` are the operand expressions in
     /// source order, with a constant immediate or shift count already
     /// removed and folded into `imm`. `ty` is the result type -- a 16-byte
     /// vector or `int`.
@@ -805,8 +801,16 @@ pub(crate) enum LocalInit {
     Runtime {
         zero_init: Option<LocalInitPrelude>,
         elements: Vec<RuntimeInitElement>,
+        /// The members a translation spells of the unions it initializes.
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
+        unions: UnionMembers,
     },
 }
+
+/// The member a brace list initializes of each union it reaches, by the
+/// union's offset in the object and its struct id: the first member or
+/// the one a designator names (C17 6.7.9p17, p18).
+pub(crate) type UnionMembers = alloc::collections::BTreeMap<(i64, u32), u32>;
 
 /// The zero prelude of a `Runtime` initializer: either a copy from a
 /// staged template or the inline stores that replace it.
@@ -857,14 +861,24 @@ pub(crate) enum Decl {
     /// 6.2.4p3 (lifetime is whole program) + 6.7.8p4 (init must
     /// be constant). The parser promotes the symbol to the `Glo`
     /// class with persistent storage in `.data`; the initializer
-    /// is staged at TU load time, not at the declaration site.
-    /// The AST records the binding for completeness; the walker
-    /// emits nothing because the storage + init live outside the
-    /// function body.
+    /// is staged at TU load time, not at the declaration site, so
+    /// the walker emits nothing.
     StaticLocal {
-        /// The object declared, which the `Debug` form shows.
-        #[allow(dead_code)]
+        /// The binding, which names the object.
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
         sym: u32,
+        /// The object, which a reference resolves to.
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
+        record: u32,
+        /// The initializer as written, for a Zig translation.
+        init: LocalInit,
+    },
+    /// A struct, union or enumeration defined at block scope (C17 6.7.2.3), recorded
+    /// for a Zig translation, which declares the type at this point. The
+    /// walker emits nothing.
+    Tag {
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
+        id: usize,
     },
 }
 
@@ -908,7 +922,7 @@ pub(crate) struct FinishedFunction {
     /// `__attribute__((ms_abi))` / `((sysv_abi))`: propagated onto
     /// `FunctionSsa::conv`. `CallConv::Target` when the definition
     /// follows the target's own convention.
-    pub conv: crate::c5::codegen::CallConv,
+    pub conv: crate::badc_codegen::target::CallConv,
     pub n_locals: i64,
     /// Per-parameter type tags in declared order. The walker
     /// reads these to emit the C99 6.2.4 / 6.5.2.2-mandated
@@ -973,8 +987,8 @@ pub(crate) struct FinishedFunction {
     pub over_aligned_slots: alloc::vec::Vec<(i64, i64, i64)>,
     /// Stack-protector classification of the declared automatic objects;
     /// the walker copies it onto `FunctionSsa::ssp`. See
-    /// [`crate::c5::ir::SspFacts`].
-    pub ssp: crate::c5::ir::SspFacts,
+    /// [`crate::badc_codegen::ir::SspFacts`].
+    pub ssp: crate::badc_codegen::ir::SspFacts,
     /// `&&label` elements of this function's static initializers, as
     /// data slots awaiting a label address. The walk resolves each
     /// label to its basic block and seeds
@@ -996,7 +1010,7 @@ pub(crate) struct FinishedFunction {
 /// rvalue for an input). Referenced by index from [`Expr::InlineAsm`].
 #[derive(Debug, Clone)]
 pub(crate) struct AsmBlockAst {
-    pub block: crate::c5::ir::AsmBlock,
+    pub block: crate::badc_codegen::ir::AsmBlock,
     pub operand_exprs: Vec<ExprId>,
     /// `asm goto` label list, in source order; a template `%lK`
     /// reference names `labels[K]`. Empty for plain extended asm.
@@ -1005,36 +1019,7 @@ pub(crate) struct AsmBlockAst {
     pub cleanups: Vec<Vec<StmtId>>,
 }
 
-/// The tallest an expression tree may be. An operator or postfix chain is
-/// built in a loop, so the parser's nesting limit does not bound it, and a
-/// walk of the tree recurses once a level; the driver's stack is sized for
-/// this many.
-pub(crate) const MAX_EXPR_DEPTH: u32 = 65_536;
-
-/// The stack the walk of one level is allowed: four times what a debug
-/// build took on aarch64, for the other targets' frames.
-const STACK_A_LEVEL: usize = 16 * 1024;
-
-/// The limit in force: [`MAX_EXPR_DEPTH`], or fewer where the compile runs
-/// on a smaller stack than that takes.
-static EXPR_DEPTH: core::sync::atomic::AtomicU32 =
-    core::sync::atomic::AtomicU32::new(MAX_EXPR_DEPTH);
-
-/// The tallest tree a compile thread of `stack` bytes holds the walk of.
-pub(crate) fn expr_depth_for_stack(stack: usize) -> u32 {
-    (stack / STACK_A_LEVEL).min(MAX_EXPR_DEPTH as usize) as u32
-}
-
-/// Bound expression trees to what a compile thread of `stack` bytes holds.
-pub fn fit_expr_depth_to_stack(stack: usize) {
-    let levels = expr_depth_for_stack(stack);
-    EXPR_DEPTH.store(levels, core::sync::atomic::Ordering::Relaxed);
-}
-
-/// The tallest tree accepted on this run.
-pub(crate) fn expr_depth_limit() -> u32 {
-    EXPR_DEPTH.load(core::sync::atomic::Ordering::Relaxed)
-}
+use crate::depth::expr_depth_limit;
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Ast {
@@ -1046,12 +1031,12 @@ pub(crate) struct Ast {
     /// expression that holds others out of its own fields is built inside
     /// the level its contents were parsed in.
     pub(crate) nest_marks: Vec<u32>,
-    /// Set once a tree is taller than [`MAX_EXPR_DEPTH`].
+    /// Set once a tree is taller than [`crate::depth::MAX_EXPR_DEPTH`].
     pub(crate) too_deep: bool,
     /// The parser's integer folds of this tree's expressions, by expression
     /// and fold mode. A fold reads only the expression's own tree, and an
     /// operand of a chain is asked for again at each operator after it.
-    pub(crate) folds: core::cell::RefCell<hashbrown::HashMap<(ExprId, u8), Option<i64>>>,
+    pub(crate) folds: core::cell::RefCell<crate::hash::HashMap<(ExprId, u8), Option<i64>>>,
     pub stmts: Vec<Stmt>,
     pub decls: Vec<Decl>,
     /// Extended inline-asm descriptors, indexed by [`Expr::InlineAsm`].
@@ -1077,7 +1062,7 @@ pub(crate) struct Ast {
     /// the parse converted the arguments to, and the fixed count and
     /// convention the walker places them by. Absent where the callee's
     /// type carries no function type.
-    pub callee_types: alloc::collections::BTreeMap<ExprId, crate::c5::symbol::FnType>,
+    pub callee_types: alloc::collections::BTreeMap<ExprId, crate::badc_codegen::symbol::FnType>,
     /// The truth `__builtin_expect` predicts for its value, keyed by the
     /// node the call became.
     pub expected: alloc::collections::BTreeMap<ExprId, bool>,
@@ -1102,6 +1087,92 @@ pub(crate) struct Ast {
     /// The runtime check of the address a dereference, subscript or member
     /// node accesses, keyed by the node.
     pub access_checks: alloc::collections::BTreeMap<ExprId, ValueCheck>,
+    /// The value of a `long double` floating constant, as binary128
+    /// container bits, where the target's format is wider than the
+    /// binary64 its node's `bits` hold.
+    pub long_double_lits: alloc::collections::BTreeMap<ExprId, u128>,
+    /// The expression the source wrote where the parse built a lowering of
+    /// it, keyed by the lowering's node; recorded for a Zig translation.
+    pub source_forms: alloc::collections::BTreeMap<ExprId, Expr>,
+    /// How the source spelled a node, where the node does not show it,
+    /// keyed by the node; recorded for a Zig translation.
+    pub spellings: alloc::collections::BTreeMap<ExprId, Spelling>,
+    /// The function type a node leads to and the pointer levels above it,
+    /// for the nodes the parse recorded one for; kept for a Zig translation.
+    pub fn_types: alloc::collections::BTreeMap<ExprId, (crate::badc_codegen::symbol::FnType, i64)>,
+    /// The function type a block-scope function pointer's declaration
+    /// names and its pointer levels, keyed by the declaration; recorded for
+    /// a Zig translation.
+    pub decl_fn_types:
+        alloc::collections::BTreeMap<DeclId, (crate::badc_codegen::symbol::FnType, i64)>,
+    /// The `case` labels as written, by statement; recorded for a Zig translation.
+    pub case_labels: alloc::collections::BTreeMap<StmtId, (CaseLabel, Option<CaseLabel>)>,
+    /// The macro whose replacement list gave a constant, by its node;
+    /// recorded for a Zig translation.
+    pub literal_macros: alloc::collections::BTreeMap<ExprId, alloc::string::String>,
+    /// The nodes the source wrote in parentheses (C17 6.5.1p5); recorded
+    /// for a Zig translation.
+    pub grouped: alloc::collections::BTreeSet<ExprId>,
+    /// The member a member node names, by its position in the fields of
+    /// its record, an anonymous member's promoted ones included; recorded
+    /// for a Zig translation.
+    pub members: alloc::collections::BTreeMap<ExprId, u32>,
+}
+
+/// A `case` label's expression, and its value before the conversion to the
+/// promoted type of the controlling expression (C17 6.8.4.2p5).
+pub(crate) type CaseLabel = (ExprId, i128);
+
+/// How the source spelled a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spelling {
+    /// An enumeration constant, by its symbol.
+    Enumerator(u32),
+    /// A character constant: `wide` for an `L`, `u` or `U` prefix.
+    Char { wide: bool },
+    /// `!x`, which the parse builds as `x == 0`.
+    LogicalNot,
+    /// `&f` of a function designator, whose node is the designator's.
+    FunctionAddress,
+    /// `&a` of an array, whose node is the array's, of type `ty`; `row` where
+    /// the array is a row of an array of arrays.
+    ArrayAddress { ty: i64, row: bool },
+    /// `sizeof` of type name `ty`, of base or, where `alone`, name `typedef`.
+    SizeofType {
+        ty: i64,
+        typedef: Option<u32>,
+        alone: bool,
+    },
+    /// `sizeof` of an expression node.
+    SizeofExpr(ExprId),
+    /// A cast whose type name spells its base type with a typedef name,
+    /// by its symbol.
+    Typedef(u32),
+    /// A cast the source wrote whose type name names no typedef.
+    Cast,
+    /// A `~` (C17 6.5.3.3p4), built as an exclusive or with all ones.
+    BitNot,
+    /// A mask the parse adds to keep an unsigned value to its type's
+    /// width (C17 6.2.5p9).
+    Mask,
+    /// A string literal of `bytes` bytes, its terminator included.
+    String { bytes: u32 },
+    /// The first element of an array a string literal initializes, by the
+    /// literal's node.
+    StringInit(ExprId),
+    /// A compound literal whose type name spells its base type with
+    /// `typedef`, and of an array of arrays `row` the type of a row, which
+    /// its node, holding the element type and their count, does not give.
+    Literal {
+        typedef: Option<u32>,
+        row: Option<i64>,
+    },
+    /// `a[i]` selecting a row of an array of arrays, whose node is the step
+    /// to the row; the row decays to a pointer of type `ty`.
+    Row { ty: i64 },
+    /// `*p` of a pointer to an array, whose node casts `p` to the pointer
+    /// the array decays to.
+    Pointee,
 }
 
 /// A runtime check of a node's value: the check, and what the value is
@@ -1131,12 +1202,14 @@ pub(crate) enum ValueTest {
     NonZero { site: Option<i64> },
     /// A floating value converted to an integer type: above `lo` (or at it,
     /// `lo_inclusive`) and below `hi`, the bounds `f64` bit patterns; a
-    /// `float` value (`single`) compared as the `double` it widens to.
+    /// `float` value (`single`) compared as the `double` it widens to, a
+    /// `long double` held as its image (`wide`) through the routines.
     FloatRange {
         lo: u64,
         hi: u64,
         lo_inclusive: bool,
         single: bool,
+        wide: bool,
     },
     /// An address accessed: not null where `null`, and with no bit of
     /// `align_mask` set; never where `short`, the object it designates
@@ -1230,8 +1303,10 @@ macro_rules! visit_data_offsets {
         }
         for decl in $decls {
             match decl {
-                Decl::Local { init, .. } => visit_data_offsets!(@init init, $f),
-                Decl::Vla { .. } | Decl::StaticLocal { .. } => {}
+                Decl::Local { init, .. } | Decl::StaticLocal { init, .. } => {
+                    visit_data_offsets!(@init init, $f)
+                }
+                Decl::Vla { .. } | Decl::Tag { .. } => {}
             }
         }
     };
@@ -1377,7 +1452,7 @@ impl Ast {
     /// statement-expression parser to type `({ ...; expr; })` from
     /// its last expression-statement.
     pub(crate) fn expr_value_ty(&self, id: ExprId) -> i64 {
-        expr_ty(self.expr(id)).unwrap_or(crate::c5::token::Ty::Int as i64)
+        expr_ty(self.expr(id)).unwrap_or(crate::badc_codegen::types::Ty::Int as i64)
     }
 
     pub(crate) fn stmt(&self, id: StmtId) -> &Stmt {
@@ -1584,9 +1659,11 @@ impl Ast {
                     | Stmt::Labeled { body, .. } => s(*body),
                     Stmt::AsmGoto(idx) => self.asm_children(*idx, &mut f),
                     Stmt::Decl(d) => match self.decl(*d) {
-                        Decl::Local { init, .. } => init_children(init, |x| f(Node::Expr(x))),
+                        Decl::Local { init, .. } | Decl::StaticLocal { init, .. } => {
+                            init_children(init, |x| f(Node::Expr(x)))
+                        }
                         Decl::Vla { dim, .. } => f(Node::Expr(*dim)),
-                        Decl::StaticLocal { .. } => {}
+                        Decl::Tag { .. } => {}
                     },
                     Stmt::CleanupJump { cleanups, jump } => {
                         cleanups.iter().copied().for_each(&mut s);
@@ -1654,10 +1731,10 @@ pub(crate) fn expr_ty(e: &Expr) -> Option<i64> {
         plain_ty_expr!(ty) => Some(*ty),
         Expr::Cast { to_ty, .. } => Some(*to_ty),
         // `sizeof <vla>` is a runtime `size_t`; c5 types it as `int`.
-        Expr::VlaSizeof { .. } => Some(crate::c5::token::Ty::Int as i64),
+        Expr::VlaSizeof { .. } => Some(crate::badc_codegen::types::Ty::Int as i64),
         Expr::CompoundLiteral { ty, .. } => Some(*ty),
         // GNU C types `&&label` as `void *`.
-        Expr::LabelAddr(_) => Some(crate::c5::compiler::types::void_ptr_ty()),
+        Expr::LabelAddr(_) => Some(crate::badc_codegen::types::void_ptr_ty()),
         // An asm statement carries no value type.
         Expr::InlineAsm(_) => None,
     }
@@ -1700,8 +1777,8 @@ macro_rules! plain_ty_expr {
 }
 pub(crate) use plain_ty_expr;
 
-impl crate::c5::layout::DataOffsets for FinishedFunction {
-    fn remap_data_offsets(&mut self, r: &dyn crate::c5::layout::DataRemap) {
+impl crate::badc_codegen::layout::DataOffsets for FinishedFunction {
+    fn remap_data_offsets(&mut self, r: &dyn crate::badc_codegen::layout::DataRemap) {
         let Self {
             ast,
             ent_pc: _,
@@ -1733,21 +1810,22 @@ impl crate::c5::layout::DataOffsets for FinishedFunction {
             name: _,
             funclet_pcs: _,
         } = self;
-        label_data_slots.retain_mut(|s| crate::c5::layout::remap_kept_u64(&mut s.data_offset, r));
+        label_data_slots
+            .retain_mut(|s| crate::badc_codegen::layout::remap_kept_u64(&mut s.data_offset, r));
         ast.remap_data_offsets(r);
     }
 }
 
-impl crate::c5::layout::DataOffsets for Ast {
-    fn remap_data_offsets(&mut self, r: &dyn crate::c5::layout::DataRemap) {
-        self.for_each_data_offset(&mut |off| crate::c5::layout::remap_self(off, r));
+impl crate::badc_codegen::layout::DataOffsets for Ast {
+    fn remap_data_offsets(&mut self, r: &dyn crate::badc_codegen::layout::DataRemap) {
+        self.for_each_data_offset(&mut |off| crate::badc_codegen::layout::remap_self(off, r));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::ir::BinOp;
+    use crate::badc_codegen::ir::BinOp;
     use crate::c5::token::Token;
 
     /// Hand-build `return a + 1;`: Ident + IntLit -> Binary ->

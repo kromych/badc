@@ -37,9 +37,9 @@
 //! reference table, and a program that takes the address without defining
 //! the function anywhere fails to link.
 
+use crate::badc_backend::linker::{NativeSymSection, parse_native_elf};
 use crate::c5::compiler::CompileOptions;
-use crate::c5::linker::{NativeSymSection, parse_native_elf};
-use crate::c5::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
 
 /// What the object holds for the probed name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +94,7 @@ fn probe_for(target: Target, src: &str, model: Model, optimize: bool) -> Sym {
     };
     let bytes = emit_native_with_options(&program, target, opts).expect("emit");
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-    use crate::c5::object::elf_abi::{STB_LOCAL, STB_WEAK};
+    use crate::badc_backend::object::elf_abi::{STB_LOCAL, STB_WEAK};
     // A definition outranks an undefined entry for the same name.
     let defined = |name: &str| {
         obj.symbols
@@ -497,7 +497,7 @@ fn an_inline_only_definition_does_not_collide_with_an_out_of_line_copy() {
         };
         let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
         let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-        use crate::c5::object::elf_abi::STB_LOCAL;
+        use crate::badc_backend::object::elf_abi::STB_LOCAL;
         assert!(
             obj.symbols.iter().all(
                 |s| (s.name != "read_flags" && s.name != "read_flags.inline")
@@ -557,7 +557,7 @@ fn an_inline_only_definition_splits_its_body_from_its_identifier() {
     };
     let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-    use crate::c5::object::elf_abi::STB_LOCAL;
+    use crate::badc_backend::object::elf_abi::STB_LOCAL;
     let ident: Vec<_> = obj.symbols.iter().filter(|s| s.name == "f").collect();
     assert!(
         !ident.is_empty() && ident.iter().all(|s| s.section == NativeSymSection::Undef),

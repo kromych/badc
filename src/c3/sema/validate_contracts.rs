@@ -780,9 +780,9 @@ impl Analyzer {
                         return Some((s.is_nodiscard, s.is_maydiscard, false));
                     }
                 }
-                ExprKind::TypeProp { ty, prop } => {
+                ExprKind::TypeAccess { ty, name } => {
                     let rty = self.resolve_type(ty);
-                    if let Some(flags) = self.lookup_method_discard_flags(rty, prop) {
+                    if let Some(flags) = self.lookup_method_discard_flags(rty, name) {
                         return Some(flags);
                     }
                 }
@@ -884,25 +884,38 @@ impl Analyzer {
         }
     }
 
+    /// Resolve a format index where the attribute is declared. Zero is
+    /// the default only for the argument-less form.
+    pub(super) fn format_index(&mut self, attrs: &[crate::c3::ast::Attribute]) -> Option<usize> {
+        let attr = attrs.iter().find(|a| a.name == "format")?;
+        let Some(e) = attr.args.first() else {
+            return Some(0);
+        };
+        let index = match self.eval_const_expr(e) {
+            Some(ConstVal::Int(n)) => usize::try_from(n).ok(),
+            Some(ConstVal::Uint(n)) => usize::try_from(n).ok(),
+            _ => None,
+        };
+        if index.is_none() {
+            self.err(e.span, "Expected an integer compile time constant value.");
+        }
+        index
+    }
+
     pub(crate) fn check_format_attr_call(
         &mut self,
-        attrs: &[crate::c3::ast::Attribute],
+        fmt_idx: usize,
         args: &[CallArg],
         param_offset: usize,
         va_start_param: Option<usize>,
     ) {
-        let Some(fmt_attr) = attrs.iter().find(|a| a.name == "format") else {
-            return;
-        };
-        let fmt_idx = fmt_attr
-            .args
-            .first()
-            .and_then(|e| self.eval_const_int(e))
-            .unwrap_or(0);
-        if fmt_idx < 0 || args.iter().any(|a| a.is_splat) {
+        if args.iter().any(|a| a.is_splat) {
             return;
         }
-        let Some(arg_fmt_idx) = (fmt_idx as usize).checked_sub(param_offset) else {
+        let Some(arg_fmt_idx) = fmt_idx
+            .checked_sub(param_offset)
+            .filter(|&i| i < args.len())
+        else {
             return;
         };
         if args.iter().take(arg_fmt_idx + 1).any(|a| a.name.is_some()) {
@@ -1094,6 +1107,7 @@ impl Analyzer {
         target_ty: TypeId,
         owner_gid: Option<GlobalId>,
         span: Span,
+        nonconst: &str,
     ) {
         if self
             .unit_external_only
@@ -1103,12 +1117,12 @@ impl Analyzer {
         {
             return;
         }
-        if !self.is_runtime_const_typed_expr(expr, owner_gid) {
+        if !self.is_runtime_const_typed_expr(expr, owner_gid) && self.fold_const(expr).is_none() {
             let em = self.errors.len();
             let folded = self.eval_const_for_type(raw_init, target_ty).is_some();
             self.errors.truncate(em);
             if !folded {
-                self.err(span, "The expression must be a constant value.");
+                self.err(span, nonconst);
             }
         }
     }
@@ -1193,7 +1207,7 @@ impl Analyzer {
                 .all(|it| self.is_runtime_const_typed_expr(it, owner_gid)),
             TypedExprKind::StructLit { fields } => fields
                 .iter()
-                .all(|(_, _, fe)| self.is_runtime_const_typed_expr(fe, owner_gid)),
+                .all(|fi| self.is_runtime_const_typed_expr(&fi.value, owner_gid)),
             TypedExprKind::Field { base, .. } => self.is_runtime_const_typed_expr(base, owner_gid),
             TypedExprKind::Index { base, index, .. } => {
                 self.is_runtime_const_typed_expr(index, owner_gid)
@@ -1272,9 +1286,7 @@ pub(crate) fn expr_contains_rethrow(expr: &Expr) -> bool {
         | ExprKind::OptionalFault(sub)
         | ExprKind::Cast { expr: sub, .. }
         | ExprKind::Field { base: sub, .. }
-        | ExprKind::Lengthof(sub)
-        | ExprKind::CtSizeof(sub)
-        | ExprKind::CtAlignof(sub) => expr_contains_rethrow(sub),
+        | ExprKind::Lengthof(sub) => expr_contains_rethrow(sub),
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Elvis { lhs, rhs }
         | ExprKind::OptionalOr { lhs, rhs }
@@ -1306,7 +1318,7 @@ pub(crate) fn expr_contains_rethrow(expr: &Expr) -> bool {
 fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
     match &expr.kind {
         ExprKind::Ident(n) => n == target,
-        ExprKind::TypeProp { ty, .. } => matches!(
+        ExprKind::TypeProp { ty, .. } | ExprKind::TypeAccess { ty, .. } => matches!(
             &ty.kind,
             TypeExprKind::Named { path, .. } if path.len() == 1 && path[0] == target
         ),
@@ -1320,9 +1332,7 @@ fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
         | ExprKind::OptionalFault(sub)
         | ExprKind::Cast { expr: sub, .. }
         | ExprKind::Field { base: sub, .. }
-        | ExprKind::Lengthof(sub)
-        | ExprKind::CtSizeof(sub)
-        | ExprKind::CtAlignof(sub) => expr_mentions_ident(sub, target),
+        | ExprKind::Lengthof(sub) => expr_mentions_ident(sub, target),
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Elvis { lhs, rhs }
         | ExprKind::OptionalOr { lhs, rhs }
@@ -1419,14 +1429,6 @@ impl Analyzer {
             return false;
         }
         self.type_is_generic_of(tid, Some(name))
-    }
-
-    pub(crate) fn expr_mentions_any_name(
-        &self,
-        expr: &Expr,
-        names: &alloc::collections::BTreeSet<String>,
-    ) -> bool {
-        names.iter().any(|n| expr_mentions_ident(expr, n))
     }
 }
 

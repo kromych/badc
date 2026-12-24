@@ -2,13 +2,17 @@
 """Write `libc/header-targets.txt`, the measurement `src/c5/headers.rs` is
 held against: `probe` rows one reference compiler's cells (the table's
 legend), `merge` joins them. The Windows arm64 column is the x86-64 cell,
-or clang's aarch64 resource-header cell where that differs from x86-64's.
+or clang's aarch64 resource-header cell where that differs from x86-64's
+or the x86-64 cell is gcc's own header, unless that cell is `c`.
 
-    probe --cc gcc --owner "rpm -qf --qf %{NAME}" --platform "glibc|kernel-headers|gcc"
-    probe --cc /usr/bin/clang --describe "SDK $(xcrun --show-sdk-version)"
-    probe --cc gcc --owner "pacman -Qoq" --platform "mingw-w64-x86_64-(headers|crt|winpthreads|gcc)$"
+    probe --cc gcc --owner "rpm -qf --qf %{NAME}" --platform "glibc|kernel-headers|gcc" \
+        --describe "$(ldd --version | head -1)"
+    probe --cc /usr/bin/clang --describe "SDK MacOSX $(xcrun --show-sdk-version)"
+    probe --cc gcc --owner "pacman -Qoq" --platform "mingw-w64-x86_64-(headers|crt|winpthreads|gcc)$" \
+        --describe "$(pacman -Q mingw-w64-x86_64-headers mingw-w64-x86_64-crt | paste -sd' ')"
     probe --resource-only --cc "clang --target=aarch64-w64-mingw32"    (and x86_64)
     merge MAC LINUX_A64 LINUX_X64 WIN_X64 CLANG_X64 CLANG_A64
+    --self-test
 """
 
 from __future__ import annotations
@@ -88,6 +92,13 @@ def first_error(stderr: str) -> str:
     return lines[0] if lines else ""
 
 
+def lacks_a_header(stderr: str) -> bool:
+    """Whether a unit's first error is an include file not found (clang's
+    and gcc's wording)."""
+    missing = r"fatal error: ('[^']+' file not found|.+: No such file or directory)$"
+    return bool(re.search(missing, first_error(stderr)))
+
+
 def probe(args: argparse.Namespace) -> int:
     cc = shlex.split(args.cc)
     if args.resource_only:
@@ -116,6 +127,10 @@ def probe(args: argparse.Namespace) -> int:
             owner = q.stdout.strip() or "?"
         if alone.returncode == 0:
             cell = "y"
+        elif args.resource_only and lacks_a_header(alone.stderr):
+            # The C library, which a resource-only probe leaves out.
+            cell = "c"
+            sys.stderr.write(f"{name}: {cell}: {first_error(alone.stderr)}\n")
         else:
             after = run(syntax, f"{lead}#include <{name}>\n")
             cell = "p" if after.returncode == 0 else "f"
@@ -133,6 +148,52 @@ def read_probe(path: str) -> tuple[str, dict[str, tuple[str, str]]]:
         name, cell, owner = line.split("\t")
         rows[name] = (cell, owner)
     return lines[0].lstrip("# "), rows
+
+
+def windows_arm64_cell(x64: tuple[str, str], clang_x64: str, clang_a64: str) -> str:
+    """The windows-arm64 cell of a header whose windows-x64 cell and owner
+    are `x64`: mingw-w64's header tree serves every architecture, so its
+    cell carries over unless clang's resource headers differ between the
+    two; the compiler's own headers are the x86-64 compiler's, and arm64
+    takes the cell of its own compiler's resource headers, unless those
+    fail only for the C library (`c`), which the x86-64 cell measured."""
+    cell, owner = x64
+    if clang_a64 == "c":
+        return cell
+    if owner.endswith("-gcc") or clang_x64 != clang_a64:
+        return clang_a64
+    return cell
+
+
+def self_test() -> int:
+    cases = [
+        # mingw-w64's header, the same on both architectures.
+        ((("p", "mingw-w64-x86_64-headers"), "-", "-"), "p"),
+        # gcc's x86 extension header, reached through x86-64's winnt.h.
+        ((("p", "mingw-w64-x86_64-gcc"), "f", "f"), "f"),
+        # gcc's x86 umbrella, which clang's aarch64 copy refuses.
+        ((("y", "mingw-w64-x86_64-gcc"), "y", "f"), "f"),
+        # A clang resource header only the aarch64 copy compiles.
+        ((("-", "-"), "f", "y"), "y"),
+        # gcc's header over the C library, which the resource probes lack.
+        ((("y", "mingw-w64-x86_64-gcc"), "c", "c"), "y"),
+    ]
+    for args, want in cases:
+        got = windows_arm64_cell(*args)
+        if got != want:
+            print(f"measure_header_targets self-test: {args} -> {got}, want {want}",
+                  file=sys.stderr)
+            return 1
+    errors = {
+        "x.h:13:10: fatal error: 'stdlib.h' file not found\n": True,
+        "x.h:13:10: fatal error: math.h: No such file or directory\n": True,
+        'x.h:11:2: error: "Never use <x.h> directly"\nfatal error: \'y.h\' file not found\n': False,
+    }
+    for stderr, want in errors.items():
+        if lacks_a_header(stderr) != want:
+            print(f"measure_header_targets self-test: {stderr!r} -> {not want}", file=sys.stderr)
+            return 1
+    return 0
 
 
 def merge(args: argparse.Namespace) -> int:
@@ -159,12 +220,13 @@ def merge(args: argparse.Namespace) -> int:
         lines.append(f"# {target}: {desc.strip()}")
     lines.append(f"# {TARGETS[4]}: the {TARGETS[3]} cell (mingw-w64 installs one header tree for")
     lines.append(f"#   every architecture), or the cell of {ra64[0]}'s resource headers for")
-    lines.append("#   aarch64-w64-mingw32 where it differs from x86_64-w64-mingw32's")
+    lines.append("#   aarch64-w64-mingw32 where it differs from x86_64-w64-mingw32's or the")
+    lines.append(f"#   {TARGETS[3]} cell is gcc's own header, unless it fails only for want")
+    lines.append("#   of the C library")
     lines += ["#", "# name\t" + "\t".join(TARGETS)]
     for name in names:
         cells = [col[1][name][0] for col in cols]
-        x, a = rx64[1][name][0], ra64[1][name][0]
-        cells.append(a if x != a else cells[3])
+        cells.append(windows_arm64_cell(wx64[1][name], rx64[1][name][0], ra64[1][name][0]))
         lines.append(name + "\t" + "\t".join(cells))
     TABLE.write_text("\n".join(lines) + "\n")
     return 0
@@ -172,16 +234,23 @@ def merge(args: argparse.Namespace) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap.add_argument("--self-test", action="store_true")
+    sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("probe")
     p.add_argument("--cc", required=True, help="the reference compiler command")
-    p.add_argument("--resource-only", action="store_true", help="the compiler's own headers only")
+    p.add_argument("--resource-only", action="store_true",
+                   help="the compiler's own headers only; `c` marks one that fails only for "
+                   "want of the C library")
     p.add_argument("--owner", help="a command printing the package that owns a file")
     p.add_argument("--platform", help="a regex matching the packages of the platform")
     p.add_argument("--describe", help="text appended to the compiler's version line")
     m = sub.add_parser("merge")
     m.add_argument("probes", nargs=6, help="the probes, in the order of the example")
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
+    if args.cmd is None:
+        ap.error("a command is required")
     return probe(args) if args.cmd == "probe" else merge(args)
 
 

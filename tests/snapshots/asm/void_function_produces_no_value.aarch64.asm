@@ -17,8 +17,7 @@ Disassembly of section .text:
                	ret
 
 <early_return_void>:
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	ret
                	ret
 

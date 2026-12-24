@@ -27,13 +27,11 @@ Disassembly of section .text:
 
 <main>:
                	leaq	<rip>, %rax # <addr>
-               	movl	(%rax), %eax
-               	cmpl	$0xb, %eax
+               	cmpl	$0xb, (%rax)
                	je	<addr>
                	movl	$0x3, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq

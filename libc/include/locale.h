@@ -20,6 +20,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #if defined(__linux__)
 #define LC_CTYPE    0
 #define LC_NUMERIC  1
@@ -141,7 +143,7 @@ _locale_t _get_current_locale(void);
 wchar_t *_wsetlocale(int _Category, const wchar_t *_Locale);
 // ucrtbase.dll exports it and msvcrt.dll does not; libc/lib/locale_ext.c
 // defines it over _create_locale and joins the link on demand.
-_locale_t _wcreate_locale(int _Category, const wchar_t *_Locale);
+_locale_t _wcreate_locale(int _Category, const wchar_t *_Locale) __BADC_CRT(_wcreate_locale);
 #endif
 
 char *setlocale(int category, const char *locale);

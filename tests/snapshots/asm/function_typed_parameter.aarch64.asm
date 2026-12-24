@@ -17,28 +17,28 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x2, x0
+               	mov	x9, x2
                	mov	x0, x1
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <apply_bare>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x2, x0
+               	mov	x9, x2
                	mov	x0, x1
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <passthrough>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x2, x0
+               	mov	x9, x2
                	mov	x0, x1
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <doubler>:
                	lsl	x0, x0, #1

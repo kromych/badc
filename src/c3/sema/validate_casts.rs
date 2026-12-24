@@ -3,8 +3,10 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::vec::Vec;
 
 use super::Analyzer;
+use super::fold::FoldTemps;
 use crate::c3::ast::BinaryOp;
 use crate::c3::hir::{LocalId, TypedExpr, TypedExprKind, TypedStmtKind, TypedUnaryOp};
 use crate::c3::span::Span;
@@ -18,7 +20,7 @@ pub(crate) enum EvalNum {
 }
 
 pub(crate) fn unwrap_inline_numeric(types: &TypeTable, mut ty: TypeId) -> TypeId {
-    for _ in 0..16 {
+    for _ in 0..types.len() {
         match &types.get(ty).kind {
             TypeKind::Distinct {
                 inner,
@@ -189,52 +191,6 @@ fn pow2_f64(exp: i32) -> f64 {
     f64::from_bits(biased << 52)
 }
 
-fn truncate_eval_num(types: &TypeTable, num: EvalNum, to_raw: TypeId) -> Option<EvalNum> {
-    let to = types.underlying_repr(to_raw);
-    if types.is_float(to) {
-        let f = match num {
-            EvalNum::Signed(v) => v as f64,
-            EvalNum::Unsigned(u) => u as f64,
-            EvalNum::Float(d) => d,
-        };
-        return Some(EvalNum::Float(f));
-    }
-    let (bits, signed) = types.int_info(to)?;
-    let raw_u: u128 = match num {
-        EvalNum::Signed(v) => v as u128,
-        EvalNum::Unsigned(u) => u,
-        EvalNum::Float(d) => {
-            if !d.is_finite() {
-                return None;
-            }
-            if signed {
-                (trunc_f64(d) as i128) as u128
-            } else {
-                trunc_f64(d) as u128
-            }
-        }
-    };
-    if signed {
-        let v = match bits {
-            8 => i128::from(raw_u as i8),
-            16 => i128::from(raw_u as i16),
-            32 => i128::from(raw_u as i32),
-            64 => i128::from(raw_u as i64),
-            _ => raw_u as i128,
-        };
-        Some(EvalNum::Signed(v))
-    } else {
-        let u = match bits {
-            8 => u128::from(raw_u as u8),
-            16 => u128::from(raw_u as u16),
-            32 => u128::from(raw_u as u32),
-            64 => u128::from(raw_u as u64),
-            _ => raw_u,
-        };
-        Some(EvalNum::Unsigned(u))
-    }
-}
-
 impl Analyzer {
     /// Internal unchecked HIR cast for compiler-generated desugarings (`safety.rs`, `builtins.rs`).
     pub(crate) fn cast_internal(&self, expr: TypedExpr, to: TypeId) -> TypedExpr {
@@ -268,7 +224,7 @@ impl Analyzer {
         let span = expr.span;
         let u = unwrap_inline_numeric(&self.types, expr.ty);
         if let TypeKind::Int { bits, signed } = self.types.get(u).kind {
-            if bits > 64 {
+            if bits > (self.types.ptr_size() * 8) as u8 {
                 self.err(
                     span,
                     if signed {
@@ -327,7 +283,8 @@ impl Analyzer {
             );
             return self.cast_internal(off, TypeId::ISZ);
         };
-        if is_sub && bits > 64 {
+        let ptr_bits = (self.types.ptr_size() * 8) as u8;
+        if is_sub && bits > ptr_bits {
             self.err(
                 span,
                 format!(
@@ -337,7 +294,7 @@ impl Analyzer {
             );
             return self.cast_internal(off, TypeId::ISZ);
         }
-        if is_sub && bits < 64 && !self.typed_expr_is_simple(&off, false) {
+        if is_sub && bits < ptr_bits && !self.typed_expr_is_simple(&off, false) {
             self.err(
                 span,
                 "This conversion requires an explicit cast to 'sz', because the widening of the expression may be done in more than one way.",
@@ -348,91 +305,69 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_typed_const_num(&self, e: &TypedExpr) -> Option<EvalNum> {
-        let mut locals = BTreeMap::new();
-        self.eval_typed_const_num_rec(e, &mut locals, 0)
+        let cv = self.fold_const(e)?;
+        self.const_val_to_eval_num(&cv, self.types.underlying_repr(e.ty))
     }
 
-    fn eval_typed_const_num_rec(
-        &self,
-        e: &TypedExpr,
-        temp_locals: &mut BTreeMap<LocalId, EvalNum>,
-        depth: u8,
-    ) -> Option<EvalNum> {
-        if depth > 32 {
-            return None;
-        }
-        let u_ty = self.types.underlying_repr(e.ty);
+    /// The lanes of a constant vector expression.
+    pub(crate) fn eval_typed_const_lanes(&self, e: &TypedExpr) -> Option<Vec<EvalNum>> {
+        let (elem, len) = self.types.vector_info(e.ty)?;
+        let elem_u = self.types.underlying_repr(elem);
+        let list = |items: &[ConstVal]| -> Option<Vec<EvalNum>> {
+            (items.iter())
+                .map(|cv| self.const_val_to_eval_num(cv, elem_u))
+                .collect()
+        };
         match &e.kind {
-            TypedExprKind::Const(cv) => self.const_val_to_eval_num(cv, u_ty),
-            TypedExprKind::Local(lid) => {
-                if let Some(&v) = temp_locals.get(lid) {
-                    return Some(v);
+            TypedExprKind::Const(ConstVal::List(items)) => list(items),
+            TypedExprKind::Local(lid) => match self.local_const_vals.get(lid)? {
+                ConstVal::List(items) => list(items),
+                _ => None,
+            },
+            TypedExprKind::ArrayLit(items) => {
+                items.iter().map(|x| self.eval_typed_const_num(x)).collect()
+            }
+            TypedExprKind::VectorSplat(x) => {
+                Some(alloc::vec![self.eval_typed_const_num(x)?; len as usize])
+            }
+            TypedExprKind::StructLit { fields } => {
+                let esz = self.types.size_of(elem).max(1);
+                let mut lanes = alloc::vec![EvalNum::Signed(0); len as usize];
+                for crate::c3::hir::FieldInit {
+                    offset: off,
+                    bitfield: bits,
+                    value: x,
+                    ..
+                } in fields
+                {
+                    let lane = lanes
+                        .get_mut((off / esz) as usize)
+                        .filter(|_| bits.is_none())?;
+                    *lane = self.eval_typed_const_num(x)?;
                 }
-                let cv = self.local_const_vals.get(lid)?;
-                self.const_val_to_eval_num(cv, u_ty)
+                Some(lanes)
             }
-            TypedExprKind::Cast { expr: sub, to, .. } => {
-                let inner = self.eval_typed_const_num_rec(sub, temp_locals, depth + 1)?;
-                truncate_eval_num(&self.types, inner, *to)
-            }
-            TypedExprKind::Unary { op, expr: sub } => {
-                let v = self.eval_typed_const_num_rec(sub, temp_locals, depth + 1)?;
-                match (op, v) {
-                    (TypedUnaryOp::Neg, EvalNum::Signed(n)) => {
-                        truncate_eval_num(&self.types, EvalNum::Signed(n.wrapping_neg()), u_ty)
-                    }
-                    (TypedUnaryOp::Neg, EvalNum::Unsigned(n)) => truncate_eval_num(
-                        &self.types,
-                        EvalNum::Signed((n as i128).wrapping_neg()),
-                        u_ty,
-                    ),
-                    (TypedUnaryOp::Neg, EvalNum::Float(f)) => Some(EvalNum::Float(-f)),
-                    (TypedUnaryOp::BitNot, EvalNum::Signed(n)) => {
-                        truncate_eval_num(&self.types, EvalNum::Signed(!n), u_ty)
-                    }
-                    (TypedUnaryOp::BitNot, EvalNum::Unsigned(n)) => {
-                        truncate_eval_num(&self.types, EvalNum::Unsigned(!n), u_ty)
-                    }
+            TypedExprKind::Global(gid) if self.globals.get(gid.0 as usize)?.is_const => {
+                match self.global_inits.get(gid.0 as usize)?.as_ref()? {
+                    crate::c3::hir::GlobalInit::Bytes(b) => (0..len as usize)
+                        .map(|i| {
+                            let cv = self.decode_const_elem(b, i, elem)?;
+                            self.const_val_to_eval_num(&cv, elem_u)
+                        })
+                        .collect(),
                     _ => None,
                 }
             }
-            TypedExprKind::Binary { op, lhs, rhs } => {
-                let lv = self.eval_typed_const_num_rec(lhs, temp_locals, depth + 1)?;
-                let rv = self.eval_typed_const_num_rec(rhs, temp_locals, depth + 1)?;
-                eval_typed_binop(&self.types, *op, lv, rv, u_ty)
-            }
-            TypedExprKind::Ternary {
-                cond,
-                then_expr,
-                else_expr,
-            } => {
-                let cv = self.eval_typed_const_num_rec(cond, temp_locals, depth + 1)?;
-                let take_then = match cv {
-                    EvalNum::Signed(n) => n != 0,
-                    EvalNum::Unsigned(u) => u != 0,
-                    EvalNum::Float(f) => f != 0.0,
-                };
-                if take_then {
-                    self.eval_typed_const_num_rec(then_expr, temp_locals, depth + 1)
-                } else {
-                    self.eval_typed_const_num_rec(else_expr, temp_locals, depth + 1)
-                }
-            }
-            TypedExprKind::BlockExpr { stmts, value } => {
-                let val = value.as_deref()?;
-                for st in stmts {
-                    if let TypedStmtKind::VarInit {
-                        local,
-                        init: Some(ie),
-                        ..
-                    } = &st.kind
-                        && let Some(iv) = self.eval_typed_const_num_rec(ie, temp_locals, depth + 1)
-                    {
-                        temp_locals.insert(*local, iv);
-                    }
-                }
-                self.eval_typed_const_num_rec(val, temp_locals, depth + 1)
-            }
+            TypedExprKind::Cast { expr, .. } => (self.eval_typed_const_lanes(expr)?.into_iter())
+                .map(|v| {
+                    let cv = match v {
+                        EvalNum::Signed(n) => ConstVal::Int(n),
+                        EvalNum::Unsigned(n) => ConstVal::Uint(n),
+                        EvalNum::Float(f) => ConstVal::Float(f),
+                    };
+                    self.const_val_to_eval_num(&self.fit_to(cv, elem_u), elem_u)
+                })
+                .collect(),
             _ => None,
         }
     }
@@ -448,7 +383,10 @@ impl Analyzer {
             }
             ConstVal::Uint(u) => {
                 if self.types.int_info(u_ty).is_some_and(|(_, s)| s) {
-                    truncate_eval_num(&self.types, EvalNum::Unsigned(*u), u_ty)
+                    match self.fit_to(cv.clone(), u_ty) {
+                        ConstVal::Int(n) => Some(EvalNum::Signed(n)),
+                        _ => None,
+                    }
                 } else {
                     Some(EvalNum::Unsigned(*u))
                 }
@@ -828,6 +766,19 @@ impl Analyzer {
         if to == TypeId::VOID || inner.ty == to {
             return;
         }
+        let null_object = matches!(inner.kind, TypedExprKind::Const(ConstVal::Null))
+            && matches!(self.conversion_group(to), Group::Any | Group::Interface);
+        if !null_object && self.conversion(inner.ty, to) == Conversion::Invalid {
+            self.err(
+                span,
+                format!(
+                    "Cannot cast '{}' to '{}'.",
+                    self.canonical_type_qname(inner.ty),
+                    self.canonical_type_qname(to)
+                ),
+            );
+            return;
+        }
         // `(Bitstruct)val`: backing size / constant range check.
         if let TypeKind::Bitstruct(ref bl) =
             self.types.get(self.types.unwrap_distinct(to)).kind.clone()
@@ -889,6 +840,35 @@ impl Analyzer {
         let from_u = self.types.unwrap_distinct(inner.ty);
         let to_u = self.types.unwrap_distinct(to);
 
+        // An integer vector cast to an enum vector checks each constant lane.
+        if let (Some((from_elem, _)), Some((to_elem, _))) =
+            (self.types.vector_info(inner.ty), self.types.vector_info(to))
+            && let TypeKind::Enum(ref el) = self.types.get(self.types.unwrap_distinct(to_elem)).kind
+            && !el.is_constset
+            && self.types.is_int(self.types.underlying_repr(from_elem))
+        {
+            let max_ord = el.variants.len().saturating_sub(1) as u128;
+            let empty = el.variants.is_empty();
+            for lane in self.eval_typed_const_lanes(inner).unwrap_or_default() {
+                let v = match lane {
+                    EvalNum::Signed(v) if v < 0 => {
+                        self.err(span, "Casting a negative number cannot yield a valid enum.");
+                        return;
+                    }
+                    EvalNum::Signed(v) => v as u128,
+                    EvalNum::Unsigned(u) => u,
+                    EvalNum::Float(_) => continue,
+                };
+                if empty || v > max_ord {
+                    self.err(
+                        span,
+                        format!("The value '{v}' exceeds the max ordinal '{max_ord}'."),
+                    );
+                    return;
+                }
+            }
+            return;
+        }
         // True `enum` explicit cast rules (`!is_constset`).
         if let TypeKind::Enum(ref el) = self.types.get(to_u).kind.clone()
             && !el.is_constset
@@ -924,10 +904,7 @@ impl Analyzer {
                     if el.variants.is_empty() || u > max_ord {
                         self.err(
                             span,
-                            format!(
-                                "The value '{u}' exceeds the max ordinal '{max_ord}' for '{}'.",
-                                self.types.type_name(to)
-                            ),
+                            format!("The value '{u}' exceeds the max ordinal '{max_ord}'."),
                         );
                     }
                 }
@@ -1036,15 +1013,15 @@ impl Analyzer {
             }
             return;
         }
-        if self.types.is_int(to_u) && ptr_like(from_u) {
+        if self.types.is_int(to_u)
+            && (ptr_like(from_u) || matches!(from_u, TypeId::TYPEID | TypeId::FAULT))
+        {
             let ptr_sz = self.types.size_of(TypeId::VOID_PTR);
-            if !matches!(inner.kind, TypedExprKind::Const(ConstVal::Null))
-                && self.types.size_of(to_u) < ptr_sz
-            {
+            if self.types.size_of(to_u) < ptr_sz {
                 self.err(
                     span,
                     format!(
-                        "Cannot cast pointer '{}' to narrower integer '{}'.",
+                        "Casting '{}' to '{}' is not allowed because the destination is smaller than a pointer.",
                         self.types.type_name(inner.ty),
                         self.types.type_name(to)
                     ),
@@ -1139,14 +1116,13 @@ impl Analyzer {
     }
 
     pub(crate) fn const_slice_len(&self, e: &TypedExpr) -> Option<u64> {
-        let mut locals = BTreeMap::new();
-        self.const_slice_len_rec(e, &mut locals, 0)
+        self.const_slice_len_rec(e, &mut FoldTemps::new(), 0)
     }
 
     fn const_slice_len_rec(
         &self,
         e: &TypedExpr,
-        temp_locals: &mut BTreeMap<LocalId, EvalNum>,
+        temp_locals: &mut FoldTemps,
         depth: u8,
     ) -> Option<u64> {
         if depth > 32 {
@@ -1168,13 +1144,11 @@ impl Analyzer {
                 }
                 self.const_slice_len_rec(sub, temp_locals, depth + 1)
             }
-            TypedExprKind::SliceMake { len, .. } => {
-                match self.eval_typed_const_num_rec(len, temp_locals, depth + 1)? {
-                    EvalNum::Signed(v) if v >= 0 => Some(v as u64),
-                    EvalNum::Unsigned(u) => Some(u as u64),
-                    _ => None,
-                }
-            }
+            TypedExprKind::SliceMake { len, .. } => match self.fold_const_in(len, temp_locals)? {
+                ConstVal::Int(v) if v >= 0 => Some(v as u64),
+                ConstVal::Uint(u) => Some(u as u64),
+                _ => None,
+            },
             TypedExprKind::BlockExpr { stmts, value } => {
                 for st in stmts {
                     if let TypedStmtKind::VarInit {
@@ -1182,7 +1156,7 @@ impl Analyzer {
                         init: Some(ie),
                         ..
                     } = &st.kind
-                        && let Some(n) = self.eval_typed_const_num_rec(ie, temp_locals, depth + 1)
+                        && let Some(n) = self.fold_const_in(ie, temp_locals)
                     {
                         temp_locals.insert(*local, n);
                     }
@@ -1371,83 +1345,158 @@ fn format_eval_num(n: EvalNum) -> alloc::string::String {
     }
 }
 
-fn eval_typed_binop(
-    types: &TypeTable,
-    op: BinaryOp,
-    l: EvalNum,
-    r: EvalNum,
-    out_ty: TypeId,
-) -> Option<EvalNum> {
-    if matches!(l, EvalNum::Float(_)) || matches!(r, EvalNum::Float(_)) {
-        let lf = match l {
-            EvalNum::Signed(v) => v as f64,
-            EvalNum::Unsigned(u) => u as f64,
-            EvalNum::Float(f) => f,
-        };
-        let rf = match r {
-            EvalNum::Signed(v) => v as f64,
-            EvalNum::Unsigned(u) => u as f64,
-            EvalNum::Float(f) => f,
-        };
-        let res = match op {
-            BinaryOp::Add => lf + rf,
-            BinaryOp::Sub => lf - rf,
-            BinaryOp::Mul => lf * rf,
-            BinaryOp::Div => lf / rf,
-            _ => return None,
-        };
-        return Some(EvalNum::Float(res));
+#[derive(Clone, Copy)]
+enum Group {
+    Void,
+    Bool,
+    Integer,
+    Float,
+    Pointer,
+    VoidPointer,
+    Function,
+    Address,
+    Any,
+    Interface,
+    Slice,
+    Array,
+    Vector,
+    Enum,
+    Bitstruct,
+    Record,
+    Optional,
+    List,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Conversion {
+    Check,
+    Explicit,
+    Invalid,
+}
+
+impl Analyzer {
+    fn conversion_group(&self, ty: TypeId) -> Group {
+        use Group::*;
+        if ty == TypeId::CT_UNTYPED_LIST {
+            return List;
+        }
+        match &self.types.get(self.types.unwrap_distinct(ty)).kind {
+            TypeKind::Void => Void,
+            TypeKind::Bool => Bool,
+            TypeKind::Int { .. } => Integer,
+            TypeKind::Float { .. } => Float,
+            TypeKind::Ptr(TypeId::VOID) => VoidPointer,
+            TypeKind::Ptr(_) => Pointer,
+            TypeKind::FnPtr { .. } => Function,
+            TypeKind::Typeid | TypeKind::Fault => Address,
+            TypeKind::Any => Any,
+            TypeKind::Interface(_) => Interface,
+            TypeKind::Slice(_) => Slice,
+            TypeKind::Array { .. } => Array,
+            TypeKind::Vector { .. } => Vector,
+            TypeKind::Enum(e) if e.is_constset => self.conversion_group(e.backing),
+            TypeKind::Enum(_) => Enum,
+            TypeKind::Bitstruct(_) => Bitstruct,
+            TypeKind::Struct(_) => Record,
+            TypeKind::Optional(_) => Optional,
+            TypeKind::Distinct { .. } => unreachable!(),
+        }
     }
-    let is_unsigned = types.int_info(out_ty).is_some_and(|(_, s)| !s);
-    if is_unsigned {
-        let lu = match l {
-            EvalNum::Signed(v) => v as u128,
-            EvalNum::Unsigned(u) => u,
-            EvalNum::Float(_) => unreachable!(),
-        };
-        let ru = match r {
-            EvalNum::Signed(v) => v as u128,
-            EvalNum::Unsigned(u) => u,
-            EvalNum::Float(_) => unreachable!(),
-        };
-        let res = match op {
-            BinaryOp::Add => lu.wrapping_add(ru),
-            BinaryOp::Sub => lu.wrapping_sub(ru),
-            BinaryOp::Mul => lu.wrapping_mul(ru),
-            BinaryOp::Div => lu.checked_div(ru)?,
-            BinaryOp::Mod => lu.checked_rem(ru)?,
-            BinaryOp::BitAnd => lu & ru,
-            BinaryOp::BitOr => lu | ru,
-            BinaryOp::BitXor => lu ^ ru,
-            BinaryOp::Shl => lu.wrapping_shl(ru as u32),
-            BinaryOp::Shr => lu.wrapping_shr(ru as u32),
-            _ => return None,
-        };
-        truncate_eval_num(types, EvalNum::Unsigned(res), out_ty)
-    } else {
-        let li = match l {
-            EvalNum::Signed(v) => v,
-            EvalNum::Unsigned(u) => u as i128,
-            EvalNum::Float(_) => unreachable!(),
-        };
-        let ri = match r {
-            EvalNum::Signed(v) => v,
-            EvalNum::Unsigned(u) => u as i128,
-            EvalNum::Float(_) => unreachable!(),
-        };
-        let res = match op {
-            BinaryOp::Add => li.wrapping_add(ri),
-            BinaryOp::Sub => li.wrapping_sub(ri),
-            BinaryOp::Mul => li.wrapping_mul(ri),
-            BinaryOp::Div => li.checked_div(ri)?,
-            BinaryOp::Mod => li.checked_rem(ri)?,
-            BinaryOp::BitAnd => li & ri,
-            BinaryOp::BitOr => li | ri,
-            BinaryOp::BitXor => li ^ ri,
-            BinaryOp::Shl => li.wrapping_shl(ri as u32),
-            BinaryOp::Shr => li.wrapping_shr(ri as u32),
-            _ => return None,
-        };
-        truncate_eval_num(types, EvalNum::Signed(res), out_ty)
+
+    fn compatible_storage(&self, from: TypeId, to: TypeId) -> bool {
+        let a = self.types.unwrap_distinct(from);
+        let b = self.types.unwrap_distinct(to);
+        a == b
+            || a == TypeId::VOID
+            || b == TypeId::VOID
+            || (self.types.is_int(a)
+                && self.types.is_int(b)
+                && self.types.size_of(a) == self.types.size_of(b))
+            || (self.types.is_ptr(a) && self.types.is_ptr(b))
+    }
+
+    /// First select a conversion by the two type groups. Size, range,
+    /// element compatibility and implicit widening depend on the full types.
+    pub(super) fn conversion(&self, from: TypeId, to: TypeId) -> Conversion {
+        use Conversion::*;
+        use Group::*;
+        let source = self.types.unwrap_distinct(from);
+        let target = self.types.unwrap_distinct(to);
+        if source == target {
+            return Check;
+        }
+        if self.find_inline_struct_offset(from, to).is_some() {
+            return Check;
+        }
+        if let TypeKind::Enum(e) = &self.types.get(source).kind
+            && e.is_inline_backing
+            && !e.is_constset
+        {
+            return self.conversion(e.backing, to);
+        }
+        let pair = (self.conversion_group(from), self.conversion_group(to));
+        match pair {
+            (Array | Vector, Array | Vector) => {
+                let Some((a, n)) = self
+                    .types
+                    .array_info(source)
+                    .or_else(|| self.types.vector_info(source))
+                else {
+                    return Invalid;
+                };
+                let Some((b, m)) = self
+                    .types
+                    .array_info(target)
+                    .or_else(|| self.types.vector_info(target))
+                else {
+                    return Invalid;
+                };
+                if n != m && n != 0 && m != 0 {
+                    return Invalid;
+                }
+                if matches!(pair.1, Array) && !self.compatible_storage(a, b) {
+                    return Invalid;
+                }
+            }
+            (Slice, Slice)
+                if !self.compatible_storage(
+                    self.types.slice_elem(source).unwrap(),
+                    self.types.slice_elem(target).unwrap(),
+                ) =>
+            {
+                return Invalid;
+            }
+            (Bitstruct, Integer) if self.types.size_of(source) > self.types.size_of(target) => {
+                return Invalid;
+            }
+            (Enum, Enum) | (Bitstruct, Bitstruct) => return Invalid,
+            _ => {}
+        }
+        match pair {
+            (_, Void) | (Optional, _) | (_, Optional) => Check,
+            (Bool, Bool) | (Integer | Float, Integer | Float) => Check,
+            (Bool, Integer | Float) | (Integer | Float, Bool) => Explicit,
+            (Pointer | VoidPointer, Pointer | VoidPointer)
+            | (Pointer, Interface | Any | Slice)
+            | (Function, Function | VoidPointer)
+            | (VoidPointer, Function)
+            | (Interface, Interface | Any | VoidPointer)
+            | (Any, Any | VoidPointer)
+            | (Slice, Pointer | VoidPointer | Slice | Array | Vector)
+            | (Array | Vector, Array | Vector | Slice)
+            | (List, Record | Bitstruct | Array | Vector | Slice)
+            | (Record, Record)
+            | (Enum, Integer) => Check,
+            (Integer, Pointer | VoidPointer | Function | Enum | Bitstruct)
+            | (Pointer | VoidPointer | Function | Address, Integer | Bool | Vector)
+            | (Address, VoidPointer | Pointer)
+            | (Any | Interface, Pointer | Bool)
+            | (Any, Interface)
+            | (Slice | Enum, Bool)
+            | (Bitstruct, Bool | Integer | Array)
+            | (Bool | Integer | Float, Vector)
+            | (Array, Bitstruct) => Explicit,
+            _ => Invalid,
+        }
     }
 }

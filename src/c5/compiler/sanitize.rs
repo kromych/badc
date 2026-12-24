@@ -7,13 +7,14 @@
 use alloc::string::String;
 
 use super::Compiler;
-use super::types::{
-    is_bool_ty, is_float_ty, is_floating_scalar, is_integer_scalar_ty, is_unsigned_ty,
+use crate::badc_codegen::ir::BinOp;
+use crate::badc_codegen::program::DataReloc;
+use crate::badc_codegen::symbol::FnType;
+use crate::badc_codegen::types::{
+    is_bool_ty, is_float_ty, is_floating_scalar, is_integer_scalar_ty, is_long_double_scalar,
+    is_unsigned_ty,
 };
 use crate::c5::ast::{Expr, ExprId, SanitizeCheck, ValueCheck, ValueTest};
-use crate::c5::ir::BinOp;
-use crate::c5::program::DataReloc;
-use crate::c5::symbol::FnType;
 use crate::c5::token::Token;
 
 /// A runtime check, as `-fsanitize=` names it.
@@ -501,7 +502,7 @@ impl Compiler {
         at: (u32, u32),
         (null, aligned, short): (bool, bool, bool),
     ) -> Option<ValueCheck> {
-        if super::types::is_volatile_object_ty(ty) {
+        if crate::badc_codegen::types::is_volatile_object_ty(ty) {
             return None;
         }
         let null = null && self.sanitize.runs(Check::Null);
@@ -693,38 +694,34 @@ impl Compiler {
     }
 
     /// The `-fsanitize=function` hash of the type returning `ret` with `f`'s
-    /// parameters, or `None` for a type without a prototype: FNV-1a over its
-    /// spelling less what C17 6.7.6.3p15 and 6.2.7 do not compare, so
-    /// compatible types hash alike -- the return's and each parameter's own
-    /// qualifiers, an enumerated type for its integer type, array bounds,
-    /// and which untagged structure.
+    /// parameters, or `None` for a type without a prototype: FNV-1a over the
+    /// type's compatibility class, so types compatible across translation
+    /// units hash alike (C17 6.2.7p1, 6.7.6.3p15).
     pub(super) fn function_type_hash(&self, ret: i64, f: &FnType) -> Option<u32> {
+        use crate::badc_codegen::types::{
+            TypeText, fn_type_text_as, type_text, unqualified_version_ty,
+        };
         if !f.params.prototyped {
             return None;
         }
-        let plain = |t: i64| super::types::unqualified_version_ty(super::types::without_enum(t));
-        let spell = |t: i64, leads: Option<(&FnType, i64)>| match leads {
-            Some((g, depth)) => self.fn_type_text(plain(t), g, depth),
-            None => super::types::format_type(plain(t), &self.structs),
+        let open = core::cell::RefCell::new(alloc::vec::Vec::new());
+        let how = TypeText::Class(&open);
+        let class = |t: i64, leads: Option<(&FnType, i64)>| match leads {
+            Some((g, depth)) => fn_type_text_as(t, g, depth, &self.structs, how),
+            None => type_text(t, &self.structs, how),
         };
-        let mut text = spell(ret, f.ret.as_ref().map(|(g, d)| (&**g, *d)));
+        let mut text = class(
+            unqualified_version_ty(ret),
+            f.ret.as_ref().map(|(g, d)| (&**g, *d)),
+        );
         text.push('(');
         for (i, &t) in f.params.types.iter().enumerate() {
             text.push_str(if i == 0 { "" } else { "," });
-            text.push_str(&spell(t, f.params.fn_type(i)));
+            text.push_str(&class(unqualified_version_ty(t), f.params.fn_type(i)));
         }
         text.push_str(if f.params.variadic { ",...)" } else { ")" });
-        let mut hash = 0x811c_9dc5u32;
-        let mut digits = false;
-        for &c in text.as_bytes() {
-            // `[4]` and `@12` hash as `[]` and `@`.
-            let skip = c.is_ascii_digit() && digits;
-            digits = matches!(c, b'[' | b'@') || (digits && c.is_ascii_digit());
-            if !skip {
-                hash = (hash ^ u32::from(c)).wrapping_mul(0x0100_0193);
-            }
-        }
-        Some(hash)
+        let fnv = |h: u32, &c: &u8| (h ^ u32::from(c)).wrapping_mul(0x0100_0193);
+        Some(text.as_bytes().iter().fold(0x811c_9dc5u32, fnv))
     }
 
     /// Check argument `number` (1-based), node `arg` beginning at `at`, of a
@@ -821,7 +818,10 @@ impl Compiler {
     /// [`super::Compiler::lvalue_at`].
     pub(super) fn sanitize_bool_load(&mut self, id: ExprId, ty: i64) {
         let check = Check::Bool;
-        if !self.sanitize.runs(check) || !is_bool_ty(ty) || super::types::bool_ptr_depth(ty) != 0 {
+        if !self.sanitize.runs(check)
+            || !is_bool_ty(ty)
+            || crate::badc_codegen::types::bool_ptr_depth(ty) != 0
+        {
             return;
         }
         let types = [self.ubsan_type(ty)];
@@ -918,6 +918,7 @@ impl Compiler {
             hi: f64::to_bits(hi),
             lo_inclusive,
             single: is_float_ty(from),
+            wide: is_long_double_scalar(from) && self.lex.long_double.computes_wide(),
         };
         Some(ValueCheck { check, test })
     }
@@ -1052,7 +1053,7 @@ impl Compiler {
             sym.type_ = ret;
             sym.set_fn_params(params);
             sym.asm_name = Some(name);
-            sym.linkage = crate::c5::symbol::Linkage::External;
+            sym.linkage = crate::badc_codegen::symbol::Linkage::External;
             sym.defined_here = false;
             sym.is_noreturn = noreturn;
         }
@@ -1067,25 +1068,29 @@ impl Compiler {
     /// [`Self::ubsan_site`] at line and column `(line, column)`.
     fn ubsan_site_at(&mut self, (line, column): (u32, u32), types: &[i64]) -> i64 {
         let file = self.ubsan_file();
-        self.align_data_to(8);
+        let pw = self.target.ptr_width_bytes();
+        let loc_size = pw + 8;
+        self.align_data_to(pw);
         let site = self.data.len() as i64;
-        self.data.resize(self.data.len() + 16 + 8 * types.len(), 0);
+        self.data
+            .resize(self.data.len() + loc_size + pw * types.len(), 0);
         self.data_object_starts.push(site);
         self.data_pointer(site, file);
-        let at = site as usize + 8;
+        let at = site as usize + pw;
         self.data[at..at + 4].copy_from_slice(&line.to_le_bytes());
         self.data[at + 4..at + 8].copy_from_slice(&column.to_le_bytes());
         for (k, &descriptor) in types.iter().enumerate() {
-            self.data_pointer(site + 16 + 8 * k as i64, descriptor);
+            self.data_pointer(site + (loc_size + pw * k) as i64, descriptor);
         }
         site
     }
 
-    /// Record the address of the data object at `target` in the 8-byte
+    /// Record the address of the data object at `target` in the pointer-width
     /// slot at `slot`.
     fn data_pointer(&mut self, slot: i64, target: i64) {
         let at = slot as usize;
-        self.data[at..at + 8].copy_from_slice(&(target as u64).to_le_bytes());
+        let pw = self.target.ptr_width_bytes();
+        self.data[at..at + pw].copy_from_slice(&(target as u64).to_le_bytes()[..pw]);
         self.note_init_reloc(at);
         self.data_relocs.push(DataReloc {
             data_offset: slot as u64,
@@ -1096,12 +1101,13 @@ impl Compiler {
     }
 
     /// Write the `SourceLocation` of `(file, line, column)`, a file of
-    /// `source_files`, into the 16 bytes at `slot`.
+    /// `source_files`, at `slot`.
     fn ubsan_location(&mut self, slot: i64, (file, line, column): (u32, u32, u32)) {
         let name = self.source_files[file as usize].clone();
         let name = self.ubsan_file_named(name);
+        let pw = self.target.ptr_width_bytes();
         self.data_pointer(slot, name);
-        let at = slot as usize + 8;
+        let at = slot as usize + pw;
         self.data[at..at + 4].copy_from_slice(&line.to_le_bytes());
         self.data[at + 4..at + 8].copy_from_slice(&column.to_le_bytes());
     }
@@ -1128,8 +1134,8 @@ impl Compiler {
     /// The `TypeDescriptor` of an array of `len` elements of `elem_ty`,
     /// named as C spells the type: `'int[10]'`, `'int[3][5]'`.
     fn ubsan_array_type(&mut self, elem_ty: i64, len: u64) -> i64 {
-        let elem = clang_spelling(&super::types::format_type(
-            super::types::unqualified_version_ty(elem_ty),
+        let elem = clang_spelling(&crate::badc_codegen::types::format_type(
+            crate::badc_codegen::types::unqualified_version_ty(elem_ty),
             &self.structs,
         ));
         let name = match elem.find('[') {
@@ -1142,8 +1148,13 @@ impl Compiler {
     /// The `TypeDescriptor` of a value of type `ty`, named as C spells the
     /// type, unqualified and an enumeration's by its compatible integer type.
     fn ubsan_type(&mut self, ty: i64) -> i64 {
-        let bare = super::types::unqualified_version_ty(super::types::without_enum(ty));
-        let name = clang_spelling(&super::types::format_type(bare, &self.structs));
+        let bare = crate::badc_codegen::types::unqualified_version_ty(
+            crate::badc_codegen::types::without_enum(ty),
+        );
+        let name = clang_spelling(&crate::badc_codegen::types::format_type(
+            bare,
+            &self.structs,
+        ));
         let name = alloc::format!("'{name}'");
         let (kind, info) = self.descriptor_kind(ty);
         self.type_descriptor((name, kind, info))
@@ -1155,7 +1166,7 @@ impl Compiler {
     fn ubsan_object_type(&mut self, ty: i64, node: Option<ExprId>) -> i64 {
         let spelled = match node.and_then(|id| self.expr_fn(id)) {
             Some((f, depth)) if depth >= 1 => self.fn_type_text(ty, &f, depth),
-            _ => super::types::format_type(ty, &self.structs),
+            _ => crate::badc_codegen::types::format_type(ty, &self.structs),
         };
         let name = clang_spelling(&spelled);
         let name = alloc::format!("'{name}'");
@@ -1165,12 +1176,11 @@ impl Compiler {
 
     /// A `TypeDescriptor`'s kind and `info` word for `ty`. An integer type's
     /// `info` is its width's log2 shifted left by one with the signedness in
-    /// bit 0; a floating type's is the width of the value a check passes,
-    /// `float`'s 32 bits and 64 for the others, as badc computes in
-    /// `double` precision; any other type's kind is unknown.
+    /// bit 0; a floating type's is its size in bits, a value wider than 64
+    /// bits passing by address; any other type's kind is unknown.
     fn descriptor_kind(&self, ty: i64) -> (u16, u16) {
         if is_floating_scalar(ty) {
-            (TK_FLOAT, if is_float_ty(ty) { 32 } else { 64 })
+            (TK_FLOAT, 8 * self.size_of_type(ty) as u16)
         } else if !is_integer_scalar_ty(ty) {
             (TK_UNKNOWN, 0)
         } else {

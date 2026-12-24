@@ -26,16 +26,12 @@ Disassembly of section .text:
                	int3
 
 <add_pinned>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%r12
                	movl	$0x1e, %r9d
                	movl	$0xa, %r12d
                	movq	%r9, %rax
                	addq	%r12, %rax
                	popq	%r12
-               	leave
                	retq
 
 <narrow_pinned>:
@@ -45,9 +41,6 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%r12
                	movl	$0x1e, %r9d
                	movl	$0xa, %r12d
@@ -57,7 +50,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r12
-               	leave
                	retq
                	movl	$0x1, %r9d
                	movl	%r9d, %eax
@@ -66,9 +58,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r12
-               	leave
                	retq
                	movl	$0x2a, %eax
                	popq	%r12
-               	leave
                	retq

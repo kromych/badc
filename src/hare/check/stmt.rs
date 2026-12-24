@@ -12,7 +12,7 @@ use super::super::hir::{
     ConstVal, FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind, HirFunc, HirIterTarget,
     HirMatchCase, HirSwitchCase, LocalScope, SymId, SymKind, Symbol,
 };
-use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId};
+use super::super::types::{ArrayKind, SIZE_UNDEFINED, TagPath, TyKind, TypeId};
 use super::{Checker, ControlScopeKind, ScopeItem};
 
 impl Checker {
@@ -61,6 +61,7 @@ impl Checker {
             if body.ty != TypeId::NEVER {
                 self.coerce_in_place(&mut body, sig.result)?;
             }
+            self.default_flexible(&mut body);
             self.pop_scope();
             let locals = core::mem::take(&mut self.cur_locals);
             Ok(HirFunc {
@@ -81,10 +82,36 @@ impl Checker {
         stmts: &[ast::Expr],
         hint: Option<TypeId>,
     ) -> HareResult<HirExpr> {
+        self.check_block(loc, label, stmts, None, hint)
+    }
+
+    /// An expression list (6.7.50): a compound expression, or a switch or
+    /// match case's body with the case's binding in its scope.
+    fn check_block(
+        &mut self,
+        loc: super::super::error::Loc,
+        label: Option<&str>,
+        stmts: &[ast::Expr],
+        local_bind: Option<(&str, TypeId)>,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
         let scope_id =
             self.push_scope_with_hint(ControlScopeKind::Compound, label.map(String::from), hint);
-        let mut hstmts = Vec::with_capacity(stmts.len());
+        if let Some((name, ty)) = local_bind {
+            let end = stmts.last().map_or(loc.line, end_line);
+            self.scope_ends.push(end);
+            let lid = self.alloc_local(String::from(name), ty, false, Some(loc));
+            self.scope_ends.pop();
+            self.bind_local_item(String::from(name), ScopeItem::Local(lid));
+        }
+        let mut hstmts: Vec<HirExpr> = Vec::with_capacity(stmts.len());
         for s in stmts {
+            if hstmts.last().is_some_and(|e| e.ty == TypeId::NEVER) {
+                return self.err(
+                    s.loc,
+                    "an expression of type never may not be followed by another expression",
+                );
+            }
             let hs = self.check_expr(s, None)?;
             if self.type_contains_error(hs.ty) {
                 return self.err(s.loc, "unhandled error expression");
@@ -93,25 +120,39 @@ impl Checker {
         }
         let sc = self.pop_scope();
         let ends_never = hstmts.last().is_some_and(|e| e.ty == TypeId::NEVER);
+        // A block reduces its yields' types; its hint only types them (6.7.50.2, 6.7.50.8).
         let ty = if sc.has_yield_or_break_val {
             let mut rtypes = sc.result_types;
             if !ends_never {
                 rtypes.push(TypeId::VOID);
             }
-            self.merge_result_types(&rtypes, hint, loc)?
+            self.merge_result_types(&rtypes, None, loc)?
         } else if ends_never {
             TypeId::NEVER
         } else {
             TypeId::VOID
         };
-        Ok(HirExpr {
+        // The `yield void` ending a block that falls through (6.7.50.7).
+        if !ends_never && self.types.dealias(ty) != TypeId::VOID {
+            hstmts.push(HirExpr {
+                loc,
+                ty: TypeId::NEVER,
+                kind: HirExprKind::Yield {
+                    target: scope_id,
+                    value: None,
+                },
+            });
+        }
+        let mut block = HirExpr {
             loc,
             ty,
             kind: HirExprKind::Compound {
                 scope: scope_id,
                 stmts: hstmts,
             },
-        })
+        };
+        self.coerce_yields(&mut block, scope_id, ty, None)?;
+        Ok(block)
     }
 
     pub(crate) fn check_binding(
@@ -299,8 +340,7 @@ impl Checker {
         value: &ast::Expr,
     ) -> HareResult<HirExpr> {
         let Some(targ_ast) = target else {
-            let mut hval = self.check_expr(value, None)?;
-            self.lower_flexible_expr(&mut hval);
+            let hval = self.check_expr(value, None)?;
             return Ok(HirExpr {
                 loc,
                 ty: TypeId::VOID,
@@ -339,54 +379,17 @@ impl Checker {
             if matches!(htarg.kind, HirExprKind::Slice { .. }) {
                 return self.err(loc, "cannot use compound assignment on slice");
             }
-            let td = self.types.dealias(htarg.ty);
-            let vd = self.types.dealias(hval.ty);
-            let op_ok = if vd == TypeId::NEVER {
-                match bop {
-                    BinOp::Land | BinOp::Lor | BinOp::Lxor => td == TypeId::BOOL,
-                    BinOp::Mod
-                    | BinOp::Band
-                    | BinOp::Bor
-                    | BinOp::Bxor
-                    | BinOp::Shl
-                    | BinOp::Shr => self.types.is_integer(td),
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => self.types.is_numeric(td),
-                    _ => false,
-                }
-            } else {
-                match bop {
-                    BinOp::Land | BinOp::Lor | BinOp::Lxor => {
-                        td == TypeId::BOOL && vd == TypeId::BOOL
-                    }
-                    BinOp::Mod
-                    | BinOp::Band
-                    | BinOp::Bor
-                    | BinOp::Bxor
-                    | BinOp::Shl
-                    | BinOp::Shr => self.types.is_integer(td) && self.types.is_integer(vd),
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                        self.types.is_numeric(td) && self.types.is_numeric(vd)
-                    }
-                    _ => false,
-                }
-            };
-            if !op_ok {
+            // `e1 op= e2` is `e1 = e1 op e2`, `e2` assignable to `e1` (6.7.47).
+            if !self.types.arith_applies(bop, htarg.ty) {
                 return self.err(
                     loc,
                     format!(
-                        "invalid operand types '{}' and '{}' for compound assignment",
-                        self.types.format_type(htarg.ty),
-                        self.types.format_type(hval.ty)
+                        "invalid type '{}' for compound assignment",
+                        self.types.format_type(htarg.ty)
                     ),
                 );
             }
-            if matches!(bop, BinOp::Shl | BinOp::Shr) {
-                self.lower_flexible_expr(&mut hval);
-            } else if self.types.promote_numeric(htarg.ty, hval.ty) == Some(htarg.ty) {
-                self.promote_operand_in_place(&mut hval, htarg.ty)?;
-            } else {
-                self.coerce_in_place(&mut hval, htarg.ty)?;
-            }
+            self.coerce_in_place(&mut hval, htarg.ty)?;
         } else {
             // Preserve expandable array literal `[v...]` when slice-assigning (`s[..] = [0.0...]`)
             // so lowering fills `0..len(s)` instead of coercing to a 1-element slice.
@@ -422,19 +425,19 @@ impl Checker {
         else_br: Option<&ast::Expr>,
         hint: Option<TypeId>,
     ) -> HareResult<(TypeId, Option<Box<HirExpr>>)> {
-        if let Some(else_ast) = else_br {
-            let mut he = self.check_expr(else_ast, hint)?;
-            let ty = self.merge_two_types(hthen, &mut he, hint, loc)?;
-            Ok((ty, Some(Box::new(he))))
-        } else {
-            let mut void_else = HirExpr {
+        let mut he = match else_br {
+            Some(e) => self.check_expr(e, hint)?,
+            None => HirExpr {
                 loc,
                 ty: TypeId::VOID,
                 kind: HirExprKind::Const(ConstVal::Void),
-            };
-            let ty = self.merge_two_types(hthen, &mut void_else, hint, loc)?;
-            Ok((ty, None))
-        }
+            },
+        };
+        let ty = self.merge_result_types(&[hthen.ty, he.ty], hint, loc)?;
+        self.coerce_branch(hthen, ty, hint)?;
+        self.coerce_branch(&mut he, ty, hint)?;
+        let implicit = else_br.is_none() && self.types.dealias(ty) == TypeId::VOID;
+        Ok((ty, (!implicit).then(|| Box::new(he))))
     }
 
     pub(crate) fn check_if(
@@ -521,11 +524,25 @@ impl Checker {
             kind: HirExprKind::IfLet {
                 local: lid,
                 expected_ty: target_ty,
+                tag: self.types.test_path(hinit.ty, target_ty),
                 init: Box::new(hinit),
                 then_br: Box::new(hthen),
                 else_br: helse,
             },
         })
+    }
+
+    /// The paths in an iterator's `source` value to its `done` member and to `elem`.
+    fn iterator_paths(&self, source: TypeId, elem: TypeId) -> (Option<TagPath>, Option<TagPath>) {
+        let TyKind::Tagged(ms) = &self.types.get(self.types.dealias(source)).kind else {
+            return (None, None);
+        };
+        let done = ms
+            .iter()
+            .copied()
+            .find(|&m| self.types.dealias(m) == TypeId::DONE);
+        let done = done.and_then(|d| self.types.tag_path(source, d));
+        (done, self.types.tag_path(source, elem))
     }
 
     fn deref_collection_ty(
@@ -642,7 +659,7 @@ impl Checker {
                         let cty = self.deref_collection_ty(hsrc.ty, it.loc)?;
                         let base_elem = match self.types.get(cty).kind {
                             TyKind::Slice(e) => {
-                                if let Some(sref) = Self::slice_ref_of(&hsrc) {
+                                if let Some(sref) = Self::iter_subject_of(&hsrc) {
                                     self.active_iter_slices.push(sref);
                                     pushed_iter_slice = true;
                                 }
@@ -722,12 +739,36 @@ impl Checker {
                     }
                     None => elem_ty,
                 };
-                let dest =
+                let mut dest =
                     self.bind_pattern(&it.pattern, bind_ty, *bkind == BindingKind::Const, it.loc)?;
+                // A declared type other than the element's binds it to a local, converted.
+                let mut bind = None;
+                if self.types.dealias(bind_ty) != self.types.dealias(elem_ty) {
+                    let lid = self.alloc_local(String::new(), elem_ty, false, None);
+                    let mut init = HirExpr {
+                        loc: it.loc,
+                        ty: elem_ty,
+                        kind: HirExprKind::LocalRef(lid),
+                    };
+                    self.coerce_in_place(&mut init, bind_ty)?;
+                    let dest = core::mem::replace(&mut dest, HirBindDest::Local(lid));
+                    bind = Some(Box::new(HirExpr {
+                        loc: it.loc,
+                        ty: TypeId::VOID,
+                        kind: HirExprKind::Binding(alloc::vec![HirBinding { dest, init }]),
+                    }));
+                }
+                let (done_tag, elem_tag) = match kind {
+                    ForKind::EachIterator => self.iterator_paths(hsrc.ty, elem_ty),
+                    _ => (None, None),
+                };
                 iter_target = Some(HirIterTarget {
                     dest,
                     elem_ty,
                     source: Box::new(hsrc),
+                    bind,
+                    done_tag,
+                    elem_tag,
                 });
             }
         }
@@ -747,11 +788,13 @@ impl Checker {
             None => None,
         };
         let mut rtypes = sc.result_types;
+        // A condition that evaluates to true makes the loop never end; it is dropped.
         let is_infinite = kind == ForKind::Accumulator
             && match &hcond {
                 None => true,
-                Some(c) => matches!(c.kind, HirExprKind::Const(ConstVal::Bool(true))),
+                Some(c) => matches!(self.eval_const(c), Ok(ConstVal::Bool(true))),
             };
+        let hcond = hcond.filter(|_| !is_infinite);
         if !is_infinite {
             if let Some(ref he) = helse {
                 rtypes.push(he.ty);
@@ -766,7 +809,18 @@ impl Checker {
         } else {
             TypeId::VOID
         };
-        Ok(HirExpr {
+        // A loop that may end has the value of its else branch, void if absent.
+        let mut helse = helse;
+        if !is_infinite && self.types.dealias(ty) != TypeId::VOID {
+            helse = Some(Box::new(match helse {
+                Some(mut he) => {
+                    self.coerce_branch(&mut he, ty, hint)?;
+                    *he
+                }
+                None => self.void_as(loc, ty)?,
+            }));
+        }
+        let mut lp = HirExpr {
             loc,
             ty,
             kind: HirExprKind::For {
@@ -779,7 +833,9 @@ impl Checker {
                 else_br: helse,
                 iter_target,
             },
-        })
+        };
+        self.coerce_yields(&mut lp, scope_id, ty, hint)?;
+        Ok(lp)
     }
 
     pub(crate) fn check_switch(
@@ -798,7 +854,6 @@ impl Checker {
             && !matches!(
                 self.types.get(vd).kind,
                 TyKind::Prim(ast::PrimType::Bool | ast::PrimType::Rune | ast::PrimType::Str)
-                    | TyKind::Pointer { .. }
             )
         {
             return self.err(
@@ -843,16 +898,17 @@ impl Checker {
                         }
                     }
                     _ => {
-                        if let Some(iv) = super::const_to_i128(&cv)
-                            && !seen_ints.insert(iv)
-                        {
+                        let Some(iv) = super::const_to_i128(&cv) else {
+                            return self.internal_err(o.loc, "switch case value not scalar");
+                        };
+                        if !seen_ints.insert(iv) {
                             return self.err(o.loc, "duplicate case value in switch");
                         }
                     }
                 }
                 opts.push(cv);
             }
-            let body = self.check_case_body(c.loc, &c.body, None, hint)?;
+            let body = self.check_block(c.loc, None, &c.body, None, hint)?;
             case_tys.push(body.ty);
             hcases.push(HirSwitchCase {
                 options: opts,
@@ -877,7 +933,10 @@ impl Checker {
         let mut all_tys = sc.result_types;
         all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
-        Ok(HirExpr {
+        for c in &mut hcases {
+            self.coerce_branch(&mut c.body, ty, hint)?;
+        }
+        let mut sw = HirExpr {
             loc,
             ty,
             kind: HirExprKind::Switch {
@@ -885,53 +944,9 @@ impl Checker {
                 value: Box::new(hval),
                 cases: hcases,
             },
-        })
-    }
-
-    fn check_case_body(
-        &mut self,
-        loc: super::super::error::Loc,
-        stmts: &[ast::Expr],
-        local_bind: Option<(&str, TypeId)>,
-        hint: Option<TypeId>,
-    ) -> HareResult<HirExpr> {
-        let cscope = self.push_scope_with_hint(ControlScopeKind::Compound, None, hint);
-        if let Some((name, ty)) = local_bind {
-            let end = stmts.last().map_or(loc.line, end_line);
-            self.scope_ends.push(end);
-            let lid = self.alloc_local(String::from(name), ty, false, Some(loc));
-            self.scope_ends.pop();
-            self.bind_local_item(String::from(name), ScopeItem::Local(lid));
-        }
-        let mut body_stmts = Vec::with_capacity(stmts.len());
-        for s in stmts {
-            let hs = self.check_expr(s, None)?;
-            if self.type_contains_error(hs.ty) {
-                return self.err(s.loc, "unhandled error expression");
-            }
-            body_stmts.push(hs);
-        }
-        let csc = self.pop_scope();
-        let ends_never = body_stmts.last().is_some_and(|e| e.ty == TypeId::NEVER);
-        let bty = if csc.has_yield_or_break_val {
-            let mut rtypes = csc.result_types;
-            if !ends_never {
-                rtypes.push(TypeId::VOID);
-            }
-            self.merge_result_types(&rtypes, hint, loc)?
-        } else if ends_never {
-            TypeId::NEVER
-        } else {
-            TypeId::VOID
         };
-        Ok(HirExpr {
-            loc,
-            ty: bty,
-            kind: HirExprKind::Compound {
-                scope: cscope,
-                stmts: body_stmts,
-            },
-        })
+        self.coerce_yields(&mut sw, scope_id, ty, hint)?;
+        Ok(sw)
     }
 
     pub(crate) fn check_match(
@@ -1002,11 +1017,12 @@ impl Checker {
             };
             let next_lid = super::super::hir::LocalId(self.cur_locals.len() as u32);
             let local = local_bind.map(|_| next_lid);
-            let body = self.check_case_body(c.loc, &c.body, local_bind, hint)?;
+            let body = self.check_block(c.loc, None, &c.body, local_bind, hint)?;
             case_tys.push(body.ty);
             hcases.push(HirMatchCase {
                 local,
                 ty: cty,
+                tag: cty.and_then(|t| self.types.test_path(hval.ty, t)),
                 body,
             });
         }
@@ -1028,7 +1044,10 @@ impl Checker {
         let mut all_tys = sc.result_types;
         all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
-        Ok(HirExpr {
+        for c in &mut hcases {
+            self.coerce_branch(&mut c.body, ty, hint)?;
+        }
+        let mut m = HirExpr {
             loc,
             ty,
             kind: HirExprKind::Match {
@@ -1036,7 +1055,9 @@ impl Checker {
                 value: Box::new(hval),
                 cases: hcases,
             },
-        })
+        };
+        self.coerce_yields(&mut m, scope_id, ty, hint)?;
+        Ok(m)
     }
 
     /// The first type of the matching expression's type `ty` that none of
@@ -1077,16 +1098,8 @@ impl Checker {
         let scope_hint = self.scopes[idx].hint;
         let hval = match value {
             Some(v) => {
-                let mut hv = self.check_expr(v, scope_hint)?;
-                if let Some(h) = scope_hint {
-                    if self.types.is_assignable(h, hv.ty) {
-                        self.coerce_in_place(&mut hv, h)?;
-                    } else {
-                        self.lower_flexible_expr(&mut hv);
-                    }
-                } else {
-                    self.lower_flexible_expr(&mut hv);
-                }
+                // The hint types the value; the scope's result type converts it (6.7.50.2).
+                let hv = self.check_expr(v, scope_hint)?;
                 self.scopes[idx].result_types.push(hv.ty);
                 self.scopes[idx].has_yield_or_break_val = true;
                 Some(Box::new(hv))
@@ -1278,41 +1291,6 @@ impl Checker {
         self.err(loc, "no matching enclosing scope for break/continue/yield")
     }
 
-    fn merge_two_types(
-        &mut self,
-        a: &mut HirExpr,
-        b: &mut HirExpr,
-        hint: Option<TypeId>,
-        loc: super::super::error::Loc,
-    ) -> HareResult<TypeId> {
-        if a.ty == TypeId::NEVER {
-            return Ok(b.ty);
-        }
-        if b.ty == TypeId::NEVER {
-            return Ok(a.ty);
-        }
-        if a.ty == b.ty {
-            return Ok(a.ty);
-        }
-        if let Some(h) = hint
-            && self.types.is_assignable(h, a.ty)
-            && self.types.is_assignable(h, b.ty)
-        {
-            self.coerce_in_place(a, h)?;
-            self.coerce_in_place(b, h)?;
-            return Ok(h);
-        }
-        let Some(reduced) = self.types.reduce_result(&[a.ty, b.ty]) else {
-            return self.err(loc, "incompatible branch result types (ambiguous null)");
-        };
-        if self.types.layout_overflows(reduced) {
-            return self.err(loc, "type is too big");
-        }
-        self.coerce_in_place(a, reduced)?;
-        self.coerce_in_place(b, reduced)?;
-        Ok(reduced)
-    }
-
     fn merge_result_types(
         &mut self,
         tys: &[TypeId],
@@ -1324,14 +1302,23 @@ impl Checker {
             .copied()
             .filter(|&t| t != TypeId::NEVER)
             .collect();
-        if live.is_empty() {
-            return Ok(TypeId::NEVER);
-        }
+        // never is assignable to the hint, so branches that all end take its type.
         if let Some(h) = hint
+            && !tys.is_empty()
             && live.iter().all(|&t| self.types.is_assignable(h, t))
         {
             return Ok(h);
         }
+        if live.is_empty() {
+            return Ok(TypeId::NEVER);
+        }
+        // A single type is the result unchanged, a flexible one included (6.10).
+        if let [t] = live[..]
+            && self.types.is_flexible(t)
+        {
+            return Ok(t);
+        }
+        let live: Vec<TypeId> = live.iter().map(|&t| self.hinted_type(t, hint)).collect();
         let Some(reduced) = self.types.reduce_result(&live) else {
             return self.err(loc, "incompatible result types (ambiguous null)");
         };

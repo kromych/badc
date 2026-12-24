@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the export lists in `src/c5/object/nt_crt.rs`: the C runtime
+"""Regenerate the export lists in `src/badc_backend/object/nt_crt.rs`: the C runtime
 names ntoskrnl.exe and ntdll.dll export, which a native-subsystem PE image
 imports in place of msvcrt.dll and ucrtbase.dll.
 

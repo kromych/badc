@@ -242,7 +242,7 @@ int main(void) {\n\
         .expect("compile main.c");
 
     let sources = crate::OnDemandSources::new(target, CompileOptions::default())
-        .with_programs(vec![helper_prog]);
+        .with_programs(vec![helper_prog], 0);
     let mut dbg = VmDebugger::with_sources(main_prog, CaptureHost::default(), &sources)
         .with_user_files(["main.c", "helper.c"]);
 
@@ -307,6 +307,8 @@ fn int main() {\n\
         default_module: "main".to_string(),
         file_name: "main.c3".to_string(),
         external_only: false,
+        is_stdlib: false,
+        is_interface: false,
         file,
     };
     let map = LineMap::new(src);
@@ -663,7 +665,7 @@ int main(void) {\n\
     .compile()
     .expect("compile main.c");
     let sources = crate::OnDemandSources::new(target, CompileOptions::default())
-        .with_programs(vec![weak_prog]);
+        .with_programs(vec![weak_prog], 0);
     let mut dbg = VmDebugger::with_sources(main_prog, CaptureHost::default(), &sources)
         .with_user_files(["main.c", "weak.c"]);
     let _ = dbg.resume(StepMode::StartPaused, 10_000).unwrap();

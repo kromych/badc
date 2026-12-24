@@ -17,32 +17,32 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x40
-               	sub	x2, x29, #0x40
+               	mov	x2, sp
                	mov	x0, #0x1                // =1
                	movk	x0, #0x2, lsl #32
-               	sub	x3, x29, #0x20
+               	add	x3, sp, #0x20
                	mov	x1, #0xa                // =10
                	movk	x1, #0x14, lsl #32
-               	stur	x0, [x29, #-0x40]
-               	stur	x1, [x29, #-0x20]
+               	str	x0, [sp]
+               	str	x1, [sp, #0x20]
                	mov	x0, #0x3                // =3
                	movk	x0, #0x4, lsl #32
                	mov	x1, #0x1e               // =30
                	movk	x1, #0x28, lsl #32
-               	stur	x0, [x29, #-0x38]
-               	stur	x1, [x29, #-0x18]
+               	str	x0, [sp, #0x8]
+               	str	x1, [sp, #0x28]
                	mov	x0, #0x5                // =5
                	movk	x0, #0x6, lsl #32
                	mov	x1, #0x32               // =50
                	movk	x1, #0x3c, lsl #32
-               	stur	x0, [x29, #-0x30]
-               	stur	x1, [x29, #-0x10]
+               	str	x0, [sp, #0x10]
+               	str	x1, [sp, #0x30]
                	mov	x0, #0x7                // =7
                	movk	x0, #0x8, lsl #32
                	mov	x1, #0x46               // =70
                	movk	x1, #0x50, lsl #32
-               	stur	x0, [x29, #-0x28]
-               	stur	x1, [x29, #-0x8]
+               	str	x0, [sp, #0x18]
+               	str	x1, [sp, #0x38]
                	mov	x1, #0x0                // =0
                	mov	x0, x1
                	ldrsw	x4, [x2, x0, lsl #2]

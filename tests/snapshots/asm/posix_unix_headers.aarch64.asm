@@ -17,7 +17,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x80
-               	sub	x1, x29, #0x80
+               	mov	x1, sp
                	mov	x2, #0x80               // =128
                	mov	x0, #0x0                // =0
                	movi	v0.2d, #0000000000000000
@@ -26,19 +26,19 @@ Disassembly of section .text:
                	add	x0, x0, #0x10
                	cmp	x0, x2
                	b.ne	<addr>
-               	ldurb	w0, [x29, #-0x80]
+               	ldrb	w0, [sp]
                	orr	x0, x0, #0x8
-               	sturb	w0, [x29, #-0x80]
-               	ldurb	w1, [x29, #-0x7b]
+               	strb	w0, [sp]
+               	ldrb	w1, [sp, #0x5]
                	orr	x1, x1, #0x1
-               	sturb	w1, [x29, #-0x7b]
+               	strb	w1, [sp, #0x5]
                	tbz	w0, #0x4, <addr>
                	mov	x0, #0x3                // =3
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
                	and	x0, x0, #0xfffffffffffffff7
-               	sturb	w0, [x29, #-0x80]
+               	strb	w0, [sp]
                	tbz	w0, #0x3, <addr>
                	mov	x0, #0x4                // =4
                	add	sp, sp, #0x80

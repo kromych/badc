@@ -26,19 +26,14 @@ Disassembly of section .text:
                	int3
 
 <movable>:
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
-               	movq	(%rdi), %rax
-               	testq	%rax, %rax
+               	addl	$0x1, <rip> # <addr>
+               	cmpq	$0x0, (%rdi)
                	sete	%al
                	movzbq	%al, %rax
                	retq
 
 <enable>:
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	retq
 
 <report>:
@@ -55,8 +50,8 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	je	<addr>
                	callq	<addr>
-               	movl	$0x40, %edi
                	leaq	<rip>, %rsi # <addr>
+               	movl	$0x40, %edi
                	popq	%r11
                	jmp	<addr>
                	movl	$0x2, %eax
@@ -72,30 +67,29 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	movq	<rip>, %rbx # <addr>
-               	movq	<rip>, %r12 # <addr>
-               	movq	<rip>, %r13 # <addr>
+               	movq	<rip>, %rbp # <addr>
                	movq	<rip>, %r14 # <addr>
                	movq	<rip>, %r15 # <addr>
-               	movq	<rip>, %rbp # <addr>
+               	movq	<rip>, %r13 # <addr>
+               	movq	<rip>, %r12 # <addr>
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x38(%rsp)
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x30(%rsp)
                	callq	<addr>
-               	leaq	(%rbx,%r12), %rcx
-               	addq	%r13, %rcx
-               	addq	%r14, %rcx
-               	addq	%r15, %rcx
-               	addq	%rbp, %rcx
-               	addq	0x38(%rsp), %rcx
-               	addq	0x30(%rsp), %rcx
-               	addq	%rcx, %rax
+               	leal	(%rbx,%rbp), %ecx
+               	addl	%r14d, %ecx
+               	addl	%r15d, %ecx
+               	addl	%r13d, %ecx
+               	addl	%r12d, %ecx
+               	addl	0x38(%rsp), %ecx
+               	addl	0x30(%rsp), %ecx
+               	addl	%ecx, %eax
                	xorl	%ecx, %ecx
                	movl	$0x4, %edx
-               	movl	<rip>, %esi # <addr>
-               	cmpl	$0x2, %esi
+               	cmpl	$0x2, <rip> # <addr>
                	cmovneq	%rdx, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	popq	%rbx
                	popq	%rbp
                	popq	%r12

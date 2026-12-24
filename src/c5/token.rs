@@ -1,3 +1,5 @@
+use crate::badc_codegen::symbol::SymbolClass;
+
 /// Runtime token identity as stored by the lexer.
 ///
 /// C lexing has to mix two namespaces in the same scalar slot:
@@ -85,15 +87,15 @@ impl core::fmt::Display for Tok {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Token {
     /// Numeric literal
-    Num = 128,
+    Num = SymbolClass::Num as i64,
     /// Function definition/declaration
-    Fun,
+    Fun = SymbolClass::Fun as i64,
     /// System call / Library function
-    Sys,
+    Sys = SymbolClass::Sys as i64,
     /// Global variable
-    Glo,
+    Glo = SymbolClass::Glo as i64,
     /// Local variable
-    Loc,
+    Loc = SymbolClass::Loc as i64,
     /// Identifier (variable or function name)
     Id,
     /// 'char' keyword
@@ -317,7 +319,7 @@ pub(crate) enum Token {
     /// `typedef` has real semantic effect -- it's not a
     /// no-op; a single token slot just keeps the parser path
     /// uniform.
-    Typedef,
+    Typedef = SymbolClass::Typedef as i64,
     /// `union` keyword. Parsed and stored in the same struct
     /// table as `struct`; the only difference is layout (all
     /// members at offset 0; total size = max(member sizes)).
@@ -348,7 +350,7 @@ pub(crate) enum Token {
     /// that band) and carries `types::VOID_BIT`, which
     /// `types::is_void_ty` tests; the parser also tracks the
     /// spelling in `pending.base_was_void`
-    /// and [`super::symbol::Symbol::returns_void`].
+    /// and [`crate::badc_codegen::symbol::Symbol::returns_void`].
     Void,
     /// `typeof` and `typeof_unqual` (C23 6.7.2.5) and their double-underscore
     /// `__typeof__` / `__typeof` / `__typeof_unqual__` / `__typeof_unqual`
@@ -532,67 +534,50 @@ pub(crate) fn describe(tk: Tok) -> alloc::string::String {
     name.to_string()
 }
 
-/// Primitive Types
-///
-/// The integer-family encoding is:
-///   `char` = 0, `int` = 1; pointers add `Ty::Ptr` (= 2) per `*`
-///   level, so `int*` = 3, `char**` = 4, `int**` = 5, etc. Pointer
-///   levels share the low band `[0, 100)`.
-///
-/// Floating types live in their own non-overlapping bands so that
-/// the existing `>= Ty::Ptr` arithmetic in the integer family stays
-/// correct -- the per-band base + 2-per-`*` scheme is reused inside
-/// each band:
-///   `float`   = 100, `float*`   = 102, `float**`   = 104, ...
-///   `double`  = 200, `double*`  = 202, `double**`  = 204, ...
-///   `long`    = 300, `long*`    = 302, `long**`    = 304, ...   (M31)
-///
-/// Struct types still start at `STRUCT_BASE` (1000) and follow the
-/// 1000-stride scheme in `compiler.rs`. Float and long bands sit
-/// between the integer-family and the struct-family ranges so
-/// neither bumps into them, and the helper predicates in
-/// `compiler.rs` (`is_float_ty`, `is_double_ty`, `is_long_ty`,
-/// `is_pointer_ty`) classify a `ty` without callers needing to
-/// know the encoding.
-#[repr(i64)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ty {
-    /// 8-bit character
-    Char = 0,
-    /// 32-bit signed integer (M31). Was 64-bit until widths landed;
-    /// callers that want a guaranteed 64-bit slot should use `long`
-    /// (== `Ty::Long`).
-    Int = 1,
-    /// Pointer type (values > 1 represent pointer depth)
-    Ptr = 2,
-    /// 32-bit IEEE float (scalar). `float*` = 102, etc.
-    Float = 100,
-    /// 64-bit IEEE double (scalar). `double*` = 202, etc.
-    Double = 200,
-    /// Per-target signed integer for `long`. LP64 (Linux / macOS):
-    /// 8 bytes. LLP64 (Windows): 4 bytes. The `Compiler::target`
-    /// switches the load / store / size at each access site;
-    /// `Ty::Long` is the *type* tag, not a width commitment.
-    /// `long*` = 302, `long**` = 304, etc.
-    Long = 300,
-    /// 16-bit signed integer. Distinct from `int` so `short` is a
-    /// real 2-byte storage slot (not just an "int that the lexer
-    /// tolerated"). `short*` = 402, `short**` = 404, etc. Sits in
-    /// its own band [400, 500) leaving 50 pointer levels.
-    Short = 400,
-    /// 64-bit signed integer for `long long`. Always 8 bytes,
-    /// regardless of target. Distinct from `Ty::Long` so the
-    /// LP64-vs-LLP64 width split flows through cleanly:
-    /// `long long` is the spelling that always means "64-bit
-    /// integer" in real C, and c5 keeps the same guarantee.
-    /// `long long*` = 502, `long long**` = 504, etc.
-    LongLong = 500,
-    /// C99 `_Bool` (6.2.5p2): a 1-byte unsigned integer type that
-    /// holds only 0 or 1. Distinct from `unsigned char` so the
-    /// conversion sites can apply the 6.3.1.2 normalization
-    /// (any nonzero scalar becomes 1) that a plain `unsigned char`
-    /// store must not. Sits in its own band [600, 700); the same
-    /// +2-per-`*` scheme applies, so `_Bool*` = 602, `_Bool**` =
-    /// 604, etc.
-    Bool = 600,
+/// True for any token that may be freely consumed at a declaration
+/// prefix as a no-op: type qualifiers (`const`/`volatile`/`restrict`),
+/// integer-type modifiers (`signed`/`unsigned`/`short`/`long`/`_Bool`),
+/// and function specifiers (`inline`/`register`/`auto`). The
+/// `signed`, `unsigned`, and `long` modifiers carry semantic weight
+/// (`signed` affects `char`'s signedness; `unsigned` flips the
+/// type-tag bit that routes compares through unsigned ops; `long`
+/// selects the 64-bit `Ty::Long` storage class), but at the
+/// *modifier-loop* level they're still consumed by
+/// `parse_decl_base_type` -- they drive flag bits rather than
+/// producing a separate token stream.
+pub(super) fn is_decl_modifier(tk: Tok) -> bool {
+    tk == Token::TypeQual
+        || tk == Token::IntMod
+        || tk == Token::Signed
+        || tk == Token::Unsigned
+        || tk == Token::Long
+        || tk == Token::Short
+        || tk == Token::FuncSpec
+        || tk == Token::Inline
+        || tk == Token::ForceInline
+        || tk == Token::Noreturn
+        || tk == Token::Atomic
+        || tk == Token::Attribute
+}
+
+/// True for any token that may start a c5 declaration -- a base-type
+/// keyword, a struct prefix, a storage-class prefix, or any of the
+/// no-op modifiers above. Used by the parser to decide whether the
+/// next statement at block/file scope is a declaration or an
+/// expression / control-flow statement.
+pub(super) fn is_type_start_token(tk: Tok) -> bool {
+    tk == Token::Int
+        || tk == Token::Char
+        || tk == Token::Void
+        || tk == Token::Float
+        || tk == Token::Double
+        || tk == Token::Struct
+        || tk == Token::Union
+        || tk == Token::Enum
+        || tk == Token::Extern
+        || tk == Token::Static
+        || tk == Token::Constexpr
+        || tk == Token::Typeof
+        || tk == Token::AutoType
+        || is_decl_modifier(tk)
 }

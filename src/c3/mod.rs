@@ -1,4 +1,4 @@
-//! C3 language frontend lowering directly onto `badc`'s SSA middle-end and native backends.
+//! C3 frontend lowering directly to `badc`'s SSA for native code and WebAssembly.
 //!
 //! Pipeline:
 //! `source -> lexer::lex -> parser::parse -> sema::analyze_units -> irgen::lower_to_program -> badc::Program`
@@ -23,14 +23,17 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
-use crate::c5::program::Program;
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::target::Target;
 
 pub use diag::{C3Error, Phase};
 pub use dump::dump_file;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use parser::parse;
-pub use sema::{SemaConfig, SourceUnit, analyze_units, analyze_units_with_config};
+pub use sema::{
+    SemaConfig, SourceUnit, analyze_units, analyze_units_with_config, analyze_units_with_warnings,
+    is_builtin_feature,
+};
 pub use span::{LineCol, LineMap, Span};
 pub use stdlib::{
     collect_unit_embeds, collect_unit_imports, is_stdlib_module, resolve_stdlib_units,
@@ -47,8 +50,15 @@ pub struct CompileOptions {
     pub debug_sources: Vec<(String, LineMap)>,
     pub debug_texts: Vec<String>,
     pub features: BTreeSet<String>,
+    pub removed_features: BTreeSet<String>,
+    /// The `-D` options that set `features` also define C macros.
+    pub defines_reach_c: bool,
+    /// The `$featdef`s of library files the program does not load.
+    pub library_feature_defs: Vec<ast::FeatDefDecl>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
     pub compiler_rt_module: Option<String>,
+    /// The levels the `-W` options give the cataloged warnings.
+    pub diag: crate::diag::Config,
 }
 
 impl Default for CompileOptions {
@@ -62,8 +72,12 @@ impl Default for CompileOptions {
             debug_sources: Vec::new(),
             debug_texts: Vec::new(),
             features: BTreeSet::new(),
+            removed_features: BTreeSet::new(),
+            defines_reach_c: false,
+            library_feature_defs: Vec::new(),
             embedded_files: BTreeMap::new(),
             compiler_rt_module: None,
+            diag: crate::diag::Config::default(),
         }
     }
 }
@@ -109,8 +123,29 @@ impl CompileOptions {
         self
     }
 
+    pub fn with_library_feature_defs(mut self, defs: Vec<ast::FeatDefDecl>) -> Self {
+        self.library_feature_defs = defs;
+        self
+    }
+
+    /// Removes a feature as `-U` does; a derived `$featdef` may not be removed.
+    pub fn with_removed_feature(mut self, name: impl Into<String>) -> Self {
+        self.removed_features.insert(name.into());
+        self
+    }
+
+    pub fn with_defines_reach_c(mut self, yes: bool) -> Self {
+        self.defines_reach_c = yes;
+        self
+    }
+
     pub fn with_embedded_file(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
         self.embedded_files.insert(path.into(), bytes);
+        self
+    }
+
+    pub fn with_diag(mut self, diag: crate::diag::Config) -> Self {
+        self.diag = diag;
         self
     }
 
@@ -135,6 +170,8 @@ pub fn compile_source_with_options(
         default_module: opts.default_module.clone(),
         file_name: String::from("<c3>"),
         external_only: false,
+        is_stdlib: false,
+        is_interface: false,
         file,
     };
     let mut effective = opts.clone();
@@ -149,6 +186,15 @@ pub fn compile_source_with_options(
 
 /// Compile multiple parsed C3 source units into a single `badc::Program`.
 pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Program, Vec<C3Error>> {
+    compile_units_with_warnings(units, opts).0
+}
+
+/// [`compile_units`], with the cataloged warnings reported whether or not
+/// compilation succeeds.
+pub fn compile_units_with_warnings(
+    units: &[SourceUnit],
+    opts: &CompileOptions,
+) -> (Result<Program, Vec<C3Error>>, Vec<crate::diag::Diagnostic>) {
     let mut all_units = Vec::with_capacity(units.len());
     let mut debug_sources = Vec::new();
     let mut unit_sources = Vec::new();
@@ -179,23 +225,30 @@ pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Prog
     }
     let sema_cfg = SemaConfig {
         features,
+        removed_features: opts.removed_features.clone(),
+        defines_reach_c: opts.defines_reach_c,
+        library_feature_defs: opts.library_feature_defs.clone(),
         embedded_files: opts.embedded_files.clone(),
         unit_line_maps: debug_sources.iter().map(|(_, m)| m.clone()).collect(),
         unit_sources,
         runtime_checks: opts.runtime_checks,
         compiler_rt_module: opts.compiler_rt_module.clone(),
+        diag: opts.diag.clone(),
     };
-    let typed = analyze_units_with_config(&all_units, opts.target, &sema_cfg)?;
-    Ok(lower_to_program(
-        &typed,
-        opts.target,
-        LowerOptions {
-            runtime_checks: opts.runtime_checks,
-            test_mode: opts.test_mode,
-            debug_sources,
-            primary_source_idx: primary_idx,
-        },
-    ))
+    let (typed, warnings) = analyze_units_with_warnings(&all_units, opts.target, &sema_cfg);
+    let program = typed.map(|typed| {
+        lower_to_program(
+            &typed,
+            opts.target,
+            LowerOptions {
+                runtime_checks: opts.runtime_checks,
+                test_mode: opts.test_mode,
+                debug_sources,
+                primary_source_idx: primary_idx,
+            },
+        )
+    });
+    (program, warnings)
 }
 
 #[cfg(test)]

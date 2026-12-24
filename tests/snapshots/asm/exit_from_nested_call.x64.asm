@@ -43,25 +43,23 @@ Disassembly of section .text:
                	movb	%al, 0x40(%rsp)
                	je	<addr>
                	nopw	%cs:(%rax,%rax)
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	subl	$0x1, %eax
                	movb	%al, 0x80(%rsp)
                	je	<addr>
-               	nopw	%cs:(%rax,%rax)
-               	nopl	(%rax)
                	subl	$0x1, %eax
                	movb	%al, 0xc0(%rsp)
                	je	<addr>
-               	leaq	-0x1(%rax), %rdi
+               	leal	%cs:-0x1(%rax), %edi
                	callq	<addr>
                	movsbq	0xc0(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movsbq	0x80(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movsbq	0x40(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movsbq	(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
                	movl	$0x2, %edi
@@ -80,8 +78,6 @@ Disassembly of section .text:
 <main>:
                	pushq	%rax
                	leaq	-<rip>, %rdi # <addr>
-               	xorl	%esi, %esi
-               	xorl	%edx, %edx
                	callq	<addr>
                	movl	$0x8, %edi
                	callq	<addr>

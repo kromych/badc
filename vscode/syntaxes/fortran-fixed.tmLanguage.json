@@ -1,0 +1,252 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Fortran (fixed form)",
+  "scopeName": "source.badc-fortran-fixed",
+  "patterns": [
+    {
+      "include": "#fixedComment"
+    },
+    {
+      "include": "#cpp"
+    },
+    {
+      "include": "#columnOverflow"
+    },
+    {
+      "include": "#tabLine"
+    },
+    {
+      "include": "#continuationLine"
+    },
+    {
+      "include": "#statementLabel"
+    },
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#constructLabel"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#dotOperators"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#definitions"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#intrinsics"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.exclamation.fortran",
+      "match": "!.*$"
+    },
+    "cpp": {
+      "name": "meta.preprocessor.fortran",
+      "match": "^\\s*#\\s*(?:define|undef|ifdef|ifndef|if|elif|else|endif|include|error)\\b.*$"
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "constant.numeric.boz.fortran",
+          "match": "\\b[bBoOzZxX](?:'[0-9A-Fa-f ]*'|\"[0-9A-Fa-f ]*\")"
+        },
+        {
+          "name": "string.quoted.single.fortran",
+          "begin": "'",
+          "end": "'(?!')|$",
+          "patterns": [
+            {
+              "name": "constant.character.escape.fortran",
+              "match": "''"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.fortran",
+          "begin": "\"",
+          "end": "\"(?!\")|$",
+          "patterns": [
+            {
+              "name": "constant.character.escape.fortran",
+              "match": "\"\""
+            }
+          ]
+        }
+      ]
+    },
+    "dotOperators": {
+      "patterns": [
+        {
+          "name": "constant.language.logical.fortran",
+          "match": "\\.(?:[fF][aA][lL][sS][eE]|[tT][rR][uU][eE])\\.(?:_(?:[0-9]+|[A-Za-z][A-Za-z0-9_]*))?"
+        },
+        {
+          "name": "keyword.operator.logical.fortran",
+          "match": "\\.(?:[nN][eE][qQ][vV]|[aA][nN][dD]|[eE][qQ][vV]|[nN][oO][tT]|[oO][rR])\\."
+        },
+        {
+          "name": "keyword.operator.relational.fortran",
+          "match": "\\.(?:[eE][qQ]|[gG][eE]|[gG][tT]|[lL][eE]|[lL][tT]|[nN][eE])\\."
+        },
+        {
+          "name": "keyword.operator.defined.fortran",
+          "match": "\\.[A-Za-z]+\\."
+        }
+      ]
+    },
+    "numbers": {
+      "name": "constant.numeric.fortran",
+      "match": "(?:\\b[0-9]+(?:\\.(?![A-Za-z]+\\.)[0-9]*)?|(?<![A-Za-z0-9_])\\.[0-9]+)(?:[eEdD][+-]?[0-9]+)?(?:_(?:[0-9]+|[A-Za-z][A-Za-z0-9_]*))?"
+    },
+    "constructLabel": {
+      "match": "^\\s*([A-Za-z][A-Za-z0-9_]*)\\s*(:)(?!:)",
+      "captures": {
+        "1": {
+          "name": "entity.name.label.fortran"
+        }
+      }
+    },
+    "definitions": {
+      "patterns": [
+        {
+          "match": "\\b([bB][lL][oO][cC][kK]\\s*[dD][aA][tT][aA]|[sS][uU][bB][mM][oO][dD][uU][lL][eE]|[pP][rR][oO][gG][rR][aA][mM]|[mM][oO][dD][uU][lL][eE])\\s+(?![pP][rR][oO][cC][eE][dD][uU][rR][eE]\\b)([A-Za-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.fortran"
+            },
+            "2": {
+              "name": "entity.name.type.module.fortran"
+            }
+          }
+        },
+        {
+          "match": "\\b([sS][uU][bB][rR][oO][uU][tT][iI][nN][eE]|[fF][uU][nN][cC][tT][iI][oO][nN]|[eE][nN][tT][rR][yY])\\s+([A-Za-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.fortran"
+            },
+            "2": {
+              "name": "entity.name.function.fortran"
+            }
+          }
+        },
+        {
+          "match": "\\b([cC][aA][lL][lL])\\s+([A-Za-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.fortran"
+            },
+            "2": {
+              "name": "entity.name.function.fortran"
+            }
+          }
+        },
+        {
+          "match": "\\b([uU][sS][eE])\\b(\\s*,\\s*(?:[nN][oO][nN]_[iI][nN][tT][rR][iI][nN][sS][iI][cC]|[iI][nN][tT][rR][iI][nN][sS][iI][cC]))?\\s*(?:::)?\\s*([A-Za-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.fortran"
+            },
+            "2": {
+              "name": "keyword.other.fortran"
+            },
+            "3": {
+              "name": "entity.name.namespace.fortran"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "name": "keyword.other.fortran",
+      "match": "\\b(?:[eE][nN][dD][sS][uU][bB][rR][oO][uU][tT][iI][nN][eE]|[nN][oO][nN]_[iI][nN][tT][rR][iI][nN][sS][iI][cC]|[aA][sS][yY][nN][cC][hH][rR][oO][nN][oO][uU][sS]|[eE][nN][dD][aA][sS][sS][oO][cC][iI][aA][tT][eE]|[eE][nN][dD][bB][lL][oO][cC][kK][dD][aA][tT][aA]|[eE][nN][dD][iI][nN][tT][eE][rR][fF][aA][cC][eE]|[eE][nN][dD][pP][rR][oO][cC][eE][dD][uU][rR][eE]|[eE][nN][dD][sS][uU][bB][mM][oO][dD][uU][lL][eE]|[iI][mM][pP][lL][iI][cC][iI][tT][nN][oO][nN][eE]|[aA][lL][lL][oO][cC][aA][tT][aA][bB][lL][eE]|[eE][nN][dD][fF][uU][nN][cC][tT][iI][oO][nN]|[eE][qQ][uU][iI][vV][aA][lL][eE][nN][cC][eE]|[aA][sS][sS][iI][gG][nN][mM][eE][nN][tT]|[cC][oO][nN][cC][uU][rR][rR][eE][nN][tT]|[cC][oO][nN][tT][iI][gG][uU][oO][uU][sS]|[dD][eE][aA][lL][lL][oO][cC][aA][tT][eE]|[eE][nN][dD][pP][rR][oO][gG][rR][aA][mM]|[eE][nN][uU][mM][eE][rR][aA][tT][oO][rR]|[sS][eE][lL][eE][cC][tT][cC][aA][sS][eE]|[sS][uU][bB][rR][oO][uU][tT][iI][nN][eE]|[aA][sS][sS][oO][cC][iI][aA][tT][eE]|[bB][aA][cC][kK][sS][pP][aA][cC][eE]|[bB][lL][oO][cC][kK][dD][aA][tT][aA]|[dD][iI][mM][eE][nN][sS][iI][oO][nN]|[eE][lL][eE][mM][eE][nN][tT][aA][lL]|[eE][lL][sS][eE][wW][hH][eE][rR][eE]|[eE][nN][dD][fF][oO][rR][aA][lL][lL]|[eE][nN][dD][mM][oO][dD][uU][lL][eE]|[eE][nN][dD][sS][eE][lL][eE][cC][tT]|[iI][nN][tT][eE][rR][fF][aA][cC][eE]|[iI][nN][tT][rR][iI][nN][sS][iI][cC]|[pP][aA][rR][aA][mM][eE][tT][eE][rR]|[pP][rR][oO][cC][eE][dD][uU][rR][eE]|[pP][rR][oO][tT][eE][cC][tT][eE][dD]|[rR][eE][cC][uU][rR][sS][iI][vV][eE]|[sS][uU][bB][mM][oO][dD][uU][lL][eE]|[aA][bB][sS][tT][rR][aA][cC][tT]|[aA][lL][lL][oO][cC][aA][tT][eE]|[cC][oO][nN][tT][aA][iI][nN][sS]|[cC][oO][nN][tT][iI][nN][uU][eE]|[eE][nN][dD][bB][lL][oO][cC][kK]|[eE][nN][dD][wW][hH][eE][rR][eE]|[eE][xX][tT][eE][rR][nN][aA][lL]|[fF][uU][nN][cC][tT][iI][oO][nN]|[iI][mM][pP][lL][iI][cC][iI][tT]|[nN][aA][mM][eE][lL][iI][sS][tT]|[oO][pP][eE][rR][aA][tT][oO][rR]|[oO][pP][tT][iI][oO][nN][aA][lL]|[sS][eE][qQ][uU][eE][nN][cC][eE]|[vV][oO][lL][aA][tT][iI][lL][eE]|[dD][eE][fF][aA][uU][lL][tT]|[eE][nN][dD][fF][iI][lL][eE]|[eE][nN][dD][tT][yY][pP][eE]|[gG][eE][nN][eE][rR][iI][cC]|[iI][nN][cC][lL][uU][dD][eE]|[iI][nN][qQ][uU][iI][rR][eE]|[nN][uU][lL][lL][iI][fF][yY]|[pP][oO][iI][nN][tT][eE][rR]|[pP][rR][iI][vV][aA][tT][eE]|[pP][rR][oO][gG][rR][aA][mM]|[aA][sS][sS][iI][gG][nN]|[cC][oO][mM][mM][oO][nN]|[eE][lL][sS][eE][iI][fF]|[fF][oO][rR][aA][lL][lL]|[fF][oO][rR][mM][aA][tT]|[iI][mM][pP][oO][rR][tT]|[iI][mM][pP][uU][rR][eE]|[iI][nN][tT][eE][nN][tT]|[mM][oO][dD][uU][lL][eE]|[pP][uU][bB][lL][iI][cC]|[rR][eE][sS][uU][lL][tT]|[rR][eE][tT][uU][rR][nN]|[rR][eE][wW][iI][nN][dD]|[sS][eE][lL][eE][cC][tT]|[tT][aA][rR][gG][eE][tT]|[bB][lL][oO][cC][kK]|[cC][lL][oO][sS][eE]|[cC][yY][cC][lL][eE]|[eE][nN][dD][dD][oO]|[eE][nN][dD][iI][fF]|[eE][nN][tT][rR][yY]|[eE][rR][rR][oO][rR]|[fF][lL][uU][sS][hH]|[iI][nN][oO][uU][tT]|[pP][aA][uU][sS][eE]|[pP][rR][iI][nN][tT]|[vV][aA][lL][uU][eE]|[wW][hH][eE][rR][eE]|[wW][hH][iI][lL][eE]|[wW][rR][iI][tT][eE]|[bB][iI][nN][dD]|[cC][aA][lL][lL]|[cC][aA][sS][eE]|[dD][aA][tT][aA]|[eE][lL][sS][eE]|[eE][nN][uU][mM]|[eE][xX][iI][tT]|[gG][oO][tT][oO]|[kK][iI][nN][dD]|[nN][oO][nN][eE]|[oO][nN][lL][yY]|[oO][pP][eE][nN]|[pP][uU][rR][eE]|[rR][eE][aA][dD]|[sS][aA][vV][eE]|[sS][tT][oO][pP]|[tT][hH][eE][nN]|[eE][nN][dD]|[lL][eE][nN]|[oO][uU][tT]|[uU][sS][eE]|[dD][oO]|[gG][oO]|[iI][fF]|[iI][nN]|[iI][sS]|[tT][oO])\\b"
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.fortran",
+          "match": "\\b(?:[dD][oO][uU][bB][lL][eE][pP][rR][eE][cC][iI][sS][iI][oO][nN]|[dD][oO][uU][bB][lL][eE][cC][oO][mM][pP][lL][eE][xX]|[cC][hH][aA][rR][aA][cC][tT][eE][rR]|[pP][rR][eE][cC][iI][sS][iI][oO][nN]|[cC][oO][mM][pP][lL][eE][xX]|[iI][nN][tT][eE][gG][eE][rR]|[lL][oO][gG][iI][cC][aA][lL]|[dD][oO][uU][bB][lL][eE]|[cC][lL][aA][sS][sS]|[rR][eE][aA][lL]|[tT][yY][pP][eE])\\b"
+        },
+        {
+          "name": "support.type.fortran",
+          "match": "\\b(?:[cC]_[lL][oO][nN][gG]_[dD][oO][uU][bB][lL][eE]_[cC][oO][mM][pP][lL][eE][xX]|[cC]_[dD][oO][uU][bB][lL][eE]_[cC][oO][mM][pP][lL][eE][xX]|[cC]_[fF][lL][oO][aA][tT]_[cC][oO][mM][pP][lL][eE][xX]|[cC]_[iI][nN][tT]_[lL][eE][aA][sS][tT]16_[tT]|[cC]_[iI][nN][tT]_[lL][eE][aA][sS][tT]32_[tT]|[cC]_[iI][nN][tT]_[lL][eE][aA][sS][tT]64_[tT]|[cC]_[iI][nN][tT]_[fF][aA][sS][tT]16_[tT]|[cC]_[iI][nN][tT]_[fF][aA][sS][tT]32_[tT]|[cC]_[iI][nN][tT]_[fF][aA][sS][tT]64_[tT]|[cC]_[iI][nN][tT]_[lL][eE][aA][sS][tT]8_[tT]|[cC]_[iI][nN][tT]_[fF][aA][sS][tT]8_[tT]|[cC]_[lL][oO][nN][gG]_[dD][oO][uU][bB][lL][eE]|[cC]_[sS][iI][gG][nN][eE][dD]_[cC][hH][aA][rR]|[cC]_[lL][oO][nN][gG]_[lL][oO][nN][gG]|[cC]_[pP][tT][rR][dD][iI][fF][fF]_[tT]|[cC]_[iI][nN][tT][mM][aA][xX]_[tT]|[cC]_[iI][nN][tT][pP][tT][rR]_[tT]|[cC]_[iI][nN][tT]16_[tT]|[cC]_[iI][nN][tT]32_[tT]|[cC]_[iI][nN][tT]64_[tT]|[cC]_[dD][oO][uU][bB][lL][eE]|[cC]_[fF][uU][nN][pP][tT][rR]|[cC]_[iI][nN][tT]8_[tT]|[cC]_[sS][iI][zZ][eE]_[tT]|[cC]_[fF][lL][oO][aA][tT]|[cC]_[sS][hH][oO][rR][tT]|[rR][eE][aA][lL]128|[cC]_[bB][oO][oO][lL]|[cC]_[cC][hH][aA][rR]|[cC]_[lL][oO][nN][gG]|[rR][eE][aA][lL]32|[rR][eE][aA][lL]64|[cC]_[iI][nN][tT]|[cC]_[pP][tT][rR]|[iI][nN][tT]16|[iI][nN][tT]32|[iI][nN][tT]64|[iI][nN][tT]8)\\b"
+        },
+        {
+          "name": "support.constant.fortran",
+          "match": "\\b(?:[cC][hH][aA][rR][aA][cC][tT][eE][rR]_[sS][tT][oO][rR][aA][gG][eE]_[sS][iI][zZ][eE]|[nN][uU][mM][eE][rR][iI][cC]_[sS][tT][oO][rR][aA][gG][eE]_[sS][iI][zZ][eE]|[cC]_[cC][aA][rR][rR][iI][aA][gG][eE]_[rR][eE][tT][uU][rR][nN]|[fF][iI][lL][eE]_[sS][tT][oO][rR][aA][gG][eE]_[sS][iI][zZ][eE]|[cC]_[hH][oO][rR][iI][zZ][oO][nN][tT][aA][lL]_[tT][aA][bB]|[cC]_[nN][uU][lL][lL]_[fF][uU][nN][pP][tT][rR]|[cC]_[nN][uU][lL][lL]_[cC][hH][aA][rR]|[oO][uU][tT][pP][uU][tT]_[uU][nN][iI][tT]|[cC]_[nN][eE][wW]_[lL][iI][nN][eE]|[cC]_[nN][uU][lL][lL]_[pP][tT][rR]|[eE][rR][rR][oO][rR]_[uU][nN][iI][tT]|[iI][nN][pP][uU][tT]_[uU][nN][iI][tT]|[iI][oO][sS][tT][aA][tT]_[eE][nN][dD]|[iI][oO][sS][tT][aA][tT]_[eE][oO][rR])\\b"
+        },
+        {
+          "name": "support.other.module.fortran",
+          "match": "\\b(?:[iI][eE][eE][eE]_[aA][rR][iI][tT][hH][mM][eE][tT][iI][cC]|[iI][eE][eE][eE]_[eE][xX][cC][eE][pP][tT][iI][oO][nN][sS]|[iI][sS][oO]_[fF][oO][rR][tT][rR][aA][nN]_[eE][nN][vV]|[iI][sS][oO]_[cC]_[bB][iI][nN][dD][iI][nN][gG])\\b"
+        }
+      ]
+    },
+    "intrinsics": {
+      "match": "\\b([iI][eE][eE][eE]_[sS][uU][pP][pP][oO][rR][tT]_[uU][nN][dD][eE][rR][fF][lL][oO][wW]_[cC][oO][nN][tT][rR][oO][lL]|[gG][eE][tT]_[eE][nN][vV][iI][rR][oO][nN][mM][eE][nN][tT]_[vV][aA][rR][iI][aA][bB][lL][eE]|[cC][oO][mM][mM][aA][nN][dD]_[aA][rR][gG][uU][mM][eE][nN][tT]_[cC][oO][uU][nN][tT]|[iI][eE][eE][eE]_[sS][uU][pP][pP][oO][rR][tT]_[dD][aA][tT][aA][tT][yY][pP][eE]|[iI][eE][eE][eE]_[sS][uU][pP][pP][oO][rR][tT]_[dD][eE][nN][oO][rR][mM][aA][lL]|[iI][eE][eE][eE]_[sS][uU][pP][pP][oO][rR][tT]_[sS][tT][aA][nN][dD][aA][rR][dD]|[eE][xX][eE][cC][uU][tT][eE]_[cC][oO][mM][mM][aA][nN][dD]_[lL][iI][nN][eE]|[gG][eE][tT]_[cC][oO][mM][mM][aA][nN][dD]_[aA][rR][gG][uU][mM][eE][nN][tT]|[iI][eE][eE][eE]_[sS][uU][pP][pP][oO][rR][tT]_[dD][iI][vV][iI][dD][eE]|[sS][eE][lL][eE][cC][tT][eE][dD]_[rR][eE][aA][lL]_[kK][iI][nN][dD]|[iI][eE][eE][eE]_[sS][uU][pP][pP][oO][rR][tT]_[sS][qQ][rR][tT]|[sS][eE][lL][eE][cC][tT][eE][dD]_[iI][nN][tT]_[kK][iI][nN][dD]|[cC][oO][mM][pP][iI][lL][eE][rR]_[oO][pP][tT][iI][oO][nN][sS]|[cC][oO][mM][pP][iI][lL][eE][rR]_[vV][eE][rR][sS][iI][oO][nN]|[iI][eE][eE][eE]_[sS][uU][pP][pP][oO][rR][tT]_[iI][nN][fF]|[iI][eE][eE][eE]_[sS][uU][pP][pP][oO][rR][tT]_[nN][aA][nN]|[iI][eE][eE][eE]_[sS][uU][pP][pP][oO][rR][tT]_[iI][oO]|[iI][eE][eE][eE]_[cC][oO][pP][yY]_[sS][iI][gG][nN]|[iI][eE][eE][eE]_[iI][sS]_[fF][iI][nN][iI][tT][eE]|[dD][aA][tT][eE]_[aA][nN][dD]_[tT][iI][mM][eE]|[iI][sS]_[iI][oO][sS][tT][aA][tT]_[eE][nN][dD]|[iI][sS]_[iI][oO][sS][tT][aA][tT]_[eE][oO][rR]|[rR][aA][nN][dD][oO][mM]_[nN][uU][mM][bB][eE][rR]|[cC]_[aA][sS][sS][oO][cC][iI][aA][tT][eE][dD]|[sS][eE][tT]_[eE][xX][pP][oO][nN][eE][nN][tT]|[sS][tT][oO][rR][aA][gG][eE]_[sS][iI][zZ][eE]|[sS][yY][sS][tT][eE][mM]_[cC][lL][oO][cC][kK]|[cC]_[fF]_[pP][oO][iI][nN][tT][eE][rR]|[dD][oO][tT]_[pP][rR][oO][dD][uU][cC][tT]|[gG][eE][tT]_[cC][oO][mM][mM][aA][nN][dD]|[iI][eE][eE][eE]_[iI][sS]_[nN][aA][nN]|[mM][aA][xX][eE][xX][pP][oO][nN][eE][nN][tT]|[mM][iI][nN][eE][xX][pP][oO][nN][eE][nN][tT]|[rR][aA][nN][dD][oO][mM]_[sS][eE][eE][dD]|[aA][sS][sS][oO][cC][iI][aA][tT][eE][dD]|[iI][eE][eE][eE]_[vV][aA][lL][uU][eE]|[mM][oO][vV][eE]_[aA][lL][lL][oO][cC]|[aA][lL][lL][oO][cC][aA][tT][eE][dD]|[lL][oO][gG]_[gG][aA][mM][mM][aA]|[pP][rR][eE][cC][iI][sS][iI][oO][nN]|[rR][rR][sS][pP][aA][cC][iI][nN][gG]|[tT][rR][aA][nN][sS][pP][oO][sS][eE]|[bB][iI][tT]_[sS][iI][zZ][eE]|[cC][pP][uU]_[tT][iI][mM][eE]|[eE][xX][pP][oO][nN][eE][nN][tT]|[fF][rR][aA][cC][tT][iI][oO][nN]|[lL][eE][nN]_[tT][rR][iI][mM]|[nN][eE][wW]_[lL][iI][nN][eE]|[tT][rR][aA][nN][sS][fF][eE][rR]|[aA][dD][jJ][uU][sS][tT][lL]|[aA][dD][jJ][uU][sS][tT][rR]|[cC][eE][iI][lL][iI][nN][gG]|[eE][oO][sS][hH][iI][fF][tT]|[eE][pP][sS][iI][lL][oO][nN]|[lL][oO][gG][iI][cC][aA][lL]|[nN][eE][aA][rR][eE][sS][tT]|[pP][rR][eE][sS][eE][nN][tT]|[pP][rR][oO][dD][uU][cC][tT]|[rR][eE][sS][hH][aA][pP][eE]|[sS][pP][aA][cC][iI][nN][gG]|[aA][lL][oO][gG]10|[cC][dD][sS][qQ][rR][tT]|[cC][sS][hH][iI][fF][tT]|[dD][aA][tT][aA][nN]2|[dD][cC][mM][pP][lL][xX]|[dD][cC][oO][nN][jJ][gG]|[dD][fF][lL][oO][aA][tT]|[dD][iI][gG][iI][tT][sS]|[dD][lL][oO][gG]10|[gG][eE][tT][aA][rR][gG]|[gG][eE][tT][eE][nN][vV]|[iI][aA][cC][hH][aA][rR]|[iI][dD][nN][iI][nN][tT]|[iI][sS][hH][fF][tT][cC]|[lL][bB][oO][uU][nN][dD]|[mM][aA][tT][mM][uU][lL]|[mM][aA][xX][lL][oO][cC]|[mM][aA][xX][vV][aA][lL]|[mM][iI][nN][lL][oO][cC]|[mM][iI][nN][vV][aA][lL]|[mM][oO][dD][uU][lL][oO]|[mM][vV][bB][iI][tT][sS]|[pP][oO][pP][cC][nN][tT]|[pP][oO][pP][pP][aA][rR]|[rR][eE][pP][eE][aA][tT]|[sS][hH][iI][fF][tT][aA]|[sS][hH][iI][fF][tT][lL]|[sS][hH][iI][fF][tT][rR]|[sS][pP][rR][eE][aA][dD]|[tT][rR][aA][iI][lL][zZ]|[uU][bB][oO][uU][nN][dD]|[uU][nN][pP][aA][cC][kK]|[vV][eE][rR][iI][fF][yY]|[aA][cC][hH][aA][rR]|[aA][iI][mM][aA][gG]|[aA][mM][aA][xX]0|[aA][mM][aA][xX]1|[aA][mM][iI][nN]0|[aA][mM][iI][nN]1|[aA][nN][iI][nN][tT]|[aA][tT][aA][nN]2|[bB][tT][eE][sS][tT]|[cC]_[lL][oO][cC]|[cC][dD][aA][bB][sS]|[cC][dD][cC][oO][sS]|[cC][dD][eE][xX][pP]|[cC][dD][lL][oO][gG]|[cC][dD][sS][iI][nN]|[cC][mM][pP][lL][xX]|[cC][oO][nN][jJ][gG]|[cC][oO][uU][nN][tT]|[cC][sS][qQ][rR][tT]|[dD][aA][cC][oO][sS]|[dD][aA][sS][iI][nN]|[dD][aA][tT][aA][nN]|[dD][cC][oO][sS][hH]|[dD][iI][mM][aA][gG]|[dD][mM][aA][xX]1|[dD][mM][iI][nN]1|[dD][nN][iI][nN][tT]|[dD][pP][rR][oO][dD]|[dD][rR][eE][aA][lL]|[dD][sS][iI][gG][nN]|[dD][sS][iI][nN][hH]|[dD][sS][qQ][rR][tT]|[dD][tT][aA][nN][hH]|[eE][tT][iI][mM][eE]|[fF][lL][oO][aA][tT]|[fF][lL][oO][oO][rR]|[gG][aA][mM][mM][aA]|[hH][yY][pP][oO][tT]|[iI][aA][rR][gG][cC]|[iI][bB][cC][lL][rR]|[iI][bB][iI][tT][sS]|[iI][bB][sS][eE][tT]|[iI][cC][hH][aA][rR]|[iI][dD][iI][nN][tT]|[iI][nN][dD][eE][xX]|[iI][sS][hH][fF][tT]|[iI][sS][iI][gG][nN]|[iI][sS][nN][aA][nN]|[lL][eE][aA][dD][zZ]|[lL][oO][gG]10|[mM][eE][rR][gG][eE]|[nN][oO][rR][mM]2|[rR][aA][dD][iI][xX]|[rR][aA][nN][gG][eE]|[sS][cC][aA][lL][eE]|[sS][hH][aA][pP][eE]|[zZ][sS][qQ][rR][tT]|[aA][cC][oO][sS]|[aA][iI][nN][tT]|[aA][lL][oO][gG]|[aA][mM][oO][dD]|[aA][sS][iI][nN]|[aA][tT][aA][nN]|[cC][aA][bB][sS]|[cC][cC][oO][sS]|[cC][eE][xX][pP]|[cC][hH][aA][rR]|[cC][lL][oO][gG]|[cC][oO][sS][hH]|[cC][sS][iI][nN]|[dD][aA][bB][sS]|[dD][bB][lL][eE]|[dD][cC][oO][sS]|[dD][dD][iI][mM]|[dD][eE][xX][pP]|[dD][iI][nN][tT]|[dD][lL][oO][gG]|[dD][mM][oO][dD]|[dD][sS][iI][nN]|[dD][tT][aA][nN]|[eE][rR][fF][cC]|[eE][xX][iI][tT]|[hH][uU][gG][eE]|[iI][aA][bB][sS]|[iI][aA][nN][dD]|[iI][dD][iI][mM]|[iI][eE][oO][rR]|[iI][fF][iI][xX]|[kK][iI][nN][dD]|[mM][aA][xX]0|[mM][aA][xX]1|[mM][iI][nN]0|[mM][iI][nN]1|[nN][iI][nN][tT]|[nN][uU][lL][lL]|[pP][aA][cC][kK]|[rR][aA][nN][kK]|[rR][eE][aA][lL]|[sS][cC][aA][nN]|[sS][iI][gG][nN]|[sS][iI][nN][hH]|[sS][iI][zZ][eE]|[sS][nN][gG][lL]|[sS][qQ][rR][tT]|[tT][aA][nN][hH]|[tT][iI][nN][yY]|[tT][rR][iI][mM]|[zZ][aA][bB][sS]|[zZ][cC][oO][sS]|[zZ][eE][xX][pP]|[zZ][lL][oO][gG]|[zZ][sS][iI][nN]|[aA][bB][sS]|[aA][lL][lL]|[aA][nN][yY]|[cC][oO][sS]|[dD][iI][mM]|[eE][rR][fF]|[eE][xX][pP]|[iI][nN][tT]|[iI][oO][rR]|[lL][eE][nN]|[lL][gG][eE]|[lL][gG][tT]|[lL][lL][eE]|[lL][lL][tT]|[lL][oO][gG]|[mM][aA][xX]|[mM][iI][nN]|[mM][oO][dD]|[nN][oO][tT]|[sS][iI][nN]|[sS][uU][mM]|[tT][aA][nN])(?=\\s*\\()",
+      "captures": {
+        "1": {
+          "name": "support.function.intrinsic.fortran"
+        }
+      }
+    },
+    "operators": {
+      "name": "keyword.operator.fortran",
+      "match": "\\*\\*|//|==|/=|<=|>=|=>|::|[-+*/=<>%:]"
+    },
+    "fixedComment": {
+      "name": "comment.line.fixed.fortran",
+      "match": "^[cC*dD!].*$"
+    },
+    "columnOverflow": {
+      "name": "comment.line.column-overflow.fortran",
+      "match": "(?<=^[^\\t]{6}.{66}).+$"
+    },
+    "tabLine": {
+      "match": "^([ 0-9]{0,5})\\t([1-9])?",
+      "captures": {
+        "1": {
+          "name": "entity.name.label.fortran"
+        },
+        "2": {
+          "name": "punctuation.separator.continuation.fortran"
+        }
+      }
+    },
+    "continuationLine": {
+      "match": "^([ 0-9]{5})([^ 0\\t])",
+      "captures": {
+        "1": {
+          "name": "entity.name.label.fortran"
+        },
+        "2": {
+          "name": "punctuation.separator.continuation.fortran"
+        }
+      }
+    },
+    "statementLabel": {
+      "match": "^(?=[ 0-9]{5}[ 0]) *([0-9]+)",
+      "captures": {
+        "1": {
+          "name": "entity.name.label.fortran"
+        }
+      }
+    }
+  }
+}

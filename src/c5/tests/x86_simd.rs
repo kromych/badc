@@ -6,8 +6,8 @@
 //! `llvm-mc --triple=x86_64 --show-encoding` over the AT&T spelling in
 //! each comment.
 
-use crate::c5::simd::{self, Sem};
-use crate::c5::x86_simd;
+use crate::badc_codegen::simd::{self, Sem};
+use crate::badc_codegen::x86_simd;
 
 /// Vector typedefs the sources below operate on, matching the bundled
 /// `<emmintrin.h>` set.
@@ -26,7 +26,7 @@ const MAIN: &str = " int main(void) { return 0; }";
 fn emitted(src: &str) -> Vec<u8> {
     use crate::{NativeOptions, Target};
     let program = super::compile_str_bare_for(&format!("{VEC}{src}{MAIN}"), Target::LinuxX64);
-    crate::c5::object::emit_native_single_tu_for_test(
+    crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxX64,
         NativeOptions::default(),
@@ -50,7 +50,7 @@ fn assert_emits(src: &str, expected: &[u8], what: &str) {
 #[cfg(feature = "linker")]
 #[test]
 fn transfers_use_unaligned_moves() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // movdqu (%rcx), %xmm15  f3 44 0f 6f 39
         // movdqu %xmm15, (%rax)  f3 44 0f 7f 38
         assert_emits(
@@ -345,7 +345,7 @@ fn sse41_ops_emit_their_instruction() {
 #[cfg(feature = "linker")]
 #[test]
 fn element_access_uses_the_extract_and_insert_instructions() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // Alone in this file, these encodings name a general register, which
         // the `codegen_test` pressure knobs reallocate. The rest stage through
         // the fixed xmm14/xmm15 pair and hold under them.
@@ -462,7 +462,7 @@ fn aes_and_carryless_multiply_emit_their_instruction() {
 #[cfg(feature = "linker")]
 #[test]
 fn rdrand_reports_its_carry_flag() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // rdrandl %r10d     41 0f c7 f2
         // setb    %r10b     41 0f 92 c2
         // movzbl  %r10b, %r10d   45 0f b6 d2
@@ -485,7 +485,7 @@ fn rdrand_reports_its_carry_flag() {
 #[cfg(feature = "linker")]
 #[test]
 fn the_bundled_headers_reach_the_instructions() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         use crate::{NativeOptions, Target};
         let src = "#include <x86intrin.h>\n\
              __m128i f(const __m128i *p, __m128i k) {\n\
@@ -507,7 +507,7 @@ fn the_bundled_headers_reach_the_instructions() {
         let program = crate::Compiler::with_target(src.to_string(), Target::LinuxX64)
             .compile()
             .expect("the bundled x86 intrinsic headers must compile for an x86 target");
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::LinuxX64,
             NativeOptions::default(),
@@ -673,7 +673,7 @@ fn a_spilled_zero_vector_keeps_its_width() {
         Target::LinuxX64
     };
     for (gpr, fpr) in [(1, 1), (1, 2), (usize::MAX, usize::MAX)] {
-        let code = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(gpr, fpr, || {
+        let code = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(gpr, fpr, || {
             let program = Compiler::with_options(src.into(), host, CompileOptions::default())
                 .compile()
                 .expect("compile");
@@ -1005,6 +1005,30 @@ fn m64_forms_of_sse_sse2_and_ssse3_follow_the_sdm() {
     );
 }
 
+/// Under the interpreter the time-stamp counter builtins read the host's
+/// elapsed time: nonzero, and not decreasing across a loop.
+#[cfg(feature = "std")]
+#[test]
+fn the_time_stamp_counter_builtins_count_under_the_interpreter() {
+    use crate::{Compiler, Target};
+    let src = "#ifdef _WIN32\n#define TSC __rdtsc\n#else\n#define TSC __builtin_ia32_rdtsc\n#endif\n\
+        int main(void) {\n\
+            unsigned long long t1 = TSC();\n\
+            volatile int x = 0;\n\
+            for (int i = 0; i < 10000; i++) x += i;\n\
+            unsigned long long t2 = TSC();\n\
+            if (t1 == 0) return 1;\n\
+            return t2 >= t1 ? 100 : 2;\n\
+        }\n";
+    for target in [Target::LinuxX64, Target::WindowsX64] {
+        let program = Compiler::with_target(src.to_string(), target)
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let got = super::Vm::new(program).run().expect("runs");
+        assert_eq!(got, 100, "{target:?}");
+    }
+}
+
 /// The x86 system-instruction builtins, with gcc's prototypes, emit their
 /// instruction on both x86-64 targets, `__builtin_ia32_xgetbv` with its
 /// operand in ecx; on the AArch64 targets `__has_builtin` reports none of
@@ -1027,7 +1051,7 @@ fn the_x86_system_builtins_emit_their_instruction() {
         let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -1106,7 +1130,7 @@ fn the_x86_system_wrappers_emit_their_instruction() {
         let program = Compiler::with_target(src, target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -1399,7 +1423,7 @@ fn the_msvc_string_intrinsics_emit_rep_stos_and_rep_movs() {
     let program = Compiler::with_target(src.into(), Target::WindowsX64)
         .compile()
         .unwrap_or_else(|e| panic!("{e}"));
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::WindowsX64,
         NativeOptions::default(),
@@ -1450,7 +1474,7 @@ fn cpuid_h_executes_the_instruction() {
         let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -2050,7 +2074,7 @@ fn the_table_is_well_formed() {
 #[cfg(feature = "linker")]
 #[test]
 fn floating_rows_emit_their_instruction() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         const PS: &str = "typedef float __v4sf __attribute__((vector_size(16))); ";
         for (src, expected, what) in [
             (
@@ -2314,7 +2338,10 @@ fn floating_rows_compute_in_the_environment() {
             a
         }
     }
-    for op in x86_simd::OPS.iter().chain(crate::c5::aarch64_simd::rows()) {
+    for op in x86_simd::OPS
+        .iter()
+        .chain(crate::badc_codegen::aarch64_simd::rows())
+    {
         let mut env = Counting(0);
         for a in [[0x3f; 16], [0xff; 16]] {
             let packed = simd::eval_float(&mut env, op.sem, &a, &a, 0).is_some()
@@ -2404,7 +2431,7 @@ fn the_interpreter_runs_the_fences_and_mxcsr_access() {
     let err = run(crate::Target::LinuxX64).expect_err("divergent rounding refused");
     assert!(
         err.to_string()
-            .contains("apart from the x87 control word's"),
+            .contains("MXCSR rounds apart from the x87 control word"),
         "{err}"
     );
     let unmasked = "#include <xmmintrin.h>\nint main(void) { _mm_setcsr(0x1f00); return 0; }\n";
@@ -2547,7 +2574,7 @@ int main(void) {\n\
         let program = Compiler::with_options(SRC.into(), Target::LinuxX64, opts)
             .compile()
             .expect("compile");
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::LinuxX64,
             crate::NativeOptions::new().with_optimize(),
@@ -2628,7 +2655,7 @@ int main(void) {\n\
         let program = Compiler::with_options(SRC.into(), Target::LinuxX64, opts)
             .compile()
             .expect("compile");
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::LinuxX64,
             crate::NativeOptions::new().with_optimize(),
@@ -2666,8 +2693,12 @@ void add(v16si *r, const v16si *a, const v16si *b) { *r = *a + *b; }\n";
             x86_features: f,
             ..NativeOptions::new().with_optimize()
         };
-        crate::c5::object::emit_native_single_tu_for_test(&program, Target::LinuxX64, opts)
-            .expect("emit")
+        crate::badc_backend::object::emit_native_single_tu_for_test(
+            &program,
+            Target::LinuxX64,
+            opts,
+        )
+        .expect("emit")
     };
     // `vpaddd %zmm1, %zmm0, %zmm0`: 62 F1 7D 48 FE C1.
     let evex_paddd = |b: &[u8]| {
@@ -2805,7 +2836,7 @@ int main(void) {\n\
         let program = Compiler::with_options(SRC.into(), Target::LinuxX64, opts)
             .compile()
             .expect("compile");
-        crate::c5::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::LinuxX64,
             crate::NativeOptions::new().with_optimize(),
@@ -2885,7 +2916,7 @@ int main(void) {\n\
         let program = Compiler::with_options(SRC.into(), Target::LinuxX64, opts)
             .compile()
             .expect("compile");
-        crate::c5::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::LinuxX64,
             crate::NativeOptions::new().with_optimize(),
@@ -2907,7 +2938,7 @@ fn the_vector_operators_take_the_rows() {
          u8h shr(u8h a) { return a >> 3; }\n\
          int main(void) { return 0; }";
     let program = super::compile_str_bare_for(src, Target::LinuxX64);
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxX64,
         NativeOptions::new().with_optimize(),
@@ -2938,7 +2969,7 @@ fn an_8_byte_vector_lane_stays_in_its_register() {
          v4h setl(v4h a, v4h b, short x) { v4h v = a + b; v[2] = x; return v; }\n\
          int main(void) { return 0; }";
     let program = super::compile_str_bare_for(src, Target::LinuxX64);
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxX64,
         NativeOptions::new().with_optimize(),
@@ -2990,5 +3021,29 @@ fn the_intrinsics_are_inlined_at_every_level() {
                 "{target:?} optimize={optimize}"
             );
         }
+    }
+}
+
+#[test]
+fn packed_signed_conversions_read_exactly_the_source_lanes() {
+    let src = r#"
+#include <immintrin.h>
+int main(void) {
+    int a[8] = {(-2147483647-1),-1,0,2147483647,3,5,-9,17};
+    double d[4];
+    float x[8];
+    _mm256_storeu_pd(d, _mm256_cvtepi32_pd(_mm_loadu_si128((const __m128i *)a)));
+    _mm256_storeu_ps(x, _mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i *)a)));
+    for (int i=0;i<4;i++) if (d[i] != (double)a[i]) return i+1;
+    for (int i=0;i<8;i++) if (x[i] != (float)a[i]) return i+5;
+    return 0;
+}
+"#;
+    for target in [crate::Target::LinuxX64, crate::Target::WindowsX64] {
+        let program = crate::Compiler::with_options(src.to_string(), target, Default::default())
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let rc = super::Vm::new(program).run().expect("run");
+        assert_eq!(rc, 0, "{target:?}");
     }
 }

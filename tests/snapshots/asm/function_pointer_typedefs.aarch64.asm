@@ -13,53 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<do_add>:
-               	add	x0, x0, x1
-               	ret
-
-<do_sub>:
-               	sub	x0, x0, x1
-               	ret
-
-<do_cmp>:
-               	cmp	w0, w1
-               	b.ge	<addr>
-               	mov	x0, #-0x1               // =-1
-               	ret
-               	cmp	w0, w1
-               	b.le	<addr>
-               	mov	x0, #0x1                // =1
-               	ret
-               	mov	x0, #0x0                // =0
-               	ret
-
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	mov	x0, #0x2                // =2
-               	mov	x1, #0x3                // =3
-               	bl	<addr>
-               	cmp	w0, #0x5
-               	b.eq	<addr>
-               	mov	x0, #0x4                // =4
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0xa                // =10
-               	mov	x1, #0x4                // =4
-               	bl	<addr>
-               	cmp	w0, #0x6
-               	b.eq	<addr>
-               	mov	x0, #0x5                // =5
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x2                // =2
-               	bl	<addr>
-               	cmn	w0, #0x1
-               	b.eq	<addr>
-               	mov	x0, #0x6                // =6
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
                	ret

@@ -34,7 +34,7 @@ Disassembly of section .text:
                	movw	$0xcdab, <rip> # imm = 0xCDAB
                                                 # <addr>
                	movzwq	<rip>, %rax # <addr>
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0xab, %eax
                	je	<addr>
                	movl	$0x6, %eax

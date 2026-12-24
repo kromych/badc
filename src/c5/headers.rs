@@ -21,13 +21,13 @@
 //! [`EMBEDDED_HEADERS`], document the symbols it binds at the top of the
 //! file, and measure its targets with `scripts/measure_header_targets.py`.
 
-use crate::c5::codegen::Target;
+use crate::badc_codegen::target::Target;
 use crate::c5::preprocessor::Preprocessor;
 use alloc::string::String;
 
 /// A set of targets, one bit per [`Target`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct TargetSet(u8);
+pub struct TargetSet(u16);
 
 impl TargetSet {
     const fn of(target: Target) -> TargetSet {
@@ -37,6 +37,10 @@ impl TargetSet {
             Target::LinuxX64 => 4,
             Target::WindowsX64 => 8,
             Target::WindowsAarch64 => 16,
+            Target::Wasm32 => 32,
+            Target::Wasm32Wasi => 64,
+            Target::Wasm64 => 128,
+            Target::Wasm64Wasi => 256,
         })
     }
 
@@ -53,8 +57,17 @@ const MACOS: TargetSet = TargetSet::of(Target::MacOSAarch64);
 const LINUX: TargetSet = TargetSet::of(Target::LinuxAarch64).or(TargetSet::of(Target::LinuxX64));
 const WINDOWS: TargetSet =
     TargetSet::of(Target::WindowsX64).or(TargetSet::of(Target::WindowsAarch64));
+const WASM: TargetSet = TargetSet::of(Target::Wasm32)
+    .or(TargetSet::of(Target::Wasm32Wasi))
+    .or(TargetSet::of(Target::Wasm64))
+    .or(TargetSet::of(Target::Wasm64Wasi));
+const WASI: TargetSet = TargetSet::of(Target::Wasm32Wasi).or(TargetSet::of(Target::Wasm64Wasi));
 const POSIX: TargetSet = MACOS.or(LINUX);
 const ALL: TargetSet = POSIX.or(WINDOWS);
+const ALL_WASI: TargetSet = ALL.or(WASI);
+const POSIX_WASI: TargetSet = POSIX.or(WASI);
+/// Every target including WebAssembly, for freestanding compiler headers.
+const COMPILER_ALL: TargetSet = ALL.or(WASM);
 /// A header only other bundled headers include: no reference toolchain ships
 /// the name, so a program's `#include` does not find it.
 const INTERNAL: TargetSet = TargetSet(0);
@@ -132,7 +145,8 @@ pub(super) const BEYOND_REFERENCE: &[(&str, TargetSet, &str)] = &[
 
 /// Extension headers the references ship only for inclusion behind
 /// `<immintrin.h>` (an `#error` alone, the table's `f`); badc's include
-/// `<x86intrin.h>`, so each also compiles alone.
+/// `<x86intrin.h>`, so each also compiles alone. The reason covers the
+/// x86-64 targets whose cell is `f`.
 #[cfg(test)]
 const UMBRELLA_ONLY: &[&str] = &[
     "avxintrin.h",
@@ -172,7 +186,14 @@ const UMBRELLA_ONLY: &[&str] = &[
 pub(super) const INTRINSIC_HEADERS: &[&str] = &[
     "arm_acle.h",
     "arm_neon.h",
+    "__badc_neon_shifts.h",
+    "__badc_neon_crypto.h",
+    "__badc_neon_float.h",
+    "__badc_neon_struct.h",
+    "__badc_neon_lane.h",
     "arm_sve.h",
+    "__badc_sve_compare.h",
+    "__badc_sve_reinterpret.h",
     "arm64_neon.h",
     "intrin.h",
     "x86intrin.h",
@@ -215,8 +236,8 @@ pub(super) const INTRINSIC_HEADERS: &[&str] = &[
 
 /// The rest of the headers that live in the compiler's own include
 /// directory rather than with the C library: C99 4p6's freestanding set,
-/// C11's `<stdalign.h>`, `<stdnoreturn.h>` and `<stdatomic.h>`,
-/// `<mm_malloc.h>` and `<cpuid.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
+/// C11's `<stdalign.h>`, `<stdnoreturn.h>` and `<stdatomic.h>`, C23's
+/// `<stdckdint.h>`, `<mm_malloc.h>`, `<cpuid.h>`, and clang's `<ptrcheck.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
 /// are built on its `<math.h>` and `<stdlib.h>` and stay with the library.
 const COMPILER_HEADERS: &[&str] = &[
     "float.h",
@@ -229,6 +250,8 @@ const COMPILER_HEADERS: &[&str] = &[
     "stddef.h",
     "stdint.h",
     "stdnoreturn.h",
+    "stdckdint.h",
+    "ptrcheck.h",
     "mm_malloc.h",
     "cpuid.h",
 ];
@@ -308,7 +331,14 @@ const EMBEDDED: bool = cfg!(feature = "headers");
 pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("arm_acle.h", AARCH64, compiler),
     header!("arm_neon.h", AARCH64, compiler),
+    header!("__badc_neon_shifts.h", INTERNAL, compiler),
+    header!("__badc_neon_crypto.h", INTERNAL, compiler),
+    header!("__badc_neon_float.h", INTERNAL, compiler),
+    header!("__badc_neon_struct.h", INTERNAL, compiler),
+    header!("__badc_neon_lane.h", INTERNAL, compiler),
     header!("arm_sve.h", AARCH64, compiler),
+    header!("__badc_sve_compare.h", INTERNAL, compiler),
+    header!("__badc_sve_reinterpret.h", INTERNAL, compiler),
     header!(
         "arm64_neon.h",
         TargetSet::of(Target::WindowsAarch64),
@@ -355,39 +385,41 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
         MACOS.or(TargetSet::of(Target::LinuxX64)).or(WINDOWS),
         compiler
     ),
-    header!("stdalign.h", ALL, compiler),
-    header!("stddef.h", ALL, compiler),
-    header!("stdint.h", ALL, compiler),
-    header!("inttypes.h", ALL),
-    header!("setjmp.h", ALL),
-    header!("limits.h", ALL, compiler),
-    header!("string.h", ALL),
-    header!("sched.h", ALL),
+    header!("stdalign.h", COMPILER_ALL, compiler),
+    header!("stddef.h", COMPILER_ALL, compiler),
+    header!("stdint.h", COMPILER_ALL, compiler),
+    header!("inttypes.h", ALL_WASI),
+    header!("setjmp.h", COMPILER_ALL),
+    header!("limits.h", COMPILER_ALL, compiler),
+    header!("string.h", ALL_WASI),
+    header!("sched.h", ALL_WASI),
     header!("spawn.h", POSIX),
-    header!("stdio.h", ALL),
-    header!("stdlib.h", ALL),
-    header!("alloca.h", POSIX),
-    header!("malloc.h", LINUX.or(WINDOWS)),
-    header!("stdarg.h", ALL, compiler),
-    header!("stdbool.h", ALL, compiler),
-    header!("iso646.h", ALL, compiler),
-    header!("stdnoreturn.h", ALL, compiler),
-    header!("stdatomic.h", ALL, compiler),
-    header!("ctype.h", ALL),
-    header!("math.h", ALL),
-    header!("tgmath.h", ALL),
-    header!("float.h", ALL, compiler),
-    header!("locale.h", ALL),
-    header!("signal.h", ALL),
-    header!("errno.h", ALL),
-    header!("endian.h", LINUX),
-    header!("byteswap.h", LINUX),
+    header!("stdio.h", ALL_WASI),
+    header!("stdlib.h", ALL_WASI),
+    header!("alloca.h", POSIX_WASI),
+    header!("malloc.h", LINUX.or(WINDOWS).or(WASI)),
+    header!("stdarg.h", COMPILER_ALL, compiler),
+    header!("stdbool.h", COMPILER_ALL, compiler),
+    header!("iso646.h", COMPILER_ALL, compiler),
+    header!("stdnoreturn.h", COMPILER_ALL, compiler),
+    header!("stdatomic.h", COMPILER_ALL, compiler),
+    header!("stdckdint.h", COMPILER_ALL, compiler),
+    header!("ptrcheck.h", MACOS, compiler),
+    header!("ctype.h", ALL_WASI),
+    header!("math.h", ALL_WASI),
+    header!("tgmath.h", ALL_WASI),
+    header!("float.h", COMPILER_ALL, compiler),
+    header!("locale.h", ALL_WASI),
+    header!("signal.h", ALL_WASI),
+    header!("errno.h", ALL_WASI),
+    header!("endian.h", LINUX.or(WASI)),
+    header!("byteswap.h", LINUX.or(WASI)),
     header!("sys/endian.h", MACOS),
     header!("machine/endian.h", MACOS),
-    header!("assert.h", ALL),
-    header!("time.h", ALL),
-    header!("uchar.h", ALL),
-    header!("utime.h", ALL),
+    header!("assert.h", ALL_WASI),
+    header!("time.h", ALL_WASI),
+    header!("uchar.h", ALL_WASI),
+    header!("utime.h", ALL_WASI),
     header!("sys/utime.h", WINDOWS),
     header!("netdb.h", POSIX),
     header!("err.h", POSIX),
@@ -407,18 +439,18 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("netinet/in.h", POSIX),
     header!("netinet/tcp.h", POSIX),
     header!("arpa/inet.h", POSIX),
-    header!("dirent.h", ALL),
+    header!("dirent.h", ALL_WASI),
     header!("ftw.h", ALL),
     header!("fts.h", POSIX),
     header!("pwd.h", POSIX),
     header!("shadow.h", LINUX),
-    header!("unistd.h", ALL),
-    header!("getopt.h", ALL),
-    header!("fcntl.h", ALL),
+    header!("unistd.h", ALL_WASI),
+    header!("getopt.h", ALL_WASI),
+    header!("fcntl.h", ALL_WASI),
     header!("syslog.h", POSIX),
     header!("execinfo.h", POSIX),
-    header!("sys/types.h", ALL),
-    header!("sys/uio.h", POSIX),
+    header!("sys/types.h", ALL_WASI),
+    header!("sys/uio.h", POSIX_WASI),
     header!("sys/ipc.h", POSIX),
     header!("sys/shm.h", POSIX),
     header!("sys/sem.h", POSIX),
@@ -428,8 +460,8 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("net/if.h", POSIX),
     header!("net/ethernet.h", POSIX),
     header!("sys/file.h", ALL),
-    header!("sys/errno.h", POSIX),
-    header!("sys/cdefs.h", ALL),
+    header!("sys/errno.h", POSIX_WASI),
+    header!("sys/cdefs.h", ALL_WASI),
     header!("CoreFoundation/CoreFoundation.h", MACOS),
     header!("CommonCrypto/CommonCryptoError.h", MACOS),
     header!("CommonCrypto/CommonRandom.h", MACOS),
@@ -441,7 +473,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("sys/attr.h", MACOS),
     header!("libkern/OSByteOrder.h", MACOS),
     header!("sys/paths.h", MACOS),
-    header!("sys/param.h", ALL),
+    header!("sys/param.h", ALL_WASI),
     header!("sys/syslimits.h", MACOS),
     header!("copyfile.h", MACOS),
     header!("mach/mach_time.h", MACOS),
@@ -457,11 +489,13 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("sysexits.h", POSIX),
     header!("sys/sys_domain.h", MACOS),
     header!("sys/sysctl.h", MACOS),
+    header!("sys/event.h", MACOS),
     header!("mach-o/dyld.h", MACOS),
+    header!("mach-o/getsect.h", MACOS),
     header!("mach-o/loader.h", MACOS),
     header!("mach-o/fat.h", MACOS),
     header!("mach-o/nlist.h", MACOS),
-    header!("sys/stat.h", ALL),
+    header!("sys/stat.h", ALL_WASI),
     header!("sys/mman.h", POSIX),
     header!("sys/random.h", POSIX),
     header!("sys/syscall.h", POSIX),
@@ -498,19 +532,19 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("sys/select.h", POSIX),
     header!("sys/wait.h", POSIX),
     header!("sys/resource.h", POSIX),
-    header!("wctype.h", ALL),
+    header!("wctype.h", ALL_WASI),
     header!("sys/ioctl.h", POSIX),
-    header!("sys/time.h", ALL),
+    header!("sys/time.h", ALL_WASI),
     header!("sys/times.h", POSIX),
     header!("termios.h", POSIX),
     header!("poll.h", POSIX),
     header!("malloc/malloc.h", MACOS),
-    header!("strings.h", ALL),
-    header!("libgen.h", ALL),
+    header!("strings.h", ALL_WASI),
+    header!("libgen.h", ALL_WASI),
     header!("util.h", MACOS),
     header!("glob.h", POSIX),
-    header!("fnmatch.h", ALL),
-    header!("regex.h", ALL),
+    header!("fnmatch.h", ALL_WASI),
+    header!("regex.h", ALL_WASI),
     header!("pthread.h", ALL),
     header!("semaphore.h", ALL),
     header!("mqueue.h", LINUX),
@@ -521,12 +555,12 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("cpio.h", POSIX),
     header!("tar.h", POSIX),
     header!("fmtmsg.h", POSIX),
-    header!("search.h", ALL),
+    header!("search.h", ALL_WASI),
     header!("ulimit.h", POSIX),
     header!("utmpx.h", POSIX),
     header!("ndbm.h", MACOS),
     header!("dlfcn.h", ALL),
-    header!("fenv.h", ALL),
+    header!("fenv.h", ALL_WASI),
     header!("io.h", WINDOWS),
     header!("direct.h", WINDOWS),
     header!("intrin.h", WINDOWS, compiler),
@@ -547,12 +581,18 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("corecrt.h", WINDOWS),
     header!("_timeval.h", WINDOWS),
     header!("__badc_timeval.h", INTERNAL),
+    header!("__badc_crt.h", INTERNAL),
     header!("__badc_wstring.h", INTERNAL),
     header!("__badc_wstdlib.h", INTERNAL),
     header!("__badc_wstdio.h", INTERNAL),
     header!("__badc_ucrt_stdio.h", INTERNAL),
     header!("__badc_wio.h", INTERNAL),
     header!("__badc_wdirect.h", INTERNAL),
+    header!("__badc_windows.h", INTERNAL),
+    header!("__badc_wingdi_metafile.h", INTERNAL),
+    header!("__badc_winbase.h", INTERNAL),
+    header!("__badc_winnt_image.h", INTERNAL),
+    header!("__badc_winuser.h", INTERNAL),
     header!("__badc_wprocess.h", INTERNAL),
     header!("__badc_wtime.h", INTERNAL),
     header!("__badc_wconio.h", INTERNAL),
@@ -597,7 +637,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("poppack.h", WINDOWS),
     header!("winternl.h", WINDOWS),
     header!("excpt.h", WINDOWS),
-    header!("wchar.h", ALL),
+    header!("wchar.h", ALL_WASI),
     header!("scsi/sg.h", LINUX),
     header!("linux/magic.h", LINUX),
     header!("linux/falloc.h", LINUX),
@@ -626,11 +666,11 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("linux/prctl.h", LINUX),
     // The MinGW identity and the decorator no-ops a unit opts into with
     // `-include msvc_compat.h`; it is empty off Windows.
-    header!("msvc_compat.h", ALL),
+    header!("msvc_compat.h", ALL_WASI),
     // Legacy alias: <memory.h> predates POSIX's consolidation of
     // mem*/str* under <string.h>. The binding index leaves it out, so
     // the suggestion path names one header for a `mem*` symbol.
-    header!("memory.h", ALL),
+    header!("memory.h", ALL_WASI),
 ];
 
 // Build-time-generated `&[(name, headers)]` sorted by name. Produced
@@ -661,6 +701,15 @@ fn first_declaring(
         .copied()
         .find(|&h| serves(h))
         .or_else(|| (own.iter().flat_map(|&h| header_includers(h)).copied()).find(|&h| serves(h)))
+}
+
+/// The macros spelling the specifiers of a definition `<header>` or a header
+/// it includes holds; an includer defines one to take the definition.
+pub(crate) fn definition_macros(header: &str) -> &'static [&'static str] {
+    DEFINITION_MACROS
+        .binary_search_by_key(&header, |&(n, _)| n)
+        .ok()
+        .map_or(&[], |i| DEFINITION_MACROS[i].1)
 }
 
 /// The bundled headers that `#include <header>`.
@@ -768,11 +817,20 @@ fn word_end(bytes: &[u8], mut i: usize) -> usize {
 /// different headers (`_exit` to msvcrt in `<stdlib.h>`, to the C
 /// library in `<unistd.h>`), so a caller resolving a binding for one
 /// target has to see them all.
-pub(super) fn headers_declaring(name: &str) -> &'static [&'static str] {
+pub(crate) fn headers_declaring(name: &str) -> &'static [&'static str] {
     BINDING_TO_HEADER
         .binary_search_by_key(&name, |&(n, _)| n)
         .ok()
         .map_or(&[], |i| BINDING_TO_HEADER[i].1)
+}
+
+/// Every header with a `#pragma binding` whose library symbol is `name`, or
+/// whose Mach-O symbol `name` names, where that is not the local name.
+pub(crate) fn headers_binding_symbol(name: &str) -> &'static [&'static str] {
+    SYMBOL_TO_HEADER
+        .binary_search_by_key(&name, |&(n, _)| n)
+        .ok()
+        .map_or(&[], |i| SYMBOL_TO_HEADER[i].1)
 }
 
 #[cfg(test)]
@@ -789,7 +847,7 @@ mod tests {
     /// macro's expansion declares has no declarator in the text.
     /// Release-only: it parses each header up to fifteen times.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn the_header_index_lists_the_declarations_each_header_parses_to() {
         use crate::c5::token::Token;
         use alloc::collections::{BTreeMap, BTreeSet};
@@ -866,7 +924,6 @@ mod tests {
     }
 
     /// The `__badc_*` blocks `body` includes.
-    #[cfg(not(debug_assertions))]
     fn included_blocks(body: &str) -> impl Iterator<Item = &str> {
         body.lines().filter_map(|line| {
             let rest = line.trim_start().strip_prefix('#')?.trim_start();
@@ -882,7 +939,6 @@ mod tests {
 
     /// The identifiers a `(` follows in `body` at file scope, outside
     /// comments and directives.
-    #[cfg(not(debug_assertions))]
     fn declarator_words(body: &str) -> alloc::vec::Vec<String> {
         let (mut code, mut in_comment, mut directive) = (String::new(), false, false);
         for line in body.lines() {
@@ -1177,25 +1233,30 @@ mod tests {
             .split('\t')
             .map(|id| Target::parse(Some(id)).expect("a target id"))
             .collect();
+        // Each header's targets with a cell among `cells`.
+        let targets = |line: &str, cells: &[&str]| {
+            (columns.iter().zip(line.split('\t').skip(1)))
+                .filter(|(_, cell)| cells.contains(cell))
+                .fold(TargetSet(0), |set, (t, _)| set.or(TargetSet::of(*t)))
+        };
         let mut rows = alloc::collections::BTreeMap::new();
         for line in TABLE.lines().filter(|l| !l.starts_with('#')) {
-            let mut cells = line.split('\t');
-            let name = cells.next().expect("a name");
-            let measured = (columns.iter().zip(cells))
-                .filter(|(_, cell)| matches!(*cell, "y" | "p"))
-                .fold(TargetSet(0), |set, (t, _)| set.or(TargetSet::of(*t)));
-            rows.insert(name, measured);
+            let name = line.split('\t').next().expect("a name");
+            rows.insert(name, (targets(line, &["y", "p"]), targets(line, &["f"])));
         }
+        let measured_mask = columns
+            .iter()
+            .fold(TargetSet(0), |set, t| set.or(TargetSet::of(*t)));
         let mut failures = alloc::vec::Vec::new();
         for &(name, targets, _) in embedded_headers() {
-            let Some(measured) = rows.remove(name) else {
+            let Some((measured, refused)) = rows.remove(name) else {
                 failures.push(alloc::format!("{name}: no measurement"));
                 continue;
             };
             let beyond = (BEYOND_REFERENCE.iter().filter(|e| e.0 == name))
                 .fold(TargetSet(0), |set, e| set.or(e.1))
                 .or(if UMBRELLA_ONLY.contains(&name) {
-                    X86_64
+                    TargetSet(X86_64.0 & refused.0)
                 } else {
                     TargetSet(0)
                 });
@@ -1204,10 +1265,11 @@ mod tests {
                     "{name}: a reason recorded where the reference ships it"
                 ));
             }
-            if targets != measured.or(beyond) {
+            let checked = TargetSet(targets.0 & measured_mask.0);
+            if checked != measured.or(beyond) {
                 failures.push(alloc::format!(
                     "{name}: served on {:?}, measured {:?}, beyond the reference {:?}",
-                    ids(targets),
+                    ids(checked),
                     ids(measured),
                     ids(beyond)
                 ));
@@ -1346,7 +1408,7 @@ mod tests {
                 "_Static_assert(_Generic(&{name}, {ty}: 1, default: 0), \"{name}\");\n"
             ));
         }
-        for target in Target::ALL {
+        for target in Target::NATIVE {
             let opts = CompileOptions::default().with_no_entry_point(true);
             if let Err(e) = Compiler::with_options(src.clone(), target, opts).compile() {
                 panic!("{}: {e}", target.id_str());
@@ -1420,7 +1482,7 @@ mod tests {
             "endpwent",
         ];
         let shadow = ["getspent", "setspent", "endspent"];
-        for target in Target::ALL {
+        for target in Target::NATIVE {
             let posix_target = !target.is_windows();
             let linux = matches!(target, Target::LinuxX64 | Target::LinuxAarch64);
             let mut src = alloc::string::String::from(
@@ -1465,11 +1527,34 @@ mod tests {
         }
     }
 
+    /// mingw-w64's `<windows.h>` brings the x86 intrinsics on x86-64, through
+    /// winnt.h's `<x86intrin.h>`; the SDK's, which `--msvc` follows, does not.
+    #[test]
+    fn windows_h_brings_the_x86_intrinsics_as_mingw_does() {
+        use crate::{CompileOptions, Compiler, Target};
+        let src = "#include <windows.h>\n\
+                   __attribute__((target(\"avx\"))) __m256 add8(__m256 a, __m256 b)\n\
+                   { return _mm256_add_ps(a, b); }\n\
+                   __m128i add4(__m128i a, __m128i b) { return _mm_add_epi32(a, b); }\n\
+                   unsigned long long tsc(void) { return __rdtsc(); }\n";
+        let compile = |msvc: bool| {
+            let opts = CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_msvc(msvc);
+            Compiler::with_options(src.to_string(), Target::WindowsX64, opts).compile()
+        };
+        if let Err(e) = compile(false) {
+            panic!("mingw-w64: {e}");
+        }
+        assert!(compile(true).is_err(), "the SDK's windows.h has no __m256");
+    }
+
     /// `<windows.h>` alone declares what the SDK's and mingw-w64's bring:
     /// <ctype.h> and <string.h> always, <stdlib.h> unless
-    /// WIN32_LEAN_AND_MEAN. A unit calling them needs no auto-included
-    /// header, and none of the orders with those headers and
-    /// msvc_compat.h collides.
+    /// WIN32_LEAN_AND_MEAN -- except through mingw-w64's x86-64
+    /// `<x86intrin.h>`, whose <mm_malloc.h> includes it. A unit calling
+    /// them needs no auto-included header, and none of the orders with
+    /// those headers and msvc_compat.h collides.
     #[test]
     fn windows_h_brings_the_c_runtime_headers_the_sdk_does() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1477,12 +1562,14 @@ mod tests {
                      memcpy(d, s, 4); memset(d, 0, 2);\n\
                      return strlen(s) + wcslen(w) + (unsigned)isalpha(*s); }\n";
         let stdlib = "void *g(void) { return malloc(8); }\n";
-        let compile = |src: &str, t: Target, force: &[&str]| {
+        let compile_as = |src: &str, t: Target, force: &[&str], msvc: bool| {
             let opts = CompileOptions::default()
                 .with_no_entry_point(true)
+                .with_msvc(msvc)
                 .with_force_includes(force.iter().map(|s| (*s).into()).collect());
             Compiler::with_options(src.to_string(), t, opts).compile()
         };
+        let compile = |src: &str, t: Target, force: &[&str]| compile_as(src, t, force, false);
         for t in [Target::WindowsX64, Target::WindowsAarch64] {
             let src = alloc::format!("#include <windows.h>\n{calls}{stdlib}");
             for force in [&[][..], &["msvc_compat.h"]] {
@@ -1498,12 +1585,12 @@ mod tests {
             let p = compile(&lean, t, &[]).unwrap_or_else(|e| panic!("{t:?}: {e}"));
             assert!(p.notes.is_empty(), "{t:?}: {:?}", p.notes);
             let lean = alloc::format!("{lean}{stdlib}");
-            let p = compile(&lean, t, &[]).unwrap_or_else(|e| panic!("{t:?}: {e}"));
-            assert!(
-                p.notes.iter().any(|n| n.contains("<stdlib.h>")),
-                "{t:?}: {:?}",
-                p.notes
-            );
+            for msvc in [false, true] {
+                let p = compile_as(&lean, t, &[], msvc).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+                let sdk = msvc || t == Target::WindowsAarch64;
+                let noted = p.notes.iter().any(|n| n.contains("<stdlib.h>"));
+                assert_eq!(noted, sdk, "{t:?} msvc {msvc}: {:?}", p.notes);
+            }
             let headers = [
                 "<string.h>",
                 "<stdlib.h>",
@@ -1693,11 +1780,11 @@ mod tests {
     /// headers on every target with no redeclaration diagnostic.
     #[test]
     fn standard_redeclarations_compose_with_the_bundled_headers() {
-        use crate::c5::diag::Code;
+        use crate::badc_codegen::diag::Code;
         use crate::{CompileOptions, Compiler, Target};
         const SRC: &str = include_str!("../../tests/fixtures/libc/standard_prototypes.h");
         let mut failures = alloc::vec::Vec::new();
-        for target in Target::ALL {
+        for target in Target::NATIVE {
             let opts = CompileOptions::default().with_no_entry_point(true);
             match Compiler::with_options(SRC.into(), target, opts).compile() {
                 Err(err) => failures.push(alloc::format!("{}: {err}", target.id_str())),
@@ -1719,7 +1806,7 @@ mod tests {
     /// diagnostic on either Windows target.
     #[test]
     fn win32_redeclarations_compose_with_the_bundled_windows_h() {
-        use crate::c5::diag::Code;
+        use crate::badc_codegen::diag::Code;
         use crate::{CompileOptions, Compiler, Target};
         const SRC: &str = include_str!("../../tests/fixtures/libc/win32_prototypes.h");
         let mut failures = alloc::vec::Vec::new();

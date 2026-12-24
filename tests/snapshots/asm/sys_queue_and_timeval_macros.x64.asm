@@ -119,16 +119,14 @@ Disassembly of section .text:
                	addq	%rsi, %rdx
                	movq	0x20(%rsp), %rsi
                	movq	%rsi, 0x40(%rdx)
-               	movq	0x18(%rsp), %rdx
-               	nop
-               	cmpq	%rdi, %rdx
+               	cmpq	%rdi, 0x18(%rsp)
                	jne	<addr>
                	leaq	0x28(%rsp), %rdx
                	imulq	$0x48, %rax, %rsi
                	addq	%rsi, %rdx
                	movq	%rdx, 0x18(%rsp)
                	jmp	<addr>
-               	movq	0x20(%rsp), %rdx
+               	movq	%cs:0x20(%rsp), %rdx
                	leaq	0x28(%rsp), %rsi
                	imulq	$0x48, %rax, %rdi
                	addq	%rdi, %rsi
@@ -204,8 +202,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	0xa0(%rsp), %rdx
                	movq	0x8(%rdx), %rdx
-               	movq	(%rdx), %rdx
-               	cmpq	%rax, %rdx
+               	cmpq	%rax, (%rdx)
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x108, %rsp            # imm = 0x108
@@ -219,7 +216,6 @@ Disassembly of section .text:
                	movslq	(%rax), %rdi
                	addq	%rdi, %rdx
                	movq	0x38(%rax), %rax
-               	nopl	(%rax,%rax)
                	cmpq	%rsi, %rax
                	jne	<addr>
                	cmpq	$0x7b, %rdx
@@ -278,7 +274,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	imulq	$0xa, %rax, %rax
-               	movslq	(%rcx), %rdx
+               	movslq	%cs:(%rcx), %rdx
                	addq	%rdx, %rax
                	movq	0x8(%rcx), %rcx
                	testq	%rcx, %rcx
@@ -455,9 +451,8 @@ Disassembly of section .text:
                	movq	%rax, 0x20(%rsp)
                	testq	%rax, %rax
                	je	<addr>
-               	imulq	$0xa, %rcx, %rcx
-               	movl	(%rax), %edx
-               	addq	%rdx, %rcx
+               	imull	$0xa, %ecx, %ecx
+               	addl	(%rax), %ecx
                	movq	0x8(%rax), %rax
                	testq	%rax, %rax
                	jne	<addr>

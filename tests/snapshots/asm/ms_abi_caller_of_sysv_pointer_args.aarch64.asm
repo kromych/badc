@@ -138,8 +138,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	orr	x1, x1, #0x8
                	lsl	x2, x20, #1
-               	add	x2, x2, #0x5
-               	mov	w2, w2
+               	add	w2, w2, #0x5
                	orr	x3, x1, #0x10
                	ldr	x0, [x0, #0x28]
                	cmp	x0, x2

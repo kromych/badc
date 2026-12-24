@@ -5,31 +5,40 @@
 [![crates.io](https://img.shields.io/crates/v/badc.svg)](https://crates.io/crates/badc)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![OS](https://img.shields.io/badge/OS-Linux%20%7C%20macOS%20%7C%20Windows-informational)](./doc/native-compilation.md)
-[![Arch](https://img.shields.io/badge/arch-x86__64%20%7C%20ARM64-informational)](./doc/native-compilation.md)
+[![Arch](https://img.shields.io/badge/arch-x86__64%20%7C%20ARM64%20%7C%20wasm32%20%7C%20wasm64-informational)](./doc/native-compilation.md)
 
 > *If you wish to make an apple pie from scratch, you must first invent the
 > universe.*
 >
 > -- Carl Sagan, [*Cosmos*](https://en.wikiquote.org/wiki/Carl_Sagan#Cosmos_(1980)) (1980), p. 218
 
-`badc` is a slim cross-platform optimizing C17 compiler. There is extensive
-support for the older standards and good support for the newer ones, as well
-as support for the numerous GNU C, Clang, and MSVC extensions that real-world
-software requires.
+`badc` is a set of compilers for C, C3, Fortran, Hare, Modula-2, and Zig. They
+share one backend, which holds an SSA optimizer, code generators for x86-64,
+ARM64, and WebAssembly, an assembler, a linker, an archiver, DWARF and PDB
+writers, an in-process JIT, and an SSA interpreter. Each frontend lowers its
+language straight to the SSA IR, with no C in between. An optimization, a
+target, or a fix in the backend therefore reaches every language, and objects
+from any of them link together.
 
-From any host, `badc` builds native images for five targets: macOS on ARM64,
-Linux on ARM64 and x86-64, and Windows on ARM64 and x86-64. It has its own
-preprocessor, assembler, linker, archiver, and debug-info writers (DWARF and
-PDB), as well as an in-process JIT and an SSA interpreter. CI runs more than
-90 jobs and more than 6,500 tests on every pull request and every push to
-`master`. The tests run a second time with the register allocator held to two
-registers per bank; programs must give the same result in the interpreter and
-natively; the SSA and the x86-64 and ARM64 assembly of every test fixture are
-kept as snapshots, so each change shows its code as a diff; and daily csmith
-jobs compare `badc -O` against `-O0` and the reference compilers.
+C was the first frontend and is the most complete. It implements C17, supports
+the older standards extensively and the newer ones well, has its own
+preprocessor, and accepts the many GNU C, Clang, and MSVC extensions that
+real-world software needs. The other languages are opt-in features (see
+[Languages](#languages)).
 
-`badc` ships as a single binary. The project can also be used as a Rust
-library.
+From any host, `badc` builds native images for macOS on ARM64, Linux on ARM64
+and x86-64, and Windows on ARM64 and x86-64, and WebAssembly modules,
+freestanding or for WASI, with 32-bit or 64-bit memory. CI runs more than 90
+jobs and about 7,000 tests on every pull request and every push to `master`.
+The tests run a second time with the register allocator held to two registers
+per bank. Each test program must give the same result in the interpreter and
+natively. The SSA and the x86-64 and ARM64 assembly of every test fixture are
+kept as snapshots, so each change shows its effect on the code as a diff. Daily
+csmith jobs compare `badc -O` against `-O0` and against the reference compilers.
+
+Each release ships two single-binary compilers per target. `badc` compiles C,
+and `badc-x` compiles all six languages. The project can also be used as a
+Rust library.
 
 > * `badc` was bad when the project started, and the name stuck. The letters
 >   can also read *Batteries-included, All-in-one, Dependency-free C*.
@@ -38,16 +47,52 @@ library.
 > * `--dump-records` prints the size, alignment and member offsets of each
 >   tagged structure and union, and of each typedef naming one, as laid out
 >   for `--target`.
-> * `-S` writes the listing of the object `-c` would write: each function's
->   instructions with their offsets, bytes and text, the block labels, and the
->   symbols the operands name.
+> * On native targets, `-S` lists the instructions of the object `-c` would
+>   write, with their offsets, bytes, and text, the block labels, and the
+>   symbols the operands name. On WebAssembly targets it writes the module
+>   in WebAssembly text format (WAT).
 
 ## Contents
 
+* [Languages](#languages)
 * [Demos](#demos)
 * [Lineage](#lineage)
 * [Documentation](#documentation)
 * [Disclaimer](#disclaimer)
+
+## Languages
+
+| Language | Feature | Checked against |
+|---|---|---|
+| C17 ([conformance](./doc/std-conformance.md)) | always built | the test suite, daily csmith runs, and the demos below |
+| [Modula-2](./src/m2/README.md): ISO/IEC 10514-1, PIM3/PIM4, gm2's extensions | `modula2` | gcc's gm2 test suite and libraries, and the Amsterdam Compiler Kit's Modula-2 library and test programs |
+| [Hare](./src/hare/README.md) 0.26.3 | `hare` | harec's tests, the `hare` driver, and the standard library's tests |
+| [C3](./src/c3/README.md) | `c3` | c3c's test suite, its unit tests, and the hosted `lib/std` modules |
+| [Zig](./src/zig/README.md) | `zig` | the Zig 0.17.1 compiler, [Zig's behavior tests](./demos/zig/README.md#zigs-behavior-suite), and eight Zig library suites. badc compiles the tests directly. The compiler badc builds from Zig's sources emits the official `zig2.c` byte for byte. Built from that `zig2.c`, the compiler compiles itself to a byte-identical fixed point. |
+| [Fortran](./src/fortran/README.md) 90, FORTRAN 77 fixed form | `fortran` | Reference BLAS, a part of Reference LAPACK, MINPACK, FFTPACK, and QUADPACK, with their tests |
+
+All six languages share the optimizer (`-O`), the interpreter (`--interp`),
+the JIT (`--jit`), and `-g` debug information. Each frontend compiles for
+the five native targets and the four
+[WebAssembly targets](./doc/native-compilation.md#webassembly-and-wasi).
+Modula-2, C3, Zig, and Fortran sources share a command line with C and can
+call C functions or be called from C under the C ABI. Hare modules compile
+to objects that badc's linker links.
+[Languages](./doc/languages.md) says how to enable and run each one, how they
+mix with C, what is checked, and the limits.
+
+From the repository root, use the Zig frontend in `badc-x` to compile
+[N-queens](https://badc.dev/playground/?engine=wasm#ex=nqueens&l=zig)
+for the host or for WebAssembly with WASI Preview 1.
+
+```sh
+badc-x -O playground/examples/nqueens/zig/main.zig -o queens
+badc-x -O --target=wasm32-wasi playground/examples/nqueens/zig/main.zig -o queens.wasm
+```
+
+Both programs print `total: 1225` on the last line. Use `wasm32` or `wasm64`
+for a [freestanding module](./doc/getting-started.md#compile-for-webassembly)
+and `wasm32-wasi` or `wasm64-wasi` to link the bundled startup code and C library.
 
 ## Demos
 
@@ -58,13 +103,10 @@ exercises.
 * _Language interpreters_: [Python](./demos/python/) 3.15 on all five
   targets, [Lua](./demos/lua/), [QuickJS](./demos/quickjs/),
   [Tcl](./demos/tcl/).
-* _Language frontends_: [Modula-2](./src/m2/README.md) (ISO, PIM, gm2),
-  [Hare](./src/hare/README.md) and [C3](./src/c3/README.md), each behind an
-  opt-in feature (`modula2`, `hare`, `c3`); each release ships `badc-x`, the
-  compiler with all three, beside `badc`. Each README says how to enable and
-  run the frontend and what it implements. Their demos
-  ([Modula-2](./demos/modula2/), [Hare](./demos/hare/), [C3](./demos/c3/)) build
-  and run various real-world codebases and tests.
+* _Languages other than C_: the [Modula-2](./demos/modula2/),
+  [Hare](./demos/hare/), [C3](./demos/c3/), [Zig](./demos/zig/), and
+  [Fortran](./demos/fortran/) demos build and run real-world code and test
+  suites through their frontends ([Languages](#languages)).
 * _Systems software_: [SQLite](./demos/sqlite3/), [curl](./demos/curl/),
   [QEMU](./demos/qemu/). QEMU is over a thousand units per target, linked by
   badc's own linker. The badc-built `qemu-system-aarch64` and
@@ -122,7 +164,8 @@ badc started as a Rust port of Robert Swierczek's
 [c4](https://github.com/rswier/c4), a C compiler in four functions that accepts
 only a subset of C. The dialect diverged enough to get its own name, **c5**, hence
 the `c5` module and the `C5Error` type. It has since moved from a stack IR
-through a three-operand IR to SSA with an optimizing backend.
+through a three-operand IR to SSA with an optimizing backend, which the other
+frontends now share.
 
 The venerable c4 runs itself. Here is how to run the hello program under c4,
 under c4, under c4 compiled by badc's JIT:
@@ -143,8 +186,9 @@ exit(0) cycle = 11152710
 
 * [What `badc` can do](./doc/what-badc-can-do.md): a short survey of the
   features.
-* [Getting started](./doc/getting-started.md): install, first run, flags,
-  debugging, C as a script.
+* [Getting started](./doc/getting-started.md) covers installation, a first
+  C program, calling a Zig function from JavaScript through WebAssembly,
+  flags, debugging, and C as a script.
 * [Native compilation](./doc/native-compilation.md): targets, the
   instruction-set baseline (x86-64-v3, the Apple M1's ARMv8.4-A), multiple
   translation units, the linker, headers and bindings, `#pragma` build flags,
@@ -159,8 +203,8 @@ exit(0) cycle = 11152710
 * [`--interp` and `--jit`](./doc/interpreter.md): running C without writing
   an image, and the interpreter's pointer checks.
 * [Library and `no_std`](./doc/library-and-no-std.md): using badc from Rust.
-* [Additional frontends](./doc/additional-frontends.md): Modula-2, Hare and C3
-  -- enabling, running, mixing with C, what is checked, and the limits.
+* [Languages](./doc/languages.md): Modula-2, Hare, C3, Zig and Fortran --
+  enabling, running, mixing with C, what is checked, and the limits.
   * [Modula-2 frontend](./src/m2/README.md): the opt-in ISO/IEC 10514-1 and
     PIM Modula-2 front end (`--features modula2`), its bundled library, and
     calls between Modula-2 and C.
@@ -169,6 +213,11 @@ exit(0) cycle = 11152710
     programs of many modules, and the Hare toolchain it builds.
   * [C3 frontend](./src/c3/README.md): the opt-in C3 frontend
     (`--features c3`), which compiles `.c3` and `.c3i` sources beside C.
+  * [Zig frontend](./src/zig/README.md) covers compiling `.zig` sources
+    with C, building `--zig-test` runners, and targeting WebAssembly.
+  * [Fortran frontend](./src/fortran/README.md): the opt-in Fortran 90
+    frontend (`--features fortran`), which compiles free- and fixed-form
+    Fortran sources beside C with no Fortran runtime library.
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.

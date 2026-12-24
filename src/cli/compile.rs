@@ -53,6 +53,12 @@ pub(crate) fn worker_count(jobs: Option<usize>, count: usize) -> usize {
     n.min(count).max(1)
 }
 
+/// Lend compiles the threads past the driver's: `--jobs` or the host's
+/// parallelism, less the one that calls in.
+pub(crate) fn set_thread_budget(jobs: Option<usize>) {
+    badc::set_thread_budget(worker_count(jobs, usize::MAX) - 1);
+}
+
 /// Per-invocation compile inputs shared across `--jobs` workers by
 /// reference. Fixed before the first unit compiles and never mutated
 /// while one is in flight.
@@ -112,6 +118,13 @@ pub(crate) struct NativeTu {
     pub(crate) ssa_dump: String,
 }
 
+/// One compiled WebAssembly translation unit for the Wasm linker path.
+pub(crate) struct WasmTu {
+    pub(crate) obj: badc::WasmObject,
+    pub(crate) entry: Option<String>,
+    pub(crate) ssa_dump: String,
+}
+
 /// Compile `units` and return each payload in unit order. `compile`
 /// yields a per-unit log and either a payload or an error marker (its
 /// message already in the log). `workers <= 1` runs inline and stops at
@@ -149,6 +162,9 @@ where
     // still the one reported.
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
+    // The workers take the waiting driver thread's place and W - 1 lent
+    // ones, each handed back as a worker finishes, for the units' backends.
+    let lent = badc::LentThreads::take(workers - 1);
     let (tx, rx) = std::sync::mpsc::channel::<(usize, TuLog, Result<P, ()>)>();
     let mut slots: Vec<Option<(TuLog, Result<P, ()>)>> = (0..units.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
@@ -157,6 +173,7 @@ where
             let next = &next;
             let failed = &failed;
             let compile = &compile;
+            let lent = &lent;
             std::thread::Builder::new()
                 .stack_size(STACK_GRANTED.load(Ordering::Relaxed))
                 .spawn_scoped(scope, move || {
@@ -174,6 +191,7 @@ where
                             failed.store(true, Ordering::Relaxed);
                         }
                     }
+                    lent.give_back_one();
                 })
                 .expect("spawn compile worker");
         }
@@ -254,6 +272,10 @@ pub(crate) fn tu_compile_options(
         .with_elf_class(cfg.reloc_opts.elf_class)
         .with_no_fp_regs(cfg.reloc_opts.no_fp_regs)
         .with_x86_features(cfg.reloc_opts.x86_features)
+        .with_wasm_simd128(cfg.reloc_opts.wasm_simd128)
+        .with_wasm_tail_call(cfg.reloc_opts.wasm_tail_call)
+        .with_wasm_exceptions(cfg.reloc_opts.wasm_exceptions)
+        .with_wasm_atomics(cfg.reloc_opts.wasm_atomics)
         .with_code_model(cfg.reloc_opts.code_model);
     if let Some(r) = recompile {
         opts.force_includes.extend(r.auto_headers.iter().cloned());
@@ -321,6 +343,26 @@ pub(crate) fn translate_tu(
     if cfg.front.source_kind(src_path).is_asm() {
         return assemble_tu(src_path, cfg, log);
     }
+    #[cfg(feature = "hare")]
+    if cfg.front.source_kind(src_path).is_hare() {
+        let src_bytes = read_tu_source(src_path, cfg, log)?;
+        let mut opts = badc::hare::CheckOptions::new(cfg.target);
+        opts.read_env_tds = false;
+        opts.emit_native_init_funcs = true;
+        opts.runtime_fallback = true;
+        opts.diag = cfg.front.diag.clone();
+        let out = badc::hare::compile(&[(src_path, &src_bytes)], opts).map_err(|e| {
+            log.diag(
+                cfg.stderr_is_tty,
+                format!(
+                    "badc: hare: error: {}",
+                    e.render_with_sources(&[(src_path, &src_bytes)])
+                ),
+            );
+        })?;
+        report_unit_diagnostics(log, cfg.stderr_is_tty, &out.program)?;
+        return Ok(out.program);
+    }
     let src_bytes = read_tu_source(src_path, cfg, log)?;
     let copts = tu_compile_options(src_path, recompile, cfg);
     let compiler = badc::Compiler::with_options(src_bytes, cfg.target, copts);
@@ -384,6 +426,43 @@ pub(crate) fn compile_native_tu(
                         entry,
                         subsystem,
                         auto_includes,
+                        ssa_dump: emit.ssa_dump,
+                    }),
+                ),
+                Err(e) => {
+                    log.error(cfg.stderr_is_tty, &format!("badc: {src_path}: "), &e);
+                    (log, Err(()))
+                }
+            }
+        }
+        Err(e) => {
+            log.error(cfg.stderr_is_tty, "", &e);
+            (log, Err(()))
+        }
+    }
+}
+
+/// Compile one `.c` source to an in-memory relocatable `linking` v2 WebAssembly
+/// object for the Wasm link path.
+pub(crate) fn compile_wasm_tu(src_path: &str, cfg: &CompileCfg) -> (TuLog, Result<WasmTu, ()>) {
+    let mut log = TuLog::default();
+    if cfg.multi_tu && !cfg.quiet {
+        log.diag(cfg.stderr_is_tty, format!("info: compiling {src_path}"));
+    }
+    let program = match translate_tu(src_path, None, cfg, &mut log) {
+        Ok(p) => p,
+        Err(()) => return (log, Err(())),
+    };
+    let entry = program.entry_pragma.clone();
+    match badc::emit_native_reporting(program, cfg.target, cfg.reloc_opts.clone(), None) {
+        Ok(emit) => {
+            log_codegen_diagnostics(&emit, cfg, &mut log);
+            match badc::parse_wasm_object(&emit.image, src_path) {
+                Ok(obj) => (
+                    log,
+                    Ok(WasmTu {
+                        obj,
+                        entry,
                         ssa_dump: emit.ssa_dump,
                     }),
                 ),

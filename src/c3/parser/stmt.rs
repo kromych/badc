@@ -110,16 +110,30 @@ impl Parser {
             TokenKind::Asm => self.parse_asm_stmt(start),
             TokenKind::Assert => self.parse_assert_stmt(start, false),
             TokenKind::CtAssert => self.parse_assert_stmt(start, true),
+            TokenKind::CtIdent(s) if s == "featdef" => {
+                self.err(start, "$featdef is only valid at the top level.");
+                while !self.at_eof() && !self.eat(&TokenKind::Semi) {
+                    self.bump();
+                }
+                Stmt {
+                    kind: StmtKind::Empty,
+                    span: start.merge(self.prev_span()),
+                }
+            }
             TokenKind::CtIf => self.parse_ct_if_stmt(start),
             TokenKind::CtFor => self.parse_ct_for_stmt(start),
             TokenKind::CtForeach => self.parse_ct_foreach_stmt(start),
             TokenKind::CtSwitch => self.parse_ct_switch_stmt(start),
             TokenKind::CtError => {
                 self.bump();
-                let e = self.parse_expr();
+                let (msg, args) = self.parse_ct_message();
                 let end = self.expect(&TokenKind::Semi, "`;`");
                 Stmt {
-                    kind: StmtKind::CtError(e),
+                    kind: StmtKind::CtAssert {
+                        cond: None,
+                        msg: Some(msg),
+                        args,
+                    },
                     span: start.merge(end),
                 }
             }
@@ -318,7 +332,7 @@ impl Parser {
         let mut idx = 1usize;
         if matches!(
             self.peek_kind(),
-            TokenKind::CtTypeof | TokenKind::CtTypefrom | TokenKind::CtEvalType
+            TokenKind::CtTypeof | TokenKind::CtTypefrom
         ) && *self.peek_at(idx) == TokenKind::LParen
         {
             let mut d = 1usize;
@@ -1217,14 +1231,26 @@ impl Parser {
         }
     }
 
+    /// The message of `$error` or `$assert` and its format arguments.
+    pub(crate) fn parse_ct_message(&mut self) -> (Expr, Vec<Expr>) {
+        let msg = self.parse_expr();
+        let mut args = Vec::new();
+        while self.eat(&TokenKind::Comma) {
+            args.push(self.parse_expr());
+        }
+        (msg, args)
+    }
+
     fn parse_assert_stmt(&mut self, start: Span, is_ct: bool) -> Stmt {
         self.bump(); // `assert` or `$assert`
         if !is_ct && self.eat(&TokenKind::LParen) {
             let c = self.parse_expr();
             let mut args = Vec::new();
-            let msg = if self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon) {
+            let msg = if (self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon))
+                && *self.peek_kind() != TokenKind::RParen
+            {
                 let m = self.parse_expr();
-                while self.eat(&TokenKind::Comma) {
+                while self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::RParen {
                     args.push(self.parse_expr());
                 }
                 Some(m)
@@ -1252,7 +1278,11 @@ impl Parser {
         };
         let end = self.expect(&TokenKind::Semi, "`;`");
         let kind = if is_ct {
-            StmtKind::CtAssert { cond, msg }
+            StmtKind::CtAssert {
+                cond: Some(cond),
+                msg,
+                args,
+            }
         } else {
             StmtKind::Assert { cond, msg, args }
         };

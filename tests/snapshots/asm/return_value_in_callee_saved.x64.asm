@@ -33,7 +33,7 @@ Disassembly of section .text:
                	retq
 
 <hop>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <main>:

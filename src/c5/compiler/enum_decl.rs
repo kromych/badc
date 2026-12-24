@@ -15,17 +15,19 @@
 //! moves together. The constants loop reuses
 //! `parse_constant_int` for explicit values like `B = 1 << 8`.
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::error::C5Error;
-use super::super::symbol::{FnParams, FnType};
-use super::super::token::{Token, Ty};
-use super::types::{
+use super::super::token::Token;
+use super::Compiler;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::symbol::{FnParams, FnType};
+use crate::badc_codegen::types::EnumDef;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     enum_id_of, enum_ty, is_pointer_ty, rebase_enum_placeholder, struct_ty_for, unsigned_ty,
 };
-use super::{Compiler, EnumDef};
 
 /// The definition of an enum tag, applied to the types an earlier use of
 /// the tag built on its incomplete entry. Each applied tag is cleared, since
@@ -126,9 +128,10 @@ impl Compiler {
         // An attribute may sit between `enum` and the tag / body
         // (`enum __attribute__((packed)) { ... }`) or after the tag; either
         // position sets `packed`.
-        let mut packed = self.skip_attribute_specifiers()?;
+        let (mut packed, head) = self.own_deprecated(Self::skip_attribute_specifiers)?;
         // Optional tag name; a definition registers its `EnumDef` under
         // it, empty for an untagged enum.
+        let name_at = self.site();
         let tag_name = if self.lex.tk == Token::Id {
             let name = self.symbols[self.lex.curr_id_idx].name.clone();
             self.next()?;
@@ -136,7 +139,9 @@ impl Compiler {
         } else {
             None
         };
-        packed = self.skip_attribute_specifiers()? || packed;
+        let (after_name, named) = self.own_deprecated(Self::skip_attribute_specifiers)?;
+        packed |= after_name;
+        let mut deprecated = head.or(named);
         if self.lex.tk == '{' {
             // Read again after a rewind: in the scope that holds its
             // enumerators the type the first reading made; where that scope
@@ -173,7 +178,9 @@ impl Compiler {
                 (Some(name), None) => self.define_enum_tag(name)?,
                 (None, None) => {
                     self.structs
-                        .push(super::StructDef::incomplete_tag("", false, true));
+                        .push(crate::badc_codegen::types::StructDef::incomplete_tag(
+                            "", false, true,
+                        ));
                     self.structs.len() - 1
                 }
             };
@@ -181,7 +188,9 @@ impl Compiler {
             self.record_tag_body(at, id);
             // An attribute after the closing brace binds to the enum type
             // (`enum E { ... } __attribute__((packed))`).
-            packed = self.skip_attribute_specifiers()? || packed;
+            let (post, post_deprecated) = self.own_deprecated(Self::skip_attribute_specifiers)?;
+            packed |= post;
+            self.deprecate_tag(id, "", deprecated.take().or(post_deprecated));
             let underlying = self.enum_underlying_ty(min, max, packed)?;
             if !captured.is_empty() && reread.is_none() {
                 self.enums.push(EnumDef {
@@ -210,6 +219,7 @@ impl Compiler {
             }
             self.structs[id].enum_underlying = Some(underlying);
             self.complete_enum_placeholders(id as u32, underlying);
+            self.zig_block_tag(id);
             return Ok((ty, None));
         }
         let Some(name) = tag_name else {
@@ -226,6 +236,11 @@ impl Compiler {
             }
             None => self.declare_tag(&name, false, true),
         };
+        match deprecated {
+            Some(_) => self.deprecate_tag(id, "", deprecated),
+            None if self.lex.tk != ';' => self.note_tag_use(id, name_at),
+            None => {}
+        }
         if let Some(underlying) = self.structs[id].enum_underlying {
             return Ok((enum_ty(underlying, id), None));
         }
@@ -298,6 +313,7 @@ impl Compiler {
             }
             let idx = self.lex.curr_id_idx;
             self.next()?;
+            self.skip_attribute_specifiers()?;
             if self.lex.tk == Token::Assign {
                 self.next()?;
                 i = self.parse_constant_int()?;
@@ -454,6 +470,10 @@ impl Compiler {
             let idx = self.lex.curr_id_idx;
             let name = self.symbols[idx].name.clone();
             self.next()?;
+            // C23 6.7.2.2p1 and GNU C: attributes may follow the name.
+            let outer = self.pending.attrs.deprecated.take();
+            self.skip_attribute_specifiers()?;
+            let deprecated = core::mem::replace(&mut self.pending.attrs.deprecated, outer);
             if self.lex.tk == Token::Assign {
                 self.next()?;
                 // Constant expression -- handles literals, unary
@@ -470,6 +490,7 @@ impl Compiler {
             // permanently.
             let idx = self.claim_file_scope_name(idx);
             self.rebind_scoped(idx)?;
+            self.symbols[idx].binding.deprecated = deprecated;
             self.symbols[idx].class = Token::Num as i64;
             self.symbols[idx].incomplete_enum_tag = None;
             self.symbols[idx].enumeration = None;

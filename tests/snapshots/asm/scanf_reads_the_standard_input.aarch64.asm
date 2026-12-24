@@ -17,15 +17,15 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x50]!
                	stp	x29, x30, [sp, #0x40]
                	add	x29, sp, #0x40
-               	stur	wzr, [x29, #-0x28]
-               	stur	wzr, [x29, #-0x20]
-               	stur	xzr, [x29, #-0x18]
-               	sub	x0, x29, #0x10
+               	str	wzr, [sp, #0x18]
+               	str	wzr, [sp, #0x20]
+               	str	xzr, [sp, #0x28]
+               	add	x0, sp, #0x30
                	stp	xzr, xzr, [x0]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x28
-               	sub	x2, x29, #0x20
+               	add	x1, sp, #0x18
+               	add	x2, sp, #0x20
                	bl	<addr>
                	mov	x20, x0
                	adrp	x0, <page>
@@ -33,21 +33,21 @@ Disassembly of section .text:
                	ldr	x0, [x0]
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	sub	x2, x29, #0x18
-               	sub	x3, x29, #0x10
+               	add	x2, sp, #0x28
+               	add	x3, sp, #0x30
                	bl	<addr>
                	mov	x4, x0
-               	ldursw	x2, [x29, #-0x28]
-               	ldursw	x3, [x29, #-0x20]
-               	ldur	d0, [x29, #-0x18]
+               	ldrsw	x2, [sp, #0x18]
+               	ldrsw	x3, [sp, #0x20]
+               	ldr	d0, [sp, #0x28]
                	mov	x1, x20
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	sub	x5, x29, #0x10
+               	add	x5, sp, #0x30
                	bl	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x28
+               	add	x1, sp, #0x18
                	bl	<addr>
                	mov	x1, x0
                	adrp	x0, <page>
@@ -59,8 +59,7 @@ Disassembly of section .text:
                	mov	x1, #0x0                // =0
                	bl	<addr>
                	mov	x1, x0
-               	ldr	x2, [x20]
-               	ldr	x3, [x20, #0x8]
+               	ldp	x2, x3, [x20]
                	ldrb	w4, [x20, #0x51]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

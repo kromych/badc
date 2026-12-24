@@ -31,33 +31,29 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	movq	<rip>, %rax # <addr>
                	xorl	%edi, %edi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	testq	%rax, %rax
                	jne	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	xorl	%edi, %edi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	testq	%rax, %rax
                	jne	<addr>
                	movl	$0x2, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	xorl	%edi, %edi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	testq	%rax, %rax
                	jne	<addr>
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	xorl	%edi, %edi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	testq	%rax, %rax
                	jne	<addr>
                	movl	$0x6, %eax

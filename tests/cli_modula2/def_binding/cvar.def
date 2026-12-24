@@ -1,0 +1,3 @@
+DEFINITION MODULE FOR "C" cvar;
+VAR cbumped: INTEGER;
+END cvar.

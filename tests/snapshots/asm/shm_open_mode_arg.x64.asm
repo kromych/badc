@@ -65,7 +65,7 @@ Disassembly of section .text:
                	addq	$0xf0, %rsp
                	retq
                	movl	0x78(%rsp), %eax
-               	andq	$0x1ff, %rax            # imm = 0x1FF
+               	andl	$0x1ff, %eax            # imm = 0x1FF
                	movl	$0x3, %ebx
                	xorl	%edx, %edx
                	cmpl	$0x180, %eax            # imm = 0x180

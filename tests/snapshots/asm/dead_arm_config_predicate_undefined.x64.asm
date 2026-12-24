@@ -27,15 +27,15 @@ Disassembly of section .text:
 
 <dispatch>:
                	movq	(%rdi), %rax
-               	movq	%rax, %rcx
-               	andq	$0x1, %rcx
-               	addq	$0xa, %rcx
-               	andq	$0x8, %rax
+               	movl	%eax, %ecx
+               	andl	$0x1, %ecx
+               	addl	$0xa, %ecx
+               	andl	$0x8, %eax
                	movl	$0x1, %edx
                	xorl	%esi, %esi
                	testl	%eax, %eax
                	cmoveq	%rsi, %rdx
-               	leaq	(%rcx,%rdx), %rax
+               	leal	(%rcx,%rdx), %eax
                	retq
 
 <main>:

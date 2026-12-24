@@ -19,6 +19,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 CHECKS = [
+    ["demos/_expected.py", "--self-test"],
     ["demos/linux/kaslr.py"],
     ["demos/linux/initramfs.py", "--self-test"],
     ["demos/linux/verify.py", "--self-test"],
@@ -29,9 +30,12 @@ CHECKS = [
     ["demos/edk2/qemu_efi.py", "--self-test"],
     ["demos/qemu/smoke.py", "--self-test"],
     ["demos/kernel/smoke.py", "--self-test"],
+    ["demos/c3/ct_differential.py", "--self-test"],
+    ["demos/c3/extern_names.py", "--self-test"],
     ["scripts/snapshots.py", "--self-test"],
     ["scripts/validate_local_boxes.py", "--self-test"],
     ["scripts/cargo_test.py", "--self-test"],
+    ["scripts/measure_header_targets.py", "--self-test"],
     ["scripts/feature_combos.py", "--self-test"],
     ["tests/perf/run.py", "--self-test"],
     ["scripts/perf_publish.py", "--self-test"],
@@ -39,8 +43,13 @@ CHECKS = [
     ["scripts/csmith_fuzz.py", "--self-test"],
     ["scripts/shape_fuzz.py", "--self-test"],
     ["scripts/c_reduce.py", "--self-test"],
+    ["scripts/fortran_format_diff.py", "--self-test"],
+    ["scripts/fortran_input_diff.py", "--self-test"],
+    ["scripts/fortran_unformatted_interop.py", "--self-test"],
     ["scripts/long_functions.py", "--self-test"],
     ["scripts/long_functions.py", "--check"],
+    ["scripts/version_sync.py", "--self-test"],
+    ["scripts/version_sync.py", "--check"],
 ]
 
 

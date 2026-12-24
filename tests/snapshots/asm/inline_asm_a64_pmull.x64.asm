@@ -35,10 +35,9 @@ Disassembly of section .text:
                	cmovneq	%rsi, %rcx
                	shlq	%rax
                	shrq	%rdx
-               	nopl	(%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
-               	andq	$0xffff, %rcx           # imm = 0xFFFF
+               	andl	$0xffff, %ecx           # imm = 0xFFFF
                	cmpl	$0x5, %ecx
                	je	<addr>
                	movl	$0x1, %eax
@@ -54,7 +53,7 @@ Disassembly of section .text:
                	shrq	%rax
                	testq	%rax, %rax
                	jne	<addr>
-               	andq	$0xffff, %rcx           # imm = 0xFFFF
+               	andl	$0xffff, %ecx           # imm = 0xFFFF
                	cmpl	$0x12, %ecx
                	je	<addr>
                	movl	$0x2, %eax

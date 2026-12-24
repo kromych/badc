@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::diag::{ErrorKind, ParseError};
 use super::span::Span;
 use super::token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
-use crate::c5::Target;
+use crate::badc_codegen::Target;
 
 const MAX_LEX_ERRORS: usize = 64;
 
@@ -45,16 +45,20 @@ pub struct LexOutput {
     pub errors: Vec<ParseError>,
 }
 
-pub fn lex(source: &str, dialect: Dialect) -> LexOutput {
+pub fn lex(source: &(impl AsRef<[u8]> + ?Sized), dialect: Dialect) -> LexOutput {
     lex_with_defines_and_undefines(source, dialect, &[], &[])
 }
 
-pub fn lex_with_defines(source: &str, dialect: Dialect, defines: &[(String, String)]) -> LexOutput {
+pub fn lex_with_defines(
+    source: &(impl AsRef<[u8]> + ?Sized),
+    dialect: Dialect,
+    defines: &[(String, String)],
+) -> LexOutput {
     lex_with_defines_and_undefines(source, dialect, defines, &[])
 }
 
 pub fn lex_with_defines_and_undefines(
-    source: &str,
+    source: &(impl AsRef<[u8]> + ?Sized),
     dialect: Dialect,
     defines: &[(String, String)],
     undefines: &[String],
@@ -63,14 +67,16 @@ pub fn lex_with_defines_and_undefines(
 }
 
 /// [`lex_with_defines_and_undefines`], with the pragma symbols that name
-/// `target` ([`target_symbols`]) defined before `defines`.
+/// `target` ([`target_symbols`]) defined before `defines`. The source is
+/// bytes: a string literal holds the bytes between its quotes.
 pub fn lex_for_target(
-    source: &str,
+    source: &(impl AsRef<[u8]> + ?Sized),
     dialect: Dialect,
     target: Option<Target>,
     defines: &[(String, String)],
     undefines: &[String],
 ) -> LexOutput {
+    let source = source.as_ref();
     if source.len() > u32::MAX as usize {
         return LexOutput {
             tokens: alloc::vec![Token::new(TokenKind::Eof, Span::new(0, 0))],
@@ -108,16 +114,20 @@ pub fn lex_for_target(
     }
 
     let mut lexer = Lexer {
-        source,
-        bytes: source.as_bytes(),
+        bytes: source,
         // A UTF-8 byte order mark marks the encoding, not a token.
-        pos: if source.starts_with('\u{feff}') { 3 } else { 0 },
+        pos: if source.starts_with(b"\xEF\xBB\xBF") {
+            3
+        } else {
+            0
+        },
         dialect,
         tokens: Vec::new(),
         pragmas: Vec::new(),
         errors: Vec::new(),
         cond_stack: Vec::new(),
         pragma_env,
+        layout_pragma: None,
     };
     lexer.run();
     LexOutput {
@@ -137,6 +147,10 @@ fn target_symbols(target: Target) -> [(&'static str, PragmaVal); 5] {
         Target::MacOSAarch64 => ("AARCH64", "MACOS", "UNIX"),
         Target::WindowsX64 => ("X86_64", "WINNT", "WIN32"),
         Target::WindowsAarch64 => ("AARCH64", "WINNT", "WIN32"),
+        Target::Wasm32 => ("WASM32", "FREESTANDING", "WASM"),
+        Target::Wasm32Wasi => ("WASM32", "WASI", "WASM"),
+        Target::Wasm64 => ("WASM64", "FREESTANDING", "WASM"),
+        Target::Wasm64Wasi => ("WASM64", "WASI", "WASM"),
     };
     let text = |s: &str| PragmaVal::Str(String::from(s));
     [
@@ -152,7 +166,6 @@ fn target_symbols(target: Target) -> [(&'static str, PragmaVal); 5] {
 }
 
 struct Lexer<'a> {
-    source: &'a str,
     bytes: &'a [u8],
     pos: usize,
     dialect: Dialect,
@@ -161,9 +174,16 @@ struct Lexer<'a> {
     errors: Vec<ParseError>,
     cond_stack: Vec<CondFrame>,
     pragma_env: BTreeMap<String, PragmaVal>,
+    /// Where the open layout pragma, read as tokens, starts.
+    layout_pragma: Option<usize>,
 }
 
 impl<'a> Lexer<'a> {
+    /// The text of the ASCII token at `start..end`.
+    fn text(&self, start: usize, end: usize) -> &'a str {
+        core::str::from_utf8(&self.bytes[start..end]).unwrap_or("")
+    }
+
     fn is_active(&self) -> bool {
         self.cond_stack.last().is_none_or(|f| f.active)
     }
@@ -232,6 +252,11 @@ impl<'a> Lexer<'a> {
                 b'-' => {
                     self.pos += 1;
                     self.push(TokenKind::Minus, start);
+                }
+                b'*' if self.layout_pragma.is_some() && self.peek(1) == Some(b'>') => {
+                    self.pos += 2;
+                    self.layout_pragma = None;
+                    self.push(TokenKind::PragmaEnd, start);
                 }
                 b'*' => {
                     self.pos += 1;
@@ -354,12 +379,21 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 _ => {
-                    let ch = self.source[self.pos..].chars().next().unwrap_or('\0');
-                    self.pos += ch.len_utf8();
+                    let chunk = self.bytes[self.pos..].utf8_chunks().next();
+                    let msg = match chunk.and_then(|c| c.valid().chars().next()) {
+                        Some(ch) => {
+                            self.pos += ch.len_utf8();
+                            format!("unexpected character {ch:?}")
+                        }
+                        None => {
+                            self.pos += 1;
+                            format!("unexpected byte 0x{:02X}", self.bytes[start])
+                        }
+                    };
                     self.push_error(
                         ErrorKind::Lex,
                         Span::new(start as u32, self.pos as u32),
-                        format!("unexpected character {:?}", ch),
+                        msg,
                     );
                 }
             }
@@ -370,6 +404,10 @@ impl<'a> Lexer<'a> {
                 frame.open_span,
                 "unterminated conditional pragma '<* IF ... *>'",
             );
+        }
+        if let Some(start) = self.layout_pragma {
+            let span = Span::new(start as u32, self.bytes.len() as u32);
+            self.push_error(ErrorKind::Lex, span, "unterminated pragma");
         }
         let eof = self.bytes.len() as u32;
         self.tokens
@@ -436,7 +474,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        let text = &self.source[start..self.pos];
+        let text = self.text(start, self.pos);
         let kind = TokenKind::keyword(text, self.dialect).unwrap_or(TokenKind::Ident);
         self.push(kind, start);
     }
@@ -478,20 +516,29 @@ impl<'a> Lexer<'a> {
                         Span::new(start as u32, self.pos as u32),
                         "expected exponent digits in real literal",
                     );
-                    self.push(TokenKind::RealLit(0.0), start);
+                    self.push(
+                        TokenKind::RealLit(crate::badc_codegen::softfloat::F128::ZERO),
+                        start,
+                    );
                     return;
                 }
             }
-            let raw = &self.source[start..self.pos];
-            match raw.parse::<f64>() {
-                Ok(v) if v.is_finite() => self.push(TokenKind::RealLit(v), start),
+            let raw = self.text(start, self.pos);
+            // Keep all digits the widest target can represent until the
+            // expression receives its real type.
+            use crate::badc_codegen::softfloat::{F128, Format};
+            match F128::from_decimal(raw, Format::F128) {
+                Some(v) if v.is_finite() => self.push(TokenKind::RealLit(v), start),
                 _ => {
                     self.push_error(
                         ErrorKind::Lex,
                         Span::new(start as u32, self.pos as u32),
                         "real literal out of range",
                     );
-                    self.push(TokenKind::RealLit(0.0), start);
+                    self.push(
+                        TokenKind::RealLit(crate::badc_codegen::softfloat::F128::ZERO),
+                        start,
+                    );
                 }
             }
             return;
@@ -532,7 +579,7 @@ impl<'a> Lexer<'a> {
         }
 
         if matches!(self.peek(0), Some(b'H')) || lower_hex_end.is_some() {
-            let digits = &self.source[start..self.pos];
+            let digits = self.text(start, self.pos);
             self.pos += 1;
             match u128::from_str_radix(digits, 16) {
                 Ok(value) => self.push(
@@ -558,7 +605,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         } else if self.pos > start + 1 && self.bytes[self.pos - 1] == b'B' {
-            let digits = &self.source[start..self.pos - 1];
+            let digits = self.text(start, self.pos - 1);
             if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {
                 self.push_error(
                     ErrorKind::Lex,
@@ -598,7 +645,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         } else if self.pos > start + 1 && self.bytes[self.pos - 1] == b'C' {
-            let digits = &self.source[start..self.pos - 1];
+            let digits = self.text(start, self.pos - 1);
             if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {
                 self.push_error(
                     ErrorKind::Lex,
@@ -620,7 +667,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         } else if self.pos == dec_end {
-            let digits = &self.source[start..self.pos];
+            let digits = self.text(start, self.pos);
             match digits.parse::<u128>() {
                 Ok(value) => self.push(
                     TokenKind::IntLit {
@@ -703,6 +750,20 @@ impl<'a> Lexer<'a> {
                 Span::new(start as u32, self.pos as u32),
                 "unterminated comment",
             );
+            return;
+        }
+        // ACK's `(*$Foreign*)`, which the parser evaluates before a definition module.
+        let body = &self.bytes[start + 2..self.pos - 2];
+        let rest = body.strip_prefix(b"$Foreign");
+        if self.dialect == Dialect::Pim
+            && self.is_active()
+            && rest.is_some_and(|r| r.first().is_none_or(u8::is_ascii_whitespace))
+        {
+            self.pragmas.push(Pragma {
+                text: String::from_utf8_lossy(body).trim().into(),
+                span: Span::new(start as u32, self.pos as u32),
+                evaluated: false,
+            });
         }
     }
 
@@ -710,6 +771,14 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         self.pos += 2;
         let body_start = self.pos;
+        if self.is_active()
+            && self.layout_pragma.is_none()
+            && lists_byte_alignment(&self.bytes[body_start..])
+        {
+            self.layout_pragma = Some(start);
+            self.push(TokenKind::PragmaOpen, start);
+            return;
+        }
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
             if b == b'"' || b == b'\'' {
@@ -731,13 +800,14 @@ impl<'a> Lexer<'a> {
                 let body_end = self.pos;
                 self.pos += 2;
                 let span = Span::new(start as u32, self.pos as u32);
-                let body = &self.source[body_start..body_end];
+                let body = String::from_utf8_lossy(&self.bytes[body_start..body_end]);
                 let was_active = self.is_active();
-                let is_cond = self.handle_pragma_directive(body, span);
-                if was_active || is_cond {
+                let directive = self.handle_pragma_directive(&body, span);
+                if was_active || directive == Directive::Conditional {
                     self.pragmas.push(Pragma {
-                        text: String::from(body),
+                        text: body.into_owned(),
                         span,
+                        evaluated: directive != Directive::Other,
                     });
                 }
                 return;
@@ -751,30 +821,25 @@ impl<'a> Lexer<'a> {
         );
     }
 
-    fn handle_pragma_directive(&mut self, body: &str, span: Span) -> bool {
+    fn handle_pragma_directive(&mut self, body: &str, span: Span) -> Directive {
         let trimmed = body.trim();
         if trimmed.is_empty() {
-            return false;
+            return Directive::Other;
         }
         let mut p = PragmaParser::new(trimmed, &self.pragma_env);
         let Some(first) = p.peek_word() else {
-            // Handle `<* +FLAG *>` / `<* -FLAG *>` when active.
+            // `<* +FLAG *>` / `<* -FLAG *>`.
+            let flag = (trimmed.strip_prefix('+').map(|r| (r.trim(), true)))
+                .or_else(|| trimmed.strip_prefix('-').map(|r| (r.trim(), false)))
+                .filter(|&(name, _)| is_pragma_ident(name));
+            let Some((name, on)) = flag else {
+                return Directive::Other;
+            };
             if self.is_active() {
-                if let Some(rest) = trimmed.strip_prefix('+') {
-                    let name = rest.trim();
-                    if is_pragma_ident(name) {
-                        self.pragma_env
-                            .insert(String::from(name), PragmaVal::Bool(true));
-                    }
-                } else if let Some(rest) = trimmed.strip_prefix('-') {
-                    let name = rest.trim();
-                    if is_pragma_ident(name) {
-                        self.pragma_env
-                            .insert(String::from(name), PragmaVal::Bool(false));
-                    }
-                }
+                self.pragma_env
+                    .insert(String::from(name), PragmaVal::Bool(on));
             }
-            return false;
+            return Directive::Evaluated;
         };
 
         if first.eq_ignore_ascii_case("IF") {
@@ -800,7 +865,7 @@ impl<'a> Lexer<'a> {
                 seen_else: false,
                 open_span: span,
             });
-            return true;
+            return Directive::Conditional;
         }
         if first.eq_ignore_ascii_case("ELSIF") {
             p.consume_word();
@@ -810,7 +875,7 @@ impl<'a> Lexer<'a> {
                     span,
                     "unexpected '<* ELSIF ... *>' without matching '<* IF *>'",
                 );
-                return true;
+                return Directive::Conditional;
             };
             if top.seen_else {
                 top.active = false;
@@ -819,7 +884,7 @@ impl<'a> Lexer<'a> {
                     span,
                     "unexpected '<* ELSIF ... *>' after '<* ELSE *>'",
                 );
-                return true;
+                return Directive::Conditional;
             }
             let cond = if top.parent_active && !top.branch_taken {
                 p.parse_expr().as_bool()
@@ -838,7 +903,7 @@ impl<'a> Lexer<'a> {
                     "pragma expression nesting limit exceeded",
                 );
             }
-            return true;
+            return Directive::Conditional;
         }
         if first.eq_ignore_ascii_case("ELSE") {
             let Some(top) = self.cond_stack.last_mut() else {
@@ -847,19 +912,19 @@ impl<'a> Lexer<'a> {
                     span,
                     "unexpected '<* ELSE *>' without matching '<* IF *>'",
                 );
-                return true;
+                return Directive::Conditional;
             };
             if top.seen_else {
                 top.active = false;
                 self.push_error(ErrorKind::Lex, span, "duplicate '<* ELSE *>' pragma");
-                return true;
+                return Directive::Conditional;
             }
             top.seen_else = true;
             top.active = top.parent_active && !top.branch_taken;
             if top.active {
                 top.branch_taken = true;
             }
-            return true;
+            return Directive::Conditional;
         }
         if first.eq_ignore_ascii_case("END") {
             if self.cond_stack.pop().is_none() {
@@ -869,7 +934,7 @@ impl<'a> Lexer<'a> {
                     "unexpected '<* END *>' without matching '<* IF *>'",
                 );
             }
-            return true;
+            return Directive::Conditional;
         }
 
         if self.is_active() {
@@ -894,6 +959,7 @@ impl<'a> Lexer<'a> {
                         self.pragma_env.insert(name, PragmaVal::Bool(true));
                     }
                 }
+                return Directive::Evaluated;
             } else {
                 let name = String::from(p.consume_word().unwrap_or(""));
                 if !name.is_empty() && (p.eat_str(":=") || p.eat_str("=")) {
@@ -909,11 +975,50 @@ impl<'a> Lexer<'a> {
                             "pragma expression nesting limit exceeded",
                         );
                     }
+                    return Directive::Evaluated;
                 }
             }
         }
-        false
+        Directive::Other
     }
+}
+
+/// What the lexer did with a pragma: `IF` to `END`, a definition, option or
+/// equation it evaluated, or neither.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Directive {
+    Conditional,
+    Evaluated,
+    Other,
+}
+
+/// Whether the pragma body that `rest` starts lists gm2's `bytealignment`
+/// as an item of its comma list.
+fn lists_byte_alignment(rest: &[u8]) -> bool {
+    let Some(end) = rest.windows(2).position(|w| w == b"*>") else {
+        return false;
+    };
+    let body = &rest[..end];
+    let mut depth = 0usize;
+    let mut item = true;
+    for (i, &b) in body.iter().enumerate() {
+        if item && !b.is_ascii_whitespace() {
+            item = false;
+            let word = body[i..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_');
+            if body[i..i + word.count()] == *b"bytealignment" {
+                return true;
+            }
+        }
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => item = true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn is_pragma_ident(s: &str) -> bool {

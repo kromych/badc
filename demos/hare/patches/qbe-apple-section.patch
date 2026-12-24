@@ -1,0 +1,16 @@
+diff -ruN a/emit.c b/emit.c
+--- a/emit.c
++++ b/emit.c
+@@ -39,7 +39,11 @@
+ 		);
+ 	}
+ 	if (l->sec) {
+-		fprintf(f, ".section %s", l->sec);
++		/* Apple's assembler takes the segment and section unquoted */
++		if (T.apple && l->sec[0] == '"')
++			fprintf(f, ".section %.*s", (int)strlen(l->sec) - 2, l->sec + 1);
++		else
++			fprintf(f, ".section %s", l->sec);
+ 		if (l->secf)
+ 			fprintf(f, ",%s", l->secf);
+ 	} else

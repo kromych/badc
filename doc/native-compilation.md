@@ -1,10 +1,20 @@
 # Native compilation
 
-badc compiles and links for five targets from any host. It carries its own
-assembler and linker, so a build needs no `ld`, `lld`, or `link.exe`. This page
+badc compiles and links for nine targets from any host. It carries its own
+assembler and linker, so a build needs no `ld`, `lld`, `wasm-ld`, or
+`link.exe`. This page
 covers the targets, object and image formats, the linker, the bundled headers
 and their library bindings, the instruction-set baseline, optimization, and the
 code-generation options for kernel and firmware builds.
+
+All six frontends supply a `Program` and its function bodies to
+`src/badc_codegen`. C lowers reachable functions on demand. C3, Fortran,
+Hare, Modula-2, and Zig supply SSA directly. The same code selects the
+reachable bodies, optimizes them, allocates registers, and assembles
+instructions. `src/badc_backend` writes object files and images, links
+programs, and runs them through the JIT or interpreter. `src/runtime`
+compiles the bundled sources and supplies their definitions and library
+bindings to those stages.
 
 ## Contents
 
@@ -14,6 +24,7 @@ code-generation options for kernel and firmware builds.
 - [Linking](#linking)
   - [Undefined and weak references](#undefined-and-weak-references)
   - [Unwind tables](#unwind-tables)
+- [WebAssembly and WASI](#webassembly-and-wasi)
 - [Language and predefined macros](#language-and-predefined-macros)
 - [Headers and bindings](#headers-and-bindings)
   - [The Windows C runtime](#the-windows-c-runtime)
@@ -40,6 +51,10 @@ code-generation options for kernel and firmware builds.
 | `linux-x64`     | `linux-x86-64`, `x86_64-unknown-linux-gnu`                      | ELF    | LP64       |
 | `windows-x64`   | `windows-x86-64`, `x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc` | PE32+  | LLP64      |
 | `windows-arm64` | `windows-aarch64`, `aarch64-pc-windows-gnullvm`, `aarch64-pc-windows-msvc` | PE32+  | LLP64      |
+| `wasm32`        | `wasm32-unknown-unknown`                                        | WebAssembly | ILP32 |
+| `wasm32-wasi`   | `wasm32-wasip1`                                                 | WebAssembly | ILP32 |
+| `wasm64`        | `wasm64-unknown-unknown`                                        | WebAssembly | LP64  |
+| `wasm64-wasi`   | `wasm64-wasip1`                                                 | WebAssembly | LP64  |
 
 The default is the host. `-target <spec>` and `--target <spec>` are the same
 as `--target=<spec>`. On `linux-x64`, `-m16` and `-m32` assemble an
@@ -84,6 +99,38 @@ ARMv8.4-A with FP16, DotProd, FHM, AES, PMULL, SHA3, and SHA512, plus FRINTTS,
 FlagM2, SB, and SSBS from ARMv8.5-A, without BTI, BF16, or I8MM. The emitted
 code may use any instruction of the set at any optimization level. A processor
 that lacks one is not a target.
+
+The WebAssembly targets (`wasm32`, `wasm32-wasi`, `wasm64`, and
+`wasm64-wasi`) use the WebAssembly 2.0 core instruction set: the
+sign-extension operators, bulk memory (`memory.copy` and `memory.fill`), and
+the non-trapping float-to-int conversions, predefining `__wasm_sign_ext__`,
+`__wasm_bulk_memory__`, and `__wasm_nontrapping_fptoint__`. `wasm64` and
+`wasm64-wasi` use 64-bit memory and tables (`memory64` and `table64`): the
+memory, and the function table a module declares when it takes a function's
+address, carry the 64-bit index limits flag, and an engine runs the module
+only if it accepts both. Node.js 22 accepts the 64-bit memory and rejects the
+64-bit table. The test suites probe the engine for each with
+`WebAssembly.validate` and record as a skip each module that declares one the
+engine lacks; the fuzz scripts refuse a wasm64 target on such an engine. Each
+proposal below is off by default, so a module uses only WebAssembly 2.0
+unless a flag turns one on:
+
+- `-msimd128`: 128-bit SIMD. GNU vectors of 16 bytes and the vectorizer's
+  loops and SLP groups under `-O` lower to `v128` instructions. Defines
+  `__wasm_simd128__`.
+- `-mtail-call`: a call in tail position is a `return_call` or
+  `return_call_indirect`. Defines `__wasm_tail_call__`.
+- `-fwasm-exceptions`: `setjmp` and `longjmp` lower to the exception-handling
+  instructions (`try_table` and `throw`) and a tag section. Defines
+  `__wasm_exception_handling__` and `__WASM_EXCEPTIONS__`.
+- `-matomics`: the threads proposal. Atomic operations lower to the atomic
+  instructions and `atomic.fence`, memory is shared with a bounded maximum,
+  thread-local storage is a passive `.tdata` segment that
+  `__wasm_init_tls(ptr)` copies to the block `__tls_base` points at, and
+  `__tls_size` and `__tls_align` describe it. Defines `__wasm_atomics__`.
+
+`-mno-simd128`, `-mno-tail-call`, `-fno-wasm-exceptions`, and `-mno-atomics`
+turn a proposal off again.
 
 `-mno-sse` and `-mgeneral-regs-only` take the floating-point and vector
 registers out of the set ([Hardening and code-model
@@ -153,10 +200,15 @@ badc -o app main.c -L. -lfoo      # links against libfoo.a
 ```
 
 `-c` writes one object per source; `-o` names it only when there is one
-source. For every target the object is an ELF64 `ET_REL` file: machine code in
+source. For native targets the object is an ELF64 `ET_REL` file: machine code in
 `.text`, static storage in `.data` and `.bss`, a symbol table, `.rela.*`
-relocations, and a `.note.badc` section of records badc's linker reads. The
-target is fixed at compile time. A Linux object also links with GNU ld or lld.
+relocations, and a `.note.badc` section of records badc's linker reads. On
+the WebAssembly targets the object is a relocatable WebAssembly module in the
+Tool Conventions' format: a `linking` section of version 2 and `reloc.CODE`
+and `reloc.DATA` sections over padded LEB128 fields of 5 bytes, or 10 on
+`wasm64`. badc's linker also reads the objects and `ar` archives clang
+writes for `--target=wasm32` and `--target=wasm64`. The target is fixed at
+compile time. A Linux object also links with GNU ld or lld.
 The address of an external symbol, and a data load from one, go through the
 GOT, so the object links into a PIE the system toolchain builds. Under
 `-fno-plt` (`-fplt` restores the default), a call to a library binding or to
@@ -203,6 +255,15 @@ An import library's CONST member names the import's address slot by the
 plain name as well as by `__imp_`, as link.exe binds it: a reference to the
 name reads the slot or takes its address, the declaration a pointer to the
 DLL's object (the WDK's `extern PBOOLEAN KdDebuggerEnabled;`).
+A reference to `__imp_X` imports `X` from the first library on the line that
+exports it, else from the C runtime DLL, ahead of a definition of `X` in the
+link, which the image's other references take; only when no library exports
+`X` does the slot hold the definition's address, with warning B6006, as
+link.exe and lld-link search the import libraries for `__imp_X` before they
+take a local `X` (LNK4217). The interpreter and the JIT resolve a dllimport
+reference in the same order. A call to a function a bundled header binds
+takes another unit's definition of the name the binding imports, in an image
+as under the JIT and the interpreter.
 A PE link includes a library's `_load_config_used`, the load-config
 structure the image's directory names, whether or not an input refers to it,
 as link.exe does.
@@ -210,9 +271,13 @@ A COFF weak external or `/alternatename:` resolves a name nothing defines to its
 alternate, a definition or a DLL import; an archive member holding a weak
 external of the alias kind is pulled for its name, as link.exe pulls the
 members of MSVC's oldnames.lib.
-In a PE link a section `base$suffix` of a C-identifier `base` joins the image
-section `base`, every unit's contributions together and ordered by suffix, as
-the PE/COFF grouped-section rule orders them. `/merge:from=to` in an object's
+In a PE link a section `base$suffix` joins the image section `base`, every
+unit's contributions together and ordered by suffix, as the PE/COFF
+grouped-section rule orders them, whatever the spelling of `base`. The bases the
+link lays out itself keep their own placement: `.text`, `.rdata`, `.data`,
+`.bss`, `.CRT`, `.tls`, `.idata`, `.didat`, `.edata`, `.pdata`, `.xdata`,
+`.rsrc`, `.debug`, and `.00cfg`. An ELF or Mach-O link gathers every unit's
+`base$suffix` sections under their full name. `/merge:from=to` in an object's
 directives moves `from` into `to`; one into `.text`, `.rdata`, or `.data` keeps
 that section's protection, so contents of another kind are refused.
 A compiled resource file (`.res`, as rc.exe writes it) among a PE link's inputs
@@ -265,13 +330,14 @@ itself, with no `lib` prefix or suffix added, as GNU ld does:
 | ELF    | `usr/lib64`, `lib64`, `usr/lib`, `lib`, `usr/lib/<arch>-linux-gnu`, `lib/<arch>-linux-gnu` |
 | Mach-O | `usr/lib`, `usr/local/lib`                                                  |
 | PE     | `lib`, `usr/lib`                                                            |
+| Wasm   | `lib/<arch>-wasi`, `lib/<arch>-wasip1`, `lib`, with `<arch>` `wasm32` or `wasm64` |
 
 On PE, `-l<name>` that no directory resolves and that names one of the
 Windows system DLLs badc describes (`kernel32`, `user32`, `gdi32`,
 `advapi32`, `shell32`, `ole32`, `oleaut32`, `comdlg32`, `comctl32`, `ws2_32`,
-`ntdll`, and others) resolves against that description, so `-luser32` needs
-no Windows SDK. Each description is the module-definition file an import
-library is built from, `src/c5/linker/dlls/<name>.def`, generated by
+`ntdll`, `msvcrt`, `ucrtbase`, and others) resolves against that description,
+so `-luser32` needs no Windows SDK. Each description is the module-definition file an import
+library is built from, `src/badc_backend/linker/dlls/<name>.def`, generated by
 `scripts/gen_dll_defs.py` from Windows' x64 and arm64 system images; a
 `DATA` export is imported as data.
 
@@ -286,6 +352,20 @@ A function of the target's C library that the program declares itself, as
 C99 7.1.4p2 allows, is imported as the bundled headers bind it, from the part
 of the library that exports it: glibc's libc, libm, libdl, libpthread, librt,
 or libutil; libSystem on macOS; msvcrt.dll, or ucrtbase.dll for what it lacks.
+A name that the inputs, the archives and the bundled runtime leave undefined
+is then imported from the C library when its list of exports names it, as the
+platform's linker resolves it through the libraries the driver adds:
+
+| image  | export list                                       | consulted as        |
+|--------|---------------------------------------------------|---------------------|
+| Mach-O | libSystem's, in `src/badc_backend/linker/dylibs/libSystem.txt` | ld64's `-lSystem` |
+| ELF    | libc.so.6's, libm.so.6's and the dynamic linker's, in `libc/versions/elf-<arch>.txt` | GNU ld's `-lc` |
+| PE     | msvcrt.dll's, then ucrtbase.dll's, in `src/badc_backend/linker/dlls` | link.exe's import libraries, msvcrt's first |
+
+Such a name is a function of a header badc does not bundle (`cexp`,
+`ptrace`, `_getmaxstdio`), or an entry point another compiler lowers a call to
+(`__sincosf_stret`, `__cxa_atexit`); an ELF import takes the version the
+manifest states. `-lSystem` names libSystem.
 
 A PE link then searches the directories of `LIB`, as link.exe does. No other
 directory is read, on a native link too. The host's `/usr/lib` is an
@@ -326,8 +406,11 @@ keywords, `--build-id`, `--whole-archive` spans, `--start-group` / `--end-group`
 export control (`--export-all`, `--export-data`). For a Mach-O target it
 takes ld64's `-headerpad <hex>`, the least free space after the load
 commands; `-headerpad_max_install_names`, room for `install_name_tool` to
-rewrite each dylib path in place; and `-search_paths_first`, the order badc
-searches by default. `-Wl,-v` prints the linker's version line. `--help`
+rewrite each dylib path in place; `-stack_size <hex>`, the main thread's
+stack size `LC_MAIN` records, a multiple of the 16 KiB page up to 512 MiB;
+and `-search_paths_first`, the order badc searches by default. For an ELF
+target `-z stack-size=` is the size `PT_GNU_STACK` records (`p_memsz`), read
+as GNU ld reads it. `-Wl,-v` prints the linker's version line. `--help`
 lists the image options. A link option badc does not implement is refused by
 name.
 
@@ -335,6 +418,16 @@ A Mach-O image ends in the ad-hoc code signature ld64 writes (`adhoc,
 linker-signed`): a SHA-256 hash of each 4 KiB page, with the install name or
 `a.out` as the identifier. An arm64 macOS image therefore runs as written,
 whichever host built it.
+
+As ld64 does, a Mach-O link gathers every input's `SEG,SECT` section, other
+than those the image writer lays out itself (`__TEXT,__text`,
+`__TEXT,__const`, `__DATA,__const`, `__DATA,__data`, `__DATA,__bss`), into one
+output section, and defines `section$start$SEG$SECT` and
+`section$end$SEG$SECT` at its bounds; for a section no input holds, both name
+one address. The segment places the section: `__TEXT` read-only,
+`__DATA_CONST` read-only after its fixups, and `__DATA` writable. A literal
+section type (`cstring_literals`, `4byte_literals`, `8byte_literals`,
+`16byte_literals`) is the output section's type.
 
 Invoked as `ld`, `ld.badc`, or `<prefix>-ld`, or as `badc --ld`, badc takes GNU
 ld's command line with its own flag table. That is how it serves as `LD=` in
@@ -355,6 +448,14 @@ first of two weak definitions wins. An ELF link takes archives as GNU ld does:
 
 A Mach-O or PE link searches every archive until nothing changes, as ld64 and
 link.exe do.
+
+The compiler runtime and the C library sources badc supplies join the link
+last, as an archive whose definitions are hidden, as libgcc.a's and glibc's
+libc_nonshared.a's are: each image binds its own, and a shared library exports
+none of them. A Linux shared library's `.fini_array` calls `__cxa_finalize`
+with its `__dso_handle`, as gcc's crtbeginS.o does, so unloading it runs the
+`atexit` handlers it registered, after its destructors of no priority and
+before the prioritized ones.
 
 ### Undefined and weak references
 
@@ -399,6 +500,60 @@ the main executable, which no load command names.
   is given. A `-g` image also carries the CFI in `.debug_frame`. An input's
   `.eh_frame` is kept, and the `ld` persona's `--eh-frame-hdr` indexes it.
 
+## WebAssembly and WASI
+
+`wasm32` and `wasm64` build a freestanding module: no startup code and no C
+library, only the compiler-rt routines that `__int128` and binary128
+`long double` operations call. `wasm32-wasi` and `wasm64-wasi` build a WASI
+Preview 1 command module. Its `_start` calls the constructors, `main` and
+`exit`, and badc's C library provides the C17 library and the POSIX file,
+directory, time, `<regex.h>`, and `<getopt.h>` interfaces over the
+`wasi_snapshot_preview1` imports, with `malloc` growing memory from
+`__heap_base`. With `--sysroot=<dir>`, a link takes `crt1-command.o` or
+`crt1.o` and `libc.a` from `lib/<arch>-wasi` instead. WASI Preview 1 passes
+32-bit addresses, so `wasm64-wasi` calls it through thunks and caps memory at
+4 GiB (65536 pages).
+
+Calls follow the Tool Conventions' Basic C ABI: a struct or union of one
+scalar is passed as that scalar, any other aggregate by reference, and a
+variadic call passes its arguments in a buffer. Memory holds the shadow stack
+first, which `__stack_pointer` addresses, then the read-only data, the data,
+the zero-filled data, and the heap from `__heap_base`. Slot 0 of the function
+table is empty, so a call through a null pointer traps. A link builds
+`__wasm_call_ctors` from the objects' constructors in priority order, and a
+WASI module registers the destructors with `atexit`.
+
+`__attribute__((import_module("m")))` and `__attribute__((import_name("n")))`
+name a host import, `__attribute__((export_name("n")))` an export, and so do
+`#pragma dylib`, `#pragma binding`, and `#pragma export`.
+`__builtin_wasm_memory_size(0)` and `__builtin_wasm_memory_grow(0, n)` are
+`memory.size` and `memory.grow`.
+
+The WebAssembly link options:
+
+| option | effect |
+|--------|--------|
+| `--export=<sym>` | export `<sym>` (repeatable) |
+| `--export-all` | export every defined global symbol that is not `visibility("hidden")` |
+| `--no-entry` | a module with no `_start`, whose exports a host calls |
+| `--no-gc-sections` | keep the functions and data no export, entry, or constructor reaches; a link drops them by default, as `wasm-ld` does |
+| `--import-memory` | import memory as `env.memory` instead of defining it |
+| `--initial-memory=<n>`, `--max-memory=<n>` | the initial and maximum memory in bytes, a multiple of 64 KiB |
+| `--stack-size=<n>`, `-Wl,-z,stack-size=<n>` | the shadow stack in bytes, 64 KiB by default |
+| `--allow-undefined` | an undefined function is an import from `env` |
+| `--strip-debug` | no `.debug_*` sections |
+
+`-S` writes the module as WAT. `-g` writes DWARF 4 in custom sections
+(`.debug_info`, `.debug_abbrev`, `.debug_line`, and `.debug_str`) with
+offsets relative to the code section, 32-bit on `wasm32` and 64-bit on
+`wasm64`, and `DW_OP_WASM_location` for variables in Wasm locals. The
+Modula-2, Hare, C3, Zig, and Fortran frontends build for the four targets,
+and their objects link with C objects and archives. `--jit` does not run a
+WebAssembly target. `--interp` runs a C program for one: the linker-defined
+`__heap_base` and the `memory.size` and `memory.grow` built-ins are not
+defined there, and the other frontends refuse `--interp` on `wasm32` and
+`wasm32-wasi`.
+
 ## Language and predefined macros
 
 badc compiles C17 by default, with part of C23 and much of the GNU C extension
@@ -414,8 +569,14 @@ Target macros:
 | `__aarch64__`, `__arm64__`                 | AArch64 targets                   |
 | `__x86_64__`, `__x86_64`, `__amd64__`, `__amd64` | x86-64 targets              |
 | `_WIN32`, `_WIN64`, `__BADC_WINDOWS__`     | Windows targets                   |
-| `__APPLE__`                                | macOS                             |
+| `__APPLE__`, `__MACH__`, `__APPLE_CC__` 1  | macOS                             |
 | `__linux__`, `__ELF__`                     | Linux                             |
+| `__wasm__`, `__wasm`                       | WebAssembly                       |
+| `__wasm32__`, `__wasm32`, `__ILP32__`, `_ILP32` | `wasm32`, `wasm32-wasi`      |
+| `__wasm64__`, `__wasm64`, `__wasm_memory64__`, `__LP64__` | `wasm64`, `wasm64-wasi` |
+| `__wasi__`                                 | `wasm32-wasi`, `wasm64-wasi`      |
+| `__wasm_sign_ext__`, `__wasm_bulk_memory__`, `__wasm_nontrapping_fptoint__` | WebAssembly |
+| `__wasm_simd128__`, `__wasm_tail_call__`, `__wasm_exception_handling__`, `__WASM_EXCEPTIONS__`, `__wasm_atomics__` | WebAssembly, under the proposal's flag |
 | `__USER_LABEL_PREFIX__`                    | every target: `_` on macOS, empty elsewhere, a C identifier's assembler prefix |
 | `__BADC_JIT__`, `__BADC_INTERP__`          | 1 for every unit `--jit` / `--interp` runs |
 
@@ -456,7 +617,9 @@ The prototype type-checks a call. The binding tells the linker to import
 from it. Another target's headers bind the same name elsewhere: `puts` from
 `libc.so.6` on Linux and from `msvcrt.dll` on Windows.
 `badc --dump-bindings --target=<t>` lists every binding the bundled headers
-state for a target.
+state for a target, and `badc --dump-c-library --target=<t>` the C library
+they describe, which `libc/bindings/<t>.txt` records for the other
+frontends.
 
 A binding declares nothing. From C99 on, a call to an undeclared function is
 an error (B2022); before C99 it declares `extern int f();` (C90 6.3.2.2),
@@ -465,6 +628,12 @@ a bundled header declares, badc instead includes that header and reports it
 with an `info:` line; `-fno-builtin` and `-nostdinc` turn this off. A function
 the program calls that no input defines and no binding names is an undefined
 reference at link.
+
+A binding names an export, and a definition of that name in the link
+satisfies the reference, as GNU ld and link.exe resolve it: a program that
+defines `puts` calls its own. A binding under another local name, such as
+`#pragma binding(msvcrt::my_fflush, "fflush")`, resolves to a definition of
+`fflush` in the same way, and the link warns of it (B6006).
 
 A library a bundled header names reaches the image only when an import binds
 through it. Including `<math.h>` without calling into it leaves no `DT_NEEDED`
@@ -493,9 +662,32 @@ loaded beside it.
 An object compiled against the UCRT's headers by another toolchain calls the
 UCRT's own entry points: the inline formatters and scanners call
 `__stdio_common_*`, and the standard streams are `__acrt_iob_func`'s. The
-bundled `<stdio.h>` binds these to `ucrtbase.dll`, and a reference without a
-binding resolves to the library its name is bound to, `msvcrt.dll` or
-`ucrtbase.dll`, so such an object links without `ucrt.lib`.
+bundled `<stdio.h>` binds those that format to or scan from memory to
+`ucrtbase.dll`, and a reference without a binding resolves to the library its
+name is bound to, `msvcrt.dll` or `ucrtbase.dll`, so such an object links
+without `ucrt.lib`. `libc/lib/` defines `__acrt_iob_func`, `_lock_file` and
+those that take a stream over `msvcrt.dll`'s streams.
+
+The bundled `<stdio.h>` spells the standard streams `__acrt_iob_func(n)` too,
+as mingw-w64's headers do for either C runtime. A library on the line answers
+a name it exports before `libc/lib/`, so with `ucrtbase.dll` or `ucrt.lib` on
+the line the program's streams and stream functions are the UCRT's, and
+otherwise `msvcrt.dll`'s. Each C runtime has its own `FILE`, so an image that
+would import stream functions from two of them, such as `fputc` from
+`msvcrt.dll` and `__acrt_iob_func` from `ucrtbase.dll`, is refused (B6016),
+naming both DLLs.
+
+A function `libc/lib/` defines on Windows that a C runtime DLL also exports,
+such as `printf` for `%zu` or `strtod` for a hexadecimal subject, stays
+`libc/lib/`'s for a caller that includes the bundled header, whatever the line
+names: the header declares it under the assembler name `__c5_X`, which no DLL
+exports. A unit that declares the function itself references the plain name,
+which the first library on the line that exports it answers, else
+`libc/lib/`'s weak alias of `__c5_X`. A program's own external definition of
+the function answers both names, with its binding, whether or not its unit
+includes the header; a static one serves only its unit. The interpreter runs
+its own function for `__c5_X` where it has one. `src/badc_codegen/crt_symbols.rs`
+lists these functions, and the stream functions above are not among them.
 
 An object compiled against glibc's headers by another toolchain calls glibc's
 own entry points as well: under `_FORTIFY_SOURCE` its checking functions
@@ -532,7 +724,7 @@ headers bind to `msvcrt.dll` or `ucrtbase.dll`, a driver imports from
 `ntoskrnl.exe` and a native application from `ntdll.dll`, by name. A name that
 module does not export is an undefined reference. The check reads the C
 runtime names each module exports on x64 and arm64, measured from Windows 11's
-system images (`src/c5/object/nt_crt.rs`). On every PE image, an import
+system images (`src/badc_backend/object/nt_crt.rs`). On every PE image, an import
 library or DLL on the command line that supplies a name takes precedence over
 the header's binding, as with link.exe and GNU ld.
 
@@ -586,7 +778,7 @@ does through the C runtime library's `/DEFAULTLIB:kernel32.lib` and the MinGW
 driver through `-lkernel32`. A function that no input resolves and kernel32
 exports is imported from `kernel32.dll`, even when the source declares it
 itself with no header or binding. Only referenced names are imported. The
-check reads kernel32's description, `src/c5/linker/dlls/kernel32.def` (see
+check reads kernel32's description, `src/badc_backend/linker/dlls/kernel32.def` (see
 `-l<name>` above). A native or EFI image
 takes none. user32, advapi32, and shell32, which the MinGW driver also passes
 and link.exe does not, are not default libraries.
@@ -709,8 +901,12 @@ implement is refused, so a configure-time probe gets a true answer.
 | `-mcmodel=small` | the default |
 | `-mcmodel=kernel` | `linux-x64` only; implies `-fno-pic` |
 | `-mcmodel=tiny` | `linux-aarch64` only |
-| `-mno-sse`, `-mgeneral-regs-only` | keep the code off the floating-point and vector registers: a `float` or `double` only copied moves through a general register, and any other floating-point value is an error (B4006) |
+| `-mno-sse`, `-mgeneral-regs-only` | keep the code off the floating-point and vector registers: a `float` or `double` only copied moves through a general register, and any other floating-point value, an aggregate passed or returned in a floating-point register included, is an error (B4006) |
 | `-mstrict-align` | each generated access at most as wide as its operand's alignment |
+| `-msimd128`, `-mno-simd128` | WebAssembly only: 128-bit SIMD on or off ([WebAssembly and WASI](#webassembly-and-wasi)) |
+| `-mtail-call`, `-mno-tail-call` | WebAssembly only: tail calls on or off |
+| `-fwasm-exceptions`, `-fno-wasm-exceptions` | WebAssembly only: `setjmp` and `longjmp` over the exception-handling instructions, or not |
+| `-matomics`, `-mno-atomics` | WebAssembly only: atomic instructions, shared memory, and per-thread storage on or off |
 | `-fPIC`, `-fpic`, `-fPIE`, `-fpie` | position-independent `-c` object |
 | `-mindirect-branch=keep\|thunk-extern\|thunk-inline` | retpoline thunks for indirect branches (x86-64) |
 | `-mfunction-return=keep\|thunk-extern` | return thunk (x86-64) |

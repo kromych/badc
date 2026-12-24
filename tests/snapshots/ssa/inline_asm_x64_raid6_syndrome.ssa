@@ -1,7 +1,7 @@
 ; --- SSA dump (ok=true) ent_pc=11 ---
 ; name=main
 fn ent_pc=11 n_params=0 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13, 14] fp_used=[]
+  spill_count=0 gpr_used=[3, 5] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(195)                                         -> x6
@@ -1594,19 +1594,19 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v1423 Select { cond=v1422, a=v1421, b=v1415, kind=I64 } -> x1
     terminator Jmp(b158)
   block 158  start_pc=0
-    v1442 Copy { value=v1423, fp=false }                   -> -
-    v1443 BinopI { op=and, lhs=v1416, rhs_imm=255 }        -> -
-    v1444 BinopI { op=and, lhs=v1416, rhs_imm=255 }        -> -
-    v1445 BinopI { op=shl, lhs=v1416, rhs_imm=1 }          -> x7
-    v1446 Extend { value=v1445, kind=I32 }                 -> -
-    v1447 BinopI { op=and, lhs=v1416, rhs_imm=128 }        -> -
-    v1448 Imm(29)                                          -> x8
-    v1449 BinopI { op=and, lhs=v1416, rhs_imm=128 }        -> x6
-    v1450 Select { cond=v1449, a=v1448, b=v1402, kind=I64 } -> x8
+    v1439 Copy { value=v1423, fp=false }                   -> -
+    v1440 BinopI { op=and, lhs=v1416, rhs_imm=255 }        -> -
+    v1441 BinopI { op=and, lhs=v1416, rhs_imm=255 }        -> -
+    v1442 BinopI { op=shl, lhs=v1416, rhs_imm=1 }          -> x7
+    v1443 Extend { value=v1442, kind=I32 }                 -> -
+    v1444 BinopI { op=and, lhs=v1416, rhs_imm=128 }        -> -
+    v1445 Imm(29)                                          -> x8
+    v1446 BinopI { op=and, lhs=v1416, rhs_imm=128 }        -> x6
+    v1447 Select { cond=v1446, a=v1445, b=v1402, kind=I64 } -> x8
     terminator Jmp(b159)
   block 159  start_pc=0
-    v1979 Copy { value=v1450, fp=false }                   -> -
-    v1980 Binop { op=xor, lhs=v1445, rhs=v1450 }           -> x7
+    v1979 Copy { value=v1447, fp=false }                   -> -
+    v1980 Binop { op=xor, lhs=v1442, rhs=v1447 }           -> x7
     v1981 BinopI { op=and, lhs=v1980, rhs_imm=255 }        -> x6
     v1982 BinopI { op=and, lhs=v1981, rhs_imm=255 }        -> -
     v1983 BinopI { op=and, lhs=v1417, rhs_imm=255 }        -> -
@@ -1627,95 +1627,92 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v1429 Imm(0)                                           -> -
     v1430 Imm(0)                                           -> -
     v1431 Imm(0)                                           -> -
-    v1432 ImmData(1664)                                    -> x11
-    v1433 ImmData(1920)                                    -> x3
-    v1434 ImmData(128)                                     -> x7
-    v1435 BinopI { op=add, lhs=v1434, rhs_imm=768 }        -> x12
-    v1436 BinopI { op=add, lhs=v1434, rhs_imm=512 }        -> x8
-    v1437 BinopI { op=add, lhs=v1434, rhs_imm=256 }        -> x9
-    v1438 Imm(0)                                           -> x10
+    v1432 ImmData(1664)                                    -> x9
+    v1433 ImmData(1920)                                    -> x10
+    v1434 ImmData(128)                                     -> x1
+    v1435 Imm(0)                                           -> x8
     terminator Jmp(b166)
   block 162  start_pc=0
     v2051 ImmData(128)                                     -> -
     v2052 BinopI { op=add, lhs=v1434, rhs_imm=768 }        -> -
-    v2053 Binop { op=add, lhs=v1435, rhs=v2049 }           -> -
-    v2054 LoadIndexed { base=v1435, index=v2049, scale=1, kind=U8 } -> x2
+    v2053 Binop { op=add, lhs=v2052, rhs=v2049 }           -> -
+    v2054 LoadIndexed { base=v1434, index=v2049, scale=1, disp=768, kind=U8 } -> x6
     v2055 BinopI { op=and, lhs=v2054, rhs_imm=255 }        -> -
     v2056 BinopI { op=and, lhs=v2054, rhs_imm=255 }        -> -
     v2057 ImmData(128)                                     -> -
     v2058 BinopI { op=add, lhs=v1434, rhs_imm=512 }        -> -
-    v2059 Binop { op=add, lhs=v1436, rhs=v2049 }           -> -
-    v2060 LoadIndexed { base=v1436, index=v2049, scale=1, kind=U8 } -> x6
-    v2061 Binop { op=xor, lhs=v2054, rhs=v2060 }           -> x6
+    v2059 Binop { op=add, lhs=v2058, rhs=v2049 }           -> -
+    v2060 LoadIndexed { base=v1434, index=v2049, scale=1, disp=512, kind=U8 } -> x7
+    v2061 Binop { op=xor, lhs=v2054, rhs=v2060 }           -> x7
     v2062 BinopI { op=and, lhs=v2054, rhs_imm=255 }        -> -
     v2063 BinopI { op=and, lhs=v2054, rhs_imm=255 }        -> -
-    v2064 BinopI { op=shl, lhs=v2054, rhs_imm=1 }          -> x1
+    v2064 BinopI { op=shl, lhs=v2054, rhs_imm=1 }          -> x2
     v2065 Extend { value=v2064, kind=I32 }                 -> -
     v2066 BinopI { op=and, lhs=v2054, rhs_imm=128 }        -> -
-    v2067 Imm(29)                                          -> x13
-    v2068 BinopI { op=and, lhs=v2054, rhs_imm=128 }        -> x2
-    v2069 Select { cond=v2068, a=v2067, b=v1438, kind=I64 } -> x13
+    v2067 Imm(29)                                          -> x11
+    v2068 BinopI { op=and, lhs=v2054, rhs_imm=128 }        -> x6
+    v2069 Select { cond=v2068, a=v2067, b=v1435, kind=I64 } -> x11
     terminator Jmp(b163)
   block 163  start_pc=0
     v2089 Copy { value=v2069, fp=false }                   -> -
-    v2090 Binop { op=xor, lhs=v2064, rhs=v2069 }           -> x1
-    v2091 BinopI { op=and, lhs=v2090, rhs_imm=255 }        -> x1
+    v2090 Binop { op=xor, lhs=v2064, rhs=v2069 }           -> x2
+    v2091 BinopI { op=and, lhs=v2090, rhs_imm=255 }        -> x2
     v2092 BinopI { op=and, lhs=v2091, rhs_imm=255 }        -> -
     v2093 ImmData(128)                                     -> -
     v2094 BinopI { op=add, lhs=v1434, rhs_imm=512 }        -> -
-    v2095 Binop { op=add, lhs=v1436, rhs=v2049 }           -> -
-    v2096 LoadIndexed { base=v1436, index=v2049, scale=1, kind=U8 } -> x2
-    v2097 Binop { op=xor, lhs=v2091, rhs=v2096 }           -> x1
+    v2095 Binop { op=add, lhs=v2058, rhs=v2049 }           -> -
+    v2096 LoadIndexed { base=v1434, index=v2049, scale=1, disp=512, kind=U8 } -> x6
+    v2097 Binop { op=xor, lhs=v2091, rhs=v2096 }           -> x2
     v2098 BinopI { op=and, lhs=v2061, rhs_imm=255 }        -> -
     v2099 ImmData(128)                                     -> -
     v2100 BinopI { op=add, lhs=v1434, rhs_imm=256 }        -> -
-    v2101 Binop { op=add, lhs=v1437, rhs=v2049 }           -> -
-    v2102 LoadIndexed { base=v1437, index=v2049, scale=1, kind=U8 } -> x2
-    v2103 Binop { op=xor, lhs=v2061, rhs=v2102 }           -> x6
+    v2101 Binop { op=add, lhs=v2100, rhs=v2049 }           -> -
+    v2102 LoadIndexed { base=v1434, index=v2049, scale=1, disp=256, kind=U8 } -> x6
+    v2103 Binop { op=xor, lhs=v2061, rhs=v2102 }           -> x7
     v2104 BinopI { op=and, lhs=v2097, rhs_imm=255 }        -> -
     v2105 BinopI { op=and, lhs=v2097, rhs_imm=255 }        -> -
-    v2106 BinopI { op=shl, lhs=v2097, rhs_imm=1 }          -> x2
+    v2106 BinopI { op=shl, lhs=v2097, rhs_imm=1 }          -> x6
     v2107 Extend { value=v2106, kind=I32 }                 -> -
     v2108 BinopI { op=and, lhs=v2097, rhs_imm=128 }        -> -
-    v2109 Imm(29)                                          -> x13
-    v2110 Imm(0)                                           -> x14
-    v2111 BinopI { op=and, lhs=v2097, rhs_imm=128 }        -> x1
-    v2112 Select { cond=v2111, a=v2109, b=v2110, kind=I64 } -> x13
+    v2109 Imm(29)                                          -> x11
+    v2110 Imm(0)                                           -> x3
+    v2111 BinopI { op=and, lhs=v2097, rhs_imm=128 }        -> x2
+    v2112 Select { cond=v2111, a=v2109, b=v2110, kind=I64 } -> x11
     terminator Jmp(b164)
   block 164  start_pc=0
     v2115 Copy { value=v2112, fp=false }                   -> -
-    v2116 Binop { op=xor, lhs=v2106, rhs=v2112 }           -> x2
-    v2117 BinopI { op=and, lhs=v2116, rhs_imm=255 }        -> x2
+    v2116 Binop { op=xor, lhs=v2106, rhs=v2112 }           -> x6
+    v2117 BinopI { op=and, lhs=v2116, rhs_imm=255 }        -> x6
     v2118 BinopI { op=and, lhs=v2117, rhs_imm=255 }        -> -
     v2119 ImmData(128)                                     -> -
     v2120 BinopI { op=add, lhs=v1434, rhs_imm=256 }        -> -
-    v2121 Binop { op=add, lhs=v1437, rhs=v2049 }           -> -
-    v2122 LoadIndexed { base=v1437, index=v2049, scale=1, kind=U8 } -> x1
-    v2123 Binop { op=xor, lhs=v2117, rhs=v2122 }           -> x2
+    v2121 Binop { op=add, lhs=v2120, rhs=v2049 }           -> -
+    v2122 LoadIndexed { base=v1434, index=v2049, scale=1, disp=256, kind=U8 } -> x2
+    v2123 Binop { op=xor, lhs=v2117, rhs=v2122 }           -> x6
     v2124 BinopI { op=and, lhs=v2103, rhs_imm=255 }        -> -
     v2125 ImmData(128)                                     -> -
     v2126 Binop { op=add, lhs=v1434, rhs=v2049 }           -> -
-    v2127 LoadIndexed { base=v1434, index=v2049, scale=1, kind=U8 } -> x1
-    v2128 Binop { op=xor, lhs=v2103, rhs=v2127 }           -> x6
+    v2127 LoadIndexed { base=v1434, index=v2049, scale=1, kind=U8 } -> x2
+    v2128 Binop { op=xor, lhs=v2103, rhs=v2127 }           -> x7
     v2129 BinopI { op=and, lhs=v2123, rhs_imm=255 }        -> -
     v2130 BinopI { op=and, lhs=v2123, rhs_imm=255 }        -> -
-    v2131 BinopI { op=shl, lhs=v2123, rhs_imm=1 }          -> x1
+    v2131 BinopI { op=shl, lhs=v2123, rhs_imm=1 }          -> x2
     v2132 Extend { value=v2131, kind=I32 }                 -> -
     v2133 BinopI { op=and, lhs=v2123, rhs_imm=128 }        -> -
-    v2134 Imm(29)                                          -> x13
-    v2135 Imm(0)                                           -> x14
-    v2136 BinopI { op=and, lhs=v2123, rhs_imm=128 }        -> x2
-    v2137 Select { cond=v2136, a=v2134, b=v2135, kind=I64 } -> x13
+    v2134 Imm(29)                                          -> x11
+    v2135 Imm(0)                                           -> x3
+    v2136 BinopI { op=and, lhs=v2123, rhs_imm=128 }        -> x6
+    v2137 Select { cond=v2136, a=v2134, b=v2135, kind=I64 } -> x11
     terminator Jmp(b165)
   block 165  start_pc=0
     v2140 Copy { value=v2137, fp=false }                   -> -
-    v2141 Binop { op=xor, lhs=v2131, rhs=v2137 }           -> x1
-    v2142 BinopI { op=and, lhs=v2141, rhs_imm=255 }        -> x1
+    v2141 Binop { op=xor, lhs=v2131, rhs=v2137 }           -> x2
+    v2142 BinopI { op=and, lhs=v2141, rhs_imm=255 }        -> x2
     v2143 BinopI { op=and, lhs=v2142, rhs_imm=255 }        -> -
     v2144 ImmData(128)                                     -> -
     v2145 Binop { op=add, lhs=v1434, rhs=v2049 }           -> -
-    v2146 LoadIndexed { base=v1434, index=v2049, scale=1, kind=U8 } -> x2
-    v2147 Binop { op=xor, lhs=v2142, rhs=v2146 }           -> x1
+    v2146 LoadIndexed { base=v1434, index=v2049, scale=1, kind=U8 } -> x6
+    v2147 Binop { op=xor, lhs=v2142, rhs=v2146 }           -> x2
     v2148 Binop { op=add, lhs=v1432, rhs=v2049 }           -> -
     v2149 BinopI { op=and, lhs=v2128, rhs_imm=255 }        -> -
     v2150 StoreIndexed { base=v1432, index=v2049, scale=1, value=v2128, kind=I8 } -> -
@@ -1725,8 +1722,8 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v2154 BinopI { op=add, lhs=v2049, rhs_imm=1 }          -> x0
     terminator Jmp(b166)
   block 166  start_pc=0
-    v2049 Phi { incoming=[b161:v1438, b165:v2154], kind=I64 } -> x0
-    v2050 BinopI { op=ult, lhs=v2049, rhs_imm=256 }        -> x1 [cmp32]
+    v2049 Phi { incoming=[b161:v1435, b165:v2154], kind=I64 } -> x0
+    v2050 BinopI { op=ult, lhs=v2049, rhs_imm=256 }        -> x2 [cmp32]
     terminator Bz { cond=v2050, target=b167, fall=b162 }
   block 167  start_pc=0
     v2070 Imm(0)                                           -> -
@@ -1773,224 +1770,225 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v267 Imm(0)                                           -> x1
     v268 InlineAsm { template="vmovdqa %0,%%ymm0", ops=1, args=[v266] } -> -
     v269 BinopI { op=add, lhs=v262, rhs_imm=768 }         -> x6
-    v270 BinopI { op=add, lhs=v262, rhs_imm=512 }         -> x12
+    v270 BinopI { op=add, lhs=v262, rhs_imm=512 }         -> x5
     v271 BinopI { op=add, lhs=v262, rhs_imm=256 }         -> x7
     v272 InlineAsm { template="vpxor %%ymm3,%%ymm3,%%ymm3", ops=0, args=[] } -> -
     terminator Jmp(b173)
   block 172  start_pc=0
-    v1453 ImmData(128)                                     -> -
-    v1454 BinopI { op=add, lhs=v262, rhs_imm=768 }         -> -
-    v1455 Binop { op=add, lhs=v269, rhs=v1451 }            -> x0
-    v1456 InlineAsm { template="prefetchnta %0", ops=1, args=[v1455] } -> -
-    v1457 Binop { op=add, lhs=v269, rhs=v1451 }            -> x0
-    v1458 InlineAsm { template="vmovdqa %0,%%ymm2", ops=1, args=[v1457] } -> -
-    v1459 InlineAsm { template="vmovdqa %%ymm2,%%ymm4", ops=0, args=[] } -> -
-    v1460 BinopI { op=add, lhs=v262, rhs_imm=512 }         -> -
-    v1461 Binop { op=add, lhs=v270, rhs=v1451 }            -> x0
-    v1462 InlineAsm { template="vmovdqa %0,%%ymm6", ops=1, args=[v1461] } -> -
-    v1463 ImmData(128)                                     -> -
-    v1464 BinopI { op=add, lhs=v262, rhs_imm=256 }         -> -
-    v1465 Binop { op=add, lhs=v271, rhs=v1451 }            -> x0
-    v1466 InlineAsm { template="prefetchnta %0", ops=1, args=[v1465] } -> -
-    v1467 InlineAsm { template="vpcmpgtb %%ymm4,%%ymm3,%%ymm5", ops=0, args=[] } -> -
-    v1468 InlineAsm { template="vpaddb %%ymm4,%%ymm4,%%ymm4", ops=0, args=[] } -> -
-    v1469 InlineAsm { template="vpand %%ymm0,%%ymm5,%%ymm5", ops=0, args=[] } -> -
-    v1470 InlineAsm { template="vpxor %%ymm5,%%ymm4,%%ymm4", ops=0, args=[] } -> -
-    v1471 InlineAsm { template="vpxor %%ymm6,%%ymm2,%%ymm2", ops=0, args=[] } -> -
-    v1472 InlineAsm { template="vpxor %%ymm6,%%ymm4,%%ymm4", ops=0, args=[] } -> -
-    v1473 BinopI { op=add, lhs=v262, rhs_imm=256 }         -> -
-    v1474 Binop { op=add, lhs=v271, rhs=v1451 }            -> x0
-    v1475 InlineAsm { template="vmovdqa %0,%%ymm6", ops=1, args=[v1474] } -> -
-    v1476 ImmData(128)                                     -> -
-    v1477 Binop { op=add, lhs=v262, rhs=v1451 }            -> x0
-    v1478 InlineAsm { template="prefetchnta %0", ops=1, args=[v1477] } -> -
-    v1479 InlineAsm { template="vpcmpgtb %%ymm4,%%ymm3,%%ymm5", ops=0, args=[] } -> -
-    v1480 InlineAsm { template="vpaddb %%ymm4,%%ymm4,%%ymm4", ops=0, args=[] } -> -
-    v1481 InlineAsm { template="vpand %%ymm0,%%ymm5,%%ymm5", ops=0, args=[] } -> -
-    v1482 InlineAsm { template="vpxor %%ymm5,%%ymm4,%%ymm4", ops=0, args=[] } -> -
-    v1483 InlineAsm { template="vpxor %%ymm6,%%ymm2,%%ymm2", ops=0, args=[] } -> -
-    v1484 InlineAsm { template="vpxor %%ymm6,%%ymm4,%%ymm4", ops=0, args=[] } -> -
-    v1485 Binop { op=add, lhs=v262, rhs=v1451 }            -> x0
-    v1486 InlineAsm { template="vmovdqa %0,%%ymm6", ops=1, args=[v1485] } -> -
-    v1487 InlineAsm { template="vpcmpgtb %%ymm4,%%ymm3,%%ymm5", ops=0, args=[] } -> -
-    v1488 InlineAsm { template="vpaddb %%ymm4,%%ymm4,%%ymm4", ops=0, args=[] } -> -
-    v1489 InlineAsm { template="vpand %%ymm0,%%ymm5,%%ymm5", ops=0, args=[] } -> -
-    v1490 InlineAsm { template="vpxor %%ymm5,%%ymm4,%%ymm4", ops=0, args=[] } -> -
-    v1491 InlineAsm { template="vpxor %%ymm6,%%ymm2,%%ymm2", ops=0, args=[] } -> -
-    v1492 InlineAsm { template="vpxor %%ymm6,%%ymm4,%%ymm4", ops=0, args=[] } -> -
-    v1493 Binop { op=add, lhs=v264, rhs=v1451 }            -> x0
-    v1494 InlineAsm { template="vmovntdq %%ymm2,%0", ops=1, args=[v1493] } -> -
-    v1495 Binop { op=add, lhs=v265, rhs=v1451 }            -> x0
-    v1496 InlineAsm { template="vmovntdq %%ymm4,%0", ops=1, args=[v1495] } -> -
-    v1497 BinopI { op=add, lhs=v1451, rhs_imm=32 }         -> x1
+    v1450 ImmData(128)                                     -> -
+    v1451 BinopI { op=add, lhs=v262, rhs_imm=768 }         -> -
+    v1452 Binop { op=add, lhs=v269, rhs=v1448 }            -> x0
+    v1453 InlineAsm { template="prefetchnta %0", ops=1, args=[v1452] } -> -
+    v1454 Binop { op=add, lhs=v269, rhs=v1448 }            -> x0
+    v1455 InlineAsm { template="vmovdqa %0,%%ymm2", ops=1, args=[v1454] } -> -
+    v1456 InlineAsm { template="vmovdqa %%ymm2,%%ymm4", ops=0, args=[] } -> -
+    v1457 BinopI { op=add, lhs=v262, rhs_imm=512 }         -> -
+    v1458 Binop { op=add, lhs=v270, rhs=v1448 }            -> x0
+    v1459 InlineAsm { template="vmovdqa %0,%%ymm6", ops=1, args=[v1458] } -> -
+    v1460 ImmData(128)                                     -> -
+    v1461 BinopI { op=add, lhs=v262, rhs_imm=256 }         -> -
+    v1462 Binop { op=add, lhs=v271, rhs=v1448 }            -> x0
+    v1463 InlineAsm { template="prefetchnta %0", ops=1, args=[v1462] } -> -
+    v1464 InlineAsm { template="vpcmpgtb %%ymm4,%%ymm3,%%ymm5", ops=0, args=[] } -> -
+    v1465 InlineAsm { template="vpaddb %%ymm4,%%ymm4,%%ymm4", ops=0, args=[] } -> -
+    v1466 InlineAsm { template="vpand %%ymm0,%%ymm5,%%ymm5", ops=0, args=[] } -> -
+    v1467 InlineAsm { template="vpxor %%ymm5,%%ymm4,%%ymm4", ops=0, args=[] } -> -
+    v1468 InlineAsm { template="vpxor %%ymm6,%%ymm2,%%ymm2", ops=0, args=[] } -> -
+    v1469 InlineAsm { template="vpxor %%ymm6,%%ymm4,%%ymm4", ops=0, args=[] } -> -
+    v1470 BinopI { op=add, lhs=v262, rhs_imm=256 }         -> -
+    v1471 Binop { op=add, lhs=v271, rhs=v1448 }            -> x0
+    v1472 InlineAsm { template="vmovdqa %0,%%ymm6", ops=1, args=[v1471] } -> -
+    v1473 ImmData(128)                                     -> -
+    v1474 Binop { op=add, lhs=v262, rhs=v1448 }            -> x0
+    v1475 InlineAsm { template="prefetchnta %0", ops=1, args=[v1474] } -> -
+    v1476 InlineAsm { template="vpcmpgtb %%ymm4,%%ymm3,%%ymm5", ops=0, args=[] } -> -
+    v1477 InlineAsm { template="vpaddb %%ymm4,%%ymm4,%%ymm4", ops=0, args=[] } -> -
+    v1478 InlineAsm { template="vpand %%ymm0,%%ymm5,%%ymm5", ops=0, args=[] } -> -
+    v1479 InlineAsm { template="vpxor %%ymm5,%%ymm4,%%ymm4", ops=0, args=[] } -> -
+    v1480 InlineAsm { template="vpxor %%ymm6,%%ymm2,%%ymm2", ops=0, args=[] } -> -
+    v1481 InlineAsm { template="vpxor %%ymm6,%%ymm4,%%ymm4", ops=0, args=[] } -> -
+    v1482 Binop { op=add, lhs=v262, rhs=v1448 }            -> x0
+    v1483 InlineAsm { template="vmovdqa %0,%%ymm6", ops=1, args=[v1482] } -> -
+    v1484 InlineAsm { template="vpcmpgtb %%ymm4,%%ymm3,%%ymm5", ops=0, args=[] } -> -
+    v1485 InlineAsm { template="vpaddb %%ymm4,%%ymm4,%%ymm4", ops=0, args=[] } -> -
+    v1486 InlineAsm { template="vpand %%ymm0,%%ymm5,%%ymm5", ops=0, args=[] } -> -
+    v1487 InlineAsm { template="vpxor %%ymm5,%%ymm4,%%ymm4", ops=0, args=[] } -> -
+    v1488 InlineAsm { template="vpxor %%ymm6,%%ymm2,%%ymm2", ops=0, args=[] } -> -
+    v1489 InlineAsm { template="vpxor %%ymm6,%%ymm4,%%ymm4", ops=0, args=[] } -> -
+    v1490 Binop { op=add, lhs=v264, rhs=v1448 }            -> x0
+    v1491 InlineAsm { template="vmovntdq %%ymm2,%0", ops=1, args=[v1490] } -> -
+    v1492 Binop { op=add, lhs=v265, rhs=v1448 }            -> x0
+    v1493 InlineAsm { template="vmovntdq %%ymm4,%0", ops=1, args=[v1492] } -> -
+    v1494 BinopI { op=add, lhs=v1448, rhs_imm=32 }         -> x1
     terminator Jmp(b173)
   block 173  start_pc=0
-    v1451 Phi { incoming=[b171:v267, b172:v1497], kind=I64 } -> x1
-    v1452 BinopI { op=ult, lhs=v1451, rhs_imm=256 }        -> x0 [cmp32]
-    terminator Bz { cond=v1452, target=b174, fall=b172 }
+    v1448 Phi { incoming=[b171:v267, b172:v1494], kind=I64 } -> x1
+    v1449 BinopI { op=ult, lhs=v1448, rhs_imm=256 }        -> x0 [cmp32]
+    terminator Bz { cond=v1449, target=b174, fall=b172 }
   block 174  start_pc=0
-    v1498 InlineAsm { template="sfence", ops=0, args=[] }  -> -
-    v1499 InlineAsm { template="vzeroupper", ops=0, args=[] } -> -
-    v1500 ImmData(128)                                     -> x0
-    v1501 Imm(4)                                           -> -
-    v1502 Imm(1024)                                        -> -
-    v1503 BinopI { op=add, lhs=v1500, rhs_imm=1024 }       -> x1
-    v1504 ImmData(1664)                                    -> x2
-    v1505 Imm(0)                                           -> x0
+    v1495 InlineAsm { template="sfence", ops=0, args=[] }  -> -
+    v1496 InlineAsm { template="vzeroupper", ops=0, args=[] } -> -
+    v1497 ImmData(128)                                     -> x1
+    v1498 Imm(4)                                           -> -
+    v1499 Imm(1024)                                        -> -
+    v1500 BinopI { op=add, lhs=v1497, rhs_imm=1024 }       -> -
+    v1501 ImmData(1664)                                    -> x2
+    v1502 Imm(0)                                           -> x0
     terminator Jmp(b177)
   block 175  start_pc=0
-    v1508 Binop { op=add, lhs=v1503, rhs=v1506 }           -> -
-    v1509 LoadIndexed { base=v1503, index=v1506, scale=1, kind=U8 } -> x6
-    v1510 Binop { op=add, lhs=v1504, rhs=v1506 }           -> -
-    v1511 LoadIndexed { base=v1504, index=v1506, scale=1, kind=U8 } -> x7
-    v1512 Binop { op=ne, lhs=v1509, rhs=v1511 }            -> x6 [cmp32]
-    terminator Bz { cond=v1512, target=b176, fall=b223 }
+    v1505 Binop { op=add, lhs=v1500, rhs=v1503 }           -> -
+    v1506 LoadIndexed { base=v1497, index=v1503, scale=1, disp=1024, kind=U8 } -> x6
+    v1507 Binop { op=add, lhs=v1501, rhs=v1503 }           -> -
+    v1508 LoadIndexed { base=v1501, index=v1503, scale=1, kind=U8 } -> x7
+    v1509 Binop { op=ne, lhs=v1506, rhs=v1508 }            -> x6 [cmp32]
+    terminator Bz { cond=v1509, target=b176, fall=b223 }
   block 176  start_pc=0
-    v1522 BinopI { op=add, lhs=v1506, rhs_imm=1 }          -> x0
+    v1519 BinopI { op=add, lhs=v1503, rhs_imm=1 }          -> x0
     terminator Jmp(b177)
   block 177  start_pc=0
-    v1506 Phi { incoming=[b174:v1505, b176:v1522], kind=I64 } -> x0
-    v1507 BinopI { op=ult, lhs=v1506, rhs_imm=256 }        -> x6 [cmp32]
-    terminator Bz { cond=v1507, target=b178, fall=b175 }
+    v1503 Phi { incoming=[b174:v1502, b176:v1519], kind=I64 } -> x0
+    v1504 BinopI { op=ult, lhs=v1503, rhs_imm=256 }        -> x6 [cmp32]
+    terminator Bz { cond=v1504, target=b178, fall=b175 }
   block 178  start_pc=0
-    v1513 Imm(0)                                           -> -
-    v1514 ImmData(128)                                     -> x0
-    v1515 Imm(5)                                           -> -
-    v1516 Imm(1280)                                        -> -
-    v1517 BinopI { op=add, lhs=v1514, rhs_imm=1280 }       -> x1
-    v1518 ImmData(1920)                                    -> x2
-    v1519 Imm(0)                                           -> x0
+    v1510 Imm(0)                                           -> -
+    v1511 ImmData(128)                                     -> x1
+    v1512 Imm(5)                                           -> -
+    v1513 Imm(1280)                                        -> -
+    v1514 BinopI { op=add, lhs=v1511, rhs_imm=1280 }       -> -
+    v1515 ImmData(1920)                                    -> x2
+    v1516 Imm(0)                                           -> x0
     terminator Jmp(b181)
   block 179  start_pc=0
-    v1525 Binop { op=add, lhs=v1517, rhs=v1523 }           -> -
-    v1526 LoadIndexed { base=v1517, index=v1523, scale=1, kind=U8 } -> x6
-    v1527 Binop { op=add, lhs=v1518, rhs=v1523 }           -> -
-    v1528 LoadIndexed { base=v1518, index=v1523, scale=1, kind=U8 } -> x7
-    v1529 Binop { op=ne, lhs=v1526, rhs=v1528 }            -> x6 [cmp32]
-    terminator Bz { cond=v1529, target=b180, fall=b222 }
+    v1522 Binop { op=add, lhs=v1514, rhs=v1520 }           -> -
+    v1523 LoadIndexed { base=v1511, index=v1520, scale=1, disp=1280, kind=U8 } -> x6
+    v1524 Binop { op=add, lhs=v1515, rhs=v1520 }           -> -
+    v1525 LoadIndexed { base=v1515, index=v1520, scale=1, kind=U8 } -> x7
+    v1526 Binop { op=ne, lhs=v1523, rhs=v1525 }            -> x6 [cmp32]
+    terminator Bz { cond=v1526, target=b180, fall=b222 }
   block 180  start_pc=0
-    v1637 BinopI { op=add, lhs=v1523, rhs_imm=1 }          -> x0
+    v1635 BinopI { op=add, lhs=v1520, rhs_imm=1 }          -> x0
     terminator Jmp(b181)
   block 181  start_pc=0
-    v1523 Phi { incoming=[b178:v1519, b180:v1637], kind=I64 } -> x0
-    v1524 BinopI { op=ult, lhs=v1523, rhs_imm=256 }        -> x6 [cmp32]
-    terminator Bz { cond=v1524, target=b182, fall=b179 }
+    v1520 Phi { incoming=[b178:v1516, b180:v1635], kind=I64 } -> x0
+    v1521 BinopI { op=ult, lhs=v1520, rhs_imm=256 }        -> x6 [cmp32]
+    terminator Bz { cond=v1521, target=b182, fall=b179 }
   block 182  start_pc=0
-    v1530 Imm(0)                                           -> -
-    v1531 ImmData(64)                                      -> -
-    v1532 InlineAsm { template="vpbroadcastb %0,%%ymm7", ops=1, args=[v1531] } -> -
-    v1533 ImmData(2240)                                    -> -
-    v1534 InlineAsm { template="vbroadcasti128 %0,%%ymm4", ops=1, args=[v1533] } -> -
-    v1535 ImmData(2256)                                    -> -
-    v1536 InlineAsm { template="vbroadcasti128 %0,%%ymm5", ops=1, args=[v1535] } -> -
-    v1537 ImmData(2304)                                    -> -
-    v1538 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1537] } -> -
-    v1539 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
-    v1540 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
-    v1541 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1542 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
-    v1543 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
-    v1544 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1545 ImmData(2560)                                    -> -
-    v1546 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1545] } -> -
-    v1547 ImmData(2304)                                    -> -
-    v1548 BinopI { op=add, lhs=v1547, rhs_imm=32 }         -> -
-    v1549 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1548] } -> -
-    v1550 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
-    v1551 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
-    v1552 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1553 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
-    v1554 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
-    v1555 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1556 ImmData(2560)                                    -> -
-    v1557 BinopI { op=add, lhs=v1556, rhs_imm=32 }         -> -
-    v1558 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1557] } -> -
-    v1559 ImmData(2304)                                    -> -
-    v1560 BinopI { op=add, lhs=v1559, rhs_imm=64 }         -> -
-    v1561 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1560] } -> -
-    v1562 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
-    v1563 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
-    v1564 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1565 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
-    v1566 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
-    v1567 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1568 ImmData(2560)                                    -> -
-    v1569 BinopI { op=add, lhs=v1568, rhs_imm=64 }         -> -
-    v1570 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1569] } -> -
-    v1571 ImmData(2304)                                    -> -
-    v1572 BinopI { op=add, lhs=v1571, rhs_imm=96 }         -> -
-    v1573 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1572] } -> -
-    v1574 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
-    v1575 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
-    v1576 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1577 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
-    v1578 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
-    v1579 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1580 ImmData(2560)                                    -> -
-    v1581 BinopI { op=add, lhs=v1580, rhs_imm=96 }         -> -
-    v1582 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1581] } -> -
-    v1583 ImmData(2304)                                    -> -
-    v1584 BinopI { op=add, lhs=v1583, rhs_imm=128 }        -> -
-    v1585 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1584] } -> -
-    v1586 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
-    v1587 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
-    v1588 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1589 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
-    v1590 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
-    v1591 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1592 ImmData(2560)                                    -> -
-    v1593 BinopI { op=add, lhs=v1592, rhs_imm=128 }        -> -
-    v1594 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1593] } -> -
-    v1595 ImmData(2304)                                    -> -
-    v1596 BinopI { op=add, lhs=v1595, rhs_imm=160 }        -> -
-    v1597 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1596] } -> -
-    v1598 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
-    v1599 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
-    v1600 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1601 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
-    v1602 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
-    v1603 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1604 ImmData(2560)                                    -> -
-    v1605 BinopI { op=add, lhs=v1604, rhs_imm=160 }        -> -
-    v1606 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1605] } -> -
-    v1607 ImmData(2304)                                    -> -
-    v1608 BinopI { op=add, lhs=v1607, rhs_imm=192 }        -> -
-    v1609 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1608] } -> -
-    v1610 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
-    v1611 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
-    v1612 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1613 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
-    v1614 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
-    v1615 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1616 ImmData(2560)                                    -> -
-    v1617 BinopI { op=add, lhs=v1616, rhs_imm=192 }        -> -
-    v1618 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1617] } -> -
-    v1619 ImmData(2304)                                    -> -
-    v1620 BinopI { op=add, lhs=v1619, rhs_imm=224 }        -> -
-    v1621 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1620] } -> -
-    v1622 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
-    v1623 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
-    v1624 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1625 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
-    v1626 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
-    v1627 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
-    v1628 ImmData(2560)                                    -> -
-    v1629 BinopI { op=add, lhs=v1628, rhs_imm=224 }        -> -
-    v1630 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1629] } -> -
-    v1631 InlineAsm { template="vzeroupper", ops=0, args=[] } -> -
-    v1632 Imm(0)                                           -> -
-    v1633 Imm(195)                                         -> -
-    v1634 Imm(0)                                           -> x10
+    v1527 Imm(0)                                           -> -
+    v1528 ImmData(64)                                      -> -
+    v1529 InlineAsm { template="vpbroadcastb %0,%%ymm7", ops=1, args=[v1528] } -> -
+    v1530 ImmData(2240)                                    -> -
+    v1531 InlineAsm { template="vbroadcasti128 %0,%%ymm4", ops=1, args=[v1530] } -> -
+    v1532 ImmData(2256)                                    -> -
+    v1533 InlineAsm { template="vbroadcasti128 %0,%%ymm5", ops=1, args=[v1532] } -> -
+    v1534 ImmData(2304)                                    -> -
+    v1535 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1534] } -> -
+    v1536 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
+    v1537 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
+    v1538 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1539 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
+    v1540 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
+    v1541 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1542 ImmData(2560)                                    -> -
+    v1543 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1542] } -> -
+    v1544 ImmData(2304)                                    -> -
+    v1545 BinopI { op=add, lhs=v1544, rhs_imm=32 }         -> -
+    v1546 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1545] } -> -
+    v1547 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
+    v1548 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
+    v1549 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1550 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
+    v1551 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
+    v1552 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1553 ImmData(2560)                                    -> -
+    v1554 BinopI { op=add, lhs=v1553, rhs_imm=32 }         -> -
+    v1555 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1554] } -> -
+    v1556 ImmData(2304)                                    -> -
+    v1557 BinopI { op=add, lhs=v1556, rhs_imm=64 }         -> -
+    v1558 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1557] } -> -
+    v1559 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
+    v1560 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
+    v1561 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1562 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
+    v1563 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
+    v1564 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1565 ImmData(2560)                                    -> -
+    v1566 BinopI { op=add, lhs=v1565, rhs_imm=64 }         -> -
+    v1567 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1566] } -> -
+    v1568 ImmData(2304)                                    -> -
+    v1569 BinopI { op=add, lhs=v1568, rhs_imm=96 }         -> -
+    v1570 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1569] } -> -
+    v1571 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
+    v1572 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
+    v1573 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1574 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
+    v1575 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
+    v1576 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1577 ImmData(2560)                                    -> -
+    v1578 BinopI { op=add, lhs=v1577, rhs_imm=96 }         -> -
+    v1579 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1578] } -> -
+    v1580 ImmData(2304)                                    -> -
+    v1581 BinopI { op=add, lhs=v1580, rhs_imm=128 }        -> -
+    v1582 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1581] } -> -
+    v1583 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
+    v1584 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
+    v1585 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1586 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
+    v1587 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
+    v1588 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1589 ImmData(2560)                                    -> -
+    v1590 BinopI { op=add, lhs=v1589, rhs_imm=128 }        -> -
+    v1591 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1590] } -> -
+    v1592 ImmData(2304)                                    -> -
+    v1593 BinopI { op=add, lhs=v1592, rhs_imm=160 }        -> -
+    v1594 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1593] } -> -
+    v1595 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
+    v1596 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
+    v1597 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1598 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
+    v1599 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
+    v1600 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1601 ImmData(2560)                                    -> -
+    v1602 BinopI { op=add, lhs=v1601, rhs_imm=160 }        -> -
+    v1603 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1602] } -> -
+    v1604 ImmData(2304)                                    -> -
+    v1605 BinopI { op=add, lhs=v1604, rhs_imm=192 }        -> -
+    v1606 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1605] } -> -
+    v1607 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
+    v1608 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
+    v1609 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1610 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
+    v1611 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
+    v1612 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1613 ImmData(2560)                                    -> -
+    v1614 BinopI { op=add, lhs=v1613, rhs_imm=192 }        -> -
+    v1615 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1614] } -> -
+    v1616 ImmData(2304)                                    -> -
+    v1617 BinopI { op=add, lhs=v1616, rhs_imm=224 }        -> -
+    v1618 InlineAsm { template="vmovdqa %0,%%ymm1", ops=1, args=[v1617] } -> -
+    v1619 InlineAsm { template="vpsraw $4,%%ymm1,%%ymm3", ops=0, args=[] } -> -
+    v1620 InlineAsm { template="vpand %%ymm7,%%ymm1,%%ymm1", ops=0, args=[] } -> -
+    v1621 InlineAsm { template="vpand %%ymm7,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1622 InlineAsm { template="vpshufb %%ymm1,%%ymm4,%%ymm1", ops=0, args=[] } -> -
+    v1623 InlineAsm { template="vpshufb %%ymm3,%%ymm5,%%ymm3", ops=0, args=[] } -> -
+    v1624 InlineAsm { template="vpxor %%ymm1,%%ymm3,%%ymm3", ops=0, args=[] } -> -
+    v1625 ImmData(2560)                                    -> -
+    v1626 BinopI { op=add, lhs=v1625, rhs_imm=224 }        -> -
+    v1627 InlineAsm { template="vmovdqa %%ymm3,%0", ops=1, args=[v1626] } -> -
+    v1628 InlineAsm { template="vzeroupper", ops=0, args=[] } -> -
+    v1629 Imm(0)                                           -> -
+    v1630 Imm(195)                                         -> -
+    v1631 ImmData(2304)                                    -> x11
+    v1632 Imm(0)                                           -> x10
     terminator Jmp(b190)
   block 183  start_pc=0
-    v1640 ImmData(2560)                                    -> x0
-    v1641 Binop { op=add, lhs=v1640, rhs=v1638 }           -> -
-    v1642 LoadIndexed { base=v1640, index=v1638, scale=1, kind=U8 } -> x11
-    v1643 ImmData(2304)                                    -> x0
-    v1644 Binop { op=add, lhs=v1643, rhs=v1638 }           -> -
-    v1645 LoadIndexed { base=v1643, index=v1638, scale=1, kind=U8 } -> x0
-    v1646 Imm(195)                                         -> x1
-    v1647 Imm(0)                                           -> x6
+    v1638 ImmData(2560)                                    -> x0
+    v1639 Binop { op=add, lhs=v1638, rhs=v1636 }           -> -
+    v1640 LoadIndexed { base=v1638, index=v1636, scale=1, kind=U8 } -> x3
+    v1641 ImmData(2304)                                    -> -
+    v1642 Binop { op=add, lhs=v1631, rhs=v1636 }           -> -
+    v1643 LoadIndexed { base=v1631, index=v1636, scale=1, kind=U8 } -> x0
+    v1644 Imm(195)                                         -> x1
+    v1645 Imm(0)                                           -> x6
     terminator Jmp(b187)
   block 184  start_pc=0
     v1989 BinopI { op=and, lhs=v1987, rhs_imm=255 }        -> -
@@ -2008,7 +2006,7 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v2005 BinopI { op=and, lhs=v1986, rhs_imm=128 }        -> -
     v2006 Imm(29)                                          -> x8
     v2007 BinopI { op=and, lhs=v1986, rhs_imm=128 }        -> x0
-    v2008 Select { cond=v2007, a=v2006, b=v1647, kind=I64 } -> x8
+    v2008 Select { cond=v2007, a=v2006, b=v1645, kind=I64 } -> x8
     terminator Jmp(b186)
   block 186  start_pc=0
     v2011 Copy { value=v2008, fp=false }                   -> -
@@ -2019,28 +2017,28 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v2016 BinopI { op=shru, lhs=v1987, rhs_imm=1 }         -> x1
     terminator Jmp(b187)
   block 187  start_pc=0
-    v1985 Phi { incoming=[b183:v1647, b186:v1993], kind=I64 } -> x2
-    v1986 Phi { incoming=[b183:v1645, b186:v2013], kind=I64 } -> x0
-    v1987 Phi { incoming=[b183:v1646, b186:v2016], kind=I64 } -> x1
+    v1985 Phi { incoming=[b183:v1645, b186:v1993], kind=I64 } -> x2
+    v1986 Phi { incoming=[b183:v1643, b186:v2013], kind=I64 } -> x0
+    v1987 Phi { incoming=[b183:v1644, b186:v2016], kind=I64 } -> x1
     v1988 BinopI { op=and, lhs=v1987, rhs_imm=255 }        -> -
     terminator Bz { cond=v1987, target=b188, fall=b184 }
   block 188  start_pc=0
     v1994 BinopI { op=and, lhs=v1985, rhs_imm=255 }        -> -
     v1995 BinopI { op=and, lhs=v1985, rhs_imm=255 }        -> -
-    v1996 Binop { op=ne, lhs=v1642, rhs=v1985 }            -> x0 [cmp32]
+    v1996 Binop { op=ne, lhs=v1640, rhs=v1985 }            -> x0 [cmp32]
     terminator Bz { cond=v1996, target=b189, fall=b221 }
   block 189  start_pc=0
-    v1653 BinopI { op=add, lhs=v1638, rhs_imm=1 }          -> x10
+    v1651 BinopI { op=add, lhs=v1636, rhs_imm=1 }          -> x10
     terminator Jmp(b190)
   block 190  start_pc=0
-    v1638 Phi { incoming=[b182:v1634, b189:v1653], kind=I64 } -> x10
-    v1639 BinopI { op=ult, lhs=v1638, rhs_imm=256 }        -> x0 [cmp32]
-    terminator Bz { cond=v1639, target=b191, fall=b183 }
+    v1636 Phi { incoming=[b182:v1632, b189:v1651], kind=I64 } -> x10
+    v1637 BinopI { op=ult, lhs=v1636, rhs_imm=256 }        -> x0 [cmp32]
+    terminator Bz { cond=v1637, target=b191, fall=b183 }
   block 191  start_pc=0
-    v1648 Imm(0)                                           -> -
-    v1649 Imm(0)                                           -> -
-    v1650 BinopI { op=lt, lhs=v2240, rhs_imm=2 }           -> x0 [cmp32]
-    terminator Bz { cond=v1650, target=b193, fall=b192 }
+    v1646 Imm(0)                                           -> -
+    v1647 Imm(0)                                           -> -
+    v1648 BinopI { op=lt, lhs=v2240, rhs_imm=2 }           -> x0 [cmp32]
+    terminator Bz { cond=v1648, target=b193, fall=b192 }
   block 192  start_pc=0
     v273 Imm(0)                                           -> x0
     terminator Return(v273)
@@ -2267,116 +2265,118 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v482 InlineAsm { template="vmovntdq %%zmm4,%0", ops=1, args=[v481] } -> -
     v483 InlineAsm { template="sfence", ops=0, args=[] }  -> -
     v484 InlineAsm { template="vzeroupper", ops=0, args=[] } -> -
-    v485 ImmData(128)                                     -> x0
+    v485 ImmData(128)                                     -> x1
     v486 Imm(4)                                           -> -
     v487 Imm(1024)                                        -> -
-    v488 BinopI { op=add, lhs=v485, rhs_imm=1024 }        -> x1
+    v488 BinopI { op=add, lhs=v485, rhs_imm=1024 }        -> -
     v489 ImmData(1664)                                    -> x2
     v490 Imm(0)                                           -> x0
     terminator Jmp(b203)
   block 201  start_pc=0
-    v1656 Binop { op=add, lhs=v488, rhs=v1654 }            -> -
-    v1657 LoadIndexed { base=v488, index=v1654, scale=1, kind=U8 } -> x6
-    v1658 Binop { op=add, lhs=v489, rhs=v1654 }            -> -
-    v1659 LoadIndexed { base=v489, index=v1654, scale=1, kind=U8 } -> x7
-    v1660 Binop { op=ne, lhs=v1657, rhs=v1659 }            -> x6 [cmp32]
-    terminator Bz { cond=v1660, target=b202, fall=b220 }
+    v1654 Binop { op=add, lhs=v488, rhs=v1652 }            -> -
+    v1655 LoadIndexed { base=v485, index=v1652, scale=1, disp=1024, kind=U8 } -> x6
+    v1656 Binop { op=add, lhs=v489, rhs=v1652 }            -> -
+    v1657 LoadIndexed { base=v489, index=v1652, scale=1, kind=U8 } -> x7
+    v1658 Binop { op=ne, lhs=v1655, rhs=v1657 }            -> x6 [cmp32]
+    terminator Bz { cond=v1658, target=b202, fall=b220 }
   block 202  start_pc=0
-    v1670 BinopI { op=add, lhs=v1654, rhs_imm=1 }          -> x0
+    v1668 BinopI { op=add, lhs=v1652, rhs_imm=1 }          -> x0
     terminator Jmp(b203)
   block 203  start_pc=0
-    v1654 Phi { incoming=[b200:v490, b202:v1670], kind=I64 } -> x0
-    v1655 BinopI { op=ult, lhs=v1654, rhs_imm=256 }        -> x6 [cmp32]
-    terminator Bz { cond=v1655, target=b204, fall=b201 }
+    v1652 Phi { incoming=[b200:v490, b202:v1668], kind=I64 } -> x0
+    v1653 BinopI { op=ult, lhs=v1652, rhs_imm=256 }        -> x6 [cmp32]
+    terminator Bz { cond=v1653, target=b204, fall=b201 }
   block 204  start_pc=0
-    v1661 Imm(0)                                           -> -
-    v1662 ImmData(128)                                     -> x0
-    v1663 Imm(5)                                           -> -
-    v1664 Imm(1280)                                        -> -
-    v1665 BinopI { op=add, lhs=v1662, rhs_imm=1280 }       -> x1
-    v1666 ImmData(1920)                                    -> x2
-    v1667 Imm(0)                                           -> x0
+    v1659 Imm(0)                                           -> -
+    v1660 ImmData(128)                                     -> x1
+    v1661 Imm(5)                                           -> -
+    v1662 Imm(1280)                                        -> -
+    v1663 BinopI { op=add, lhs=v1660, rhs_imm=1280 }       -> -
+    v1664 ImmData(1920)                                    -> x2
+    v1665 Imm(0)                                           -> x0
     terminator Jmp(b207)
   block 205  start_pc=0
-    v1673 Binop { op=add, lhs=v1665, rhs=v1671 }           -> -
-    v1674 LoadIndexed { base=v1665, index=v1671, scale=1, kind=U8 } -> x6
-    v1675 Binop { op=add, lhs=v1666, rhs=v1671 }           -> -
-    v1676 LoadIndexed { base=v1666, index=v1671, scale=1, kind=U8 } -> x7
-    v1677 Binop { op=ne, lhs=v1674, rhs=v1676 }            -> x6 [cmp32]
-    terminator Bz { cond=v1677, target=b206, fall=b219 }
+    v1671 Binop { op=add, lhs=v1663, rhs=v1669 }           -> -
+    v1672 LoadIndexed { base=v1660, index=v1669, scale=1, disp=1280, kind=U8 } -> x6
+    v1673 Binop { op=add, lhs=v1664, rhs=v1669 }           -> -
+    v1674 LoadIndexed { base=v1664, index=v1669, scale=1, kind=U8 } -> x7
+    v1675 Binop { op=ne, lhs=v1672, rhs=v1674 }            -> x6 [cmp32]
+    terminator Bz { cond=v1675, target=b206, fall=b219 }
   block 206  start_pc=0
-    v1737 BinopI { op=add, lhs=v1671, rhs_imm=1 }          -> x0
+    v1737 BinopI { op=add, lhs=v1669, rhs_imm=1 }          -> x0
     terminator Jmp(b207)
   block 207  start_pc=0
-    v1671 Phi { incoming=[b204:v1667, b206:v1737], kind=I64 } -> x0
-    v1672 BinopI { op=ult, lhs=v1671, rhs_imm=256 }        -> x6 [cmp32]
-    terminator Bz { cond=v1672, target=b208, fall=b205 }
+    v1669 Phi { incoming=[b204:v1665, b206:v1737], kind=I64 } -> x0
+    v1670 BinopI { op=ult, lhs=v1669, rhs_imm=256 }        -> x6 [cmp32]
+    terminator Bz { cond=v1670, target=b208, fall=b205 }
   block 208  start_pc=0
-    v1678 Imm(0)                                           -> -
-    v1679 ImmData(64)                                      -> -
-    v1680 InlineAsm { template="vpbroadcastb %0,%%zmm7", ops=1, args=[v1679] } -> -
-    v1681 ImmData(2240)                                    -> -
-    v1682 InlineAsm { template="vbroadcasti64x2 %0,%%zmm4", ops=1, args=[v1681] } -> -
-    v1683 ImmData(2256)                                    -> -
-    v1684 InlineAsm { template="vbroadcasti64x2 %0,%%zmm5", ops=1, args=[v1683] } -> -
-    v1685 ImmData(2304)                                    -> -
-    v1686 InlineAsm { template="vmovdqa64 %0,%%zmm1", ops=1, args=[v1685] } -> -
-    v1687 InlineAsm { template="vpsraw $4,%%zmm1,%%zmm3", ops=0, args=[] } -> -
-    v1688 InlineAsm { template="vpandq %%zmm7,%%zmm1,%%zmm1", ops=0, args=[] } -> -
-    v1689 InlineAsm { template="vpandq %%zmm7,%%zmm3,%%zmm3", ops=0, args=[] } -> -
-    v1690 InlineAsm { template="vpshufb %%zmm1,%%zmm4,%%zmm1", ops=0, args=[] } -> -
-    v1691 InlineAsm { template="vpshufb %%zmm3,%%zmm5,%%zmm3", ops=0, args=[] } -> -
-    v1692 InlineAsm { template="vpxorq %%zmm1,%%zmm3,%%zmm3", ops=0, args=[] } -> -
-    v1693 ImmData(2560)                                    -> -
-    v1694 InlineAsm { template="vmovdqa64 %%zmm3,%0", ops=1, args=[v1693] } -> -
-    v1695 ImmData(2304)                                    -> -
-    v1696 BinopI { op=add, lhs=v1695, rhs_imm=64 }         -> -
-    v1697 InlineAsm { template="vmovdqa64 %0,%%zmm1", ops=1, args=[v1696] } -> -
-    v1698 InlineAsm { template="vpsraw $4,%%zmm1,%%zmm3", ops=0, args=[] } -> -
-    v1699 InlineAsm { template="vpandq %%zmm7,%%zmm1,%%zmm1", ops=0, args=[] } -> -
-    v1700 InlineAsm { template="vpandq %%zmm7,%%zmm3,%%zmm3", ops=0, args=[] } -> -
-    v1701 InlineAsm { template="vpshufb %%zmm1,%%zmm4,%%zmm1", ops=0, args=[] } -> -
-    v1702 InlineAsm { template="vpshufb %%zmm3,%%zmm5,%%zmm3", ops=0, args=[] } -> -
-    v1703 InlineAsm { template="vpxorq %%zmm1,%%zmm3,%%zmm3", ops=0, args=[] } -> -
-    v1704 ImmData(2560)                                    -> -
-    v1705 BinopI { op=add, lhs=v1704, rhs_imm=64 }         -> -
-    v1706 InlineAsm { template="vmovdqa64 %%zmm3,%0", ops=1, args=[v1705] } -> -
-    v1707 ImmData(2304)                                    -> -
-    v1708 BinopI { op=add, lhs=v1707, rhs_imm=128 }        -> -
-    v1709 InlineAsm { template="vmovdqa64 %0,%%zmm1", ops=1, args=[v1708] } -> -
-    v1710 InlineAsm { template="vpsraw $4,%%zmm1,%%zmm3", ops=0, args=[] } -> -
-    v1711 InlineAsm { template="vpandq %%zmm7,%%zmm1,%%zmm1", ops=0, args=[] } -> -
-    v1712 InlineAsm { template="vpandq %%zmm7,%%zmm3,%%zmm3", ops=0, args=[] } -> -
-    v1713 InlineAsm { template="vpshufb %%zmm1,%%zmm4,%%zmm1", ops=0, args=[] } -> -
-    v1714 InlineAsm { template="vpshufb %%zmm3,%%zmm5,%%zmm3", ops=0, args=[] } -> -
-    v1715 InlineAsm { template="vpxorq %%zmm1,%%zmm3,%%zmm3", ops=0, args=[] } -> -
-    v1716 ImmData(2560)                                    -> -
-    v1717 BinopI { op=add, lhs=v1716, rhs_imm=128 }        -> -
-    v1718 InlineAsm { template="vmovdqa64 %%zmm3,%0", ops=1, args=[v1717] } -> -
-    v1719 ImmData(2304)                                    -> -
-    v1720 BinopI { op=add, lhs=v1719, rhs_imm=192 }        -> -
-    v1721 InlineAsm { template="vmovdqa64 %0,%%zmm1", ops=1, args=[v1720] } -> -
-    v1722 InlineAsm { template="vpsraw $4,%%zmm1,%%zmm3", ops=0, args=[] } -> -
-    v1723 InlineAsm { template="vpandq %%zmm7,%%zmm1,%%zmm1", ops=0, args=[] } -> -
-    v1724 InlineAsm { template="vpandq %%zmm7,%%zmm3,%%zmm3", ops=0, args=[] } -> -
-    v1725 InlineAsm { template="vpshufb %%zmm1,%%zmm4,%%zmm1", ops=0, args=[] } -> -
-    v1726 InlineAsm { template="vpshufb %%zmm3,%%zmm5,%%zmm3", ops=0, args=[] } -> -
-    v1727 InlineAsm { template="vpxorq %%zmm1,%%zmm3,%%zmm3", ops=0, args=[] } -> -
-    v1728 ImmData(2560)                                    -> -
-    v1729 BinopI { op=add, lhs=v1728, rhs_imm=192 }        -> -
-    v1730 InlineAsm { template="vmovdqa64 %%zmm3,%0", ops=1, args=[v1729] } -> -
-    v1731 InlineAsm { template="vzeroupper", ops=0, args=[] } -> -
-    v1732 Imm(0)                                           -> -
-    v1733 Imm(195)                                         -> -
+    v1676 Imm(0)                                           -> -
+    v1677 ImmData(64)                                      -> -
+    v1678 InlineAsm { template="vpbroadcastb %0,%%zmm7", ops=1, args=[v1677] } -> -
+    v1679 ImmData(2240)                                    -> -
+    v1680 InlineAsm { template="vbroadcasti64x2 %0,%%zmm4", ops=1, args=[v1679] } -> -
+    v1681 ImmData(2256)                                    -> -
+    v1682 InlineAsm { template="vbroadcasti64x2 %0,%%zmm5", ops=1, args=[v1681] } -> -
+    v1683 ImmData(2304)                                    -> -
+    v1684 InlineAsm { template="vmovdqa64 %0,%%zmm1", ops=1, args=[v1683] } -> -
+    v1685 InlineAsm { template="vpsraw $4,%%zmm1,%%zmm3", ops=0, args=[] } -> -
+    v1686 InlineAsm { template="vpandq %%zmm7,%%zmm1,%%zmm1", ops=0, args=[] } -> -
+    v1687 InlineAsm { template="vpandq %%zmm7,%%zmm3,%%zmm3", ops=0, args=[] } -> -
+    v1688 InlineAsm { template="vpshufb %%zmm1,%%zmm4,%%zmm1", ops=0, args=[] } -> -
+    v1689 InlineAsm { template="vpshufb %%zmm3,%%zmm5,%%zmm3", ops=0, args=[] } -> -
+    v1690 InlineAsm { template="vpxorq %%zmm1,%%zmm3,%%zmm3", ops=0, args=[] } -> -
+    v1691 ImmData(2560)                                    -> -
+    v1692 InlineAsm { template="vmovdqa64 %%zmm3,%0", ops=1, args=[v1691] } -> -
+    v1693 ImmData(2304)                                    -> -
+    v1694 BinopI { op=add, lhs=v1693, rhs_imm=64 }         -> -
+    v1695 InlineAsm { template="vmovdqa64 %0,%%zmm1", ops=1, args=[v1694] } -> -
+    v1696 InlineAsm { template="vpsraw $4,%%zmm1,%%zmm3", ops=0, args=[] } -> -
+    v1697 InlineAsm { template="vpandq %%zmm7,%%zmm1,%%zmm1", ops=0, args=[] } -> -
+    v1698 InlineAsm { template="vpandq %%zmm7,%%zmm3,%%zmm3", ops=0, args=[] } -> -
+    v1699 InlineAsm { template="vpshufb %%zmm1,%%zmm4,%%zmm1", ops=0, args=[] } -> -
+    v1700 InlineAsm { template="vpshufb %%zmm3,%%zmm5,%%zmm3", ops=0, args=[] } -> -
+    v1701 InlineAsm { template="vpxorq %%zmm1,%%zmm3,%%zmm3", ops=0, args=[] } -> -
+    v1702 ImmData(2560)                                    -> -
+    v1703 BinopI { op=add, lhs=v1702, rhs_imm=64 }         -> -
+    v1704 InlineAsm { template="vmovdqa64 %%zmm3,%0", ops=1, args=[v1703] } -> -
+    v1705 ImmData(2304)                                    -> -
+    v1706 BinopI { op=add, lhs=v1705, rhs_imm=128 }        -> -
+    v1707 InlineAsm { template="vmovdqa64 %0,%%zmm1", ops=1, args=[v1706] } -> -
+    v1708 InlineAsm { template="vpsraw $4,%%zmm1,%%zmm3", ops=0, args=[] } -> -
+    v1709 InlineAsm { template="vpandq %%zmm7,%%zmm1,%%zmm1", ops=0, args=[] } -> -
+    v1710 InlineAsm { template="vpandq %%zmm7,%%zmm3,%%zmm3", ops=0, args=[] } -> -
+    v1711 InlineAsm { template="vpshufb %%zmm1,%%zmm4,%%zmm1", ops=0, args=[] } -> -
+    v1712 InlineAsm { template="vpshufb %%zmm3,%%zmm5,%%zmm3", ops=0, args=[] } -> -
+    v1713 InlineAsm { template="vpxorq %%zmm1,%%zmm3,%%zmm3", ops=0, args=[] } -> -
+    v1714 ImmData(2560)                                    -> -
+    v1715 BinopI { op=add, lhs=v1714, rhs_imm=128 }        -> -
+    v1716 InlineAsm { template="vmovdqa64 %%zmm3,%0", ops=1, args=[v1715] } -> -
+    v1717 ImmData(2304)                                    -> -
+    v1718 BinopI { op=add, lhs=v1717, rhs_imm=192 }        -> -
+    v1719 InlineAsm { template="vmovdqa64 %0,%%zmm1", ops=1, args=[v1718] } -> -
+    v1720 InlineAsm { template="vpsraw $4,%%zmm1,%%zmm3", ops=0, args=[] } -> -
+    v1721 InlineAsm { template="vpandq %%zmm7,%%zmm1,%%zmm1", ops=0, args=[] } -> -
+    v1722 InlineAsm { template="vpandq %%zmm7,%%zmm3,%%zmm3", ops=0, args=[] } -> -
+    v1723 InlineAsm { template="vpshufb %%zmm1,%%zmm4,%%zmm1", ops=0, args=[] } -> -
+    v1724 InlineAsm { template="vpshufb %%zmm3,%%zmm5,%%zmm3", ops=0, args=[] } -> -
+    v1725 InlineAsm { template="vpxorq %%zmm1,%%zmm3,%%zmm3", ops=0, args=[] } -> -
+    v1726 ImmData(2560)                                    -> -
+    v1727 BinopI { op=add, lhs=v1726, rhs_imm=192 }        -> -
+    v1728 InlineAsm { template="vmovdqa64 %%zmm3,%0", ops=1, args=[v1727] } -> -
+    v1729 InlineAsm { template="vzeroupper", ops=0, args=[] } -> -
+    v1730 Imm(0)                                           -> -
+    v1731 Imm(195)                                         -> -
+    v1732 ImmData(2304)                                    -> x10
+    v1733 ImmData(2560)                                    -> x11
     v1734 Imm(0)                                           -> x8
     terminator Jmp(b216)
   block 209  start_pc=0
-    v1740 ImmData(2560)                                    -> x0
-    v1741 Binop { op=add, lhs=v1740, rhs=v1738 }           -> -
-    v1742 LoadIndexed { base=v1740, index=v1738, scale=1, kind=U8 } -> x10
-    v1743 ImmData(2304)                                    -> x0
-    v1744 Binop { op=add, lhs=v1743, rhs=v1738 }           -> -
-    v1745 LoadIndexed { base=v1743, index=v1738, scale=1, kind=U8 } -> x0
+    v1740 ImmData(2560)                                    -> -
+    v1741 Binop { op=add, lhs=v1733, rhs=v1738 }           -> -
+    v1742 LoadIndexed { base=v1733, index=v1738, scale=1, kind=U8 } -> x3
+    v1743 ImmData(2304)                                    -> -
+    v1744 Binop { op=add, lhs=v1732, rhs=v1738 }           -> -
+    v1745 LoadIndexed { base=v1732, index=v1738, scale=1, kind=U8 } -> x0
     v1746 Imm(195)                                         -> x1
     v1747 Imm(0)                                           -> x6
     terminator Jmp(b213)
@@ -2437,21 +2437,21 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v1736 Imm(5)                                           -> x0
     terminator Return(v1736)
   block 220  start_pc=0
-    v1668 Imm(1)                                           -> -
-    v1669 Imm(4)                                           -> x0
-    terminator Return(v1669)
+    v1666 Imm(1)                                           -> -
+    v1667 Imm(4)                                           -> x0
+    terminator Return(v1667)
   block 221  start_pc=0
-    v1651 Imm(1)                                           -> -
-    v1652 Imm(3)                                           -> x0
-    terminator Return(v1652)
+    v1649 Imm(1)                                           -> -
+    v1650 Imm(3)                                           -> x0
+    terminator Return(v1650)
   block 222  start_pc=0
-    v1635 Imm(1)                                           -> -
-    v1636 Imm(2)                                           -> x0
-    terminator Return(v1636)
+    v1633 Imm(1)                                           -> -
+    v1634 Imm(2)                                           -> x0
+    terminator Return(v1634)
   block 223  start_pc=0
-    v1520 Imm(1)                                           -> -
-    v1521 Imm(1)                                           -> x0
-    terminator Return(v1521)
+    v1517 Imm(1)                                           -> -
+    v1518 Imm(1)                                           -> x0
+    terminator Return(v1518)
   block 224  start_pc=0
     v2160 Imm(1)                                           -> -
     v2161 Imm(0)                                           -> -
@@ -2628,7 +2628,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=__c5_entry
 fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 12, 13] fp_used=[]
+  spill_count=0 gpr_used=[3, 5, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
@@ -2641,45 +2641,48 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x12
+    v11  Extend { value=v10, kind=I32 }                   -> x5
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x13
+    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
     v15  Imm(0)                                           -> -
-    v16  ImmData(16)                                      -> -
+    v16  Imm(0)                                           -> -
     v17  Imm(0)                                           -> -
-    v18  Imm(0)                                           -> -
-    v19  BinopI { op=shl, lhs=v11, rhs_imm=3 }            -> x0
-    v20  Binop { op=add, lhs=v14, rhs=v19 }               -> x0
-    v21  BinopI { op=add, lhs=v20, rhs_imm=8 }            -> x0
-    v22  Store { addr=v16, disp=0, value=v21, kind=I64 pc_rel } -> -
-    v23  ImmData(0)                                       -> x0
-    v24  ImmData(0)                                       -> x1
-    v25  Binop { op=ne, lhs=v23, rhs=v24 }                -> x0
-    terminator Bz { cond=v25, target=b2, fall=b1 }
+    v18  BinopI { op=shl, lhs=v11, rhs_imm=3 }            -> x0
+    v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
+    v20  BinopI { op=add, lhs=v19, rhs_imm=8 }            -> x15
+    v21  Imm(0)                                           -> -
+    v22  ImmData(0)                                       -> x0
+    v23  Imm(0)                                           -> -
+    v24  Store { addr=v22, disp=0, value=v20, kind=I64 }  -> -
+    v25  ImmData(0)                                       -> x0
+    v26  ImmData(0)                                       -> x1
+    v27  Binop { op=ne, lhs=v25, rhs=v26 }                -> x0
+    terminator Bz { cond=v27, target=b2, fall=b1 }
   block 1  start_pc=0
-    v32  ImmCode(ent_pc=2)                                -> -
-    v33  Imm(0)                                           -> -
-    v34  CallExt { binding_idx=1, args=[v32, v33, v33], fp_arg_mask=0x0 } -> x0
+    v35  ImmCode(ent_pc=2)                                -> -
+    v36  Imm(0)                                           -> -
+    v37  CallExt { binding_idx=1, args=[v35, v36, v36], fp_arg_mask=0x0 } -> x0
     terminator Jmp(b2)
   block 2  start_pc=0
-    v35  ImmData(0)                                       -> x3
+    v38  ImmData(0)                                       -> x3
     terminator Jmp(b4)
   block 3  start_pc=0
-    v39  Load { addr=v36, disp=0, kind=I64 }              -> x0
-    v40  CallIndirect { target=v39, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v41  BinopI { op=add, lhs=v36, rhs_imm=8 }            -> x3
+    v42  Load { addr=v39, disp=0, kind=I64 }              -> x0
+    v43  CallIndirect { target=v42, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v44  BinopI { op=add, lhs=v39, rhs_imm=8 }            -> x3
     terminator Jmp(b4)
   block 4  start_pc=0
-    v36  Phi { incoming=[b2:v35, b3:v41], kind=I64 }      -> x3
-    v37  ImmData(0)                                       -> x0
-    v38  Binop { op=ne, lhs=v36, rhs=v37 }                -> x0
-    terminator Bz { cond=v38, target=b5, fall=b3 }
+    v39  Phi { incoming=[b2:v38, b3:v44], kind=I64 }      -> x3
+    v40  ImmData(0)                                       -> x0
+    v41  Binop { op=ne, lhs=v39, rhs=v40 }                -> x0
+    terminator Bz { cond=v41, target=b5, fall=b3 }
   block 5  start_pc=0
-    v26  Imm(0)                                           -> -
-    v27  Imm(0)                                           -> -
-    v28  Call { target_pc=7, args=[v11, v14], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x7
-    v29  Extend { value=v28, kind=I32 }                   -> -
-    v30  Extend { value=v28, kind=I32 }                   -> -
-    v31  CallExt { binding_idx=0, args=[v28], fp_arg_mask=0x0 } -> x0
+    v28  Imm(0)                                           -> -
+    v29  Imm(0)                                           -> -
+    v30  Imm(0)                                           -> -
+    v31  Call { target_pc=7, args=[v11, v14, v20], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x7
+    v32  Extend { value=v31, kind=I32 }                   -> -
+    v33  Extend { value=v31, kind=I32 }                   -> -
+    v34  CallExt { binding_idx=0, args=[v31], fp_arg_mask=0x0 } -> x0
     terminator Return

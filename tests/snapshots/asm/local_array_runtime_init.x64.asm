@@ -31,8 +31,8 @@ Disassembly of section .text:
                	movl	$0x5678, %eax           # imm = 0x5678
                	movw	%ax, <rip> # <addr>
                	movzwq	<rip>, %rcx # <addr>
-               	imulq	$0x3e8, %rcx, %rcx      # imm = 0x3E8
-               	addq	%rcx, %rax
+               	imull	$0x3e8, %ecx, %ecx      # imm = 0x3E8
+               	addl	%ecx, %eax
                	cmpl	$0x477198, %eax         # imm = 0x477198
                	je	<addr>
                	movl	$0x1, %eax

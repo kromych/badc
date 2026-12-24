@@ -1,4 +1,4 @@
-//! Control-flow, defer, `@naked`, stack-size, switch/`$switch`, reachability, and stack-escape checks.
+//! Control-flow, defer, `@naked`, stack-size, switch, reachability, and stack-escape checks.
 
 use alloc::collections::BTreeSet;
 use alloc::format;
@@ -161,7 +161,7 @@ impl Analyzer {
             return true;
         }
         let mut cur = tid;
-        for _ in 0..16 {
+        for _ in 0..self.types.len() {
             match &self.types.get(cur).kind {
                 TypeKind::Distinct {
                     inner, is_inline, ..
@@ -525,332 +525,6 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn validate_ct_switch<T>(
-        &mut self,
-        expr: Option<&Expr>,
-        cases: &[(Vec<CasePattern>, Vec<T>)],
-        span: Span,
-    ) {
-        let Some(scrut) = expr else {
-            return;
-        };
-        let err_mark = self.errors.len();
-        let scrut_eval = self.eval_const_typed(scrut);
-        if self.errors.len() > err_mark {
-            return;
-        }
-        let Some((sty, sv)) = scrut_eval else {
-            if let Some(tid) = self.try_resolve_expr_as_type_id(scrut) {
-                self.validate_ct_type_switch_cases(cases, Some(tid));
-                return;
-            }
-            self.err(
-                scrut.span,
-                "Compile time switch expression must evaluate to a constant.",
-            );
-            return;
-        };
-        if matches!(sv, ConstVal::List(_) | ConstVal::Member { .. })
-            || matches!(
-                self.types.get(self.types.unwrap_distinct(sty)).kind,
-                TypeKind::Struct(_) | TypeKind::Array { .. } | TypeKind::Vector { .. }
-            )
-        {
-            self.err(
-                scrut.span,
-                "Only types, strings, enums, integers, floats and booleans may be used in a '$switch'.",
-            );
-            return;
-        }
-        if matches!(sv, ConstVal::Typeid(_)) {
-            let init_tid = if let ConstVal::Typeid(raw) = sv {
-                self.find_type_by_stable_id(raw)
-            } else {
-                None
-            };
-            self.validate_ct_type_switch_cases(cases, init_tid);
-            return;
-        }
-
-        let unw_sty = self.types.unwrap_distinct(sty);
-        let is_int_or_enum =
-            self.types.is_int(unw_sty) || matches!(self.types.get(unw_sty).kind, TypeKind::Enum(_));
-        let is_unsigned_int = self
-            .types
-            .int_info(self.types.underlying_repr(unw_sty))
-            .is_some_and(|(_, signed)| !signed);
-        let mut int_ranges: Vec<(i128, i128)> = Vec::new();
-        let mut uint_ranges: Vec<(u128, u128)> = Vec::new();
-        let mut seen_strs: BTreeSet<Vec<u8>> = BTreeSet::new();
-        let mut seen_bools: BTreeSet<bool> = BTreeSet::new();
-        let mut seen_floats: BTreeSet<u64> = BTreeSet::new();
-
-        for (pats, _) in cases {
-            for p in pats {
-                match p {
-                    CasePattern::Range(lo, hi) => {
-                        if !is_int_or_enum {
-                            self.err(
-                                lo.span.merge(hi.span),
-                                "$case ranges are only allowed for integers or enums.",
-                            );
-                            continue;
-                        }
-                        let (Some((lty, lv)), Some((hty, hv))) =
-                            (self.eval_const_typed(lo), self.eval_const_typed(hi))
-                        else {
-                            self.err(lo.span, "$case range bounds must be constant integers.");
-                            continue;
-                        };
-                        if !self.ct_case_type_matches(unw_sty, lty, &lv)
-                            || !self.ct_case_type_matches(unw_sty, hty, &hv)
-                        {
-                            self.err(
-                                lo.span.merge(hi.span),
-                                format!(
-                                    "$case value does not match '$switch' type '{}'.",
-                                    self.types.type_name(sty)
-                                ),
-                            );
-                            continue;
-                        }
-                        if is_unsigned_int {
-                            let (Some(a), Some(b)) = (const_to_u128(&lv), const_to_u128(&hv))
-                            else {
-                                continue;
-                            };
-                            if a > b {
-                                self.err(lo.span.merge(hi.span), "Invalid '$case' range.");
-                            } else if uint_ranges.iter().any(|&(x, y)| a <= y && b >= x) {
-                                self.err(
-                                    lo.span.merge(hi.span),
-                                    format!("'{a}' appears more than once in '$switch'."),
-                                );
-                            } else {
-                                uint_ranges.push((a, b));
-                            }
-                        } else {
-                            let (Some(a), Some(b)) = (const_to_i128(&lv), const_to_i128(&hv))
-                            else {
-                                continue;
-                            };
-                            if a > b {
-                                self.err(lo.span.merge(hi.span), "Invalid '$case' range.");
-                            } else if int_ranges.iter().any(|&(x, y)| a <= y && b >= x) {
-                                self.err(
-                                    lo.span.merge(hi.span),
-                                    format!("'{a}' appears more than once in '$switch'."),
-                                );
-                            } else {
-                                int_ranges.push((a, b));
-                            }
-                        }
-                    }
-                    CasePattern::Single(ce) => {
-                        if let Some((cty, cv)) = self.eval_const_typed(ce) {
-                            if !self.ct_case_type_matches(unw_sty, cty, &cv) {
-                                self.err(
-                                    ce.span,
-                                    format!(
-                                        "$case type '{}' does not match '$switch' type '{}'.",
-                                        self.types.type_name(cty),
-                                        self.types.type_name(sty)
-                                    ),
-                                );
-                                continue;
-                            }
-                            if is_int_or_enum {
-                                if is_unsigned_int {
-                                    if let Some(v) = const_to_u128(&cv) {
-                                        if uint_ranges.iter().any(|&(x, y)| v >= x && v <= y) {
-                                            self.err(
-                                                ce.span,
-                                                format!(
-                                                    "'{v}' appears more than once in '$switch'."
-                                                ),
-                                            );
-                                        } else {
-                                            uint_ranges.push((v, v));
-                                        }
-                                    }
-                                } else if let Some(v) = const_to_i128(&cv) {
-                                    if int_ranges.iter().any(|&(x, y)| v >= x && v <= y) {
-                                        self.err(
-                                            ce.span,
-                                            format!("'{v}' appears more than once in '$switch'."),
-                                        );
-                                    } else {
-                                        int_ranges.push((v, v));
-                                    }
-                                }
-                            } else if let ConstVal::String(b) | ConstVal::Bytes(b) = cv {
-                                if !seen_strs.insert(b) {
-                                    self.err(ce.span, "Duplicate '$case' value in '$switch'.");
-                                }
-                            } else if let ConstVal::Bool(b) = cv {
-                                if !seen_bools.insert(b) {
-                                    self.err(ce.span, "Duplicate '$case' value in '$switch'.");
-                                }
-                            } else if let ConstVal::Float(f) = cv {
-                                let bits = if f == 0.0 {
-                                    0.0f64.to_bits()
-                                } else {
-                                    f.to_bits()
-                                };
-                                if !seen_floats.insert(bits) {
-                                    self.err(ce.span, "Duplicate '$case' value in '$switch'.");
-                                }
-                            }
-                        } else if let ExprKind::Ident(ref vname) = ce.kind
-                            && let TypeKind::Enum(ref el) = self.types.get(unw_sty).kind
-                            && let Some(v) = el.variants.iter().find(|v| &v.name == vname)
-                        {
-                            let val = v.value;
-                            if int_ranges.iter().any(|&(x, y)| val >= x && val <= y) {
-                                self.err(
-                                    ce.span,
-                                    format!("'{vname}' appears more than once in '$switch'."),
-                                );
-                            } else {
-                                int_ranges.push((val, val));
-                            }
-                        }
-                    }
-                    CasePattern::Type(te) => {
-                        self.err(
-                            te.span,
-                            format!(
-                                "Unexpected type in '$case' for '$switch' of type '{}'.",
-                                self.types.type_name(sty)
-                            ),
-                        );
-                    }
-                }
-            }
-        }
-        let _ = span;
-    }
-
-    fn ct_case_type_matches(&self, scrut_unw: TypeId, case_ty: TypeId, cv: &ConstVal) -> bool {
-        let cu = self.types.unwrap_distinct(case_ty);
-        if self.types.is_int(scrut_unw)
-            || matches!(self.types.get(scrut_unw).kind, TypeKind::Enum(_))
-        {
-            return (self.types.is_int(cu) || matches!(self.types.get(cu).kind, TypeKind::Enum(_)))
-                && matches!(cv, ConstVal::Int(_) | ConstVal::Uint(_));
-        }
-        if self.types.is_float(scrut_unw) {
-            return self.types.is_float(cu) || self.types.is_int(cu);
-        }
-        if self.types.is_bool(scrut_unw) {
-            return self.types.is_bool(cu) && matches!(cv, ConstVal::Bool(_));
-        }
-        if self.types.is_slice(scrut_unw) {
-            return matches!(cv, ConstVal::String(_) | ConstVal::Bytes(_));
-        }
-        true
-    }
-
-    fn validate_ct_type_switch_cases<T>(
-        &mut self,
-        cases: &[(Vec<CasePattern>, Vec<T>)],
-        _scrut_tid: Option<TypeId>,
-    ) {
-        let mut seen_tids: BTreeSet<u64> = BTreeSet::new();
-        for (pats, _) in cases {
-            for p in pats {
-                match p {
-                    CasePattern::Range(lo, hi) => {
-                        self.err(
-                            lo.span.merge(hi.span),
-                            "$case ranges are only allowed for integers or enums.",
-                        );
-                    }
-                    CasePattern::Type(te) => {
-                        let tid = self.resolve_type(te);
-                        let is_f128 = (tid == TypeId::DOUBLE
-                            && te.span.end.saturating_sub(te.span.start) == 8
-                            && matches!(
-                                te.kind,
-                                crate::c3::ast::TypeExprKind::Prim(
-                                    crate::c3::ast::PrimType::Double
-                                )
-                            ))
-                            || matches!(
-                                &te.kind,
-                                crate::c3::ast::TypeExprKind::Named { path, generic_args }
-                                    if generic_args.is_empty() && path.len() == 1 && path[0] == "float128"
-                            );
-                        let raw = if is_f128 {
-                            u64::MAX - 1
-                        } else {
-                            self.types.stable_typeid(tid)
-                        };
-                        if !seen_tids.insert(raw) {
-                            self.err(
-                                te.span,
-                                format!(
-                                    "'{}' appears more than once in '$switch'.",
-                                    self.types.type_name(tid)
-                                ),
-                            );
-                        }
-                    }
-                    CasePattern::Single(ce) => {
-                        if let Some(tid) = self.try_resolve_expr_as_type_id(ce) {
-                            let is_f128 = (tid == TypeId::DOUBLE
-                                && ce.span.end.saturating_sub(ce.span.start) == 8)
-                                || matches!(
-                                    &ce.kind,
-                                    ExprKind::Ident(n) if n == "float128"
-                                )
-                                || matches!(
-                                    &ce.kind,
-                                    ExprKind::TypeProp { ty, .. }
-                                        if matches!(
-                                            &ty.kind,
-                                            crate::c3::ast::TypeExprKind::Named { path, generic_args }
-                                                if generic_args.is_empty() && path.len() == 1 && path[0] == "float128"
-                                        )
-                                );
-                            let raw = if is_f128 {
-                                u64::MAX - 1
-                            } else {
-                                self.types.stable_typeid(tid)
-                            };
-                            if !seen_tids.insert(raw) {
-                                self.err(
-                                    ce.span,
-                                    format!(
-                                        "'{}' appears more than once in '$switch'.",
-                                        self.types.type_name(tid)
-                                    ),
-                                );
-                            }
-                        } else if let Some((_, ConstVal::Typeid(raw))) = self.eval_const_typed(ce) {
-                            if !seen_tids.insert(raw) {
-                                let tname = self
-                                    .find_type_by_stable_id(raw)
-                                    .map(|t| self.types.type_name(t))
-                                    .unwrap_or_else(|| String::from("type"));
-                                self.err(
-                                    ce.span,
-                                    format!("'{tname}' appears more than once in '$switch'."),
-                                );
-                            }
-                        } else {
-                            let got = self
-                                .eval_const_typed(ce)
-                                .map(|(t, _)| self.types.type_name(t))
-                                .unwrap_or_else(|| String::from("value"));
-                            self.err(ce.span, format!("A type was expected here not '{got}'."));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     pub(crate) fn check_fn_missing_return(&mut self, body: &[TypedStmt], span: Span) {
         if !self.stmts_always_exit_fn(body) {
             self.err(
@@ -1049,9 +723,9 @@ impl Analyzer {
             | TypedExprKind::Unary { expr: sub, .. }
             | TypedExprKind::Field { base: sub, .. } => self.expr_always_exits_fn(sub),
             TypedExprKind::ArrayLit(items) => items.iter().any(|it| self.expr_always_exits_fn(it)),
-            TypedExprKind::StructLit { fields } => fields
-                .iter()
-                .any(|(_, _, fe)| self.expr_always_exits_fn(fe)),
+            TypedExprKind::StructLit { fields } => {
+                fields.iter().any(|fi| self.expr_always_exits_fn(&fi.value))
+            }
             TypedExprKind::SliceMake { ptr, len } => {
                 self.expr_always_exits_fn(ptr) || self.expr_always_exits_fn(len)
             }
@@ -1272,18 +946,10 @@ fn direct_float_literal(e: &Expr) -> Option<f64> {
     }
 }
 
-fn const_to_i128(cv: &ConstVal) -> Option<i128> {
+pub(super) fn const_to_i128(cv: &ConstVal) -> Option<i128> {
     match cv {
         ConstVal::Int(v) => Some(*v),
         ConstVal::Uint(u) => Some(*u as i128),
-        _ => None,
-    }
-}
-
-fn const_to_u128(cv: &ConstVal) -> Option<u128> {
-    match cv {
-        ConstVal::Uint(u) => Some(*u),
-        ConstVal::Int(v) if *v >= 0 => Some(*v as u128),
         _ => None,
     }
 }
@@ -1501,7 +1167,7 @@ fn expr_any_jump(expr: &TypedExpr, mut on_stmt: impl FnMut(&TypedStmt) -> bool) 
             TypedExprKind::InterfaceCall { receiver, args, .. } => {
                 rec(receiver, on_stmt) || args.iter().any(|a| rec(a, on_stmt))
             }
-            TypedExprKind::StructLit { fields } => fields.iter().any(|(_, _, fe)| rec(fe, on_stmt)),
+            TypedExprKind::StructLit { fields } => fields.iter().any(|fi| rec(&fi.value, on_stmt)),
             TypedExprKind::ArrayLit(es) | TypedExprKind::Builtin { args: es, .. } => {
                 es.iter().any(|e| rec(e, on_stmt))
             }

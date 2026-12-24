@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
+use crate::badc_codegen::target::Target;
 
 use super::Analyzer;
 use crate::c3::ast::{BinaryOp, Expr, ExprKind};
@@ -55,6 +55,8 @@ impl Analyzer {
                     Target::MacOSAarch64 => 11,
                     Target::LinuxAarch64 | Target::LinuxX64 => 9,
                     Target::WindowsX64 | Target::WindowsAarch64 => 15,
+                    Target::Wasm32 | Target::Wasm64 => 1,
+                    Target::Wasm32Wasi | Target::Wasm64Wasi => 34,
                 };
                 return Some(ConstVal::Int(ord));
             }
@@ -62,24 +64,21 @@ impl Analyzer {
                 let ord = match self.target {
                     Target::LinuxX64 | Target::WindowsX64 => 32,
                     Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => 3,
+                    Target::Wasm32 | Target::Wasm32Wasi => 47,
+                    Target::Wasm64 | Target::Wasm64Wasi => 48,
                 };
                 return Some(ConstVal::Int(ord));
             }
             "C_SHORT_SIZE" => return Some(ConstVal::Int(16)),
             "C_INT_SIZE" => return Some(ConstVal::Int(32)),
             "C_LONG_SIZE" => {
-                let bits = match self.target {
-                    Target::WindowsX64 | Target::WindowsAarch64 => 32,
-                    _ => 64,
-                };
-                return Some(ConstVal::Int(bits));
+                return Some(ConstVal::Int((self.target.long_width_bytes() * 8) as i128));
             }
             "C_LONG_LONG_SIZE" => return Some(ConstVal::Int(64)),
-            "C_CHAR_IS_SIGNED" => {
-                let signed = !matches!(self.target, Target::LinuxAarch64 | Target::WindowsAarch64);
-                return Some(ConstVal::Bool(signed));
+            "C_CHAR_IS_SIGNED" => return Some(ConstVal::Bool(self.target.plain_char_signed())),
+            "REGISTER_SIZE" => {
+                return Some(ConstVal::Int((self.target.ptr_width_bytes() * 8) as i128));
             }
-            "REGISTER_SIZE" => return Some(ConstVal::Int(64)),
             "MAX_VECTOR_SIZE" => return Some(ConstVal::Int(512)),
             "COMPILER_OPT_LEVEL" => return Some(ConstVal::Int(0)),
             "MEMORY_ENVIRONMENT" => return Some(ConstVal::Int(0)),
@@ -193,11 +192,7 @@ impl Analyzer {
                         "Invalid codepoint in string: a 16-bit wide-string cannot accommodate codepoints over U+FFFF.",
                     );
                 }
-                let nul = args
-                    .get(1)
-                    .and_then(|e| self.eval_const_expr(e))
-                    .map(|cv| super::const_is_truthy(&cv))
-                    .unwrap_or(true);
+                let nul = self.wide_string_nul(args);
                 let mut units: Vec<ConstVal> = s
                     .encode_utf16()
                     .map(|u| ConstVal::Uint(u128::from(u)))
@@ -209,11 +204,7 @@ impl Analyzer {
             }
             "wstr32" => {
                 let s = self.eval_const_string(args.first()?)?;
-                let nul = args
-                    .get(1)
-                    .and_then(|e| self.eval_const_expr(e))
-                    .map(|cv| super::const_is_truthy(&cv))
-                    .unwrap_or(true);
+                let nul = self.wide_string_nul(args);
                 let mut units: Vec<ConstVal> = s
                     .chars()
                     .map(|c| ConstVal::Uint(u128::from(c as u32)))
@@ -292,6 +283,19 @@ impl Analyzer {
         None
     }
 
+    fn wide_string_nul(&mut self, args: &[Expr]) -> bool {
+        let Some(arg) = args.get(1) else {
+            return true;
+        };
+        match self.eval_const_expr(arg) {
+            Some(ConstVal::Bool(b)) => b,
+            _ => {
+                self.err(arg.span, "Expected a boolean compile time constant.");
+                false
+            }
+        }
+    }
+
     pub(crate) fn eval_const_string(&mut self, expr: &Expr) -> Option<String> {
         match self.eval_const_expr(expr)? {
             ConstVal::String(b) | ConstVal::Bytes(b) => String::from_utf8(b).ok(),
@@ -300,7 +304,7 @@ impl Analyzer {
     }
 
     pub(crate) fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> TypedExpr {
-        // Expand variadic macro splats (`$vasplat` / `...$vaarg`) in builtin arguments.
+        // Expand variadic macro splats (`...$vaarg`) in builtin arguments.
         let expanded_buf: Vec<Expr>;
         let args: &[Expr] = if args
             .iter()
@@ -404,70 +408,31 @@ impl Analyzer {
         }
 
         // 2. Wide string literals (`$$wstr16`, `$$wstr32`)
-        if name == "wstr16" {
-            let s = args
-                .first()
-                .and_then(|e| self.eval_const_string(e))
-                .unwrap_or_default();
-            if s.chars().any(|ch| (ch as u32) > 0xFFFF) {
-                self.err(
-                    span,
-                    "Invalid codepoint in string: a 16-bit wide-string cannot accommodate codepoints over U+FFFF.",
-                );
-            }
-            let nul = args
-                .get(1)
-                .and_then(|e| self.eval_const_expr(e))
-                .map(|cv| super::const_is_truthy(&cv))
-                .unwrap_or(true);
-            let mut units: Vec<TypedExpr> = s
-                .encode_utf16()
-                .map(|u| TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Uint(u128::from(u))),
-                    ty: TypeId::USHORT,
-                    span,
-                })
-                .collect();
-            if nul {
-                units.push(TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Uint(0)),
-                    ty: TypeId::USHORT,
-                    span,
-                });
-            }
-            let ty = self.types.make_array(TypeId::USHORT, units.len() as u64);
-            return TypedExpr {
-                kind: TypedExprKind::ArrayLit(units),
-                ty,
-                span,
+        if matches!(name, "wstr16" | "wstr32") {
+            let elem = if name == "wstr16" {
+                TypeId::USHORT
+            } else {
+                TypeId::UINT
             };
-        }
-        if name == "wstr32" {
-            let s = args
-                .first()
-                .and_then(|e| self.eval_const_string(e))
-                .unwrap_or_default();
-            let nul = args
-                .get(1)
-                .and_then(|e| self.eval_const_expr(e))
-                .map(|cv| super::const_is_truthy(&cv))
-                .unwrap_or(true);
-            let mut units: Vec<TypedExpr> = s
-                .chars()
-                .map(|c| TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Uint(u128::from(c as u32))),
-                    ty: TypeId::UINT,
+            let units = match self.eval_builtin_const(name, args, span) {
+                Some(ConstVal::List(units)) => units,
+                _ => {
+                    self.err(
+                        span,
+                        "You need a compile time constant string to convert to a wide string.",
+                    );
+                    Vec::new()
+                }
+            };
+            let ty = self.types.make_array(elem, units.len() as u64);
+            let units = units
+                .into_iter()
+                .map(|unit| TypedExpr {
+                    kind: TypedExprKind::Const(unit),
+                    ty: elem,
                     span,
                 })
                 .collect();
-            if nul {
-                units.push(TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Uint(0)),
-                    ty: TypeId::UINT,
-                    span,
-                });
-            }
-            let ty = self.types.make_array(TypeId::UINT, units.len() as u64);
             return TypedExpr {
                 kind: TypedExprKind::ArrayLit(units),
                 ty,
@@ -625,8 +590,13 @@ impl Analyzer {
                 if args.is_empty() || args.len() > 7 {
                     self.err(span, "$$syscall takes a number and up to 6 arguments");
                 }
-                if matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64) {
-                    self.err(span, "$$syscall is not supported on Windows targets");
+                if matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64)
+                    || self.target.is_wasm()
+                {
+                    self.err(
+                        span,
+                        "$$syscall is not supported on Windows or WebAssembly targets",
+                    );
                 }
                 let args = (args.iter())
                     .map(|a| {
@@ -970,6 +940,31 @@ impl Analyzer {
         }
     }
 
+    fn swizzle_index(&mut self, e: &Expr, len: u64) -> Option<u64> {
+        let idx = match self.eval_const_expr(e) {
+            Some(ConstVal::Int(n)) => u64::try_from(n).ok(),
+            Some(ConstVal::Uint(n)) => u64::try_from(n).ok(),
+            _ => {
+                self.err(
+                    e.span,
+                    "The swizzle positions must be compile time constants.",
+                );
+                return None;
+            }
+        };
+        let idx = idx.filter(|&i| i < len);
+        if idx.is_none() {
+            self.err(
+                e.span,
+                format!(
+                    "The swizzle position must be in the range 0-{}.",
+                    len.saturating_sub(1)
+                ),
+            );
+        }
+        idx
+    }
+
     fn check_vector_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
         match name {
             "veccomplt" | "veccomple" | "veccompeq" | "veccompgt" | "veccompge" | "veccompne"
@@ -1103,15 +1098,8 @@ impl Analyzer {
                 let vlid = self.alloc_local(String::from("__swz_v"), vty, false);
                 let mut lanes = Vec::new();
                 for idx_e in args.iter().skip(1) {
-                    let idx = self.eval_const_int(idx_e).unwrap_or(0);
-                    if idx >= 0 && (idx as u64) < len {
-                        lanes.push(self.vec_lane_expr((vlid, vty), elem, len, idx as u64, span));
-                    } else {
-                        lanes.push(TypedExpr {
-                            kind: TypedExprKind::Const(ConstVal::Int(0)),
-                            ty: elem,
-                            span,
-                        });
+                    if let Some(idx) = self.swizzle_index(idx_e, len) {
+                        lanes.push(self.vec_lane_expr((vlid, vty), elem, len, idx, span));
                     }
                 }
                 let out_ty = self.types.make_vector(elem, lanes.len().max(1) as u64);
@@ -1143,17 +1131,13 @@ impl Analyzer {
                 let (stmts, l1, l2) = self.materialize_vec_pair(v1, v2, span);
                 let mut lanes = Vec::new();
                 for idx_e in args.iter().skip(2) {
-                    let idx = self.eval_const_int(idx_e).unwrap_or(0);
-                    if idx >= 0 && (idx as u64) < len {
-                        lanes.push(self.vec_lane_expr(l1, elem, len, idx as u64, span));
-                    } else if idx >= 0 && (idx as u64) < len * 2 {
-                        lanes.push(self.vec_lane_expr(l2, elem, len, (idx as u64) - len, span));
-                    } else {
-                        lanes.push(TypedExpr {
-                            kind: TypedExprKind::Const(ConstVal::Int(0)),
-                            ty: elem,
-                            span,
-                        });
+                    if let Some(idx) = self.swizzle_index(idx_e, len * 2) {
+                        let (v, lane) = if idx < len {
+                            (l1, idx)
+                        } else {
+                            (l2, idx - len)
+                        };
+                        lanes.push(self.vec_lane_expr(v, elem, len, lane, span));
                     }
                 }
                 let out_ty = self.types.make_vector(elem, lanes.len().max(1) as u64);
@@ -2575,7 +2559,9 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
                     (_, ConstVal::GlobalSlice { len, .. }) => {
                         out.push_str(&format!("[{len} items]"));
                     }
-                    (_, ConstVal::GlobalValue(gid)) => out.push_str(&format!("g{gid}")),
+                    (_, ConstVal::GlobalValue { gid, offset, .. }) => {
+                        out.push_str(&format!("g{gid}+{offset}"));
+                    }
                     (_, ConstVal::Fn(fid)) => out.push_str(&format!("fn#{fid}")),
                     (_, ConstVal::Member { field_idx, .. }) => {
                         out.push_str(&format!("member#{field_idx}"))

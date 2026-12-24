@@ -19,7 +19,14 @@ use super::script_link::run_script_link;
 use super::vm::run_in_process;
 
 pub(crate) fn run() {
-    let raw: Vec<String> = std::env::args().collect();
+    let raw = super::rsp::expand(std::env::args().collect()).unwrap_or_else(|e| {
+        eprintln!("badc: error: {e}");
+        std::process::exit(1)
+    });
+    super::compile::set_thread_budget(None);
+    if let Ok(flags) = std::env::var("MAKEFLAGS") {
+        badc::use_jobserver(&flags);
+    }
 
     // Linker-driver dispatch: invoked as `ld` (argv[0]) or with a
     // leading `--ld`, the remaining arguments follow GNU ld's
@@ -47,7 +54,11 @@ pub(crate) fn run() {
     // Hare frontend dispatch: as `harec` (argv[0]), `--hare`, or direct `.ha` inputs.
     #[cfg(feature = "hare")]
     if let Some(skip) = super::hare::detect(&raw) {
-        std::process::exit(super::hare::run(&raw[skip..]));
+        let status = super::hare::run(&raw[skip..]);
+        if !super::exec_pending() {
+            std::process::exit(status);
+        }
+        return;
     }
 
     let mut cli = match parse_args(raw) {
@@ -65,8 +76,30 @@ pub(crate) fn run() {
             outln!("{}", print_file_name(&name));
             return;
         }
+        Ok(Parsed::VerifyRuntimeSets) => match super::runtime_sets::verify_runtime_sets() {
+            Ok(n) => {
+                outln!("badc: {n} embedded runtime sets match this binary's build");
+                return;
+            }
+            Err(e) => {
+                eprint_diagnostic(format!("badc: error: --verify-runtime-sets: {e}"));
+                std::process::exit(1);
+            }
+        },
+        Ok(Parsed::EmitRuntimeSets(dir)) => {
+            if let Err(e) = super::runtime_sets::emit_runtime_sets(&dir) {
+                eprint_diagnostic(format!("badc: error: --emit-runtime-sets: {e}"));
+                std::process::exit(1);
+            }
+            return;
+        }
         Err(e) => e.report(),
     };
+    super::diag::set_color(cli.color);
+    super::compile::set_thread_budget(cli.jobs);
+    if let Some(n) = cli.backend_threads {
+        badc::set_backend_threads(n);
+    }
     // What the command line itself raised, before any input is opened.
     for line in &cli.diagnostics {
         eprintln!("{line}");
@@ -230,6 +263,11 @@ fn dispatch(cli: Cli) {
         return;
     }
 
+    if cli.mode == Mode::DumpCLibrary {
+        out!("{}", badc::c_library_table(cli.target));
+        return;
+    }
+
     if cli.mode == Mode::DumpNativeLink {
         dump_native_link(&cli.positional[1..], cli.target);
         return;
@@ -290,6 +328,24 @@ fn dispatch(cli: Cli) {
     {
         let stdin = StdinSource::default();
         return super::c3::run_c3(cli, inputs, &stdin);
+    }
+    #[cfg(feature = "zig")]
+    if inputs
+        .sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_zig())
+    {
+        let stdin = StdinSource::default();
+        return super::zig::run_zig(cli, inputs, &stdin);
+    }
+    #[cfg(feature = "fortran")]
+    if inputs
+        .sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_fortran())
+    {
+        let stdin = StdinSource::default();
+        return super::fortran::run_fortran(cli, inputs, &stdin);
     }
     // The VM has no assembler: it walks SSA and never sees an assembled
     // section, so an asm unit would run as an empty program. Refuse it
@@ -397,6 +453,10 @@ fn dispatch(cli: Cli) {
     if cli.dump_prototypes && cli.mode != Mode::DumpPp {
         return dump_prototypes(&cli, &inputs, &stdin);
     }
+    #[cfg(feature = "zig")]
+    if cli.front.zig_translate_c && cli.mode != Mode::DumpPp {
+        return super::objects::zig_translate_c(&cli, &inputs, &stdin);
+    }
     if cli.dump_enumerators && cli.mode != Mode::DumpPp {
         return dump_enumerators(&cli, &inputs, &stdin);
     }
@@ -406,10 +466,10 @@ fn dispatch(cli: Cli) {
     let links =
         !(inputs.objects.is_empty() && inputs.archives.is_empty() && inputs.shared_libs.is_empty());
     if cli.mode == Mode::Jit && links {
-        super::jit_link::run_sources_linked(cli, inputs, &stdin);
+        return super::hand_off(super::jit_link::run_sources_linked(cli, inputs, &stdin));
     }
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
-        run_in_process(&cli, &inputs, &stdin);
+        return super::hand_off(run_in_process(&cli, &inputs, &stdin));
     }
     if cli.mode == Mode::DumpPp {
         return preprocess(&cli, &inputs, &stdin);

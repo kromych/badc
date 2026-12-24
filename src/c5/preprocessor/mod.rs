@@ -48,87 +48,14 @@ use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::{String, ToString};
 
+use crate::hash::HashMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-use hashbrown::HashMap;
 
-use super::codegen::{BinaryFormat, CodeModel, ElfClass, Target};
-use super::diag::{Code, Diagnostic, Loc, Sink};
-use super::error::C5Error;
-
-/// One declared dylib plus the bindings that target it. Created
-/// by `#pragma dylib(name, "path")`; populated by subsequent
-/// `#pragma binding(name::c4_fn, "real_symbol")` directives that
-/// reference this dylib through its `name`.
-#[derive(Debug, Clone)]
-pub struct DylibSpec {
-    /// c5-side identifier for this dylib (`libc`, `kernel32`), named by
-    /// each binding's `name::c4_fn` left-hand side.
-    pub name: String,
-    /// Path or loader-search name (`/usr/lib/libSystem.B.dylib`,
-    /// `libc.so.6`, `msvcrt.dll`), passed through to the IAT entry /
-    /// DT_NEEDED record verbatim.
-    ///
-    /// Read by tests; the codegen reads the same path through the
-    /// `ResolvedDylib` view built during import resolution.
-    #[allow(dead_code)]
-    pub path: String,
-    /// Bindings whose qualifier referenced `Self::name`.
-    pub bindings: Vec<Binding>,
-    /// The declaration came from a header the compiler ships, so it
-    /// states what that header's functions bind through rather than a
-    /// dependency of the program: `<math.h>` names libm whether or not
-    /// the unit calls one of its functions. Such a library reaches the
-    /// image only when an import routes to it. A declaration in the
-    /// unit's own source is a load-time dependency and is recorded
-    /// whether or not a symbol binds through it, which is how a program
-    /// pulls in a library it reaches only by runtime lookup.
-    pub own_header: bool,
-}
-
-/// One `#pragma binding(dylib::local_name, "real_symbol")` declaration.
-/// Owned by the [`DylibSpec`] whose `name` matched the qualifier.
-#[derive(Debug, Clone)]
-pub struct Binding {
-    // The prototype fields below are filled by the parser when it folds
-    // a Sys symbol's prototype onto the binding; the preprocessor sees
-    // no prototypes and leaves them at their defaults.
-    /// The prototype ended with `, ...)`, so the call site needs the
-    /// platform's variadic ABI (macOS arm64 stack packing, SysV
-    /// `xor eax, eax`).
-    pub is_variadic: bool,
-    /// The declaration has a parameter type list (C17 6.7.6.3), so a call
-    /// to a non-variadic one passes no System V vector-register count.
-    pub prototyped: bool,
-    /// Fixed (non-variadic) parameter count, meaningful only with
-    /// `is_variadic`: AAPCS64 passes those in registers and spills only
-    /// the variadic tail.
-    pub fixed_args: usize,
-    /// Return type, encoded as `Symbol::type_` is, or `None` before a
-    /// prototype. The codegen reads it to decide whether a libc return needs
-    /// sign- or zero-extension -- the Win64 ABI leaves the upper 32 bits of
-    /// RAX undefined for an `int` return, which a 64-bit comparison would
-    /// then read.
-    pub return_type_tag: Option<i64>,
-    /// Per-fixed-parameter type tags, encoded as `return_type_tag` is.
-    /// Carried into `ResolvedImport` so the DWARF emitter can type each
-    /// PLT trampoline's `DW_TAG_formal_parameter` children.
-    pub param_types: Vec<i64>,
-    /// c5-side name the source uses (e.g. `printf`).
-    pub local_name: String,
-    /// Symbol name exported by the dylib. Differs from `local_name` on
-    /// macOS (leading `_`) and for Windows aliases (`mprotect` ->
-    /// `VirtualProtect`).
-    ///
-    /// Read by tests; the codegen reads the same string through the
-    /// `ResolvedImport` view built during import resolution.
-    #[allow(dead_code)]
-    pub real_symbol: String,
-    /// The `#pragma binding(data <lib>::<name>, "...")` form: a data
-    /// object, which resolves to a COPY relocation binding the host's
-    /// symbol into the image rather than to a PLT/GOT call slot.
-    pub is_data: bool,
-}
+use crate::badc_codegen::ElfClass;
+use crate::badc_codegen::diag::{Code, Diagnostic, Loc, Sink};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::target::{BinaryFormat, CInt, CodeModel, Target};
 
 /// One function-like macro entry: parameter list + body. Object-like
 /// macros are stored separately in `macros` as plain strings.
@@ -167,13 +94,15 @@ pub(crate) struct Preprocessor {
     macros: HashMap<String, String>,
     /// `-fgnuc-version=`: the GNU C version the identity claims.
     gnuc_version: Option<[u32; 3]>,
+    /// The GNU C identity macros are defined (`--gnu`).
+    gnu: bool,
     /// Compilation target; Windows include resolution is
     /// case-insensitive, matching its filesystems.
     target: Target,
     /// The `wchar_t` in force for this unit, tracking `-fshort-wchar`
     /// through [`Self::set_unit_model`]. `#if` types an `L'...'`
     /// constant by it, and the `__WCHAR_*__` predefines report it.
-    pub(super) wchar: crate::c5::codegen::WcharType,
+    pub(super) wchar: crate::badc_codegen::target::WcharType,
     /// Whether plain `char` is signed in this unit, tracking
     /// `-fsigned-char` / `-funsigned-char` through
     /// [`Self::set_plain_char_signed`]. `#if` types a single-character
@@ -206,6 +135,8 @@ pub(crate) struct Preprocessor {
     /// later `#include` that resolves to one of them, by any spelling, is
     /// dropped.
     pragma_once_files: BTreeSet<include::FileId>,
+    /// Files the unit has read, which an `#import` skips.
+    entered_files: BTreeSet<include::FileId>,
     /// Controlling macro of each processed file whose whole content sits
     /// inside one `#ifndef X` / `#endif` pair. While `X` is defined such
     /// a file contributes nothing, so a repeat `#include` of that file is
@@ -279,6 +210,9 @@ pub(crate) struct Preprocessor {
     /// the argv path. The DWARF emitter reads `Program::source_path`
     /// instead.
     source_label: String,
+    /// The unit is one of the compiler's own C library sources
+    /// ([`crate::CompileOptions::own_source`]).
+    own_source: bool,
     /// Diagnostics from this pass and the state that resolves their
     /// level: what the command line asked for, and the diagnostic
     /// pragmas as the pass reaches them. Drained into
@@ -293,6 +227,10 @@ pub(crate) struct Preprocessor {
     /// Where text the output does not copy verbatim from its source stands
     /// there, in output order: [`crate::c5::lexer::ColumnPlace`].
     pub column_places: Vec<crate::c5::lexer::ColumnPlace>,
+    /// Where a number or character constant a macro's replacement list gave
+    /// stands in the output, with the macro's name, in output order; kept
+    /// with [`Self::macro_log`].
+    pub literal_macros: Vec<(u32, String)>,
     /// The headers the bundled set or a system directory supplied, named
     /// as their line markers name them.
     pub system_headers: BTreeSet<String>,
@@ -345,9 +283,9 @@ pub(crate) struct Preprocessor {
     /// Lexed-body cache for the expansion engine, keyed by macro
     /// name and validated against the current body text, so a
     /// redefinition never serves stale tokens.
-    body_toks: RefCell<hashbrown::HashMap<String, expand::CachedBody>>,
+    body_toks: RefCell<crate::hash::HashMap<String, expand::CachedBody>>,
     /// A small id per macro name, for the hidesets' sorted id runs.
-    hs_names: RefCell<hashbrown::HashMap<alloc::boxed::Box<str>, u32>>,
+    hs_names: RefCell<crate::hash::HashMap<alloc::boxed::Box<str>, u32>>,
     /// Expansion-arena storage reused across lines.
     exp_scratch: RefCell<expand::ExpScratch>,
     /// Borland / Watcom `#pragma warn -<code>` codes the source asked to
@@ -374,6 +312,13 @@ pub(crate) struct Preprocessor {
     /// with an extended force-include list; see [`Self::process_recording`].
     /// `None` outside that pass.
     reuse: Option<Box<ReuseRecorder>>,
+    /// Definition order for [`Self::logged_macros`]; `None` unless
+    /// `adopt_aro`, under the `zig` feature, asked for it.
+    macro_log: Option<macro_log::MacroLog>,
+    /// The Aro configuration `zig translate-c` runs, whose predefines and
+    /// feature-check operators the unit takes.
+    #[cfg(feature = "zig")]
+    aro: Option<alloc::boxed::Box<aro::Unit>>,
 }
 
 /// Insertion-ordered set of directories. `#include` probes them in
@@ -474,6 +419,8 @@ struct ReuseRecorder {
     /// Files the pass checked against the `#pragma once` / include-guard
     /// registries.
     consulted_includes: BTreeSet<include::FileId>,
+    /// Files the pass imported.
+    imported: BTreeSet<include::FileId>,
     /// `#pragma` directives feeding the side outputs the compile
     /// consumes, in source order: (args, line, filename).
     pragma_events: Vec<(String, usize, String)>,
@@ -490,6 +437,7 @@ pub(crate) struct PpReuse {
     fn_macros: HashMap<String, FnMacro>,
     pushed_macros: HashMap<String, Vec<SavedMacro>>,
     once_files: BTreeSet<include::FileId>,
+    entered_files: BTreeSet<include::FileId>,
     include_guards: HashMap<include::FileId, String>,
     counter: i64,
     warn_disabled: BTreeSet<String>,
@@ -498,6 +446,7 @@ pub(crate) struct PpReuse {
     filter: ObsFilter,
     counter_used: bool,
     consulted_includes: BTreeSet<include::FileId>,
+    imported: BTreeSet<include::FileId>,
     pragma_events: Vec<(String, usize, String)>,
     warnings: Vec<Diagnostic>,
     unresolved_intrinsics: Vec<(String, Loc)>,
@@ -510,75 +459,6 @@ pub(crate) struct PpReuse {
 #[cfg(any(test, feature = "codegen_test"))]
 std::thread_local! {
     pub(crate) static FULL_SOURCE_PASSES: Cell<usize> = const { Cell::new(0) };
-}
-
-/// Windows PE subsystem selector, mirroring `<winnt.h>`'s
-/// `IMAGE_SUBSYSTEM_*`. The PE writer reads it for the optional
-/// header's `Subsystem` field and for the entry stub:
-///
-/// * `Console` / `Windows` take a CRT stub importing
-///   `msvcrt!__getmainargs` / `msvcrt!exit`, which calls the entry with
-///   `(argc, argv)` or the WinMain argument set.
-/// * `Native`, `Driver` and the `Efi*` kinds take no stub: the
-///   loader invokes the entry directly with the platform signature
-///   (`NtProcessStartup(PPEB)`, `DriverEntry(PDRIVER_OBJECT,
-///   PUNICODE_STRING)`, `(EFI_HANDLE, EFI_SYSTEM_TABLE *)`), so
-///   `AddressOfEntryPoint` points at the user's function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Subsystem {
-    /// `IMAGE_SUBSYSTEM_WINDOWS_CUI` (3) -- console subsystem.
-    Console,
-    /// `IMAGE_SUBSYSTEM_WINDOWS_GUI` (2) -- windowed subsystem.
-    Windows,
-    /// `IMAGE_SUBSYSTEM_NATIVE` (1) for an NT-native user-mode program,
-    /// which takes the C runtime from ntdll.dll.
-    Native,
-    /// `IMAGE_SUBSYSTEM_NATIVE` (1) for a kernel-mode driver, as
-    /// `link.exe /DRIVER` builds one: its resident sections are not
-    /// paged, and it takes the C runtime from ntoskrnl.exe.
-    Driver,
-    /// `IMAGE_SUBSYSTEM_EFI_APPLICATION` (10).
-    EfiApplication,
-    /// `IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER` (11).
-    EfiBootServiceDriver,
-    /// `IMAGE_SUBSYSTEM_EFI_RUNTIME_DRIVER` (12).
-    EfiRuntimeDriver,
-    /// `IMAGE_SUBSYSTEM_EFI_ROM` (13).
-    EfiRom,
-}
-
-impl Subsystem {
-    /// The accepted spellings, for a diagnostic.
-    pub const KINDS: &'static str = "console (or cui), windows (or gui), native (or nt), \
-                                     driver, efi_application, efi_boot_service_driver, \
-                                     efi_runtime_driver, efi_rom, in any case and with `-` \
-                                     for `_`";
-
-    /// The kind `name` spells; case-insensitive, `-` and `_` alike.
-    pub fn parse(name: &str) -> Option<Self> {
-        let key: alloc::string::String = name
-            .trim()
-            .chars()
-            .map(|c| {
-                if c == '-' {
-                    '_'
-                } else {
-                    c.to_ascii_lowercase()
-                }
-            })
-            .collect();
-        Some(match key.as_str() {
-            "console" | "cui" => Self::Console,
-            "windows" | "gui" => Self::Windows,
-            "native" | "nt" => Self::Native,
-            "driver" => Self::Driver,
-            "efi_application" => Self::EfiApplication,
-            "efi_boot_service_driver" => Self::EfiBootServiceDriver,
-            "efi_runtime_driver" => Self::EfiRuntimeDriver,
-            "efi_rom" => Self::EfiRom,
-            _ => return None,
-        })
-    }
 }
 
 /// C99 5.2.4.2.2 floating-point characteristics in the gcc / clang
@@ -695,9 +575,9 @@ fn install_float_characteristics(macros: &mut HashMap<String, String>, target: T
     );
     let (mant, dig, min_exp, min_10, max_exp, max_10, dec_dig, eps, min, max, denorm) =
         match target.long_double() {
-            crate::c5::codegen::LongDoubleKind::F64 => LDBL_F64,
-            crate::c5::codegen::LongDoubleKind::X87 => LDBL_X87,
-            crate::c5::codegen::LongDoubleKind::Binary128 => LDBL_BIN128,
+            crate::badc_codegen::target::LongDoubleKind::F64 => LDBL_F64,
+            crate::badc_codegen::target::LongDoubleKind::X87 => LDBL_X87,
+            crate::badc_codegen::target::LongDoubleKind::Binary128 => LDBL_BIN128,
         };
     let ldbl: &[(&str, &str)] = &[
         ("__LDBL_MANT_DIG__", mant),
@@ -744,7 +624,8 @@ fn install_data_model(
     code_model: CodeModel,
     short_wchar: bool,
 ) {
-    let ilp32 = class.is32() && target.is_x86_64();
+    let i386_ilp32 = class.is32() && target.is_x86_64();
+    let ilp32 = i386_ilp32 || target.is_ilp32();
     // Both reserved spellings; the unreserved `i386` stays out, as bare
     // `linux` / `unix` do.
     const X86_64_NAMES: &[&str] = &["__x86_64__", "__x86_64", "__amd64__", "__amd64"];
@@ -778,7 +659,7 @@ fn install_data_model(
         macros.remove(*name);
     }
     if target.is_x86_64() {
-        let names: &[&[&str]] = if ilp32 {
+        let names: &[&[&str]] = if i386_ilp32 {
             &[I386_NAMES]
         } else {
             &[X86_64_NAMES, X86_64_ISA]
@@ -797,16 +678,13 @@ fn install_data_model(
         macros.insert(name.to_string(), "1".to_string());
     }
     // Lets a header write `typedef __SIZE_TYPE__ size_t;` blind.
-    let (size_ty, ptrdiff_ty) = match (ilp32, target.is_windows()) {
-        (true, _) => ("unsigned int", "int"),
-        (false, true) => ("unsigned long long", "long long"),
-        (false, false) => ("unsigned long", "long"),
-    };
-    macros.insert("__SIZE_TYPE__".to_string(), size_ty.to_string());
+    let ptrdiff_ty = target.stdint_model(i386_ilp32).intptr.spelling();
+    let size_ty = format!("unsigned {ptrdiff_ty}");
+    macros.insert("__SIZE_TYPE__".to_string(), size_ty.clone());
     macros.insert("__PTRDIFF_TYPE__".to_string(), ptrdiff_ty.to_string());
     macros.insert("__INTPTR_TYPE__".to_string(), ptrdiff_ty.to_string());
-    macros.insert("__UINTPTR_TYPE__".to_string(), size_ty.to_string());
-    install_stdint_model(macros, target, ilp32);
+    macros.insert("__UINTPTR_TYPE__".to_string(), size_ty);
+    install_stdint_model(macros, target, i386_ilp32);
     let ptr_bytes = if ilp32 { "4" } else { "8" };
     for name in [
         "__SIZEOF_POINTER__",
@@ -815,14 +693,10 @@ fn install_data_model(
     ] {
         macros.insert(name.to_string(), ptr_bytes.to_string());
     }
-    let long_bytes = if ilp32 || target.is_windows() {
-        "4"
-    } else {
-        "8"
-    };
+    let long_bytes = target.c_int_bytes(CInt::Long, i386_ilp32);
     macros.insert("__SIZEOF_LONG__".to_string(), long_bytes.to_string());
     // The i386 SysV ABI keeps the x87 `long double` in 12 bytes.
-    let long_double = if ilp32 {
+    let long_double = if i386_ilp32 {
         12
     } else {
         target.long_double().size()
@@ -832,7 +706,7 @@ fn install_data_model(
         long_double.to_string(),
     );
     // Undefined on i386, which has no `__int128`.
-    if !ilp32 {
+    if !i386_ilp32 {
         macros.insert("__SIZEOF_INT128__".to_string(), "16".to_string());
     }
     // `wchar_t`'s width, underlying type and range, all from the one
@@ -843,7 +717,7 @@ fn install_data_model(
     macros.insert("__WCHAR_WIDTH__".to_string(), (8 * wchar.bytes).to_string());
     macros.insert(
         "__WCHAR_TYPE__".to_string(),
-        wchar.spelling(ilp32).to_string(),
+        wchar.spelling(i386_ilp32).to_string(),
     );
     let (wchar_max, wchar_min) = wchar.bound_macros();
     macros.insert("__WCHAR_MAX__".to_string(), wchar_max);
@@ -852,7 +726,7 @@ fn install_data_model(
     // no such macro. An ELFCLASS32 object is the 32-bit model whatever
     // `-mcmodel` says.
     if target.is_x86_64() {
-        let model = match (ilp32, code_model) {
+        let model = match (i386_ilp32, code_model) {
             (true, _) => "__code_model_32__",
             (false, CodeModel::Small) => "__code_model_small__",
             (false, CodeModel::Kernel) => "__code_model_kernel__",
@@ -861,27 +735,16 @@ fn install_data_model(
     }
 }
 
-/// The `<stdint.h>` types each platform's own headers give, under gcc's and
-/// clang's predefined names. glibc makes `int64_t`, `intmax_t` and the
-/// fastest 16- and 32-bit types `long` on LP64; Apple's headers make them
-/// `long long`, `long`, `short` and `int`; Windows `long long`, `long long`
-/// and `int`; glibc on ILP32 `long long`, `long long` and `int`. The constant
-/// suffixes, the limits and the `<inttypes.h>` length modifiers follow.
-fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, ilp32: bool) {
-    let lp64 = !ilp32 && !target.is_windows();
-    let apple = target == Target::MacOSAarch64;
-    let int64 = if lp64 && !apple { "long" } else { "long long" };
-    let intmax = if lp64 { "long" } else { "long long" };
-    let intptr = match (ilp32, target.is_windows()) {
-        (true, _) => "int",
-        (false, true) => "long long",
-        (false, false) => "long",
-    };
-    let (fast16, fast32) = match (lp64, apple) {
-        (true, false) => ("long", "long"),
-        (true, true) => ("short", "int"),
-        (false, _) => ("int", "int"),
-    };
+/// The target's [`StdintModel`](crate::badc_codegen::target::StdintModel) under gcc's and
+/// clang's predefined names, with the constant suffixes, the limits and the
+/// `<inttypes.h>` length modifiers that follow from it.
+fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, i386: bool) {
+    let model = target.stdint_model(i386);
+    let int64 = model.int64.spelling();
+    let intmax = model.intmax.spelling();
+    let intptr = model.intptr.spelling();
+    let (fast16, fast32) = (model.fast16.spelling(), model.fast32.spelling());
+    let long_bytes = target.c_int_bytes(CInt::Long, i386);
     let suffix = |ty: &str| match ty {
         "long" => "L",
         "long long" => "LL",
@@ -896,6 +759,7 @@ fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, il
     let limits = |ty: &str| match ty {
         "short" => ("32767".to_string(), "65535".to_string()),
         "int" => ("2147483647".to_string(), "4294967295U".to_string()),
+        "long" if long_bytes == 4 => ("2147483647L".to_string(), "4294967295UL".to_string()),
         _ => {
             let s = suffix(ty);
             (
@@ -941,36 +805,35 @@ fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, il
     let (wint, wint_size, wint_min, wint_max) = match target {
         Target::WindowsX64 | Target::WindowsAarch64 => ("unsigned short", "2", "0", "0xffff"),
         Target::LinuxX64 | Target::LinuxAarch64 => ("unsigned int", "4", "0U", "0xffffffffU"),
-        Target::MacOSAarch64 => ("int", "4", "(-__WINT_MAX__ - 1)", "2147483647"),
+        Target::MacOSAarch64
+        | Target::Wasm32
+        | Target::Wasm32Wasi
+        | Target::Wasm64
+        | Target::Wasm64Wasi => ("int", "4", "(-__WINT_MAX__ - 1)", "2147483647"),
     };
     macros.insert("__WINT_TYPE__".to_string(), wint.to_string());
     macros.insert("__SIZEOF_WINT_T__".to_string(), wint_size.to_string());
     macros.insert("__WINT_MIN__".to_string(), wint_min.to_string());
     macros.insert("__WINT_MAX__".to_string(), wint_max.to_string());
     // `__<T>_WIDTH__`, each the width of the type predefined for `T`.
-    let bits = |ty: &str| match ty {
-        "short" => 16,
-        "int" => 32,
-        "long" if !lp64 => 32,
-        _ => 64,
-    };
+    let bits = |ty: CInt| 8 * target.c_int_bytes(ty, i386);
     for (name, width) in [
         ("SCHAR", 8),
         ("SHRT", 16),
         ("INT", 32),
-        ("LONG", bits("long")),
+        ("LONG", bits(CInt::Long)),
         ("LONG_LONG", 64),
-        ("INTMAX", bits(intmax)),
-        ("INTPTR", bits(intptr)),
-        ("PTRDIFF", bits(intptr)),
-        ("SIZE", bits(intptr)),
+        ("INTMAX", bits(model.intmax)),
+        ("INTPTR", bits(model.intptr)),
+        ("PTRDIFF", bits(model.intptr)),
+        ("SIZE", bits(model.intptr)),
         ("INT_LEAST8", 8),
         ("INT_LEAST16", 16),
         ("INT_LEAST32", 32),
         ("INT_LEAST64", 64),
         ("INT_FAST8", 8),
-        ("INT_FAST16", bits(fast16)),
-        ("INT_FAST32", bits(fast32)),
+        ("INT_FAST16", bits(model.fast16)),
+        ("INT_FAST32", bits(model.fast32)),
         ("INT_FAST64", 64),
         ("SIG_ATOMIC", 32),
         ("WINT", if target.is_windows() { 16 } else { 32 }),
@@ -985,6 +848,10 @@ enum PredefOn {
     Every,
     Aarch64,
     X86_64,
+    Wasm,
+    Wasm32,
+    Wasm64,
+    Wasi,
     MacOS,
     Linux,
     Windows,
@@ -1007,11 +874,18 @@ impl PredefOn {
                 Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
             ),
             PredefOn::X86_64 => target.is_x86_64(),
+            PredefOn::Wasm => target.is_wasm(),
+            PredefOn::Wasm32 => matches!(target, Target::Wasm32 | Target::Wasm32Wasi),
+            PredefOn::Wasm64 => matches!(target, Target::Wasm64 | Target::Wasm64Wasi),
+            PredefOn::Wasi => target.is_wasi(),
             PredefOn::MacOS => matches!(target, Target::MacOSAarch64),
             PredefOn::Linux => matches!(target, Target::LinuxAarch64 | Target::LinuxX64),
             PredefOn::Windows => matches!(target, Target::WindowsX64 | Target::WindowsAarch64),
             PredefOn::Elf => target.binary_format() == BinaryFormat::Elf,
-            PredefOn::AlwaysPic => target.binary_format() != BinaryFormat::Elf,
+            PredefOn::AlwaysPic => matches!(
+                target.binary_format(),
+                BinaryFormat::MachO | BinaryFormat::Pe
+            ),
             PredefOn::UnsignedChar => !target.plain_char_signed(),
         }
     }
@@ -1106,6 +980,26 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
         // segment-override prefix.
         &[("__SEG_FS", "1"), ("__SEG_GS", "1")],
     ),
+    (
+        PredefOn::Wasm,
+        &[
+            ("__wasm__", "1"),
+            ("__wasm", "1"),
+            ("__wasm_sign_ext__", "1"),
+            ("__wasm_bulk_memory__", "1"),
+            ("__wasm_nontrapping_fptoint__", "1"),
+        ],
+    ),
+    (PredefOn::Wasm32, &[("__wasm32__", "1"), ("__wasm32", "1")]),
+    (
+        PredefOn::Wasm64,
+        &[
+            ("__wasm64__", "1"),
+            ("__wasm64", "1"),
+            ("__wasm_memory64__", "1"),
+        ],
+    ),
+    (PredefOn::Wasi, &[("__wasi__", "1")]),
     (PredefOn::UnsignedChar, &[("__CHAR_UNSIGNED__", "1")]),
     // Defined for the ELF object format; sources key ELF-only directives
     // and attributes on it (`.type`, `.size`, `.symver`, `.hidden`,
@@ -1118,6 +1012,7 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
         PredefOn::MacOS,
         &[
             ("__APPLE__", "1"),
+            apple_cc(false),
             ("__MACH__", "1"),
             // The default deployment target, 11.0, which
             // `Preprocessor::set_macos_min` moves.
@@ -1162,6 +1057,12 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
 /// build driver's arguments.
 type DerivedPredef = (&'static str, fn(&PredefEnv<'_>) -> String);
 
+/// `__APPLE_CC__`, which Darwin compilers define and TargetConditionals.h
+/// requires beside `__GNUC__`: gcc's 1, or clang's 6000 where `clang`.
+pub(super) const fn apple_cc(clang: bool) -> (&'static str, &'static str) {
+    ("__APPLE_CC__", if clang { "6000" } else { "1" })
+}
+
 /// Comparing the string-literal rows below with `#if X == "..."` is a c5
 /// extension over C99 6.10.1p4, which restricts a `#if` controlling
 /// expression to an integer constant expression; see
@@ -1173,7 +1074,7 @@ static DERIVED_PREDEFINES: &[DerivedPredef] = &[
     // leading underscore, none on ELF and on the 64-bit PE targets.
     ("__USER_LABEL_PREFIX__", |e| {
         match e.target.binary_format() {
-            crate::c5::codegen::BinaryFormat::MachO => String::from("_"),
+            crate::badc_codegen::target::BinaryFormat::MachO => String::from("_"),
             _ => String::new(),
         }
     }),
@@ -1239,7 +1140,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// date of translation is not available).
 fn default_translation_time() -> i64 {
     #[cfg(feature = "std")]
-    if crate::c5::host::STD_HAS_CLOCK {
+    if crate::badc_backend::host::STD_HAS_CLOCK {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -1287,7 +1188,7 @@ impl Preprocessor {
             target_spec,
             crate_version,
         };
-        let mut macros: HashMap<String, String> = HashMap::new();
+        let mut macros: HashMap<String, String> = HashMap::default();
         for (on, rows) in PREDEFINES {
             if on.covers(target) {
                 for (name, body) in *rows {
@@ -1326,19 +1227,21 @@ impl Preprocessor {
             .collect();
         Self {
             gnuc_version: None,
+            gnu: false,
             macros,
             target,
             wchar: target.wchar_type(false),
             char_signed: target.plain_char_signed(),
             fn_macros,
-            pushed_macros: HashMap::new(),
+            pushed_macros: HashMap::default(),
             dylibs: Vec::new(),
-            dylib_index: HashMap::new(),
+            dylib_index: HashMap::default(),
             exports: Vec::new(),
             weak_pragmas: Vec::new(),
             export_names: BTreeSet::new(),
             pragma_once_files: BTreeSet::new(),
-            include_guards: HashMap::new(),
+            entered_files: BTreeSet::new(),
+            include_guards: HashMap::default(),
             include_stack: Vec::new(),
             open_files: Vec::new(),
             msvc_include_search: false,
@@ -1357,9 +1260,11 @@ impl Preprocessor {
             expansion_limit: expand::MAX_EXPANSION_TOKENS,
             force_includes: Vec::new(),
             source_label: "<source>".to_string(),
+            own_source: false,
             sink: Sink::default(),
             include_records: Vec::new(),
             column_places: Vec::new(),
+            literal_macros: Vec::new(),
             system_headers: BTreeSet::new(),
             track_includes: false,
             keep_pragmas: false,
@@ -1374,8 +1279,8 @@ impl Preprocessor {
             counter: Cell::new(0),
             pending_error: RefCell::new(None),
             pending_warnings: RefCell::new(Vec::new()),
-            body_toks: RefCell::new(hashbrown::HashMap::new()),
-            hs_names: RefCell::new(hashbrown::HashMap::new()),
+            body_toks: RefCell::new(crate::hash::HashMap::default()),
+            hs_names: RefCell::new(crate::hash::HashMap::default()),
             exp_scratch: RefCell::new(expand::ExpScratch::default()),
             warn_disabled: BTreeSet::new(),
             diag_pragmas: 0,
@@ -1383,6 +1288,9 @@ impl Preprocessor {
             functions: alloc::collections::BTreeSet::new(),
             unresolved_intrinsics: Vec::new(),
             reuse: None,
+            macro_log: None,
+            #[cfg(feature = "zig")]
+            aro: None,
         }
     }
 
@@ -1436,7 +1344,7 @@ impl Preprocessor {
     /// unit targets and of the target, `short_wchar` for `-fshort-wchar`.
     pub fn set_aarch64_features(
         &mut self,
-        features: crate::c5::Aarch64Features,
+        features: crate::badc_codegen::Aarch64Features,
         short_wchar: bool,
     ) {
         let pe = self.target.is_windows();
@@ -1447,7 +1355,7 @@ impl Preprocessor {
 
     /// The x86 extensions' feature macros, and `__BIGGEST_ALIGNMENT__`
     /// 32 under AVX, for `-m<ext>` and `-march=`.
-    pub fn set_x86_features(&mut self, features: crate::c5::X86Features) {
+    pub fn set_x86_features(&mut self, features: crate::badc_codegen::X86Features) {
         if !features.mmx() {
             self.macros.remove("__MMX__");
         }
@@ -1457,6 +1365,46 @@ impl Preprocessor {
         if features.biggest_alignment() > 16 {
             let align = features.biggest_alignment().to_string();
             self.macros.insert("__BIGGEST_ALIGNMENT__".into(), align);
+        }
+    }
+
+    /// Define or clear `__wasm_simd128__` for `-msimd128` / `-mno-simd128`.
+    pub fn set_wasm_simd128(&mut self, on: bool) {
+        if on {
+            self.macros.insert("__wasm_simd128__".into(), "1".into());
+        } else {
+            self.macros.remove("__wasm_simd128__");
+        }
+    }
+
+    /// Define or clear `__wasm_tail_call__` for `-mtail-call` / `-mno-tail-call`.
+    pub fn set_wasm_tail_call(&mut self, on: bool) {
+        if on {
+            self.macros.insert("__wasm_tail_call__".into(), "1".into());
+        } else {
+            self.macros.remove("__wasm_tail_call__");
+        }
+    }
+
+    /// Define or clear `__wasm_exception_handling__` and `__WASM_EXCEPTIONS__`
+    /// for `-fwasm-exceptions` / `-fno-wasm-exceptions`.
+    pub fn set_wasm_exceptions(&mut self, on: bool) {
+        if on {
+            self.macros
+                .insert("__wasm_exception_handling__".into(), "1".into());
+            self.macros.insert("__WASM_EXCEPTIONS__".into(), "1".into());
+        } else {
+            self.macros.remove("__wasm_exception_handling__");
+            self.macros.remove("__WASM_EXCEPTIONS__");
+        }
+    }
+
+    /// Define or clear `__wasm_atomics__` for `-matomics` / `-mno-atomics`.
+    pub fn set_wasm_atomics(&mut self, on: bool) {
+        if on {
+            self.macros.insert("__wasm_atomics__".into(), "1".into());
+        } else {
+            self.macros.remove("__wasm_atomics__");
         }
     }
 
@@ -1494,7 +1442,7 @@ impl Preprocessor {
         set("__STDC_NO_VLA__", "1");
         // cl takes `_alloca` for its intrinsic whatever the unit declares:
         // an undeclared call compiles to the stack allocation (cl 19.52).
-        let alloca = crate::c5::op::Intrinsic::Alloca as i64;
+        let alloca = crate::badc_codegen::op::Intrinsic::Alloca as i64;
         self.intrinsics.insert("_alloca".to_string(), alloca);
         if target.is_x86_64() {
             set("_M_X64", "100");
@@ -1525,6 +1473,7 @@ impl Preprocessor {
         // TODO: raise the claim. That needs a forced-claim measurement
         // over a corpus at each rung above 4.4, not only at the
         // intrinsic surface.
+        self.gnu = true;
         let claim = match self.gnuc_version {
             Some([major, minor, patch]) => alloc::format!("{major}.{minor}.{patch}"),
             None => crate::GNU_COMPAT_VERSION.to_string(),
@@ -1678,6 +1627,11 @@ impl Preprocessor {
         }
     }
 
+    /// Resolve the unit's own `#include`s as a bundled header's.
+    pub fn set_own_source(&mut self, on: bool) {
+        self.own_source = on;
+    }
+
     /// Append a filesystem search path probed before the bundled
     /// headers on `#include`. Paths are tried in insertion order;
     /// the first matching `<path>/<name>` wins. Plumb in from
@@ -1792,6 +1746,11 @@ impl Preprocessor {
     /// an operand the directive rejects is an error of the pass. Late
     /// definitions in source still win.
     pub fn define(&mut self, name: &str, body: &str) {
+        self.define_logged(name, body, ("<command line>", 1, 1));
+    }
+
+    /// [`Self::define`], logged at `site`: file, line and column.
+    pub(super) fn define_logged(&mut self, name: &str, body: &str, site: (&str, u32, u32)) {
         let operand = format!("{name} {body}");
         let dollar = self.dollar();
         let error = match directive::define_operand(&operand, dollar) {
@@ -1818,6 +1777,7 @@ impl Preprocessor {
             self.sink
                 .emit(Code::MACRO, loc, format!("`-D {name}`: {text}"));
         }
+        self.log_define(name.split('(').next().unwrap_or(name), site);
     }
 
     /// Drop a predefine -- the CLI's `-U NAME` plumbs here. Removes
@@ -1830,6 +1790,7 @@ impl Preprocessor {
         let name = ident::key(name);
         self.macros.remove(&*name);
         self.fn_macros.remove(&*name);
+        self.log_undef(&name);
     }
 
     /// A `#define` line per macro defined now, sorted, as `-dM` prints
@@ -1950,6 +1911,7 @@ impl Preprocessor {
         #[cfg(any(test, feature = "codegen_test"))]
         FULL_SOURCE_PASSES.with(|c| c.set(c.get() + 1));
         let label = self.source_label.clone();
+        self.entered_files.insert(self.current_file_id(&label));
         self.process_named(source, &label, out)
     }
 
@@ -1970,6 +1932,7 @@ impl Preprocessor {
         let entry_fn_macros = self.fn_macros.clone();
         let entry_pushed = self.pushed_macros.clone();
         let entry_once = self.pragma_once_files.clone();
+        let entry_entered = self.entered_files.clone();
         let entry_guards = self.include_guards.clone();
         let entry_counter = self.counter.get();
         let entry_warn_disabled = self.warn_disabled.clone();
@@ -1978,6 +1941,7 @@ impl Preprocessor {
             filter: ObsFilter::sized_for(source.len()),
             counter_used: Cell::new(false),
             consulted_includes: BTreeSet::new(),
+            imported: BTreeSet::new(),
             pragma_events: Vec::new(),
         }));
         let result = self.process_source(source, &mut out);
@@ -1990,6 +1954,7 @@ impl Preprocessor {
             fn_macros: entry_fn_macros,
             pushed_macros: entry_pushed,
             once_files: entry_once,
+            entered_files: entry_entered,
             include_guards: entry_guards,
             counter: entry_counter,
             warn_disabled: entry_warn_disabled,
@@ -1997,6 +1962,7 @@ impl Preprocessor {
             filter: rec.filter,
             counter_used: rec.counter_used.get(),
             consulted_includes: rec.consulted_includes,
+            imported: rec.imported,
             pragma_events: rec.pragma_events,
             warnings: self.sink.diagnostics()[n_warnings..].to_vec(),
             unresolved_intrinsics: self.unresolved_intrinsics[n_unresolved..].to_vec(),
@@ -2048,6 +2014,12 @@ impl Preprocessor {
             .symmetric_difference(&prior.once_files)
             .any(|f| prior.consulted_includes.contains(f))
         {
+            return None;
+        }
+        let mut entered = self
+            .entered_files
+            .symmetric_difference(&prior.entered_files);
+        if entered.any(|f| prior.imported.contains(f)) {
             return None;
         }
         let guards_changed = self
@@ -2179,7 +2151,7 @@ impl Preprocessor {
         // A system header's warnings are suppressed, but `#warning`.
         if self.in_system_header()
             && code != WARNING_DIRECTIVE
-            && code.default_level() == crate::c5::diag::Level::Warning
+            && code.default_level() == crate::badc_codegen::diag::Level::Warning
         {
             return;
         }
@@ -2377,6 +2349,7 @@ impl Preprocessor {
         self.macros.contains_key(&*name)
             || self.fn_macros.contains_key(&*name)
             || is_operator_name(&name)
+            || self.check_operator(&name).is_some()
             || super::preprocessor::expand::is_dynamic_predefine(&name)
     }
 
@@ -2507,7 +2480,7 @@ impl Preprocessor {
 /// checks each against the catalog.
 pub(crate) const WARNING_DIRECTIVE: Code = Code::new(1002);
 pub(crate) const MALFORMED_DIRECTIVE: Code = Code::new(1003);
-pub(crate) const UNKNOWN_PRAGMA: Code = Code::new(1004);
+use crate::badc_codegen::diag::UNKNOWN_PRAGMA;
 pub(crate) const PRAGMA_SYNTAX: Code = Code::new(1005);
 pub(crate) const PRAGMA_POP_WITHOUT_PUSH: Code = Code::new(1006);
 pub(crate) const IGNORED_PRAGMA_INTRINSIC: Code = Code::new(1007);
@@ -2515,6 +2488,7 @@ pub(crate) const DATE_TIME: Code = Code::new(1008);
 pub(crate) const UNDEF: Code = Code::new(1009);
 pub(crate) const MACRO_REDEFINED: Code = Code::new(1015);
 pub(crate) const EXPANSION_TO_DEFINED: Code = Code::new(1016);
+pub(crate) const IMPORT_DIRECTIVE: Code = Code::new(1017);
 pub(crate) const UNKNOWN_WARNING_OPTION: Code = Code::new(7002);
 
 /// Where a diagnostic from this pass points: the buffer's name and the
@@ -2683,7 +2657,11 @@ impl<'p, 's> LinePass<'p, 's> {
                 Some((spelling, parsed)) if !asm_text => {
                     self.guard
                         .line(line, Some(&parsed), depth, self.pp.dollar());
+                    let active = self.active;
                     self.directive(&parsed, spelling, line_no)?;
+                    if active && self.pp.macro_log.is_some() {
+                        self.log_directive(&parsed, line, line_no);
+                    }
                 }
                 _ => {
                     self.guard.line(line, None, depth, self.pp.dollar());
@@ -2812,14 +2790,11 @@ impl<'p, 's> LinePass<'p, 's> {
             }
             None => match parsed {
                 Directive::Pragma(args) => self.pragma(args, spelling, site)?,
-                Directive::IncludeMacro { args, next } => {
-                    self.include_macro(args, *next, line_no)?
+                Directive::IncludeMacro { args, kind } => {
+                    self.include_macro(args, *kind, line_no)?
                 }
-                Directive::Include { name, quoted } => {
-                    self.include(name, *quoted, false, line_no)?
-                }
-                Directive::IncludeNext { name, quoted } => {
-                    self.include(name, *quoted, true, line_no)?
+                Directive::Include { name, quoted, kind } => {
+                    self.include(name, *quoted, *kind, line_no)?
                 }
                 Directive::Line { line, file } => self.line_directive(*line, *file),
                 Directive::LineMacro(args) => self.line_macro(args, line_no),
@@ -2901,7 +2876,7 @@ impl<'p, 's> LinePass<'p, 's> {
         self.presumed += 1;
     }
 
-    /// `#include` / `#include_next` with a literal header name. The
+    /// An include directive with a literal header name. The
     /// closing marker restores the *presumed* location: `source_line`
     /// tracks what the lexer's counter reflects after the last marker
     /// emitted, which a `#line` in this buffer may have retargeted.
@@ -2909,19 +2884,17 @@ impl<'p, 's> LinePass<'p, 's> {
         &mut self,
         name: &str,
         quoted: bool,
-        next: bool,
+        kind: IncludeKind,
         line_no: usize,
     ) -> Result<Emitted, C5Error> {
         if !self.active {
             return Ok(Emitted::No);
         }
-        if next {
-            self.pp
-                .process_include_next(name, line_no, self.filename, quoted, self.out)?;
-        } else {
-            self.pp
-                .process_include(name, line_no, self.filename, quoted, self.out)?;
+        if kind == IncludeKind::Import && self.pp.gnu {
+            let text = "`#import` is a deprecated GCC extension".to_string();
+            self.pp.warn(IMPORT_DIRECTIVE, self.site(line_no), text);
         }
+        (self.pp).process_include(name, kind, line_no, self.filename, quoted, self.out)?;
         self.presumed += 1;
         self.marker(self.presumed);
         Ok(Emitted::Yes)
@@ -2935,7 +2908,7 @@ impl<'p, 's> LinePass<'p, 's> {
     fn include_macro(
         &mut self,
         args: &str,
-        next: bool,
+        kind: IncludeKind,
         line_no: usize,
     ) -> Result<Emitted, C5Error> {
         if !self.active {
@@ -2945,7 +2918,7 @@ impl<'p, 's> LinePass<'p, 's> {
         let trimmed = expanded.trim();
         let Some((name, quoted)) = header_name(trimmed) else {
             let site = self.site(line_no);
-            let directive = if next { "include_next" } else { "include" };
+            let directive = kind.name();
             self.pp.warn(
                 Code::DIRECTIVE,
                 site,
@@ -2956,7 +2929,7 @@ impl<'p, 's> LinePass<'p, 's> {
             );
             return Ok(Emitted::No);
         };
-        self.include(name, quoted, next, line_no)
+        self.include(name, quoted, kind, line_no)
     }
 
     /// C23 6.10.4: the directive line becomes the resource's byte list.
@@ -2978,7 +2951,7 @@ impl<'p, 's> LinePass<'p, 's> {
             return Emitted::No;
         }
         if let Some(f) = file {
-            self.current_file = crate::c5::lexer::decode_string_body(f.as_bytes());
+            self.current_file = crate::badc_codegen::line_marker::decode_string_body(f.as_bytes());
         }
         self.marker(line);
         self.presumed = line;
@@ -3002,7 +2975,8 @@ impl<'p, 's> LinePass<'p, 's> {
                 let t = tail.trim();
                 t.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
             }) {
-                self.current_file = crate::c5::lexer::decode_string_body(f.as_bytes());
+                self.current_file =
+                    crate::badc_codegen::line_marker::decode_string_body(f.as_bytes());
             }
             self.marker(line);
             self.presumed = line;
@@ -3154,6 +3128,7 @@ impl<'p, 's> LinePass<'p, 's> {
             // `#line` can retarget (C99 6.10.4, 6.10.8); absent one it is the
             // physical one.
             let mut places = core::mem::take(&mut self.places);
+            let mut literals = Vec::new();
             let stands = self.line_stands(&buffer);
             let runs = stands.is_some_and(|s| s.simple);
             let (substituted, tail) = self.pp.substitute_line(
@@ -3163,6 +3138,7 @@ impl<'p, 's> LinePass<'p, 's> {
                 expand::Placing {
                     places: &mut places,
                     runs,
+                    literals: self.pp.macro_log.is_some().then_some(&mut literals),
                 },
             );
             let more = match tail {
@@ -3194,6 +3170,10 @@ impl<'p, 's> LinePass<'p, 's> {
             }
             let at = self.out.len();
             self.out.push_str(&processed);
+            if matches!(processed, alloc::borrow::Cow::Borrowed(_)) {
+                let placed = literals.into_iter().map(|(rel, m)| (at as u32 + rel, m));
+                self.pp.literal_macros.extend(placed);
+            }
             // `_Pragma` resolved leaves text the places do not describe.
             if let Some(stands) = stands
                 && matches!(processed, alloc::borrow::Cow::Borrowed(_))
@@ -3320,25 +3300,31 @@ impl<'p, 's> LinePass<'p, 's> {
     }
 }
 
+#[cfg(feature = "zig")]
+pub mod aro;
 pub(super) mod builtins;
 mod cond;
 mod directive;
 mod embed;
 mod expand;
 mod include;
+mod macro_log;
 mod pragma;
 mod text;
 
 #[cfg(test)]
 mod tests;
 
+use crate::badc_codegen::program::DylibSpec;
+use crate::badc_codegen::target::Subsystem;
 use crate::c5::ident::{self, Dollar};
 use builtins::is_operator_name;
 use directive::{
-    CondFrame, Directive, IncludeGuardScan, apply_elif, apply_else, apply_endif, elif_eligible,
-    format_line_marker, header_name, parse_directive,
+    CondFrame, Directive, IncludeGuardScan, IncludeKind, apply_elif, apply_else, apply_endif,
+    elif_eligible, format_line_marker, header_name, parse_directive,
 };
 use expand::{JoinScan, Tail};
 pub use include::{IncludeOrigin, IncludeRecord, IncludeStatus};
+pub use macro_log::MacroDef;
 use pragma::{PragmaDirective, parse_pragma_directive};
 use text::{Stripped, replace_trigraphs, unfold_and_strip_placed};

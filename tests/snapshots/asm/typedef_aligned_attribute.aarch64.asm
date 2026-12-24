@@ -17,7 +17,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x8
                	add	x1, x0, #0x8
                	sub	x0, x1, x0
                	cmp	x0, #0x8

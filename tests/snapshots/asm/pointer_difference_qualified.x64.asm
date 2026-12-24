@@ -26,23 +26,15 @@ Disassembly of section .text:
                	int3
 
 <pc_relative>:
-               	movq	(%rsi), %rax
-               	subq	%rax, %rdi
-               	movq	%rdi, %rax
-               	sarq	$0x3f, %rax
-               	shrq	$0x3e, %rax
-               	addq	%rdi, %rax
-               	sarq	$0x2, %rax
-               	decq	%rax
+               	subq	(%rsi), %rdi
+               	sarq	$0x2, %rdi
+               	leaq	-0x1(%rdi), %rax
                	retq
 
 <unqualified_left>:
                	subq	%rsi, %rdi
+               	sarq	$0x2, %rdi
                	movq	%rdi, %rax
-               	sarq	$0x3f, %rax
-               	shrq	$0x3e, %rax
-               	addq	%rdi, %rax
-               	sarq	$0x2, %rax
                	retq
 
 <volatile_right>:
@@ -52,11 +44,8 @@ Disassembly of section .text:
 
 <wide_elements>:
                	subq	%rsi, %rdi
+               	sarq	$0x3, %rdi
                	movq	%rdi, %rax
-               	sarq	$0x3f, %rax
-               	shrq	$0x3d, %rax
-               	addq	%rdi, %rax
-               	sarq	$0x3, %rax
                	retq
 
 <back>:
@@ -70,41 +59,29 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	leaq	0x18(%rax), %rcx
                	subq	%rax, %rcx
-               	movq	%rcx, %rdx
-               	sarq	$0x3f, %rdx
-               	shrq	$0x3e, %rdx
-               	addq	%rdx, %rcx
                	sarq	$0x2, %rcx
-               	decq	%rcx
-               	leaq	-0x5(%rcx), %rsi
+               	decl	%ecx
+               	leal	-0x5(%rcx), %edx
                	leaq	0xc(%rax), %rcx
                	subq	%rax, %rcx
-               	movq	%rcx, %rdx
-               	sarq	$0x3f, %rdx
-               	shrq	$0x3e, %rdx
-               	addq	%rdx, %rcx
                	sarq	$0x2, %rcx
-               	subq	$0x3, %rcx
-               	addq	%rcx, %rsi
+               	subl	$0x3, %ecx
+               	leal	(%rdx,%rcx), %esi
                	leaq	0x18(%rsp), %rcx
-               	leaq	0x5(%rcx), %rdx
-               	subq	%rcx, %rdx
-               	leaq	-0x5(%rdx), %rcx
-               	leaq	(%rsi,%rcx), %rdi
+               	leal	0x5(%rcx), %edx
+               	subl	%ecx, %edx
+               	leal	-0x5(%rdx), %ecx
+               	addl	%ecx, %esi
                	leaq	0x10(%rax), %rcx
                	movq	%rcx, %rdx
                	subq	%rax, %rdx
-               	movq	%rdx, %rsi
-               	sarq	$0x3f, %rsi
-               	shrq	$0x3d, %rsi
-               	addq	%rsi, %rdx
                	sarq	$0x3, %rdx
-               	subq	$0x2, %rdx
-               	addq	%rdi, %rdx
+               	subl	$0x2, %edx
+               	addl	%esi, %edx
                	subq	$0x10, %rcx
                	cmpq	%rax, %rcx
                	setne	%al
                	movzbq	%al, %rax
-               	addq	%rdx, %rax
+               	addl	%edx, %eax
                	addq	$0x28, %rsp
                	retq

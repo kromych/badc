@@ -22,7 +22,7 @@
 //! readable.
 
 use super::Compiler;
-use super::types::{
+use crate::badc_codegen::types::{
     is_bool_ty, is_float_ty, is_floating_scalar, is_integer_scalar_ty, is_long_double_scalar,
     is_pointer_ty, is_struct_ty, is_unsigned_ty,
 };
@@ -142,12 +142,14 @@ impl Compiler {
         // acc with the popped stack-top (acc was set to 0 a
         // moment ago).
         self.emit_imm(0);
-        self.ast_binop(crate::c5::ir::BinOp::Or);
-        self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+        self.ast_binop(crate::badc_codegen::ir::BinOp::Or);
+        self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::And, mask);
+        self.zig_spelling(crate::c5::ast::Spelling::Mask);
         self.ast_psh();
         self.emit_lea(temp);
         self.mark_emit_other();
-        self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+        self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::And, mask);
+        self.zig_spelling(crate::c5::ast::Spelling::Mask);
     }
 
     /// After an Add / Sub / Mul, renormalize the 64-bit accumulator to
@@ -173,8 +175,8 @@ impl Compiler {
     /// Whether `op` in type `ty` overflows undefined: a `+ - *` without
     /// `-fwrapv`, which defines only those three, and a `/` or `%` with it
     /// too, on a signed type of `int` rank or above (C99 6.5p5, C11 6.5.5p6).
-    pub(super) fn overflow_undefined(&self, op: crate::c5::ir::BinOp, ty: i64) -> bool {
-        use crate::c5::ir::BinOp as B;
+    pub(super) fn overflow_undefined(&self, op: crate::badc_codegen::ir::BinOp, ty: i64) -> bool {
+        use crate::badc_codegen::ir::BinOp as B;
         let undefined = match op {
             B::Add | B::Sub | B::Mul => !self.wrapv,
             B::Div | B::Mod => true,
@@ -212,7 +214,8 @@ impl Compiler {
                 2 => 0xffff,
                 _ => 0xffff_ffff,
             };
-            self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+            self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::And, mask);
+            self.zig_spelling(crate::c5::ast::Spelling::Mask);
         } else {
             self.mark_emit_other();
             let result_ty = core::mem::replace(&mut self.ty, ty);
@@ -242,7 +245,7 @@ impl Compiler {
     /// sequence is 5 ops; the wide-common path uses 1, so the
     /// cost only lands on mixed-width sites.
     pub(super) fn emit_eq_with_common_width(&mut self, lhs_ty: i64, invert: bool) {
-        use super::super::ir::BinOp as B;
+        use crate::badc_codegen::ir::BinOp as B;
         let plain_op = if invert { B::Ne } else { B::Eq };
         // Pointers are 8 bytes regardless of pointee type and are
         // always compared as full-width values; the common-width
@@ -290,11 +293,18 @@ impl Compiler {
         // `acc = acc XOR top, sp += 8` -- after this, acc holds
         // `LHS XOR RHS` (XOR is commutative) and the stack is
         // restored to its pre-comparison state.
-        self.ast_binop(crate::c5::ir::BinOp::Xor);
+        let operands = (self.ast_vstack.last().copied().flatten(), self.ast_acc);
+        self.ast_binop(crate::badc_codegen::ir::BinOp::Xor);
         // Mask the XOR to the common-type width: the comparison
         // only cares about the low N bytes.
-        self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+        self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::And, mask);
         // Compare against 0.
         self.emit_binop_with_imm(plain_op, 0);
+        if let ((Some(lhs), Some(rhs)), Some(id), Some(_)) = (operands, self.ast_acc, &self.zig) {
+            let ty = crate::badc_codegen::types::Ty::Int as i64;
+            let op = plain_op;
+            (self.ast.source_forms)
+                .insert(id, super::super::ast::Expr::Binary { op, lhs, rhs, ty });
+        }
     }
 }

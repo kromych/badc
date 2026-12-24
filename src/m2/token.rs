@@ -47,6 +47,8 @@ pub enum QuoteKind {
 pub struct Pragma {
     pub text: String,
     pub span: Span,
+    /// Whether the lexer evaluated it.
+    pub evaluated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,7 +118,7 @@ pub enum TokenKind {
     // Identifiers and literals
     Ident,
     IntLit { value: u128, radix: IntRadix },
-    RealLit(f64),
+    RealLit(crate::badc_codegen::softfloat::F128),
     CharLit(u32),
     StringLit(QuoteKind),
 
@@ -145,6 +147,11 @@ pub enum TokenKind {
     Colon,
     Bar,
     Caret,
+
+    // The `<*` and `*>` of a pragma listing gm2's `bytealignment`, whose
+    // body is read as tokens.
+    PragmaOpen,
+    PragmaEnd,
 
     Eof,
 }
@@ -285,6 +292,8 @@ impl TokenKind {
             TokenKind::Colon => "':'",
             TokenKind::Bar => "'|'",
             TokenKind::Caret => "'^'",
+            TokenKind::PragmaOpen => "'<*'",
+            TokenKind::PragmaEnd => "'*>'",
             TokenKind::Eof => "end of file",
         }
     }

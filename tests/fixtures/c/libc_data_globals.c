@@ -6,11 +6,10 @@
 // `__c5_lazy_stream` resolver in `stdio.h` had `__APPLE__` and
 // `__linux__` arms but fell through on Windows -- msvcrt doesn't
 // export `stdin` / `stdout` / `stderr` as data symbols, so any
-// program that read the stream macros got NULL. The fix adds a
-// `_WIN32` arm that calls `__iob_func()` (the legacy / wine
-// msvcrt spelling; UCRT calls it `__acrt_iob_func(int)`) and
-// indexes into the returned `_iob` array by 48 bytes per slot
-// (`sizeof(_iobuf)` on Win64 msvcrt).
+// program that read the stream macros got NULL. The `_WIN32` arm
+// calls the UCRT's `__acrt_iob_func(n)`, which libc/lib defines over
+// msvcrt's `_iob` array, 48 bytes per slot (`sizeof(_iobuf)` on
+// Win64 msvcrt).
 //
 // Stays in the parity tables as a regression marker: an fputs /
 // fprintf through the stream macros breaks loudly if they ever go back

@@ -125,6 +125,14 @@ pub(crate) fn sysroot_library_paths(target: Target, sysroot: &Path) -> Vec<Strin
         ],
         badc::BinaryFormat::MachO => vec!["usr/lib".to_string(), "usr/local/lib".to_string()],
         badc::BinaryFormat::Pe => vec!["lib".to_string(), "usr/lib".to_string()],
+        badc::BinaryFormat::Wasm => {
+            let arch = target_arch_name(target);
+            vec![
+                format!("lib/{arch}-wasi"),
+                format!("lib/{arch}-wasip1"),
+                "lib".to_string(),
+            ]
+        }
     };
     existing_dirs(sysroot, dirs)
 }
@@ -143,6 +151,14 @@ pub(crate) fn sysroot_include_paths(target: Target, sysroot: &Path) -> Vec<Strin
             vec!["usr/local/include".to_string(), "usr/include".to_string()]
         }
         badc::BinaryFormat::Pe => vec!["include".to_string(), "usr/include".to_string()],
+        badc::BinaryFormat::Wasm => {
+            let arch = target_arch_name(target);
+            vec![
+                format!("include/{arch}-wasi"),
+                format!("include/{arch}-wasip1"),
+                "include".to_string(),
+            ]
+        }
     };
     existing_dirs(sysroot, dirs)
 }
@@ -150,12 +166,16 @@ pub(crate) fn sysroot_include_paths(target: Target, sysroot: &Path) -> Vec<Strin
 fn target_arch_name(target: Target) -> &'static str {
     if target.is_x86_64() {
         "x86_64"
+    } else if target.is_wasm64() {
+        "wasm64"
+    } else if target.is_wasm() {
+        "wasm32"
     } else {
         "aarch64"
     }
 }
 
-fn existing_dirs(root: &Path, dirs: &[String]) -> Vec<String> {
+pub(crate) fn existing_dirs(root: &Path, dirs: &[String]) -> Vec<String> {
     dirs.iter()
         .map(|d| root.join(d))
         .filter(|p| p.is_dir())
@@ -180,6 +200,9 @@ pub(crate) fn default_output_path(source: &str, target: Target, mode: Mode) -> P
     // and is opaque, so fall back to the conventional `a` base.
     let source = if source == "-" { "a" } else { source };
     let p = PathBuf::from(source);
+    if target.is_wasm() {
+        return p.with_extension("wasm");
+    }
     let is_windows = matches!(target, Target::WindowsX64 | Target::WindowsAarch64);
     let is_macos = matches!(target, Target::MacOSAarch64);
     if mode == Mode::SharedLibrary {
@@ -250,6 +273,14 @@ mod output_path_tests {
         assert_eq!(
             default_output_path("-", Target::WindowsX64, Mode::NativeExecutable),
             PathBuf::from("a.exe")
+        );
+        assert_eq!(
+            default_output_path("foo.c", Target::Wasm32, Mode::NativeExecutable),
+            PathBuf::from("foo.wasm")
+        );
+        assert_eq!(
+            default_output_path("-", Target::Wasm32Wasi, Mode::NativeExecutable),
+            PathBuf::from("a.wasm")
         );
     }
 }

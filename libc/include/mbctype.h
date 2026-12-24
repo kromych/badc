@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #ifdef _WIN32
 
 #include <corecrt.h>
@@ -12,9 +14,9 @@
 
 #pragma dylib(msvcrt, "msvcrt.dll")
 
-unsigned char *__p__mbctype(void);
+unsigned char *__p__mbctype(void) __BADC_CRT(__p__mbctype);
 #define _mbctype (__p__mbctype())
-unsigned char *__p__mbcasemap(void);
+unsigned char *__p__mbcasemap(void) __BADC_CRT(__p__mbcasemap);
 #define _mbcasemap (__p__mbcasemap())
 
 #define _MS 0x01

@@ -29,8 +29,7 @@ Disassembly of section .text:
                	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x0, [x1]
-               	ldr	x2, [x1, #0x8]
+               	ldp	x0, x2, [x1]
                	cmp	x0, x2
                	b.eq	<addr>
                	mov	x0, #0x1                // =1

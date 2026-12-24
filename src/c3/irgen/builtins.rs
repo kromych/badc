@@ -2,11 +2,11 @@
 
 use alloc::vec::Vec;
 
-use crate::c5::ir::{
+use crate::badc_codegen::ir::{
     ArgWidths, AtomicRmwOp, BinOp, BitCountOp, FpCastKind, FpMask, LoadKind, MemOrder, StoreKind,
     ValueId,
 };
-use crate::c5::op::Intrinsic;
+use crate::badc_codegen::op::Intrinsic;
 
 use super::stmt::FuncIrGen;
 use crate::c3::hir::{C3Builtin, TypedExpr};
@@ -26,8 +26,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if args.len() < min_args {
             return self.emit_zero_scalar(res_ty);
         }
-        let mut vals = Vec::with_capacity(min_args);
-        for a in &args[..min_args] {
+        // `$$syscall` takes its system call's arguments after the number.
+        let lowered = if kind == C3Builtin::Syscall {
+            args.len()
+        } else {
+            min_args
+        };
+        let mut vals = Vec::with_capacity(lowered);
+        for a in &args[..lowered] {
             let v = self.emit_scalar_expr(a);
             if self.terminated {
                 return 0;
@@ -47,33 +53,27 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 } else {
                     "memmove"
                 };
-                let bidx = self.m.ensure_named_libc_binding(
+                self.m.emit_named_c_call(
+                    &mut self.b,
                     cname,
                     &[TypeId::VOID_PTR, TypeId::VOID_PTR, TypeId::USZ],
                     TypeId::VOID_PTR,
                     false,
-                );
-                self.b.call_ext(
-                    bidx,
                     alloc::vec![vals[0], vals[1], vals[2]],
                     FpMask::EMPTY,
-                    false,
+                    None,
                 )
             }
-            C3Builtin::Memset => {
-                let bidx = self.m.ensure_named_libc_binding(
-                    "memset",
-                    &[TypeId::VOID_PTR, TypeId::INT, TypeId::USZ],
-                    TypeId::VOID_PTR,
-                    false,
-                );
-                self.b.call_ext(
-                    bidx,
-                    alloc::vec![vals[0], vals[1], vals[2]],
-                    FpMask::EMPTY,
-                    false,
-                )
-            }
+            C3Builtin::Memset => self.m.emit_named_c_call(
+                &mut self.b,
+                "memset",
+                &[TypeId::VOID_PTR, TypeId::INT, TypeId::USZ],
+                TypeId::VOID_PTR,
+                false,
+                alloc::vec![vals[0], vals[1], vals[2]],
+                FpMask::EMPTY,
+                None,
+            ),
             C3Builtin::Abs => self.emit_abs(vals[0], res_ty),
             C3Builtin::Min | C3Builtin::Max => {
                 self.emit_minmax(kind == C3Builtin::Min, vals[0], vals[1], res_ty)
@@ -405,11 +405,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     pub(crate) fn emit_typeid_names(&mut self, args: &[TypedExpr], dst: ValueId) {
+        let psz = self.m.ptr_size() as i64;
+        let ptr_lk = self.m.ptr_load_kind();
+        let ptr_sk = self.m.ptr_store_kind();
         let Some(arg) = args.first() else {
             let zero = self.b.imm(0);
-            self.b.store(dst, zero, StoreKind::I64);
-            let dst_len = self.b.binop_imm(BinOp::Add, dst, 8);
-            self.b.store(dst_len, zero, StoreKind::I64);
+            self.b.store(dst, zero, ptr_sk);
+            let dst_len = self.b.binop_imm(BinOp::Add, dst, psz);
+            self.b.store(dst_len, zero, ptr_sk);
             return;
         };
         let tid_val = self.emit_scalar_expr(arg);
@@ -419,19 +422,22 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let entry = self.emit_typeid_lookup(tid_val);
         let ptr_addr = self.b.binop_imm(BinOp::Add, entry, 48);
         let len_addr = self.b.binop_imm(BinOp::Add, entry, 56);
-        let sptr = self.b.load(ptr_addr, LoadKind::I64);
+        let sptr = self.b.load(ptr_addr, ptr_lk);
         let slen = self.b.load(len_addr, LoadKind::I64);
-        self.b.store(dst, sptr, StoreKind::I64);
-        let dst_len = self.b.binop_imm(BinOp::Add, dst, 8);
-        self.b.store(dst_len, slen, StoreKind::I64);
+        self.b.store(dst, sptr, ptr_sk);
+        let dst_len = self.b.binop_imm(BinOp::Add, dst, psz);
+        self.b.store(dst_len, slen, ptr_sk);
     }
 
     pub(crate) fn emit_fault_description(&mut self, args: &[TypedExpr], dst: ValueId) {
+        let psz = self.m.ptr_size() as i64;
+        let ptr_lk = self.m.ptr_load_kind();
+        let ptr_sk = self.m.ptr_store_kind();
         let Some(arg) = args.first() else {
             let zero = self.b.imm(0);
-            self.b.store(dst, zero, StoreKind::I64);
-            let dst_len = self.b.binop_imm(BinOp::Add, dst, 8);
-            self.b.store(dst_len, zero, StoreKind::I64);
+            self.b.store(dst, zero, ptr_sk);
+            let dst_len = self.b.binop_imm(BinOp::Add, dst, psz);
+            self.b.store(dst_len, zero, ptr_sk);
             return;
         };
         let fval = self.emit_scalar_expr(arg);
@@ -480,11 +486,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         };
         let ptr_addr = self.b.binop_imm(BinOp::Add, entry, 8);
         let len_addr = self.b.binop_imm(BinOp::Add, entry, 16);
-        let sptr = self.b.load(ptr_addr, LoadKind::I64);
+        let sptr = self.b.load(ptr_addr, ptr_lk);
         let slen = self.b.load(len_addr, LoadKind::I64);
-        self.b.store(dst, sptr, StoreKind::I64);
-        let dst_len = self.b.binop_imm(BinOp::Add, dst, 8);
-        self.b.store(dst_len, slen, StoreKind::I64);
+        self.b.store(dst, sptr, ptr_sk);
+        let dst_len = self.b.binop_imm(BinOp::Add, dst, psz);
+        self.b.store(dst_len, slen, ptr_sk);
     }
 
     pub(crate) fn emit_typeid_is_subtype_of(
@@ -625,12 +631,18 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         let is_f32 = self.m.typed.types.float_bits(res_ty) == Some(32);
         let cname = if is_f32 { f32_name } else { f64_name };
-        let bidx = self
-            .m
-            .ensure_named_libc_binding(cname, &[res_ty], res_ty, false);
         let mut mask = FpMask::EMPTY;
         mask.set(0);
-        let r = self.b.call_ext(bidx, alloc::vec![v], mask, true);
+        let r = self.m.emit_named_c_call(
+            &mut self.b,
+            cname,
+            &[res_ty],
+            res_ty,
+            false,
+            alloc::vec![v],
+            mask,
+            None,
+        );
         if is_f32 { self.b.mark_f32(r) } else { r }
     }
 
@@ -652,13 +664,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         let is_f32 = self.m.typed.types.float_bits(res_ty) == Some(32);
         let cname = if is_f32 { f32_name } else { f64_name };
-        let bidx = self
-            .m
-            .ensure_named_libc_binding(cname, &[res_ty, res_ty], res_ty, false);
         let mut mask = FpMask::EMPTY;
         mask.set(0);
         mask.set(1);
-        let r = self.b.call_ext(bidx, alloc::vec![a, b], mask, true);
+        let r = self.m.emit_named_c_call(
+            &mut self.b,
+            cname,
+            &[res_ty, res_ty],
+            res_ty,
+            false,
+            alloc::vec![a, b],
+            mask,
+            None,
+        );
         if is_f32 { self.b.mark_f32(r) } else { r }
     }
 
@@ -678,13 +696,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             self.b.fp_cast(FpCastKind::BitsFp, bits)
         };
         let cname = if is_f32 { "powf" } else { "pow" };
-        let bidx = self
-            .m
-            .ensure_named_libc_binding(cname, &[res_ty, res_ty], res_ty, false);
         let mut mask = FpMask::EMPTY;
         mask.set(0);
         mask.set(1);
-        let r = self.b.call_ext(bidx, alloc::vec![ten, x], mask, true);
+        let r = self.m.emit_named_c_call(
+            &mut self.b,
+            cname,
+            &[res_ty, res_ty],
+            res_ty,
+            false,
+            alloc::vec![ten, x],
+            mask,
+            None,
+        );
         if is_f32 { self.b.mark_f32(r) } else { r }
     }
 
@@ -1089,18 +1113,6 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
-    fn target_fe_rounding_consts(&self) -> (i64, i64, i64, i64) {
-        use crate::c5::Target;
-        // (FE_TOWARDZERO, FE_TONEAREST, FE_UPWARD, FE_DOWNWARD)
-        match self.m.target {
-            Target::MacOSAarch64 | Target::LinuxAarch64 => {
-                (0x00c0_0000, 0x0000_0000, 0x0040_0000, 0x0080_0000)
-            }
-            Target::WindowsX64 => (0x0300, 0x0000, 0x0200, 0x0100),
-            _ => (0x0c00, 0x0000, 0x0800, 0x0400),
-        }
-    }
-
     /// `$$syscall(number, args...)` through the C library's variadic
     /// `syscall`, as c3c's C backend lowers it: on failure it returns -1
     /// and sets `errno` where the instruction itself returns `-errno`.
@@ -1109,7 +1121,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             .m
             .ensure_named_libc_binding("syscall", &[TypeId::LONG], TypeId::LONG, true);
         let n = vals.len();
-        let call = self.b.call_ext(bidx, vals, FpMask::EMPTY, false);
+        let call = self.b.call_c(bidx, vals, FpMask::EMPTY, false);
         let mut widths = ArgWidths::default();
         for i in 0..n {
             widths.set(i, 8);
@@ -1118,52 +1130,49 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         call
     }
 
+    /// `$$sysclock`: the processor's counter, as c3c reads it. Wasm has no
+    /// counter, so there it is `CLOCK_MONOTONIC` in nanoseconds.
     fn emit_sysclock(&mut self) -> ValueId {
-        use crate::c5::Target;
-        match self.m.target {
-            Target::MacOSAarch64 => {
-                let bidx = self.m.ensure_named_libc_binding(
-                    "mach_absolute_time",
-                    &[],
-                    TypeId::ULONG,
-                    false,
-                );
-                self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false)
-            }
-            Target::LinuxAarch64 | Target::LinuxX64 => {
-                let ts_slot = self.b.alloc_synthetic_struct(16, 8);
-                let ts_addr = self.b.local_addr(ts_slot);
-                let clk_id = self.b.imm(1); // CLOCK_MONOTONIC on Linux
-                let bidx = self.m.ensure_named_libc_binding(
-                    "clock_gettime",
-                    &[TypeId::INT, TypeId::VOID_PTR],
-                    TypeId::INT,
-                    false,
-                );
-                let _ = self
-                    .b
-                    .call_ext(bidx, alloc::vec![clk_id, ts_addr], FpMask::EMPTY, false);
-                let sec = self.b.load(ts_addr, LoadKind::I64);
-                let nsec_addr = self.b.binop_imm(BinOp::Add, ts_addr, 8);
-                let nsec = self.b.load(nsec_addr, LoadKind::I64);
-                let sec_ns = self.b.binop_imm(BinOp::Mul, sec, 1_000_000_000);
-                self.b.binop(BinOp::Add, sec_ns, nsec)
-            }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
-                let bidx = self
-                    .m
-                    .ensure_named_libc_binding("clock", &[], TypeId::LONG, false);
-                self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false)
-            }
+        if !self.m.target.is_wasm() {
+            return self.b.intrinsic(Intrinsic::CycleCounter as i64, Vec::new());
         }
+        let ts_slot = self.b.alloc_synthetic_struct(16, 8);
+        let ts_addr = self.b.local_addr(ts_slot);
+        let clk_id = self.b.imm(1);
+        let _ = self.m.emit_named_c_call(
+            &mut self.b,
+            "clock_gettime",
+            &[TypeId::INT, TypeId::VOID_PTR],
+            TypeId::INT,
+            false,
+            alloc::vec![clk_id, ts_addr],
+            FpMask::EMPTY,
+            None,
+        );
+        let sec = self.b.load(ts_addr, LoadKind::I64);
+        let nsec_addr = self.b.binop_imm(BinOp::Add, ts_addr, 8);
+        let long = if self.m.target.is_ilp32() {
+            LoadKind::I32
+        } else {
+            LoadKind::I64
+        };
+        let nsec = self.b.load(nsec_addr, long);
+        let sec_ns = self.b.binop_imm(BinOp::Mul, sec, 1_000_000_000);
+        self.b.binop(BinOp::Add, sec_ns, nsec)
     }
 
     fn emit_get_rounding_mode(&mut self) -> ValueId {
-        let bidx = self
-            .m
-            .ensure_named_libc_binding("fegetround", &[], TypeId::INT, false);
-        let raw = self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false);
-        let (fe_zero, fe_near, fe_up, fe_down) = self.target_fe_rounding_consts();
+        let raw = self.m.emit_named_c_call(
+            &mut self.b,
+            "fegetround",
+            &[],
+            TypeId::INT,
+            false,
+            Vec::new(),
+            FpMask::EMPTY,
+            None,
+        );
+        let (fe_zero, fe_near, fe_up, fe_down) = super::fe_rounding_modes(self.m.target);
         let mut res = self.b.imm(-1);
         for (fe_code, c3_code) in [(fe_down, 3i64), (fe_up, 2), (fe_near, 1), (fe_zero, 0)] {
             let eq = self.b.binop_imm(BinOp::Eq, raw, fe_code);
@@ -1174,17 +1183,23 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     fn emit_set_rounding_mode(&mut self, mode: ValueId) -> ValueId {
-        let (fe_zero, fe_near, fe_up, fe_down) = self.target_fe_rounding_consts();
+        let (fe_zero, fe_near, fe_up, fe_down) = super::fe_rounding_modes(self.m.target);
         let mut fe = self.b.imm(fe_near);
         for (c3_code, fe_code) in [(0i64, fe_zero), (1, fe_near), (2, fe_up), (3, fe_down)] {
             let eq = self.b.binop_imm(BinOp::Eq, mode, c3_code);
             let fv = self.b.imm(fe_code);
             fe = self.emit_select_val(eq, fv, fe, TypeId::INT);
         }
-        let bidx =
-            self.m
-                .ensure_named_libc_binding("fesetround", &[TypeId::INT], TypeId::INT, false);
-        self.b.call_ext(bidx, alloc::vec![fe], FpMask::EMPTY, false)
+        self.m.emit_named_c_call(
+            &mut self.b,
+            "fesetround",
+            &[TypeId::INT],
+            TypeId::INT,
+            false,
+            alloc::vec![fe],
+            FpMask::EMPTY,
+            None,
+        )
     }
 
     pub(crate) fn emit_i128_builtin(

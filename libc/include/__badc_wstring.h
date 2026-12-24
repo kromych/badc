@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <__badc_crt.h>
+
 #ifdef _WIN32
 
 #include <corecrt.h>
@@ -38,8 +40,14 @@ size_t wcscspn(const wchar_t *_String, const wchar_t *_Control);
 size_t wcslen(const wchar_t *_String);
 #pragma binding(msvcrt::wcsnlen, "wcsnlen")
 size_t wcsnlen(const wchar_t *_Source, size_t _MaxCount);
-static inline size_t wcsnlen_s(const wchar_t *_Source, size_t _MaxCount) {
-    return _Source ? wcsnlen(_Source, _MaxCount) : 0;
+#ifndef __BADC_WCHAR_FN
+#define __BADC_WCHAR_FN static inline
+#endif
+__BADC_WCHAR_FN size_t wcsnlen_s(const wchar_t *_Source, size_t _MaxCount) {
+    size_t n = 0;
+    while (_Source && n < _MaxCount && _Source[n])
+        ++n;
+    return n;
 }
 #pragma binding(msvcrt::wcsncat, "wcsncat")
 wchar_t *wcsncat(wchar_t *_Destination, const wchar_t *_Source, size_t _Count);
@@ -56,7 +64,7 @@ size_t wcsspn(const wchar_t *_String, const wchar_t *_Control);
 // form. The UCRT and mingw-w64 spell `wcstok` as `_wcstok` for C under
 // _CRT_NON_CONFORMING_WCSTOK.
 #ifndef wcstok
-wchar_t *wcstok(wchar_t *_String, const wchar_t *_Delimiter, wchar_t **_Context);
+wchar_t *wcstok(wchar_t *_String, const wchar_t *_Delimiter, wchar_t **_Context) __BADC_CRT(wcstok);
 #endif
 wchar_t *_wcstok(wchar_t *_String, const wchar_t *_Delimiter);
 #ifdef _CRT_NON_CONFORMING_WCSTOK
@@ -134,6 +142,7 @@ wchar_t *wcschr(const wchar_t *_Str, wchar_t _Ch);
 wchar_t *wcsrchr(const wchar_t *_Str, wchar_t _Ch);
 #pragma binding(msvcrt::wcsstr, "wcsstr")
 wchar_t *wcsstr(const wchar_t *_Str, const wchar_t *_SubStr);
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #pragma binding(msvcrt::wcsdup, "_wcsdup")
 wchar_t *wcsdup(const wchar_t *_String);
 #define wcswcs wcsstr
@@ -153,5 +162,6 @@ wchar_t *wcslwr(wchar_t *_String);
 wchar_t *wcsupr(wchar_t *_String);
 #pragma binding(msvcrt::wcsicoll, "_wcsicoll")
 int wcsicoll(const wchar_t *_String1, const wchar_t *_String2);
+#endif
 
 #endif

@@ -56,7 +56,7 @@ PROCEDURE ParseReal(s: ARRAY OF CHAR; VAR val: LONGREAL; VAR status: CARDINAL);
     i, len: CARDINAL;
     neg, expNeg, hasExp: BOOLEAN;
     digits, expDigits: CARDINAL;
-    mant, m18: LONGCARD;
+    mant, tail, m18: LONGCARD;
     sigCount: CARDINAL;
     exp10, expPart, sciExp: INTEGER;
     d, sc: CARDINAL;
@@ -79,6 +79,7 @@ BEGIN
     INC(i)
   END;
   mant := 0;
+  tail := 0;
   sigCount := 0;
   digits := 0;
   exp10 := 0;
@@ -89,6 +90,9 @@ BEGIN
       (* skip leading zeros *)
     ELSIF sigCount < 18 THEN
       mant := mant * 10 + VAL(LONGCARD, d);
+      INC(sigCount)
+    ELSIF (SIZE(LONGREAL) = 16) & (sigCount < 36) THEN
+      tail := tail * 10 + VAL(LONGCARD, d);
       INC(sigCount)
     ELSE
       IF exp10 < 10000 THEN INC(exp10) END
@@ -104,6 +108,10 @@ BEGIN
         IF exp10 > -10000 THEN DEC(exp10) END
       ELSIF sigCount < 18 THEN
         mant := mant * 10 + VAL(LONGCARD, d);
+        INC(sigCount);
+        DEC(exp10)
+      ELSIF (SIZE(LONGREAL) = 16) & (sigCount < 36) THEN
+        tail := tail * 10 + VAL(LONGCARD, d);
         INC(sigCount);
         DEC(exp10)
       END;
@@ -157,6 +165,30 @@ BEGIN
   END;
   exp10 := exp10 + expPart;
   sciExp := exp10 + VAL(INTEGER, sigCount) - 1;
+  IF SIZE(LONGREAL) = 16 THEN
+    val := VAL(LONGREAL, mant);
+    IF sigCount > 18 THEN
+      val := val * Pow10Pos(VAL(INTEGER, sigCount) - 18) + VAL(LONGREAL, tail)
+    END;
+    IF sciExp > 4932 THEN
+      status := 2;
+      RETURN
+    ELSIF sciExp < -4966 THEN
+      val := 0.0
+    ELSIF sciExp = 4932 THEN
+      val := val / Pow10Pos(VAL(INTEGER, sigCount) - 1);
+      IF val > MAX(LONGREAL) / Pow10Pos(4932) THEN
+        status := 2;
+        RETURN
+      END;
+      val := val * Pow10Pos(4932)
+    ELSE
+      val := ScalePow10(val, exp10)
+    END;
+    IF neg THEN val := -val END;
+    status := 0;
+    RETURN
+  END;
   IF sciExp > 308 THEN
     status := 2;
     RETURN
@@ -229,7 +261,7 @@ BEGIN
     FinishStr(out, pos);
     RETURN TRUE
   END;
-  IF (x > 1.7976931348623157E308) OR (x < -1.7976931348623157E308) THEN
+  IF (x > MAX(LONGREAL)) OR (x < MIN(LONGREAL)) THEN
     IF x < 0.0 THEN
       PutStr(out, pos, '-Inf')
     ELSE
@@ -274,6 +306,14 @@ BEGIN
   RETURN e
 END Normalize10;
 
+(* Decimal digits for a round trip through the component's format. *)
+PROCEDURE Precision(): CARDINAL;
+BEGIN
+  IF SIZE(LONGREAL) = 8 THEN RETURN 17 END;
+  IF VAL(LONGREAL, 1.0) + 1.0E-25 = 1.0 THEN RETURN 21 END;
+  RETURN 36
+END Precision;
+
 (* Extract count rounded decimal digits from 1.0 <= m < 10.0; may increment e on carry. *)
 PROCEDURE ExtractDigits(m: LONGREAL; count: CARDINAL; VAR digs: ARRAY OF CARDINAL; VAR e: INTEGER);
   VAR
@@ -281,7 +321,7 @@ PROCEDURE ExtractDigits(m: LONGREAL; count: CARDINAL; VAR digs: ARRAY OF CARDINA
     carry: BOOLEAN;
 BEGIN
   IF count = 0 THEN count := 1 END;
-  IF count > 18 THEN count := 18 END;
+  IF count > HIGH(digs) THEN count := HIGH(digs) END;
   FOR i := 0 TO count DO
     d := VAL(CARDINAL, VAL(INTEGER, m));
     IF d > 9 THEN d := 9 END;
@@ -352,11 +392,11 @@ PROCEDURE FormatFloat(x: LONGREAL; sigFigs: CARDINAL; VAR out: ARRAY OF CHAR);
     pos, i, n: CARDINAL;
     e: INTEGER;
     m: LONGREAL;
-    digs: ARRAY [0..23] OF CARDINAL;
+    digs: ARRAY [0..36] OF CARDINAL;
 BEGIN
   IF IsSpecial(x, out) THEN RETURN END;
   IF sigFigs = 0 THEN sigFigs := 6 END;
-  IF sigFigs > 17 THEN sigFigs := 17 END;
+  IF sigFigs > Precision() THEN sigFigs := Precision() END;
   pos := 0;
   IF x < 0.0 THEN
     PutCh(out, pos, '-');
@@ -393,11 +433,11 @@ PROCEDURE FormatEng(x: LONGREAL; sigFigs: CARDINAL; VAR out: ARRAY OF CHAR);
     pos, i, intDigs: CARDINAL;
     e, rem, engExp: INTEGER;
     m: LONGREAL;
-    digs: ARRAY [0..23] OF CARDINAL;
+    digs: ARRAY [0..36] OF CARDINAL;
 BEGIN
   IF IsSpecial(x, out) THEN RETURN END;
   IF sigFigs = 0 THEN sigFigs := 6 END;
-  IF sigFigs > 17 THEN sigFigs := 17 END;
+  IF sigFigs > Precision() THEN sigFigs := Precision() END;
   pos := 0;
   IF x < 0.0 THEN
     PutCh(out, pos, '-');
@@ -443,7 +483,7 @@ PROCEDURE FormatFixed(x: LONGREAL; place: INTEGER; VAR out: ARRAY OF CHAR);
     e, k: INTEGER;
     totalL, maxPlace: LONGINT;
     m: LONGREAL;
-    digs: ARRAY [0..23] OF CARDINAL;
+    digs: ARRAY [0..36] OF CARDINAL;
     neg: BOOLEAN;
 BEGIN
   IF IsSpecial(x, out) THEN RETURN END;
@@ -496,8 +536,8 @@ BEGIN
     FinishStr(out, pos);
     RETURN
   END;
-  IF totalL > 17 THEN
-    totalDigs := 17
+  IF totalL > VAL(LONGINT, Precision()) THEN
+    totalDigs := Precision()
   ELSE
     totalDigs := VAL(CARDINAL, totalL)
   END;
@@ -706,7 +746,7 @@ BEGIN
   END;
   buf[n] := 0C;
   __M2RealConv.ParseReal(buf, v, st);
-  IF (st = 0) & (v <= 3.4028234663852886E38) & (v >= -3.4028234663852886E38) THEN
+  IF (st = 0) & (v <= VAL(LONGREAL, MAX(REAL))) & (v >= -VAL(LONGREAL, MAX(REAL))) THEN
     x := VAL(REAL, v);
     Done := TRUE
   ELSE
@@ -901,7 +941,7 @@ PROCEDURE ReadReal(cid: IOChan.ChanId; VAR real: REAL);
 BEGIN
   LongIO.ReadReal(cid, v);
   IF IOChan.ReadResult(cid) = allRight THEN
-    IF (v > 3.4028234663852886E38) OR (v < -3.4028234663852886E38) THEN
+    IF (v > VAL(LONGREAL, MAX(REAL))) OR (v < -VAL(LONGREAL, MAX(REAL))) THEN
       IOChan.SetReadResult(cid, outOfRange)
     ELSE
       real := VAL(REAL, v)
@@ -1113,8 +1153,8 @@ BEGIN
   IF IOChan.ReadResult(cid) = allRight THEN
     re := RE(lz);
     im := IM(lz);
-    IF (re > 3.4028234663852886E38) OR (re < -3.4028234663852886E38)
-       OR (im > 3.4028234663852886E38) OR (im < -3.4028234663852886E38) THEN
+    IF (re > VAL(LONGREAL, MAX(REAL))) OR (re < -VAL(LONGREAL, MAX(REAL)))
+       OR (im > VAL(LONGREAL, MAX(REAL))) OR (im < -VAL(LONGREAL, MAX(REAL))) THEN
       IOChan.SetReadResult(cid, outOfRange)
     ELSE
       z := CMPLX(COMPLEX, VAL(REAL, re), VAL(REAL, im))

@@ -102,6 +102,8 @@ typedef void (*sighandler_t)(int);
 #define NSIG 65
 #elif defined(_WIN32)
 #define NSIG 23
+#elif defined(__wasi__)
+#define NSIG 32
 #endif
 
 #ifdef __APPLE__

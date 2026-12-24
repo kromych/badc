@@ -1,7 +1,7 @@
 // Runtime support auto-linked into the native-link path.
 //
 // Embedded into the badc binary at build time via
-// `src/c5/runtime.rs::EMBEDDED_RUNTIME` (mirrors the
+// `src/runtime/mod.rs::EMBEDDED_RUNTIME` (mirrors the
 // `embedded_headers` registry) and compiled + linked alongside the
 // user's translation units.
 //
@@ -12,9 +12,9 @@
 
 #ifdef __BADC_C5_START__
 
-// The entry symbol `__c5_entry` calls. Defaults to `main`;
-// `#pragma entrypoint(<name>)` / `--entry=<name>` retarget it, and the
-// driver redefines `__BADC_ENTRY__` for the runtime TU to match. The
+// The entry symbol `__c5_entry` calls. The driver defines it as
+// `__badc_entry`, which the link binds to the image's entry: `main`, or the
+// function `#pragma entrypoint(<name>)` / `--entry=<name>` names. The
 // signature is selected by the GUI / wide gating below.
 #ifndef __BADC_ENTRY__
 #define __BADC_ENTRY__ main
@@ -36,6 +36,113 @@
 #if !defined(__APPLE__) && !defined(_WIN32)
 char **environ;
 #endif
+
+#ifdef __wasi__
+// WASI Preview 1 command startup (`_start`). Runs constructors, populates
+// `argc`/`argv` and `environ` via WASI imports, calls `__BADC_ENTRY__`
+// (default `main`), and routes the return value through `exit()` so atexit
+// handlers and stdio flushes run before `proc_exit`.
+#ifdef __wasm64__
+extern int __wasi_args_sizes_get_raw(unsigned int argc_ptr, unsigned int argv_buf_size_ptr)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("args_sizes_get")));
+extern int __wasi_args_get_raw(unsigned int argv_ptr, unsigned int argv_buf_ptr)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("args_get")));
+extern int __wasi_environ_sizes_get_raw(unsigned int envc_ptr, unsigned int env_buf_size_ptr)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("environ_sizes_get")));
+extern int __wasi_environ_get_raw(unsigned int envp_ptr, unsigned int env_buf_ptr)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("environ_get")));
+#else
+extern int __wasi_args_sizes_get(unsigned long *argc, unsigned long *argv_buf_size)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("args_sizes_get")));
+extern int __wasi_args_get(char **argv, char *argv_buf)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("args_get")));
+extern int __wasi_environ_sizes_get(unsigned long *envc, unsigned long *env_buf_size)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("environ_sizes_get")));
+extern int __wasi_environ_get(char **envp, char *env_buf)
+    __attribute__((import_module("wasi_snapshot_preview1"), import_name("environ_get")));
+#endif
+
+extern void __wasm_call_ctors(void);
+extern void *malloc(unsigned long size);
+extern void free(void *ptr);
+extern void exit(int status);
+extern int __BADC_ENTRY__(int argc, char **argv, char **envp);
+
+static char *__wasi_empty_vec[1] = {0};
+
+__attribute__((export_name("_start")))
+void _start(void) {
+    unsigned int argc = 0;
+    unsigned int argv_buf_size = 0;
+    unsigned int envc = 0;
+    unsigned int env_buf_size = 0;
+    char **argv = __wasi_empty_vec;
+    char **envp = __wasi_empty_vec;
+
+#ifdef __wasm64__
+    if (__wasi_environ_sizes_get_raw((unsigned int)(unsigned long)&envc,
+                                     (unsigned int)(unsigned long)&env_buf_size) == 0 && envc > 0) {
+        unsigned int *ev32 = (unsigned int *)malloc((unsigned long)envc * sizeof(unsigned int));
+        char **ev = (char **)malloc(((unsigned long)envc + 1UL) * sizeof(char *));
+        char *ebuf = (char *)malloc(env_buf_size ? (unsigned long)env_buf_size : 1UL);
+        if (ev32 && ev && ebuf &&
+            __wasi_environ_get_raw((unsigned int)(unsigned long)ev32,
+                                   (unsigned int)(unsigned long)ebuf) == 0) {
+            for (unsigned int i = 0; i < envc; i++) {
+                ev[i] = (char *)(unsigned long)ev32[i];
+            }
+            ev[envc] = 0;
+            envp = ev;
+        }
+        free(ev32);
+    }
+    environ = envp;
+
+    if (__wasi_args_sizes_get_raw((unsigned int)(unsigned long)&argc,
+                                  (unsigned int)(unsigned long)&argv_buf_size) == 0 && argc > 0) {
+        unsigned int *av32 = (unsigned int *)malloc((unsigned long)argc * sizeof(unsigned int));
+        char **av = (char **)malloc(((unsigned long)argc + 1UL) * sizeof(char *));
+        char *abuf = (char *)malloc(argv_buf_size ? (unsigned long)argv_buf_size : 1UL);
+        if (av32 && av && abuf &&
+            __wasi_args_get_raw((unsigned int)(unsigned long)av32,
+                                (unsigned int)(unsigned long)abuf) == 0) {
+            for (unsigned int i = 0; i < argc; i++) {
+                av[i] = (char *)(unsigned long)av32[i];
+            }
+            av[argc] = 0;
+            argv = av;
+        } else {
+            argc = 0;
+        }
+        free(av32);
+    }
+#else
+    unsigned long lenvc = 0, lenv_buf = 0, largc = 0, largv_buf = 0;
+    if (__wasi_environ_sizes_get(&lenvc, &lenv_buf) == 0 && lenvc > 0) {
+        char **ev = (char **)malloc((lenvc + 1) * sizeof(char *));
+        char *ebuf = (char *)malloc(lenv_buf ? lenv_buf : 1);
+        if (ev && ebuf && __wasi_environ_get(ev, ebuf) == 0) {
+            ev[lenvc] = 0;
+            envp = ev;
+        }
+    }
+    environ = envp;
+
+    if (__wasi_args_sizes_get(&largc, &largv_buf) == 0 && largc > 0) {
+        char **av = (char **)malloc((largc + 1) * sizeof(char *));
+        char *abuf = (char *)malloc(largv_buf ? largv_buf : 1);
+        if (av && abuf && __wasi_args_get(av, abuf) == 0) {
+            av[largc] = 0;
+            argv = av;
+            argc = (unsigned int)largc;
+        }
+    }
+#endif
+
+    __wasm_call_ctors();
+    exit(__BADC_ENTRY__((int)argc, argv, envp));
+}
+#else
 
 // `__c5_exit` runs libc's `exit` so the atexit chain (including the
 // stdio flush) executes before the kernel reaps the process. The
@@ -145,7 +252,7 @@ void __c5_run_init_array(void) {
 // process-startup layout puts argc at sp[0] and argv at sp+1. main's
 // result goes through __c5_exit so libc's atexit chain + stdio flush
 // run before the kernel reaps the process.
-extern int __BADC_ENTRY__(int argc, char **argv);
+extern int __BADC_ENTRY__(int argc, char **argv, char **envp);
 
 void __c5_entry(void *sp, long image_off) {
     (void)image_off;
@@ -154,11 +261,12 @@ void __c5_entry(void *sp, long image_off) {
     char **argv = (char **)(frame + 1);
     // The kernel lays the environment vector right after argv's NULL
     // terminator, so envp is `&argv[argc + 1]`. crt startup publishes it
-    // through `environ` (POSIX 8.3); without this the global stays NULL
-    // and an `environ[i]` read faults.
-    environ = argv + argc + 1;
+    // through `environ` (POSIX 8.3) and passes it as main's third
+    // argument (C17 J.5.1).
+    char **envp = argv + argc + 1;
+    environ = envp;
     __c5_run_init_array();
-    __c5_exit(__BADC_ENTRY__(argc, argv));
+    __c5_exit(__BADC_ENTRY__(argc, argv, envp));
 }
 #endif
 
@@ -171,11 +279,11 @@ void __c5_entry(void *sp, long image_off) {
 // (see mach_o::write); a bare single-TU image with no runtime keeps
 // `LC_MAIN` on `main`. `environ` is a libSystem GOT import here, so it
 // needs no startup assignment.
-extern int __BADC_ENTRY__(int argc, char **argv);
+extern int __BADC_ENTRY__(int argc, char **argv, char **envp, char **apple);
 
-int __c5_entry(int argc, char **argv) {
+int __c5_entry(int argc, char **argv, char **envp, char **apple) {
     __c5_run_init_array();
-    return __BADC_ENTRY__(argc, argv);
+    return __BADC_ENTRY__(argc, argv, envp, apple);
 }
 #endif
 
@@ -257,12 +365,13 @@ static void __c5_crt_startup(void) {
 }
 #else
 // C17 7.21.3p7: stderr as initially opened is not fully buffered. msvcrt.dll
-// gives it a full buffer when it is not a console, where the UCRT does not.
+// gives its stderr, the third FILE of its `_iob` array, a full buffer when it
+// is not a console, where the UCRT does not.
 #include <stdio.h>
 
 static void __c5_crt_startup(void) {
     __c5_vcrt_startup();
-    setvbuf(stderr, 0, _IONBF, 0);
+    setvbuf(&__iob_func()[2], 0, _IONBF, 0);
 }
 #endif
 
@@ -344,20 +453,24 @@ void __c5_entry(void *sp, long image_off) {
 extern int *__p___argc(void);
 extern char ***__p___argv(void);
 extern unsigned short ***__p___wargv(void);
+extern char ***__p__environ(void);
+extern unsigned short ***__p__wenviron(void);
 
-void __c5_getmainargs(int *argc, char ***argv) {
+void __c5_getmainargs(int *argc, char ***argv, char ***envp) {
     *argc = *__p___argc();
     *argv = *__p___argv();
+    *envp = *__p__environ();
 }
 
-void __c5_wgetmainargs(int *argc, unsigned short ***argv) {
+void __c5_wgetmainargs(int *argc, unsigned short ***argv, unsigned short ***envp) {
     *argc = *__p___argc();
     *argv = *__p___wargv();
+    *envp = *__p__wenviron();
 }
 #else
 // `__getmainargs` / `__wgetmainargs` populate argc/argv through
 // out-pointers. The fifth argument is a `_startupinfo` (`int
-// newmode`); zero requests the default. envp is filled but unused.
+// newmode`); zero requests the default.
 #pragma binding(libc::__getmainargs, "__getmainargs")
 #pragma binding(libc::__wgetmainargs, "__wgetmainargs")
 
@@ -367,48 +480,64 @@ extern int __wgetmainargs(int *argc, unsigned short ***argv,
                           unsigned short ***envp, int do_wildcard,
                           void *startup_info);
 
-void __c5_getmainargs(int *argc, char ***argv) {
-    char **envp;
+void __c5_getmainargs(int *argc, char ***argv, char ***envp) {
     int startup_info = 0;
-    __getmainargs(argc, argv, &envp, 0, &startup_info);
+    __getmainargs(argc, argv, envp, 0, &startup_info);
 }
 
-void __c5_wgetmainargs(int *argc, unsigned short ***argv) {
-    unsigned short **envp;
+void __c5_wgetmainargs(int *argc, unsigned short ***argv, unsigned short ***envp) {
     int startup_info = 0;
-    __wgetmainargs(argc, argv, &envp, 0, &startup_info);
+    __wgetmainargs(argc, argv, envp, 0, &startup_info);
 }
 #endif
 
 #ifdef __BADC_WIN_WIDE__
-extern int __BADC_ENTRY__(int argc, unsigned short **argv);
+extern int __BADC_ENTRY__(int argc, unsigned short **argv, unsigned short **envp);
 
 void __c5_entry(void *sp, long image_off) {
     (void)sp;
     (void)image_off;
     int argc;
     unsigned short **argv;
+    unsigned short **envp;
     __c5_crt_startup();
-    __c5_wgetmainargs(&argc, &argv);
+    __c5_wgetmainargs(&argc, &argv, &envp);
     __c5_run_init_array();
-    __c5_exit(__BADC_ENTRY__(argc, argv));
+    __c5_exit(__BADC_ENTRY__(argc, argv, envp));
 }
 #else
-extern int __BADC_ENTRY__(int argc, char **argv);
+extern int __BADC_ENTRY__(int argc, char **argv, char **envp);
 
 void __c5_entry(void *sp, long image_off) {
     (void)sp;
     (void)image_off;
     int argc;
     char **argv;
+    char **envp;
     __c5_crt_startup();
-    __c5_getmainargs(&argc, &argv);
+    __c5_getmainargs(&argc, &argv, &envp);
     __c5_run_init_array();
-    __c5_exit(__BADC_ENTRY__(argc, argv));
+    __c5_exit(__BADC_ENTRY__(argc, argv, envp));
 }
 #endif
 
 #endif
 #endif
+#endif /* !__wasi__ */
+
+#endif
+
+// Unloading a Linux shared library runs the handlers registered under its
+// `__dso_handle` (Itanium C++ ABI 3.3.5), from `.fini_array` as crtbeginS.o
+// does; linked first, the entry runs after the destructors of no priority.
+#if defined(__BADC_SHARED__) && defined(__linux__)
+
+#include <stdlib.h>
+
+extern void *__dso_handle;
+
+__attribute__((destructor)) static void __c5_finalize(void) {
+    __cxa_finalize(&__dso_handle);
+}
 
 #endif

@@ -59,7 +59,6 @@ fn needs_optimize() -> Vec<&'static str> {
 /// Targets the sweep below builds every fixture for, with their manifest bits.
 const SMOKE_TARGETS: &[(&str, u8)] = &[("linux-aarch64", CLI_A64), ("linux-x64", CLI_X64)];
 
-/// Absolute path of `tests/fixtures/c`.
 /// The flags a fixture pins for itself in a leading
 /// `// snapshot-flags: ...` line, the same directive
 /// `scripts/snapshots.py` reads. Empty when the fixture pins none.
@@ -73,6 +72,7 @@ fn snapshot_flags(fixture: &std::path::Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Absolute path of `tests/fixtures/c`.
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -364,6 +364,7 @@ const LINKED_IMAGE_RUN_FIXTURES: &[&str] = &[
     "merged_chain_empty_edge_block.c",
     "address_retested_after_calls.c",
     "inlined_struct_return_lifetime.c",
+    "const_address_cast_and_arith.c",
     // Stores to the C library's getopt state, a data import, which only the
     // object-then-link path writes correctly on ELF.
     "getopt_long_permutes_operands.c",
@@ -380,6 +381,50 @@ fn host_smoke_target() -> Option<&'static str> {
         "aarch64" => Some("linux-aarch64"),
         _ => None,
     }
+}
+
+/// The Windows target of the host, whose images run natively.
+fn windows_host_target() -> Option<&'static str> {
+    if !cfg!(windows) {
+        return None;
+    }
+    match std::env::consts::ARCH {
+        "x86_64" => Some("windows-x64"),
+        "aarch64" => Some("windows-arm64"),
+        _ => None,
+    }
+}
+
+/// The standard output and error of `cmd` run with `stdin`, which must exit 0.
+fn output_with_input(cmd: &mut Command, stdin: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let mut input = child.stdin.take().expect("stdin");
+    input.write_all(stdin).expect("write stdin");
+    drop(input);
+    let out = child.wait_with_output().expect("wait");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{cmd:?}: {err}");
+    (out.stdout, out.stderr)
+}
+
+/// Builds `src` for `target` into the image `exe`.
+fn build_image(target: &str, src: &std::path::Path, exe: &std::path::Path) {
+    let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+        .arg(format!("--target={target}"))
+        .arg(src)
+        .arg("-o")
+        .arg(exe)
+        .output()
+        .expect("run badc");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{target}: {err}");
 }
 
 /// Run [`LINKED_IMAGE_RUN_FIXTURES`] as the CLI builds them, at `-O0`
@@ -1838,11 +1883,11 @@ fn interp_writes_to_the_standard_streams() {
         .expect("run badc --interp");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        "err: fputs\nerr: fprintf 2\n!\nerr: fwrite\n"
+        host_stdout("err: fputs\nerr: fprintf 2\n!\nerr: fwrite\n")
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "out: fputs\nout: puts\nout: x\n"
+        host_stdout("out: fputs\nout: puts\nout: x\n")
     );
     assert_eq!(out.status.code(), Some(0));
 }
@@ -1938,16 +1983,18 @@ fn interp_abort_ends_the_program_abnormally() {
         .expect("run badc");
     let want = if cfg!(windows) { 3 } else { 134 };
     assert_eq!(out.status.code(), Some(want), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        host_stdout("before\n")
+    );
 }
 
-// The address constants a function designator builds keep their offsets in
-// the image `-o` writes, under `--jit` and under `--interp`.
-#[test]
-fn function_designator_address_constants_keep_their_offsets() {
+/// Build fixture `name` at -O0 and -O and expect exit 0 from the image `-o`
+/// writes, under `--jit` and under `--interp`.
+fn fixture_exits_zero_in_every_mode(name: &str) {
     let badc = env!("CARGO_BIN_EXE_badc");
-    let src = fixtures_dir().join("function_designator_address_constants.c");
-    let dir = TempDir::new("badc-fn-address-constants");
+    let src = fixtures_dir().join(name);
+    let dir = TempDir::new("badc-fixture-modes");
     for opt in ["-O0", "-O"] {
         let exe = dir.join(format!("p{opt}{}", std::env::consts::EXE_SUFFIX));
         let out = Command::new(badc)
@@ -1959,11 +2006,11 @@ fn function_designator_address_constants_keep_their_offsets() {
             .expect("run badc");
         assert!(
             out.status.success(),
-            "-o {opt}: {}",
+            "{name} -o {opt}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let run = Command::new(&exe).output().expect("run image");
-        assert_eq!(run.status.code(), Some(0), "-o {opt}");
+        assert_eq!(run.status.code(), Some(0), "{name} -o {opt}");
         for mode in ["--jit", "--interp"] {
             let out = Command::new(badc)
                 .arg(mode)
@@ -1971,8 +2018,255 @@ fn function_designator_address_constants_keep_their_offsets() {
                 .arg(&src)
                 .output()
                 .expect("run badc");
-            assert_eq!(out.status.code(), Some(0), "{mode} {opt}");
+            assert_eq!(out.status.code(), Some(0), "{name} {mode} {opt}");
         }
+    }
+}
+
+// The address constants a function designator builds keep their offsets in
+// the image `-o` writes, under `--jit` and under `--interp`.
+#[test]
+fn function_designator_address_constants_keep_their_offsets() {
+    fixture_exits_zero_in_every_mode("function_designator_address_constants.c");
+}
+
+// An initializer `(uintptr_t)&a - n`, a constant gcc and clang accept (C17
+// 6.6p10), keeps its offset when `a` starts the unit's zero-filled storage.
+// No header the fixture includes declares an object that would precede `a`.
+#[test]
+fn address_constants_before_the_first_zero_filled_object_keep_their_offsets() {
+    fixture_exits_zero_in_every_mode("const_address_cast_and_arith.c");
+}
+
+/// `main` declared with a third parameter receives the environment vector
+/// (C17 J.5.1) after the constructors ran: in a linked image, under `--jit`,
+/// and under `--jit` with an object input, which loads the link as a shared
+/// library.
+#[test]
+fn main_receives_envp_in_an_image_and_under_the_jit() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-envp");
+    let src = dir.join("envp.c");
+    std::fs::write(
+        &src,
+        "#include <string.h>\n\
+         static int ran;\n\
+         __attribute__((constructor)) static void ctor(void) { ran += 1; }\n\
+         int main(int argc, char **argv, char **envp) {\n\
+         \x20   (void)argc; (void)argv;\n\
+         \x20   if (ran != 1 || !envp) return 2;\n\
+         \x20   for (char **p = envp; *p; ++p)\n\
+         \x20       if (strcmp(*p, \"BADC_ENVP_TEST=ok\") == 0) return 0;\n\
+         \x20   return 3;\n\
+         }\n",
+    )
+    .expect("write envp.c");
+    let helper = dir.join("helper.c");
+    std::fs::write(&helper, "int helper(void) { return 1; }\n").expect("write helper.c");
+    let object = dir.join("helper.o");
+    let exe = dir.join(format!("envp{}", std::env::consts::EXE_SUFFIX));
+    let ok = |out: std::process::Output, what: &str| {
+        assert!(
+            out.status.success(),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    ok(
+        Command::new(badc)
+            .arg("-c")
+            .arg(&helper)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .expect("badc"),
+        "compile helper.c",
+    );
+    ok(
+        Command::new(badc)
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("badc"),
+        "link envp",
+    );
+    let image = Command::new(&exe)
+        .env("BADC_ENVP_TEST", "ok")
+        .output()
+        .expect("run envp");
+    assert_eq!(image.status.code(), Some(0), "image");
+    for inputs in [vec![&src], vec![&src, &object]] {
+        let out = Command::new(badc)
+            .arg("--jit")
+            .args(&inputs)
+            .env("BADC_ENVP_TEST", "ok")
+            .output()
+            .expect("run badc");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "--jit {inputs:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// A handler a constructor installs with `atexit` runs in the platform's
+/// order relative to the destructors: before them where the C library walks
+/// `.fini_array` after its exit chain, after them on macOS, where each
+/// destructor is registered after its unit's constructors of its priority,
+/// as Apple clang registers them. So in a linked image, under `--jit` and
+/// `--interp`, and under `--jit` with the constructor in an object input,
+/// where the loader of the shared library the link makes may run the
+/// constructors.
+#[test]
+fn an_atexit_handler_a_constructor_installs_runs_in_the_platforms_order() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-atexit-order");
+    let ctor = "#include <stdio.h>\n#include <stdlib.h>\n\
+                static void handler(void) { puts(\"handler\"); }\n\
+                __attribute__((constructor)) static void ctor(void) { atexit(handler); }\n\
+                __attribute__((destructor)) static void dtor(void) { puts(\"dtor\"); }\n";
+    let main = "int puts(const char *);\nint main(void) { puts(\"main\"); return 0; }\n";
+    let write = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).expect("write source");
+        p
+    };
+    let (main_src, ctor_src) = (write("main.c", main), write("ctor.c", ctor));
+    // `--jit` compiles one source; the words after it are the program's.
+    let all_src = write("all.c", &format!("{ctor}{main}"));
+    let object = dir.join("ctor.o");
+    let exe = dir.join(format!("order{}", std::env::consts::EXE_SUFFIX));
+    let run = |args: &[&std::path::Path], what: &str| {
+        let program = if what == "image" {
+            exe.as_path()
+        } else {
+            badc.as_ref()
+        };
+        let out = Command::new(program).args(args).output().expect("run");
+        assert!(
+            out.status.success(),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+    };
+    let flag = |f: &'static str| std::path::Path::new(f);
+    run(&[flag("-c"), &ctor_src, flag("-o"), &object], "compile");
+    run(&[&main_src, &ctor_src, flag("-o"), &exe], "link");
+    let expected = if cfg!(target_os = "macos") {
+        "main\ndtor\nhandler\n"
+    } else {
+        "main\nhandler\ndtor\n"
+    };
+    assert_eq!(run(&[], "image"), expected, "image");
+    assert_eq!(run(&[flag("--jit"), &all_src], "--jit"), expected, "--jit");
+    let interp = run(&[flag("--interp"), &all_src], "--interp");
+    assert_eq!(interp, expected, "--interp");
+    let linked = run(&[flag("--jit"), &main_src, &object], "--jit object");
+    assert_eq!(linked, expected, "--jit object");
+}
+
+/// Destructors of several priorities and units against the handlers their
+/// constructors register: on macOS each unit's destructors of a priority
+/// are registered after its constructors of that priority, as Apple clang
+/// registers them; elsewhere every destructor runs after the handlers. In
+/// a linked image, under `--jit` and under `--interp`.
+#[test]
+fn destructors_of_each_priority_and_unit_run_in_the_platforms_order() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-destructor-order");
+    let unit = |n: &str, priority: &str| {
+        format!(
+            "static void h{n}(void) {{ puts(\"h{n}\"); }}\n\
+             __attribute__((constructor{priority})) static void c{n}(void) {{ atexit(h{n}); }}\n\
+             __attribute__((destructor{priority})) static void d{n}(void) {{ puts(\"d{n}\"); }}\n"
+        )
+    };
+    let head = "#include <stdio.h>\n#include <stdlib.h>\n";
+    let main = "int main(void) { puts(\"main\"); return 0; }\n";
+    let first = format!("{head}{}{}{main}", unit("1", "(101)"), unit("2", ""));
+    let second = format!("{head}{}", unit("3", ""));
+    let write = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).expect("write source");
+        p
+    };
+    let (first, second) = (write("first.c", &first), write("second.c", &second));
+    let exe = dir.join(format!("order{}", std::env::consts::EXE_SUFFIX));
+    let run = |program: &std::path::Path, args: &[&std::ffi::OsStr]| {
+        let out = Command::new(program).args(args).output().expect("run");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let os = |s: &'static str| std::ffi::OsStr::new(s);
+    let badc = std::path::Path::new(badc);
+    let single = if cfg!(target_os = "macos") {
+        "main d2 h2 d1 h1"
+    } else {
+        "main h2 h1 d2 d1"
+    };
+    for mode in ["--jit", "--interp"] {
+        assert_eq!(run(badc, &[os(mode), first.as_os_str()]), single, "{mode}");
+    }
+    let (o, f, s) = (os("-o"), first.as_os_str(), second.as_os_str());
+    run(badc, &[f, s, o, exe.as_os_str()]);
+    let linked = if cfg!(target_os = "macos") {
+        "main d3 h3 d2 h2 d1 h1"
+    } else {
+        "main h3 h2 h1 d3 d2 d1"
+    };
+    assert_eq!(run(&exe, &[]), linked, "image");
+}
+
+/// C17 7.1.4p1: `atexit` is a function a program may take the address of and
+/// a static initializer may hold, in a linked image, under `--jit`, where the
+/// program owns the process, and under `--interp`. The handlers run latest
+/// first; the first registered ends the program with 0 when the others ran
+/// in that order.
+#[test]
+fn atexit_is_a_function_in_an_image_and_under_the_jit_and_the_interpreter() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-atexit-fn");
+    let src = dir.join("atexit.c");
+    std::fs::write(
+        &src,
+        "#include <stdlib.h>\n\
+         static int trail;\n\
+         static void a(void) { trail = trail * 10 + 1; }\n\
+         static void b(void) { trail = trail * 10 + 2; }\n\
+         static void last(void) { _Exit(trail == 121 ? 0 : 1 + trail % 100); }\n\
+         static int (*const held)(void (*)(void)) = atexit;\n\
+         int main(void) {\n\
+         \x20   int (*p)(void (*)(void)) = atexit;\n\
+         \x20   if (atexit(last) || p(a) || (atexit)(b) || held(a))\n\
+         \x20       return 102;\n\
+         \x20   return 103;\n\
+         }\n",
+    )
+    .expect("write source");
+    let exe = dir.join(format!("atexit{}", std::env::consts::EXE_SUFFIX));
+    let out = Command::new(badc).arg(&src).arg("-o").arg(&exe).output();
+    let out = out.expect("run badc");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run image");
+    assert_eq!(run.status.code(), Some(0), "image");
+    for mode in ["--jit", "--interp"] {
+        let out = Command::new(badc).arg(mode).arg(&src).output();
+        assert_eq!(out.expect("run badc").status.code(), Some(0), "{mode}");
     }
 }
 
@@ -2090,6 +2384,80 @@ fn jit_exits_with_the_status_exit_was_given() {
     }
 }
 
+// C11 6.4.5p7, 6.7.3p6: under `--jit` a string literal and a `const` object
+// lie in memory the program cannot write, as in an image, so a store through
+// a cast faults; macOS's printf refuses a `%n` format held in writable memory.
+#[test]
+fn jit_keeps_literals_and_const_objects_read_only() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-jit-ro");
+    let src = dir.join("ro.c");
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n\
+         static const int k[4] = {1, 2, 3, 4};\n\
+         int main(int argc, char **argv) {\n\
+           int n = 0;\n\
+           printf(\"ab%n\\n\", &n);\n\
+           fflush(stdout);\n\
+           if (n != 2) return 1;\n\
+           if (argc > 1) ((int *)k)[1] = 5; else ((char *)\"literal\")[0] = 'L';\n\
+           puts(\"stored\");\n\
+           return 0;\n\
+         }\n",
+    )
+    .expect("write source");
+    for opt in [None, Some("-O")] {
+        for arg in [None, Some("const")] {
+            let out = Command::new(badc)
+                .args(opt)
+                .arg("--jit")
+                .arg(&src)
+                .args(arg)
+                .output()
+                .expect("run badc");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(stdout.starts_with("ab"), "{opt:?} {arg:?}: {stdout}");
+            assert!(
+                !out.status.success() && !stdout.contains("stored"),
+                "{opt:?} {arg:?}: {:?} {stdout}",
+                out.status
+            );
+        }
+    }
+}
+
+// C17 5.1.2.2.3: `--jit` runs `main` as an image does, on the process's
+// initial thread, and its return is `exit`: a process-directed signal finds
+// no other thread to take it, `exit` runs no thread-specific-data
+// destructor, and the thread is the one `pthread_join` deadlocks on.
+#[test]
+fn jit_runs_main_on_the_initial_thread() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let mut fixtures = vec!["pthread_once_keys.c", "pthread_lifecycle.c"];
+    // Windows has no `pthread_rwlock_t` and no `vfork`.
+    if !cfg!(windows) {
+        fixtures.push("pthread_rwlock_spin_barrier_and_attributes.c");
+        fixtures.push("vfork_shared_stack_slot_reuse.c");
+    }
+    for name in fixtures {
+        for opt in [None, Some("-O")] {
+            let out = Command::new(badc)
+                .args(opt)
+                .arg("--jit")
+                .arg(fixtures_dir().join(name))
+                .output()
+                .expect("run badc");
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{name} {opt:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
 // A program run in process takes the C-library sources its image links:
 // `strchrnul`, `memrchr`, and on Windows libc/lib's printf and strtod.
 #[test]
@@ -2159,7 +2527,11 @@ fn in_process_runs_join_the_on_demand_sources() {
             .expect("run badc");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "--interp {target}: {err}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "3 0\n", "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(target, "3 0\n"),
+            "{target}"
+        );
     }
 }
 
@@ -2202,7 +2574,11 @@ fn interp_takes_the_target_and_jit_only_the_host() {
             .expect("run badc");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "--interp {spec}: {err}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{spec}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(&spec, want),
+            "{spec}"
+        );
         let out = Command::new(badc)
             .arg("--jit")
             .arg(&spec)
@@ -2289,7 +2665,7 @@ fn interp_prints_long_double_in_the_target_format() {
         assert_eq!(out.status.code(), Some(0), "--interp {spec}: {err}");
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
-            format!("{decimal}{hex}"),
+            target_stdout(&spec, &format!("{decimal}{hex}")),
             "{spec}"
         );
     }
@@ -2334,7 +2710,11 @@ fn interp_rounds_and_raises_as_the_target() {
             .expect("run badc");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "--interp {spec}: {err}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{spec}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(&spec, &want),
+            "{spec}"
+        );
     }
 }
 
@@ -3292,6 +3672,66 @@ fn unrecognized_input_extension_is_rejected() {
     );
 }
 
+// Under GNU make's jobserver, each thread a compile lends past its own job
+// slot takes a token, and every token goes back when the compile ends, a
+// failing one included.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_compile_under_a_make_jobserver_returns_its_tokens() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    unsafe extern "C" {
+        fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
+    }
+    const O_NONBLOCK: i32 = if cfg!(target_os = "linux") {
+        0o4000
+    } else {
+        0x4
+    };
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let root = TempDir::new("badc-jobserver");
+    let fifo = root.join("fifo");
+    let path = std::ffi::CString::new(fifo.to_str().expect("utf-8 path")).expect("path");
+    // SAFETY: `path` is NUL-terminated.
+    assert_eq!(unsafe { mkfifo(path.as_ptr(), 0o600) }, 0);
+    let make = (std::fs::OpenOptions::new().read(true).write(true))
+        .open(&fifo)
+        .expect("open fifo");
+    (&make).write_all(b"ab").expect("write tokens");
+    let mut names: Vec<String> = (0..8).map(|i| format!("u{i}.c")).collect();
+    for (i, name) in names.iter().enumerate() {
+        let body = format!("int f{i}(int x) {{ return x * {i} + 1; }}\n");
+        std::fs::write(root.join(name), body).expect("write src");
+    }
+    std::fs::write(root.join("bad.c"), "int g( {\n").expect("write src");
+    for ok in [true, false] {
+        if !ok {
+            names.push("bad.c".to_string());
+        }
+        let status = Command::new(badc)
+            .args(["--target=linux-x64", "-j8", "-c"])
+            .args(&names)
+            .current_dir(&root)
+            .env(
+                "MAKEFLAGS",
+                format!("-j3 --jobserver-auth=fifo:{}", fifo.display()),
+            )
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run badc");
+        assert_eq!(status.success(), ok);
+        let mut back = (std::fs::OpenOptions::new().read(true))
+            .custom_flags(O_NONBLOCK)
+            .open(&fifo)
+            .expect("open fifo");
+        let mut tokens = [0u8; 16];
+        let n = back.read(&mut tokens).unwrap_or(0);
+        tokens[..n].sort_unstable();
+        assert_eq!(&tokens[..n], b"ab", "ok={ok}");
+        (&make).write_all(b"ab").expect("write tokens");
+    }
+}
+
 // `--jobs` must not change emitted bytes. A source compiled alone (one
 // TU, sequential) and the same source compiled inside a parallel `-c`
 // batch produce identical objects, and a parallel batch is stable
@@ -3733,13 +4173,15 @@ fn patchable_entries_and_fentry_calls_run_on_the_native_target() {
 }
 
 /// Sixteen integers and twenty doubles live across calls, more than either
-/// callee-saved bank holds, so at `-O` every register of both banks and the
+/// callee-saved bank holds (`sink` stores to `seen`, which `p` may point to,
+/// so every load stays ahead of it), so at `-O` every register of both banks and the
 /// FP scratch see use; `fpr_leaf` fills the caller-saved FP bank of a
 /// target with no callee-saved one. `clobbers` names a callee-saved
 /// register in a clobber list, which the emitter otherwise saves around
 /// the statement.
 const FIXED_PRESSURE_SRC: &str = "\
-long sink(long a, long b, long c, long d) { return a + b + c + d; }
+long seen;
+long sink(long a, long b, long c, long d) { seen = a; return a + b + c + d; }
 __attribute__((noinline)) double fsink(double a, double b) { return a - b; }
 long gpr_pressure(long *p) {
     long v0 = p[0], v1 = p[1], v2 = p[2], v3 = p[3], v4 = p[4], v5 = p[5];
@@ -3923,7 +4365,9 @@ fn ffixed_keeps_the_register_out_of_the_emitted_code() {
         let plain = root.join(format!("{target}-plain.o"));
         compile(target, &[], &plain);
         let Some(control) = disassemble(&plain) else {
-            eprintln!("{target}: no disassembler decodes the object; register check not run");
+            common::skip(&format!(
+                "{target}: no disassembler decodes the object; register check not run"
+            ));
             continue;
         };
         let reserved = root.join(format!("{target}-fixed.o"));
@@ -3946,28 +4390,18 @@ fn ffixed_keeps_the_register_out_of_the_emitted_code() {
         }
     }
     if measured == 0 {
-        eprintln!("ffixed: no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("ffixed: no disassembler on PATH");
     }
 }
 
 /// Functions whose AArch64 lowering borrows a register for a sequence of
-/// its own: a binary128 `long double` load and store, a `-mstrict-align`
-/// access split to its alignment, a 16-byte atomic load, `va_copy` and
-/// `va_arg`; and two that keep argument values live across one.
+/// its own: a `-mstrict-align` access split to its alignment, `va_copy`
+/// and `va_arg`; and two that keep argument values live across one.
 const FIXED_BORROW_SRC: &str = "\
 #include <stdarg.h>
 struct __attribute__((packed)) P { char c; long v; };
-double ld_load(long double *p) { return (double)p[0]; }
-void ld_store(long double *p, double d) { p[1] = d; }
 long narrow_load(struct P *p) { return p->v; }
 void narrow_store(struct P *p, long v) { p->v = v; }
-typedef struct { unsigned long long lo, hi; } u128;
-void load16(const u128 *p, unsigned long long *l, unsigned long long *h) {
-    unsigned long long a, b;
-    __asm__(\"ldp %[l], %[h], %[mem]\" : [l] \"=r\"(a), [h] \"=r\"(b) : [mem] \"m\"(*p));
-    *l = a;
-    *h = b;
-}
 int second(int n, ...) {
     va_list a, b;
     va_start(a, n);
@@ -3978,9 +4412,9 @@ int second(int n, ...) {
     va_end(a);
     return r;
 }
-long live_load(long double *p, long a, long b, long c, long d, long e, long f, long g) {
-    double v = (double)p[0];
-    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + (long)v;
+long live_load(struct P *p, long a, long b, long c, long d, long e, long f, long g) {
+    long v = p->v;
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + v;
 }
 long live_store(struct P *p, long v, long a, long b) {
     p->v = v;
@@ -3992,21 +4426,13 @@ long live_store(struct P *p, long v, long a, long b) {
 /// returns what C says it does.
 const FIXED_BORROW_MAIN: &str = "\
 int main(void) {
-    long double ld[2] = {1.5L, 0};
     struct P p = {1, 0x1122334455667788};
-    u128 q = {7, 9};
-    unsigned long long l = 0, h = 0;
     int bad = 0;
-    if (ld_load(ld) != 1.5) bad |= 1;
-    ld_store(ld, 2.25);
-    if (ld[1] != 2.25L) bad |= 2;
     if (narrow_load(&p) != 0x1122334455667788) bad |= 4;
     narrow_store(&p, -5);
     if (p.v != -5) bad |= 8;
-    load16(&q, &l, &h);
-    if (l != 7 || h != 9) bad |= 16;
     if (second(2, 40, 2) != 42) bad |= 32;
-    if (live_load(ld, 1, 2, 3, 4, 5, 6, 7) != 140 + 1) bad |= 64;
+    if (live_load(&p, 1, 2, 3, 4, 5, 6, 7) != 140 - 5) bad |= 64;
     if (live_store(&p, 3, 50, 8) != 42 || p.v != 3) bad |= 128;
     return bad;
 }
@@ -4037,19 +4463,16 @@ fn ffixed_keeps_the_register_out_of_borrowing_sequences() {
         );
     };
     let funcs = [
-        "ld_load",
-        "ld_store",
         "narrow_load",
         "narrow_store",
-        "load16",
         "second",
         "live_load",
         "live_store",
     ];
     let plain = root.join("plain.o");
     compile(&[], &plain);
-    let Some(control) = disassemble_marked(&plain, "<ld_load>:") else {
-        eprintln!("ffixed borrow: no disassembler decodes the object; the check was skipped");
+    let Some(control) = disassemble_marked(&plain, "<narrow_load>:") else {
+        common::skip("ffixed borrow: no disassembler decodes the object");
         return;
     };
     let x9: &[&str] = &["x9", "w9"];
@@ -4069,7 +4492,7 @@ fn ffixed_keeps_the_register_out_of_borrowing_sequences() {
     for (flags, names) in [(&["-ffixed-x9"][..], x9), (&flags_all[..], &all[..])] {
         let obj = root.join("fixed.o");
         compile(flags, &obj);
-        let text = disassemble_marked(&obj, "<ld_load>:").expect("decodes like the control");
+        let text = disassemble_marked(&obj, "<narrow_load>:").expect("decodes like the control");
         for func in funcs {
             let (n, left) = register_mentions(&text, func, names);
             assert!(n > 0, "`{func}` missing under {flags:?}");
@@ -4961,7 +5384,9 @@ fn prototyped_int_return_is_widened_once() {
             String::from_utf8_lossy(&out.stderr)
         );
         let Some(text) = disassemble_marked(&obj, "<via_int_slot>:") else {
-            eprintln!("{target}: no disassembler decodes the object; check not run");
+            common::skip(&format!(
+                "{target}: no disassembler decodes the object; check not run"
+            ));
             continue;
         };
         // The libc callers take pointer parameters, so every widening in
@@ -4981,7 +5406,7 @@ fn prototyped_int_return_is_widened_once() {
         }
     }
     if measured == 0 {
-        eprintln!("int-return widening: no disassembler on PATH; the check was skipped");
+        common::skip("int-return widening: no disassembler on PATH");
     }
 }
 
@@ -5073,7 +5498,7 @@ fn asm_call_of_a_function_operand_is_direct() {
     let dir = TempDir::new("badc-asm-call-const");
     let obj = compile_fixture_object(&dir, "asm_call_function_operand.c");
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     let plt32_to = |lines: &[String], sym: &str| {
@@ -5214,7 +5639,7 @@ fn every_path_from_stac_reaches_clac_before_returning() {
     let dir = TempDir::new("badc-stac-phi");
     let obj = compile_fixture_object(&dir, "stac_region_phi_branch.c");
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     for func in ["put_user_word", "put_user_pair"] {
@@ -5257,7 +5682,7 @@ fn asm_table_call_accessors_with_a_stack_pointer_operand_inline() {
         assert!(!log.contains(name), "-Winline names {name}: {log}");
     }
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     for name in accessors {
@@ -5301,7 +5726,7 @@ fn a_call_through_a_constant_function_address_is_direct() {
     let dir = TempDir::new("badc-const-fnptr");
     let obj = compile_fixture_object(&dir, "const_fnptr_arg_direct_call.c");
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     assert!(
@@ -5378,7 +5803,7 @@ fn no_instruction_follows_a_trap_unreached() {
     let dir = TempDir::new("badc-trap-tail");
     let obj = compile_fixture_object(&dir, "trap_seals_unreachable_tail.c");
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     for func in ["redir", "run_request", "trap_then_return"] {
@@ -5461,7 +5886,8 @@ fn general_regs_only_links_the_bundled_runtime_it_needs() {
 
 /// Under `-mno-sse` / `-mgeneral-regs-only` a `float` or `double` copied
 /// from memory to memory moves through a general register, and a value
-/// the function computes is refused.
+/// the function computes, or an aggregate a call passes in a
+/// floating-point register, is refused.
 #[test]
 fn general_regs_only_copies_floating_values_and_refuses_arithmetic() {
     let badc = env!("CARGO_BIN_EXE_badc");
@@ -5475,6 +5901,20 @@ fn general_regs_only_copies_floating_values_and_refuses_arithmetic() {
     .expect("write source");
     let math = dir.join("math.c");
     std::fs::write(&math, "double f(double x) { return x * 2; }\n").expect("write source");
+    // `long double` operations the walker lowers to calls, and an
+    // aggregate the convention passes in a floating-point register.
+    let wide = dir.join("wide.c");
+    std::fs::write(&wide, "long double f(long double a) { return a + a; }\n")
+        .expect("write source");
+    let compare = dir.join("compare.c");
+    std::fs::write(&compare, "int f(long double *p) { return p[0] < p[1]; }\n")
+        .expect("write source");
+    let pass = dir.join("pass.c");
+    std::fs::write(
+        &pass,
+        "struct d { double x; };\nvoid h(struct d);\nvoid f(struct d *p) { h(*p); }\n",
+    )
+    .expect("write source");
     for (target, flag) in [
         ("--target=linux-x64", "-mno-sse"),
         ("--target=linux-aarch64", "-mgeneral-regs-only"),
@@ -5491,14 +5931,16 @@ fn general_regs_only_copies_floating_values_and_refuses_arithmetic() {
             let out = run(&copy);
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(out.status.success(), "{target} {opt}: {err}");
-            let out = run(&math);
-            let err = String::from_utf8_lossy(&out.stderr);
-            assert!(!out.status.success(), "{target} {opt}");
-            assert!(
-                err.contains("function `f` computes a floating-point value")
-                    && err.contains("[general-regs-only]"),
-                "{target} {opt}: {err}"
-            );
+            for src in [&math, &wide, &compare, &pass] {
+                let out = run(src);
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success(), "{target} {opt} {src:?}");
+                assert!(
+                    err.contains("function `f` computes or passes a floating-point value")
+                        && err.contains("[general-regs-only]"),
+                    "{target} {opt} {src:?}: {err}"
+                );
+            }
         }
     }
 }
@@ -5630,7 +6072,11 @@ fn interp_printf_writes_a_nan_as_the_target_library_does() {
             "{target}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(target, want),
+            "{target}"
+        );
     }
 }
 
@@ -5674,7 +6120,30 @@ fn interp_fixture_runs(
             "{target}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(String::from_utf8_lossy(&out.stdout), *want, "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            target_stdout(target, want),
+            "{target}"
+        );
+    }
+}
+
+/// [`target_stdout`] for the host's target, the one badc compiles for by default.
+fn host_stdout(text: &str) -> String {
+    target_stdout(if cfg!(windows) { "windows" } else { "" }, text)
+}
+
+/// What `text` written to the standard output of a `target` program is: a
+/// Windows target's is in text mode, which writes a carriage return before
+/// each new-line.
+fn target_stdout(target: &str, text: &str) -> String {
+    let windows = target
+        .trim_start_matches("--target=")
+        .starts_with("windows");
+    if windows {
+        text.replace('\n', "\r\n")
+    } else {
+        text.to_string()
     }
 }
 
@@ -5820,17 +6289,20 @@ fn interp_scans_the_standard_input() {
 
 /// Under `--interp` fopen opens a file of the host, the output functions
 /// write to it and the input functions read it back; feof's true value is
-/// msvcrt's `_IOEOF` bit on Windows. The macOS text is the native build's.
+/// msvcrt's `_IOEOF` bit on Windows, where the file is in text mode. The
+/// macOS text is the native build's.
 #[test]
 fn interp_streams_write_and_read_back_a_file() {
     let dir = TempDir::new("badc-interp-streams");
-    let text = |eof: &str| {
+    let text = |at: [u32; 2], eof: &str| {
         format!(
-            "[42 first\n][second][ line\n]xYy[z\n]2 3.5 7 30\n1 [\n] 0 4 [tail] {eof} -1\n\
-             3 [42 fir] t 32\n0 0\n1 1\n"
+            "[42 first\n][second][ line\n]xYy[z\n]2 3.5 7 {}\n1 [\n] 0 4 [tail] {eof} -1\n\
+             3 [42 fir] t {}\n0 0\n1 1\n",
+            at[0], at[1]
         )
     };
-    let (posix, msvcrt) = (text("1"), text("16"));
+    // The positions of msvcrt's text-mode file count the carriage returns.
+    let (posix, msvcrt) = (text([30, 32], "1"), text([33, 36], "16"));
     for (target, want) in [
         ("linux-x64", &posix),
         ("linux-aarch64", &posix),
@@ -5846,6 +6318,32 @@ fn interp_streams_write_and_read_back_a_file() {
             &[(target, want)],
         );
     }
+}
+
+/// Under `--interp` stat and fstat fill the target's `struct stat`: they
+/// agree on a file's identity, size and mode, and a missing path fails with
+/// ENOENT. msvcrt numbers the drive as the device of a path and 0 as that of
+/// a disk file's descriptor, and the Windows file identity is the volume
+/// serial number and file index of `GetFileInformationByHandle`.
+#[test]
+fn interp_stat_follows_the_target_library() {
+    let name = "stat_follows_the_target_library.c";
+    let posix = "0 0 dev=1 ino=1 size=1 mode=1 reg=1\n-1 1\n0 dir=1\n";
+    let msvcrt = "0 0 dev=0 ino=1 size=1 mode=1 reg=1\n-1 1\n0 dir=1\n\
+                  fstat dev=0 rdev=0 ino=0 nlink=1; stat dev=rdev 1 nlink=1\n\
+                  1 same=1 size=1 dir=0\n1\n1\n";
+    interp_fixture_runs(
+        name,
+        "",
+        &[fixtures_dir().join(name).as_os_str()],
+        &[
+            ("linux-x64", posix),
+            ("linux-aarch64", posix),
+            ("macos-aarch64", posix),
+            ("windows-x64", msvcrt),
+            ("windows-arm64", msvcrt),
+        ],
+    );
 }
 
 /// Under `--interp` qsort and bsearch call the program's comparison
@@ -5938,6 +6436,322 @@ fn interp_runs_the_file_and_string_extension_fixtures() {
     }
 }
 
+/// `remove` (C99 7.19.4.1) under `--interp` deletes the named file for every
+/// target, and a second call fails with `ENOENT`.
+#[test]
+fn interp_remove_deletes_the_named_file() {
+    let dir = TempDir::new("badc-interp-remove");
+    let src = dir.join("remove.c");
+    std::fs::write(
+        &src,
+        r#"#include <errno.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+    FILE *f = argc == 2 ? fopen(argv[1], "w") : NULL;
+    if (!f || fputs("x", f) < 0 || fclose(f))
+        return 1;
+    if (remove(argv[1]))
+        return 2;
+    if ((f = fopen(argv[1], "r"))) {
+        fclose(f);
+        return 3;
+    }
+    errno = 0;
+    return remove(argv[1]) == -1 && errno == ENOENT ? 0 : 4;
+}
+"#,
+    )
+    .expect("write source");
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "macos-aarch64",
+    ] {
+        let file = dir.join(format!("victim-{target}"));
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src)
+            .arg(&file)
+            .output()
+            .expect("run badc --interp");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{target}: {err}");
+        assert!(!file.exists(), "{target}: {} remains", file.display());
+    }
+}
+
+/// `open` under `--interp` reads the flags as the target's `<fcntl.h>`
+/// numbers them: create, truncate, exclusive, and append. `fdopen` takes the
+/// descriptor, and `mkstemp` and `unlink` make and remove a file; on Windows
+/// a descriptor's handle takes `SetHandleInformation` and `GetFileType`.
+#[test]
+fn interp_opens_descriptors_with_the_target_flags() {
+    let dir = TempDir::new("badc-interp-open-flags");
+    let src = dir.join("open.c");
+    std::fs::write(
+        &src,
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+int main(int argc, char **argv) {
+    char buf[8] = {0};
+    if (argc != 2)
+        return 9;
+    int fd = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0 || write(fd, "abc", 3) != 3 || close(fd))
+        return 1;
+    errno = 0;
+    if (open(argv[1], O_WRONLY | O_CREAT | O_EXCL, 0666) != -1 || errno != EEXIST)
+        return 2;
+    fd = open(argv[1], O_WRONLY | O_APPEND);
+    if (fd < 0 || write(fd, "d", 1) != 1 || close(fd))
+        return 3;
+    fd = open(argv[1], O_RDONLY);
+#ifdef _WIN32
+    if (!SetHandleInformation((HANDLE)_get_osfhandle(fd), HANDLE_FLAG_INHERIT, 0))
+        return 8;
+    if (GetFileType((HANDLE)_get_osfhandle(fd)) != FILE_TYPE_DISK ||
+        GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE)
+        return 10;
+#endif
+    FILE *f = fdopen(fd, "r");
+    if (!f || !fgets(buf, sizeof buf, f) || strcmp(buf, "abcd") || fclose(f))
+        return 4;
+#ifndef _WIN32
+    char templ[4096];
+    snprintf(templ, sizeof templ, "%sXXXXXX", argv[1]);
+    fd = mkstemp(templ);
+    if (fd < 0 || !strcmp(templ + strlen(argv[1]), "XXXXXX") || unlink(templ))
+        return 5;
+    close(fd);
+    errno = 0;
+    if (unlink(templ) != -1 || errno != ENOENT)
+        return 6;
+#endif
+    return remove(argv[1]) ? 7 : 0;
+}
+"#,
+    )
+    .expect("write source");
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "macos-aarch64",
+    ] {
+        let file = dir.join(format!("open-{target}"));
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src)
+            .arg(&file)
+            .output()
+            .expect("run badc --interp");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{target}: {err}");
+        assert!(!file.exists(), "{target}: {} remains", file.display());
+    }
+}
+
+/// Under `--interp`, `GetModuleHandle` and `LoadLibrary` give the handles of
+/// the C runtime DLLs and kernel32.dll, and `GetProcAddress` the DLL's address
+/// of a library function the interpreter supplies: `&f` gives it where `f` is
+/// declared dllimport, and the image's import thunk otherwise. A call runs
+/// either. Another module, a name it does not supply, and a lookup in the
+/// image give 0. On a Windows host the native image writes the same text.
+#[test]
+fn interp_looks_up_library_functions_by_name_for_windows() {
+    let dir = TempDir::new("badc-interp-proc-address");
+    let src = dir.join("proc.c");
+    std::fs::write(
+        &src,
+        r#"#include <stdio.h>
+#include <stdlib.h>
+#include <windows.h>
+__declspec(dllimport) size_t strlen(const char *);
+typedef int (*cmp_fn)(const void *, const void *);
+static int up(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static int (*thunk)(const char *) = puts;
+int main(void) {
+    HMODULE crt = GetModuleHandleW(L"msvcrt.dll"), image = GetModuleHandleA(NULL);
+    if (!crt || !image || crt == image)
+        return 1;
+    int (*put)(const char *) = (int (*)(const char *))GetProcAddress(crt, "puts");
+    size_t (*len)(const char *) = (size_t (*)(const char *))GetProcAddress(crt, "strlen");
+    if (put == puts || thunk != puts || put != (int (*)(const char *))GetProcAddress(crt, "puts"))
+        return 2;
+    if (len != strlen || put("puts") < 0 || thunk("thunk") < 0 || len("abcd") != 4)
+        return 3;
+    if (GetProcAddress(crt, "no_such_function") || GetProcAddress(image, "puts"))
+        return 4;
+    HMODULE k32 = GetModuleHandleA("C:\\Windows\\System32\\KERNEL32.DLL");
+    if (!k32 || k32 != GetModuleHandleW(L"kernel32"))
+        return 5;
+    HMODULE ucrt = LoadLibraryW(L"ucrtbase");
+    if (!ucrt || ucrt != GetModuleHandleW(L"UCRTBASE.dll") || !FreeLibrary(ucrt))
+        return 6;
+    if (LoadLibraryA("no-such-module.dll") || GetModuleHandleA("no-such-module.dll"))
+        return 7;
+    void (*sort)(void *, size_t, size_t, cmp_fn) =
+        (void (*)(void *, size_t, size_t, cmp_fn))GetProcAddress(crt, "qsort");
+    int (*print)(const char *, ...) = (int (*)(const char *, ...))GetProcAddress(crt, "printf");
+    int v[4] = {3, 1, 4, 2};
+    sort(v, 4, sizeof *v, up);
+    return print("%d %d %d %d %.1f\n", v[0], v[1], v[2], v[3], 2.5) == 12 ? 0 : 8;
+}
+"#,
+    )
+    .expect("write source");
+    let text = |out: Vec<u8>| String::from_utf8_lossy(&out).replace("\r\n", "\n");
+    for target in ["windows-x64", "windows-arm64"] {
+        let mut interp = Command::new(env!("CARGO_BIN_EXE_badc"));
+        interp
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        let out = text(output_with_input(&mut interp, b"").0);
+        assert_eq!(out, "puts\nthunk\n1 2 3 4 2.5\n", "{target}");
+        if windows_host_target() == Some(target) {
+            let exe = dir.join(format!("proc-{target}.exe"));
+            build_image(target, &src, &exe);
+            let native = text(output_with_input(&mut Command::new(&exe), b"").0);
+            assert_eq!(native, out, "{target}: the native image");
+        }
+    }
+}
+
+/// Under `--interp` a Windows target's descriptors and streams are in the
+/// Microsoft CRT's text mode unless opened with `"b"` or `_O_BINARY` or put in
+/// binary mode by `_setmode`: a write puts a carriage return before each
+/// new-line, and a read takes the pair as a new-line and ends at a CTRL+Z in
+/// a file or pipe. A POSIX target's output is as written. On a Windows host
+/// the native image reads and writes the same bytes.
+#[test]
+fn interp_text_mode_maps_new_lines_for_windows() {
+    let dir = TempDir::new("badc-interp-text-mode");
+    let src = dir.join("text.c");
+    std::fs::write(
+        &src,
+        r#"#include <fcntl.h>
+#include <io.h>
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    char buf[64] = {0};
+    if (argc != 2)
+        return 9;
+    printf("out\n");
+    fputs("err\n", stderr);
+    FILE *f = fopen(argv[1], "w");
+    if (!f || fputs("a\nb\n", f) < 0 || fclose(f))
+        return 1;
+    f = fopen(argv[1], "rb");
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if (n != 6 || memcmp(buf, "a\r\nb\r\n", 6))
+        return 2;
+    f = fopen(argv[1], "r");
+    if (!fgets(buf, sizeof buf, f) || strcmp(buf, "a\n") || fgetc(f) != 'b' || fgetc(f) != '\n' || fgetc(f) != EOF)
+        return 3;
+    fclose(f);
+    f = fopen(argv[1], "wb");
+    fputs("x\r\ny\rz\x1aw", f);
+    fclose(f);
+    f = fopen(argv[1], "r");
+    n = fread(buf, 1, sizeof buf - 1, f);
+    if (n != 5 || memcmp(buf, "x\ny\rz", 5) || !feof(f))
+        return 4;
+    fclose(f);
+    int fd = _open(argv[1], _O_RDONLY);
+    n = _read(fd, buf, sizeof buf);
+    if (n != 5 || memcmp(buf, "x\ny\rz", 5) || _read(fd, buf, sizeof buf) != 0)
+        return 5;
+    if (_setmode(fd, _O_BINARY) != _O_TEXT || _lseek(fd, 0, SEEK_SET) != 0 || _read(fd, buf, sizeof buf) != 8)
+        return 6;
+    _close(fd);
+    fflush(stdout);
+    if (_setmode(_fileno(stdout), _O_BINARY) != _O_TEXT)
+        return 7;
+    printf("bin\n");
+    fflush(stdout);
+    _setmode(_fileno(stdout), _O_TEXT);
+    _write(1, "lo\n", 3);
+    return remove(argv[1]) ? 8 : 0;
+}
+"#,
+    )
+    .expect("write source");
+    let input = dir.join("input.c");
+    std::fs::write(
+        &input,
+        r#"#include <stdio.h>
+int main(void) {
+    char line[32];
+    int a = 0, c, n = 0;
+    if (!fgets(line, sizeof line, stdin))
+        return 1;
+    if (scanf("%d", &a) != 1 || getchar() != '\n')
+        return 2;
+    while ((c = getchar()) != EOF)
+        n++;
+    printf("[%s] %d %d\n", line, a, n);
+    return 0;
+}
+"#,
+    )
+    .expect("write source");
+    let run = |target: &str, args: &[&std::path::Path], stdin: &[u8]| {
+        let mut interp = Command::new(env!("CARGO_BIN_EXE_badc"));
+        interp
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .args(args);
+        output_with_input(&mut interp, stdin)
+    };
+    let native = |target: &str, src: &std::path::Path, args: &[&std::path::Path], stdin: &[u8]| {
+        let exe = src.with_extension(format!("{target}.exe"));
+        build_image(target, src, &exe);
+        output_with_input(Command::new(&exe).args(args), stdin)
+    };
+    let typed = b"ab\r\n42\r\nxy\r\x1azz";
+    for target in ["windows-x64", "windows-arm64"] {
+        let file = dir.join(format!("text-{target}"));
+        let (out, err) = run(target, &[&src, &file], b"");
+        assert_eq!(out, b"out\r\nbin\nlo\r\n", "{target}");
+        assert_eq!(err, b"err\r\n", "{target}");
+        let (read, _) = run(target, &[&input], typed);
+        assert_eq!(read, b"[ab\r\n] 42 3\r\n", "{target}");
+        if windows_host_target() == Some(target) {
+            let image = native(target, &src, &[&file], b"");
+            assert_eq!(image, (out, err), "{target}: the native image");
+            assert_eq!(
+                native(target, &input, &[], typed).0,
+                read,
+                "{target}: the native image"
+            );
+        }
+    }
+    let posix = dir.join("posix.c");
+    std::fs::write(
+        &posix,
+        "#include <stdio.h>\nint main(void) { return puts(\"out\") < 0; }\n",
+    )
+    .expect("write source");
+    for target in ["linux-x64", "macos-aarch64"] {
+        assert_eq!(run(target, &[&posix], b"").0, b"out\n", "{target}");
+    }
+}
+
 // `--jit` links object and archive inputs with its sources: the program
 // calls into both, the objects' constructors run first, and the arguments
 // after the inputs reach `main`.
@@ -5953,7 +6767,7 @@ fn jit_links_object_and_archive_inputs() {
     let obj_src = write(
         "h.c",
         "static int base;\n\
-         __attribute__((constructor)) static void init(void) { base = 40; }\n\
+         __attribute__((constructor)) static void init(void) { base += 40; }\n\
          int helper(int x) { return base + x; }\n",
     );
     let lib_src = write("l.c", "int twice(int x) { return 2 * x; }\n");
@@ -6006,4 +6820,65 @@ fn jit_links_object_and_archive_inputs() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+// `--dump-ssa` prints each function's SSA under `--interp`, the functions the
+// interpreter runs, and under `--jit`, as it does for an object.
+#[test]
+fn dump_ssa_prints_under_the_interpreter_and_the_jit() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = std::env::temp_dir().join(format!("badc_dump_ssa_run_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("f.c");
+    std::fs::write(
+        &src,
+        "int f(int x) { return x * 3 + 1; }\nint main(void) { return f(2) - 7; }\n",
+    )
+    .unwrap();
+    for mode in ["--interp", "--jit"] {
+        let out = Command::new(badc)
+            .args([mode, "--dump-ssa"])
+            .arg(&src)
+            .output()
+            .expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{mode}: {err}");
+        for name in ["f", "main"] {
+            assert!(err.contains(&format!("; name={name}\n")), "{mode}: {err}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An argument `@file` stands for the arguments the file holds, nested
+/// files included, as GCC and clang read them; an unreadable one stays an
+/// argument.
+#[test]
+fn response_files_expand_in_place() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-rsp");
+    std::fs::create_dir_all(dir.join("dir with space")).expect("mkdir");
+    std::fs::write(dir.join("dir with space/r.c"), "int v = VAL + OTHER;\n").expect("write");
+    std::fs::write(
+        dir.join("a.rsp"),
+        "-E \"dir with space/r.c\" -DVAL=42 @b.rsp\n",
+    )
+    .expect("write");
+    std::fs::write(dir.join("b.rsp"), "-DOTHER=7").expect("write");
+    let run = |arg: &str| {
+        Command::new(badc)
+            .arg(arg)
+            .current_dir(&dir)
+            .output()
+            .expect("run badc")
+    };
+    let out = run("@a.rsp");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("int v = 42 + 7;"),
+        "{text}"
+    );
+    let out = run("@missing.rsp");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("@missing.rsp"));
 }

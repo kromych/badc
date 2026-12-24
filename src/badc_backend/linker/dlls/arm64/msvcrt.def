@@ -1,0 +1,7 @@
+; The exports of msvcrt.dll on Windows 10.0.26300.10253 x64 and 10.0.26300.10251 arm64 that only arm64 has (scripts/gen_dll_defs.py).
+LIBRARY "msvcrt.dll"
+EXPORTS
+    _ctype
+    _fpieee_flt
+    _memcpy_strict_align
+    fabsf

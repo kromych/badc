@@ -2,18 +2,24 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::CODE_BASE;
-use super::codegen::Target;
-use super::diag::{Code, Diagnostic, Level};
-use super::error::C5Error;
 use super::lexer::{self, Lexer};
-use super::preprocessor::{DylibSpec, IncludeRecord, PpReuse, Preprocessor};
-use super::program::Program;
-use super::symbol::Symbol;
+use super::preprocessor::{IncludeRecord, PpReuse, Preprocessor};
 use super::token::Token;
+use crate::badc_codegen::CODE_BASE;
+use crate::badc_codegen::diag::Site;
+use crate::badc_codegen::diag::{Code, Diagnostic, Level};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::program::DylibSpec;
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::symbol::Symbol;
+use crate::badc_codegen::target::Target;
+use crate::badc_codegen::types;
+use crate::badc_codegen::types::{EnumDef, StructDef};
 
 mod aggregate;
+mod availability;
 mod call_fixups;
+mod compile;
 mod const_expr;
 mod constexpr_eval;
 mod control_flow;
@@ -29,6 +35,7 @@ mod expr;
 mod fallthrough;
 mod fn_types;
 mod function;
+mod global_dtors;
 mod global_init;
 mod initializer;
 mod jumps;
@@ -36,6 +43,8 @@ mod library_builtin;
 mod locals;
 mod loop_idiom;
 mod ms_intrinsic;
+mod os_log;
+mod preprocess;
 mod redeclaration;
 mod run_compile;
 pub(crate) mod sanitize;
@@ -43,356 +52,31 @@ mod seh;
 mod sizeof_expr;
 #[macro_use]
 mod staged;
-pub(crate) use sizeof_expr::object_size_fallback;
 mod stmt;
 mod type_layout;
 mod value_builtin;
 mod vla_bound;
-pub(crate) use diag::Site;
+mod zig_record;
+#[cfg(feature = "zig")]
+mod zig_translate;
+#[cfg(test)]
+pub(crate) use crate::badc_codegen::aggregate::host_abi_agg_desc;
+pub(crate) use crate::badc_codegen::aggregate::{
+    AggArg, StructReturnAbi, aggregate_arg, host_abi_agg_desc_conv, long_double_agg_desc,
+    passes_by_reference, struct_return_abi, struct_return_abi_conv,
+};
 #[cfg(test)]
 pub(crate) use emit::SCOPE_UNWIND;
 #[cfg(test)]
 pub(crate) use emit::TOKENS_ADVANCED;
-#[cfg(all(test, not(debug_assertions)))]
+#[cfg(test)]
 pub(crate) use initializer::INIT_BOOKKEEPING;
 pub(crate) use initializer::PendingLabelReloc;
-pub(crate) use type_layout::{
-    StructReturnAbi, host_abi_agg_desc, host_abi_agg_desc_conv, long_double_agg_desc,
-    passes_by_reference, struct_return_abi, struct_return_abi_conv,
-};
-pub(crate) mod types;
-
-/// Largest alignment (in bytes) honored on a static object via C11
-/// `_Alignas` / the GNU C `aligned` attribute, whether the request comes
-/// from the declarator or the object's type. Static objects (file-scope,
-/// block-scope static, and initialized or zero-init alike) are placed at
-/// this alignment in `.data` / `.bss`; automatic objects stay capped at
-/// `MAX_FRAME_ALIGN`. 64 KiB is the largest page size in common use and the
-/// granularity a PE image loads at; a Mach-O image keeps less
-/// (`BinaryFormat::max_object_align`).
-pub(crate) const MAX_STATIC_ALIGN: usize = 65536;
-
 /// Maximum alignment an automatic (stack) object may request. The prologue
 /// realigns sp down to the object's alignment (C11 6.7.5 `_Alignas` / GNU
 /// `aligned`); a larger request must use static storage. One page bounds the
 /// per-frame waste the realignment reserves.
 pub(crate) const MAX_FRAME_ALIGN: i64 = 4096;
-
-/// Captured enum tag + constants for DWARF emission. C99 6.7.2.2
-/// enums collapse to `int` in c5 -- the tag carries no semantic
-/// weight at the type level -- but preserving the (name, value)
-/// pairs lets the DWARF emitter produce DW_TAG_enumeration_type
-/// + DW_TAG_enumerator children so `(gdb) ptype enum Tag` works.
-/// An untagged enum has an empty `name` and gets a DIE without
-/// DW_AT_name.
-#[derive(Debug, Clone)]
-pub struct EnumDef {
-    pub name: String,
-    pub constants: Vec<(String, i64)>,
-    /// The enum's underlying integer type tag (`Ty::Int` for a plain
-    /// enum, a sub-int width for `__attribute__((packed))`). A bare
-    /// `enum Tag` reference resolves its size / alignment through this.
-    pub underlying_ty: i64,
-    /// Tag registry index in `Program::structs`, when known.
-    pub tag_id: Option<usize>,
-}
-
-impl EnumDef {
-    /// Byte size of the underlying integer type. Packed enums narrow to
-    /// 1/2/4/8; a plain enum is 4. Target-independent: the underlying
-    /// type is never `long`.
-    pub fn byte_size(&self) -> u8 {
-        let t = types::signed_ty(self.underlying_ty);
-        if t == super::token::Ty::Char as i64 {
-            1
-        } else if t == super::token::Ty::Short as i64 {
-            2
-        } else if t == super::token::Ty::Int as i64 {
-            4
-        } else {
-            8
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct StructDef {
-    pub name: String,
-    /// Total size in bytes -- sum of field sizes (each placed at
-    /// its natural alignment) for structs, `max(field size)` for
-    /// unions, padded up to the struct's own alignment. Always at
-    /// least 8 (c5 has no zero-sized aggregates).
-    pub size: usize,
-    /// Alignment of the aggregate in bytes -- the max alignment of
-    /// any field, capped at 8 (the rest of c5's IR -- locals,
-    /// stack pushes, GOT entries -- is 8-byte slotted, so
-    /// over-aligning a struct above 8 buys nothing). `0` until
-    /// `parse_aggregate_body` finishes.
-    pub align: usize,
-    /// The attribute-derived part of `align`: the widest `aligned(N)` /
-    /// `_Alignas` reaching the aggregate through its tag, body, members,
-    /// or a member's typedef, 0 when the alignment is purely natural.
-    pub explicit_align: u32,
-    /// The alignment the members require with every `aligned(N)` /
-    /// `_Alignas` / `packed` / `#pragma pack` removed, computed
-    /// recursively through nested aggregates. `align` cannot report it
-    /// once an attribute raised or lowered the aggregate, and object
-    /// placement keeps it as a floor. `0` until layout finishes.
-    pub natural_align: usize,
-    /// The widest member alignment as placed, without an `aligned(N)` on the
-    /// aggregate itself: AAPCS64's natural alignment. `0` until layout finishes.
-    pub member_align: usize,
-    pub fields: Vec<StructField>,
-    /// Unnamed bit-fields, in declaration order. C99 6.7.2.1p11 makes
-    /// them members that reserve storage, but they have no name, so
-    /// they are not addressable and do not appear in `fields`. The
-    /// post-body `packed` re-lay replays them from here to reproduce
-    /// the placement the natural pass computed.
-    pub anon_bitfields: Vec<AnonBitfield>,
-    /// Members promoted from an anonymous struct/union, in declaration
-    /// order. `fields` cannot express the boundary between this
-    /// aggregate's members and a member's own members, which the
-    /// post-body `packed` re-lay needs: packing removes the padding
-    /// between an aggregate's members, not the padding inside a
-    /// member's type.
-    pub anon_members: Vec<AnonMember>,
-    /// `true` for `union` definitions. The only effect on layout
-    /// is that every field sits at offset 0 and the aggregate
-    /// size is `max(field size)` instead of the sum. Member
-    /// access otherwise reuses the struct path verbatim.
-    pub is_union: bool,
-    /// `false` for a tag that has been named but whose body has not
-    /// been parsed (C99 6.7.2.3 incomplete type). Size cannot stand in
-    /// for this: a complete empty `struct {}` and a struct whose only
-    /// member is a flexible array both have size 0.
-    pub is_complete: bool,
-    /// `true` for the synthesized aggregate that models a GNU C vector type
-    /// (`__attribute__((vector_size(N)))`). It has one array field of the
-    /// element type; the flag lets the cast and binary-operator paths treat it
-    /// as a vector (reinterpret casts, element-wise operators) rather than a
-    /// plain struct.
-    pub is_vector: bool,
-    /// `true` for the synthesized aggregate that models the pointee of a
-    /// pointer-to-array type (`T (*)[N]`, or `A *` for an array typedef
-    /// `A`). It has one array field of the element type; the entry gives
-    /// the pointer-to-array tag a first-class type id, so the array layer
-    /// survives typedefs and extra pointer levels, and `pointee_size`
-    /// yields the row size. Only pointer depths >= 1 of the tag occur:
-    /// the last dereference decays to the element pointer (C99 6.3.2.1p3)
-    /// instead of producing the depth-0 value.
-    pub is_array: bool,
-    /// `true` when the source declared no tag and `name` is the synthetic
-    /// one the registry needs as a key. C99 6.7.2.3 gives such a type no
-    /// name, so DWARF describes it with no `DW_AT_name`; the synthetic
-    /// spelling carries a parse-order serial and matches nothing across
-    /// translation units.
-    pub is_anonymous: bool,
-    /// GNU `transparent_union`: a function parameter of this union type
-    /// accepts an argument compatible with any member and takes it as
-    /// that member. Set only when the attribute is honored
-    /// (`mark_transparent_union`).
-    pub is_transparent_union: bool,
-    /// GNU `designated_init`: an initializer names each member it gives a
-    /// value by a designator.
-    pub designated_init: bool,
-    /// A cast type-name in this unit names the aggregate. C99 6.5.4 makes
-    /// that a use of the type whatever becomes of the value, so debug info
-    /// keeps a DIE for it with no object of the type declared.
-    pub cast_named: bool,
-    /// For a variable-length array's type (C99 6.7.5.2): the frame slot of
-    /// its byte count, which `sizeof` and pointer arithmetic read; `size` is 0.
-    pub vla_size_slot: Option<i64>,
-    /// An enumeration tag (C99 6.7.2.2). Its entry is the type only while
-    /// incomplete; once the list closes, the type is `enum_underlying`.
-    pub is_enum: bool,
-    pub enum_underlying: Option<i64>,
-    /// An ACLE SVE type (`__SVInt32_t`, `__SVBool_t`). It is sizeless: the
-    /// entry stays incomplete, so the rules of an incomplete type apply
-    /// besides those the ACLE lifts.
-    pub sve: Option<SveType>,
-    /// A language's string value: a data pointer and a byte length as the
-    /// first two fields. Debuggers preview it as text.
-    pub string_view: bool,
-    /// The name spells the type in its own language, keyword included;
-    /// debuggers show it without a C `struct` / `union` / `enum` keyword.
-    pub spelled_name: bool,
-    /// A tagged union: field 0 is the tag, an enumeration whose constant
-    /// named like a later field is the tag value that selects it.
-    pub tagged: bool,
-}
-
-/// An ACLE SVE type: a scalable vector, or the predicate `svbool_t`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SveType {
-    /// A vector of elements of size log2 `size`.
-    Vector { size: u8, kind: SveElem },
-    /// One predicate bit per byte of a vector.
-    Predicate,
-}
-
-/// The element kind of an SVE vector type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SveElem {
-    Signed,
-    Unsigned,
-    Float,
-    BFloat,
-}
-
-impl SveType {
-    /// The builtin name that spells the type, the inverse of [`Self::of_name`].
-    pub(crate) fn builtin_name(self) -> String {
-        let (kind, size) = match self {
-            SveType::Predicate => return String::from("__SVBool_t"),
-            SveType::Vector { size, kind } => (kind, size),
-        };
-        let kind = match kind {
-            SveElem::Signed => "Int",
-            SveElem::Unsigned => "Uint",
-            SveElem::Float => "Float",
-            SveElem::BFloat => "Bfloat",
-        };
-        alloc::format!("__SV{kind}{}_t", 8u32 << size)
-    }
-
-    /// The type the builtin name spells (ACLE, SVE types).
-    pub(crate) fn of_name(name: &str) -> Option<Self> {
-        use SveElem::*;
-        let (kind, bits) = match name.strip_prefix("__SV")?.strip_suffix("_t")? {
-            "Bool" => return Some(SveType::Predicate),
-            n => {
-                let at = n.find(|c: char| c.is_ascii_digit())?;
-                let kind = match &n[..at] {
-                    "Int" => Signed,
-                    "Uint" => Unsigned,
-                    "Float" => Float,
-                    "Bfloat" => BFloat,
-                    _ => return None,
-                };
-                (kind, n[at..].parse::<u32>().ok()?)
-            }
-        };
-        let size = match (kind, bits) {
-            (Signed | Unsigned, 8) => 0,
-            (Signed | Unsigned | Float | BFloat, 16) => 1,
-            (Signed | Unsigned | Float, 32) => 2,
-            (Signed | Unsigned | Float, 64) => 3,
-            _ => return None,
-        };
-        Some(SveType::Vector { size, kind })
-    }
-}
-
-impl StructDef {
-    /// A tag declared without its body: an incomplete type (C99 6.7.2.3).
-    pub(crate) fn incomplete_tag(name: &str, is_union: bool, is_enum: bool) -> Self {
-        StructDef {
-            name: name.to_string(),
-            size: 0,
-            align: 1,
-            explicit_align: 0,
-            natural_align: 0,
-            member_align: 0,
-            fields: Vec::new(),
-            anon_bitfields: Vec::new(),
-            anon_members: Vec::new(),
-            is_union,
-            is_complete: false,
-            is_vector: false,
-            is_array: false,
-            is_anonymous: false,
-            is_transparent_union: false,
-            designated_init: false,
-            cast_named: false,
-            vla_size_slot: None,
-            is_enum,
-            enum_underlying: None,
-            sve: None,
-            string_view: false,
-            spelled_name: false,
-            tagged: false,
-        }
-    }
-
-    /// A complete aggregate (`struct` or `union`) with no members yet.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
-    pub(crate) fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
-        StructDef {
-            size,
-            align,
-            natural_align: align,
-            member_align: align,
-            is_complete: true,
-            ..Self::incomplete_tag(&name, is_union, false)
-        }
-    }
-
-    /// An enum tag placeholder carrying `underlying` for DWARF / debugger lookup.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
-    pub(crate) fn enum_tag(name: String, underlying: i64) -> Self {
-        let mut sd = Self::incomplete_tag(&name, false, true);
-        sd.enum_underlying = Some(underlying);
-        sd
-    }
-
-    /// The keyword that declared the tag.
-    pub(super) fn keyword(&self) -> &'static str {
-        if self.is_enum {
-            "enum"
-        } else if self.is_union {
-            "union"
-        } else {
-            "struct"
-        }
-    }
-}
-
-/// One unnamed bit-field of an aggregate (`int :N;`). `before` is the
-/// index in `StructDef::fields` of the first named member declared
-/// after it, `unit` the declared type's size in bytes, and `width` the
-/// requested bit count -- 0 for the C99 6.7.2.1p11 form that only ends
-/// the current storage unit. `align` is the unit's MS-layout alignment,
-/// `explicit_align` the one its attributes ask for and `type_align` the
-/// one a typedef gives its type, each 0 when none. `bit_start` is the
-/// aggregate bit its placement begins at.
-#[derive(Debug, Clone, Copy)]
-pub struct AnonBitfield {
-    pub before: u32,
-    pub width: u32,
-    pub unit: u8,
-    pub align: u8,
-    pub explicit_align: u32,
-    pub type_align: u32,
-    pub bit_start: u32,
-}
-
-impl AnonBitfield {
-    /// The declared type's alignment outside the MS layout: a typedef's, or the size.
-    pub fn declared_align(&self) -> usize {
-        if self.type_align > 0 {
-            self.type_align as usize
-        } else {
-            self.unit as usize
-        }
-    }
-}
-
-/// One member promoted from an anonymous struct/union (C11 6.7.2.1p13).
-/// `first` is its first entry in `StructDef::fields` and `count` how many
-/// it contributed -- 0 when the anonymous aggregate has no named member
-/// of its own -- with `offset` the member's byte offset in the enclosing
-/// aggregate and `size` its type's size. `inner` is the anonymous
-/// aggregate's own definition: the promoted run mirrors its field list
-/// one-to-one, so its `anon_members` describe the runs nested inside this
-/// one and the records form a tree of arbitrary depth.
-#[derive(Debug, Clone, Copy)]
-pub struct AnonMember {
-    pub first: u32,
-    pub count: u32,
-    pub offset: usize,
-    pub size: usize,
-    pub inner: usize,
-}
 
 /// A byte range: a declared size and the offset reached inside it.
 #[derive(Debug, Clone, Copy)]
@@ -514,145 +198,6 @@ impl ObjectRef {
             array: None,
             element_of: None,
             ..self
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct StructField {
-    pub name: String,
-    /// Byte offset of the field from the start of the struct.
-    /// For a bitfield, the byte offset of the *storage unit*
-    /// (8-byte word) the bitfield lives in.
-    pub offset: usize,
-    /// `ty`-encoded type of the field.
-    pub ty: i64,
-    /// Mirrors `Symbol::incomplete_enum_tag` for a pointer member; a
-    /// member of the enum type itself has no complete type to take.
-    pub enum_tag: Option<u32>,
-    /// Array dimension if the field was declared as `T xs[N]`;
-    /// 0 when the field is a scalar / pointer / struct value.
-    /// For a 2D field `T xs[N][M]` this stores the total element
-    /// count (`N * M`) and `inner_array_size = M`. `s.xs` decays
-    /// to a pointer-to-element the same way a local array does.
-    pub array_size: i64,
-    /// Inner dimension for a 2D-or-greater array field
-    /// (`T xs[N][M]` -> `M`). Mirrors `Symbol::inner_array_size`:
-    /// with this set, the `s.xs[i]` postfix scales `i` by
-    /// `M * sizeof(T)` and stays at pointer type so the next
-    /// `[j]` decays to an element. Used by the 2D-init padding
-    /// path. 0 for 1D / scalar fields.
-    pub inner_array_size: i64,
-    /// Full dimension list for an N-dim array field, outermost
-    /// first. Mirrors `Symbol::array_dims`. Empty for non-array
-    /// or 1D-array fields. The field-access decay path forms the
-    /// row the member's value points to from it.
-    pub array_dims: Vec<i64>,
-    /// The bound was spelled `[0]` (a GNU zero-length array, complete
-    /// with size zero) rather than `[]`; both store `array_size = -1`.
-    pub zero_len: bool,
-    /// Bit offset within the storage unit. Meaningful only when
-    /// `bit_width > 0`.
-    pub bit_offset: u32,
-    /// Bit width of a bitfield, or 0 for a regular field. Bitfields
-    /// pack into shared storage units sized by their base type
-    /// (C99 6.7.2.1p11); reads emit a load-shift-mask sequence and
-    /// writes emit a load-clear-shift-or-store sequence keyed by
-    /// `bit_unit_size`.
-    pub bit_width: u32,
-    /// Storage-unit size in bytes (1, 2, 4, or 8). Picks the
-    /// matching `Lc/Lh/Lw/Li` and `Sc/Sh/Sw/Si` opcodes for the
-    /// bitfield read / write so a 32-bit-base bitfield does not
-    /// load eight bytes (which would mix in adjacent fields). A packed
-    /// field no such window fits inside its aggregate has the 3, 5, 6
-    /// or 7 bytes it spans, accessed in pieces.
-    /// Meaningful only when `bit_width > 0`; 0 otherwise.
-    pub bit_unit_size: u8,
-    /// Function-pointer lineage tag (mirrors
-    /// `Symbol::fn_ptr_indirection`). 0 for non-fn-ptr fields;
-    /// `n >= 1` for fields whose value, after `n - 1` derefs, is
-    /// the fn-pointer rvalue. `Symbol::fn_ptr_indirection`'s
-    /// convention: 1 means the field IS the fn-pointer, 2 means
-    /// it's a pointer-to-fn-pointer, etc. The post-load handler
-    /// in member access seeds `pending.fn_ptr_chain_depth` from
-    /// this so a following unary `*` recognizes the C99 6.3.2.1
-    /// function-to-pointer no-op decay instead of emitting a
-    /// spurious `Li` that loads through code memory.
-    pub fn_ptr_indirection: i64,
-    /// Fn-pointer lineage of the value a call through this field
-    /// returns (mirrors `Symbol::fn_ptr_ret_indirection`, same plus-1
-    /// convention). The postfix call arm seeds `fn_ptr_chain_depth`
-    /// from it so `(*s.cb(x))(y)`-style chains decay instead of
-    /// loading through the returned function pointer.
-    pub fn_ptr_ret_indirection: i64,
-    /// The function type a function-pointer field points to, as
-    /// `Symbol::fn_type` holds one; the default for every other field. A
-    /// `s.fp(args)` / `s->fp(args)` call converts each argument to its
-    /// parameter type (C99 6.5.2.2p7), splits the list at the fixed count
-    /// for the host variadic ABI, and marshals by the convention, which
-    /// the EFI boot- and runtime-services tables declare on their members.
-    pub(crate) fn_type: crate::c5::symbol::FnType,
-    /// Non-zero for a field promoted from an anonymous union (C11
-    /// 6.7.2.1p13). All members of one anonymous union share the same
-    /// value; the same id groups them so a brace-list initializer
-    /// treats the whole union as a single positional sub-object
-    /// (C99 6.7.8: one initializer fills the first member). Zero for a
-    /// regular field and for anonymous-struct members, which keep
-    /// distinct positions.
-    pub anon_union_group: u32,
-    /// Non-zero for a field promoted from an anonymous struct (C11
-    /// 6.7.2.1p13). The members keep distinct positions, but the same id
-    /// groups them so a brace-enclosed sub-initializer fills the whole
-    /// anonymous struct in order (`union { struct { int a, b; }; ... } x =
-    /// { { 1, 2 } }`). Zero for a regular field and for anonymous-union
-    /// members, which the `anon_union_group` path handles.
-    pub anon_struct_group: u32,
-    /// Alignment requested for this field by an explicit
-    /// `__attribute__((aligned(N)))` / `_Alignas(N)`, or 0 when the
-    /// field sits at its type's natural alignment. `packed` drops a
-    /// field's natural alignment but not an explicit request (an
-    /// `aligned(64)` member stays 64-aligned inside a packed struct), so
-    /// the re-lay path needs the request preserved.
-    /// The MS layout adds what the field's type requires.
-    pub explicit_align: u32,
-    /// For a bit-field, the alignment a typedef gives its type, 0 when
-    /// none; the MS layout keeps it through packing.
-    pub type_align: u32,
-    /// Alignment the layout placed this field at, including a
-    /// typedef-carried `aligned(N)` the flat field type cannot express.
-    /// `__alignof__` on a member lvalue reports it. A bit-field records
-    /// the alignment of its storage unit in the MS layout.
-    pub align: u32,
-    /// How the member declaration spelled the type; see
-    /// [`crate::c5::symbol::DeclSpelling`]. Debug info only.
-    pub decl_spelling: crate::c5::symbol::DeclSpelling,
-}
-
-impl StructField {
-    /// A regular, non-bitfield, non-array member at byte offset `offset`.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
-    pub(crate) fn plain(name: String, offset: usize, ty: i64) -> Self {
-        StructField {
-            name,
-            offset,
-            ty,
-            enum_tag: None,
-            array_size: 0,
-            inner_array_size: 0,
-            array_dims: Vec::new(),
-            zero_len: false,
-            bit_offset: 0,
-            bit_width: 0,
-            bit_unit_size: 0,
-            fn_ptr_indirection: 0,
-            fn_ptr_ret_indirection: 0,
-            fn_type: crate::c5::symbol::FnType::default(),
-            anon_union_group: 0,
-            anon_struct_group: 0,
-            explicit_align: 0,
-            type_align: 0,
-            align: 8,
-            decl_spelling: crate::c5::symbol::DeclSpelling::default(),
         }
     }
 }
@@ -814,7 +359,7 @@ pub struct CompileOptions {
     pub preprocessed: bool,
     /// The level each diagnostic reports at, as the `-W` family left
     /// it. The pragmas in the unit apply on top of this.
-    pub diag: crate::c5::diag::Config,
+    pub diag: crate::badc_codegen::diag::Config,
     /// When true, [`Compiler::compile`] returns
     /// `Program { entry_pc: 0, entry_name: None, .. }`
     /// instead of erroring out on a missing `main` /
@@ -824,9 +369,15 @@ pub struct CompileOptions {
     /// requirement -- the linker picks the entry once it
     /// merges every TU).
     pub no_entry_point: bool,
+    /// The unit is one of the compiler's own C library sources: its
+    /// `#include`s reach the bundled headers as a bundled header's do.
+    pub own_source: bool,
     /// Record each file-scope function declaration's type in
     /// `Program::prototypes`.
     pub prototypes: bool,
+    /// Translate the unit's declarations and macros into a Zig source,
+    /// `Program::zig_translation`.
+    pub zig_translate: bool,
     /// When true, every non-static function defined in this unit is
     /// exported in addition to any named by `#pragma export`. Set for
     /// `--shared` builds so a runtime `dlopen` consumer can `dlsym` the
@@ -836,7 +387,7 @@ pub struct CompileOptions {
     pub export_all_functions: bool,
     /// `-fvisibility=`: the visibility of a definition with external
     /// linkage that no attribute or `#pragma GCC visibility` states.
-    pub default_visibility: Option<crate::c5::program::SymVisibility>,
+    pub default_visibility: Option<crate::badc_codegen::program::SymVisibility>,
     /// `--gnu` -- when true the preprocessor defines the GCC identity
     /// macros (`__GNUC__` and the rest, via
     /// [`Preprocessor::enable_gnu`]). Off by default: badc implements
@@ -859,7 +410,7 @@ pub struct CompileOptions {
     pub optimize: bool,
     /// `-Wvla-larger-than=N`, in bytes; see [`vla_bound`].
     pub vla_larger_than: Option<u64>,
-    /// `-fgnu89-inline` -- make [`crate::c5::symbol::InlineModel::Gnu89`] the unit's
+    /// `-fgnu89-inline` -- make [`crate::badc_codegen::symbol::InlineModel::Gnu89`] the unit's
     /// default inline linkage model instead of C99's, and predefine
     /// `__GNUC_GNU_INLINE__` in place of `__GNUC_STDC_INLINE__`.
     pub gnu89_inline: bool,
@@ -881,10 +432,10 @@ pub struct CompileOptions {
     /// ELFCLASS64; a `.code16` / `.code32` / `.code64` directive overrides
     /// it from that point on. The preprocessor's data-model predefines
     /// follow it as well (`-m16` / `-m32`).
-    pub elf_class: crate::c5::ElfClass,
+    pub elf_class: crate::badc_codegen::ElfClass,
     /// Mirror of [`crate::NativeOptions::code_model`] (`-mcmodel`).
     /// The preprocessor's `__code_model_*__` predefine follows it.
-    pub code_model: crate::c5::CodeModel,
+    pub code_model: crate::badc_codegen::CodeModel,
     /// `-fshort-wchar` -- give `wchar_t` an unsigned 16-bit type on
     /// every target, which narrows `L"..."` / `L'...'` elements and the
     /// `__SIZEOF_WCHAR_T__` / `__WCHAR_TYPE__` predefines with it.
@@ -898,10 +449,28 @@ pub struct CompileOptions {
     pub no_fp_regs: bool,
     /// The x86 extensions `-m<ext>` and `-march=` select: their feature
     /// macros, and under AVX the 32-byte bare `aligned`.
-    pub x86_features: crate::c5::X86Features,
+    pub x86_features: crate::badc_codegen::X86Features,
     /// The AArch64 extensions `-march=` and `-mcpu=` select, `None` for the
     /// target's default: their feature macros.
-    pub aarch64_features: Option<crate::c5::Aarch64Features>,
+    pub aarch64_features: Option<crate::badc_codegen::Aarch64Features>,
+    /// The CPU `-march=` / `-mcpu=` names.
+    pub cpu_name: Option<String>,
+    /// See [`crate::c5::preprocessor::aro::Args`].
+    #[cfg(feature = "zig")]
+    pub aro_args: crate::c5::preprocessor::aro::Args,
+    /// An option chose the x86 extensions in [`Self::x86_features`].
+    pub x86_isa_chosen: bool,
+    /// `-msimd128` on WebAssembly targets: define `__wasm_simd128__` and
+    /// enable 128-bit Wasm SIMD lowering.
+    pub wasm_simd128: bool,
+    /// `-mtail-call` on WebAssembly targets: define `__wasm_tail_call__` and
+    /// emit `return_call` / `return_call_indirect`.
+    pub wasm_tail_call: bool,
+    /// `-fwasm-exceptions` on WebAssembly targets: define
+    /// `__wasm_exception_handling__` and `__WASM_EXCEPTIONS__`.
+    pub wasm_exceptions: bool,
+    /// `-matomics` on WebAssembly targets: define `__wasm_atomics__`.
+    pub wasm_atomics: bool,
     /// `-fsigned-char` / `-funsigned-char`, which C99 6.2.5p15 leaves to
     /// the implementation. `None` keeps the target ABI's own choice; see
     /// [`Self::plain_char_signed`], the sole resolution of the pair.
@@ -1067,12 +636,12 @@ impl CompileOptions {
     }
     /// ELF class of the object being produced; the assembler's
     /// starting code mode follows it.
-    pub fn with_elf_class(mut self, class: crate::c5::ElfClass) -> Self {
+    pub fn with_elf_class(mut self, class: crate::badc_codegen::ElfClass) -> Self {
         self.elf_class = class;
         self
     }
     /// x86-64 code model of the object being produced (`-mcmodel`).
-    pub fn with_code_model(mut self, model: crate::c5::CodeModel) -> Self {
+    pub fn with_code_model(mut self, model: crate::badc_codegen::CodeModel) -> Self {
         self.code_model = model;
         self
     }
@@ -1092,13 +661,46 @@ impl CompileOptions {
         self
     }
 
-    pub fn with_x86_features(mut self, features: crate::c5::X86Features) -> Self {
+    pub fn with_x86_features(mut self, features: crate::badc_codegen::X86Features) -> Self {
         self.x86_features = features;
         self
     }
 
-    pub fn with_aarch64_features(mut self, features: Option<crate::c5::Aarch64Features>) -> Self {
+    pub fn with_aarch64_features(
+        mut self,
+        features: Option<crate::badc_codegen::Aarch64Features>,
+    ) -> Self {
         self.aarch64_features = features;
+        self
+    }
+
+    /// See [`Self::cpu_name`] and [`Self::x86_isa_chosen`].
+    pub fn with_cpu_choice(mut self, cpu_name: Option<String>, x86_isa_chosen: bool) -> Self {
+        (self.cpu_name, self.x86_isa_chosen) = (cpu_name, x86_isa_chosen);
+        self
+    }
+
+    /// Enable or disable WebAssembly 128-bit SIMD (`-msimd128`).
+    pub fn with_wasm_simd128(mut self, on: bool) -> Self {
+        self.wasm_simd128 = on;
+        self
+    }
+
+    /// Enable or disable WebAssembly tail calls (`-mtail-call`).
+    pub fn with_wasm_tail_call(mut self, on: bool) -> Self {
+        self.wasm_tail_call = on;
+        self
+    }
+
+    /// Enable or disable WebAssembly exception handling (`-fwasm-exceptions`).
+    pub fn with_wasm_exceptions(mut self, on: bool) -> Self {
+        self.wasm_exceptions = on;
+        self
+    }
+
+    /// Enable or disable WebAssembly threads/atomics (`-matomics`).
+    pub fn with_wasm_atomics(mut self, on: bool) -> Self {
+        self.wasm_atomics = on;
         self
     }
     /// Initialize the automatic objects the program leaves
@@ -1252,7 +854,7 @@ impl CompileOptions {
     }
 
     /// The `-W` configuration under the edition's rules.
-    fn diag_config(&self) -> crate::c5::diag::Config {
+    fn diag_config(&self) -> crate::badc_codegen::diag::Config {
         let mut config = self.diag.clone();
         config.pre_c99(self.std.pre_c99());
         config
@@ -1345,7 +947,7 @@ impl CompileOptions {
     }
     /// Install the levels the `-W` family selected. See
     /// [`Self::diag`].
-    pub fn with_diag(mut self, config: crate::c5::diag::Config) -> Self {
+    pub fn with_diag(mut self, config: crate::badc_codegen::diag::Config) -> Self {
         self.diag = config;
         self
     }
@@ -1356,7 +958,10 @@ impl CompileOptions {
         self
     }
     /// See [`Self::default_visibility`].
-    pub fn with_default_visibility(mut self, v: Option<crate::c5::program::SymVisibility>) -> Self {
+    pub fn with_default_visibility(
+        mut self,
+        v: Option<crate::badc_codegen::program::SymVisibility>,
+    ) -> Self {
         self.default_visibility = v;
         self
     }
@@ -1369,9 +974,26 @@ impl CompileOptions {
         self.no_entry_point = on;
         self
     }
+    /// See [`Self::own_source`].
+    pub fn with_own_source(mut self, on: bool) -> Self {
+        self.own_source = on;
+        self
+    }
     /// See [`Self::prototypes`].
     pub fn with_prototypes(mut self, on: bool) -> Self {
         self.prototypes = on;
+        self
+    }
+    /// See [`Self::aro_args`].
+    #[cfg(feature = "zig")]
+    pub fn with_aro_args(mut self, args: crate::c5::preprocessor::aro::Args) -> Self {
+        self.aro_args = args;
+        self
+    }
+
+    /// See [`Self::zig_translate`].
+    pub fn with_zig_translate(mut self, on: bool) -> Self {
+        self.zig_translate = on;
         self
     }
     /// See [`Self::link_defined_fns`].
@@ -1489,7 +1111,7 @@ pub(in crate::c5::compiler) struct Pending {
     /// innermost first, results unset, with the pointer levels from the
     /// previous result to each (`int (*(*f)(void))(int)` spells `(int)` one
     /// level past `(void)`).
-    pub fn_ret_chain: alloc::vec::Vec<(crate::c5::symbol::FnType, i64)>,
+    pub fn_ret_chain: alloc::vec::Vec<(crate::badc_codegen::symbol::FnType, i64)>,
     /// Pointer levels of the entity's declarator the own signature and
     /// `fn_ret_chain` account for.
     pub fn_chain_levels: i64,
@@ -1506,7 +1128,7 @@ pub(in crate::c5::compiler) struct Pending {
     pub fn_own_sig: bool,
     /// The base type's function type at the entity's declarator start,
     /// the result of the last signature the declarator adds.
-    pub fn_decl_base: Option<(crate::c5::symbol::FnType, i64)>,
+    pub fn_decl_base: Option<(crate::badc_codegen::symbol::FnType, i64)>,
 
     /// Set when the base type of the declarator currently being parsed
     /// came from a function-TYPE typedef (`typedef RET F(args)`), so the
@@ -1613,6 +1235,10 @@ pub(in crate::c5::compiler) struct Pending {
     /// is parsed; `parse_declarator` scopes it to that declarator and
     /// returns it.
     pub declarator_zero_len_array: bool,
+    /// Where the name of the declarator `parse_named_declarator` last read
+    /// is: its first identifier, which precedes any parameter list in it
+    /// (C17 6.7.6).
+    pub declarator_name_at: Option<Site>,
     /// Set by `sizeof_operand_bytes` to the VLA's runtime-byte-count
     /// slot when the operand is a variable-length array (C99
     /// 6.5.3.4p2); the `sizeof` site then emits a runtime load instead
@@ -1621,6 +1247,8 @@ pub(in crate::c5::compiler) struct Pending {
     /// The expression storing a variable-length array type name's size in
     /// that slot, which the `sizeof` evaluates first.
     pub sizeof_vla_store: Option<super::ast::ExprId>,
+    /// The `sizeof` operand as a Zig translation spells it.
+    pub sizeof_spelling: Option<super::ast::Spelling>,
     /// Set by the constant-expression evaluator when it fails because it
     /// reached a non-constant operand (a runtime identifier, call, ...),
     /// as opposed to a malformed constant (division by zero, ...). Lets
@@ -1636,10 +1264,12 @@ pub(in crate::c5::compiler) struct Pending {
     /// signature replaces with that signature's (its result's type is the
     /// one `take_decl_ret_fn` builds). `None` for any other base type;
     /// cleared by every base-type parse.
-    pub fn_ptr_type: Option<crate::c5::symbol::FnType>,
+    pub fn_ptr_type: Option<crate::badc_codegen::symbol::FnType>,
     /// The convention the attributes of the declarator group being parsed
     /// name for the signature after it (GNU attribute syntax).
-    pub group_conv: Option<crate::c5::codegen::CallConv>,
+    pub group_conv: Option<crate::badc_codegen::target::CallConv>,
+    /// The declarator group being parsed opens with a block pointer.
+    pub group_block: bool,
     /// Fn-pointer lineage of the return value of the function pointer an
     /// in-progress postfix call will call (`tbl[i](args)`, `(*fp)(args)`),
     /// in `Symbol::fn_ptr_ret_indirection`'s plus-1 convention. Set at the
@@ -1660,7 +1290,10 @@ pub(in crate::c5::compiler) struct Pending {
     /// the shared symbol slot (class, type, array shape); the aggregate
     /// path restores this snapshot so an object of the same name keeps its
     /// own declaration.
-    pub member_decl_save: Option<(usize, alloc::boxed::Box<crate::c5::symbol::Symbol>)>,
+    pub member_decl_save: Option<(
+        usize,
+        alloc::boxed::Box<crate::badc_codegen::symbol::Symbol>,
+    )>,
     pub in_member_declarator: bool,
     /// Array shape (`inner_array_size`, `array_dims`) the identifier a
     /// declarator just bound carried before that declarator overwrote it.
@@ -1798,7 +1431,7 @@ pub(in crate::c5::compiler) struct Pending {
     /// surrounding assignment / address-of rewrites does not
     /// permanently drop the dead-store entries -- they restore
     /// alongside `was_read`.
-    pub last_loaded_local_prior_pending: Vec<diag::Site>,
+    pub last_loaded_local_prior_pending: Vec<crate::badc_codegen::diag::Site>,
 
     /// The latest scalar assignment to a local, with the local and the
     /// `was_read` it marked: an assignment whose value is used reads its
@@ -1908,14 +1541,17 @@ pub(super) struct DeclAttrs {
     pub selectany: bool,
     /// `ms_abi` / `sysv_abi`, normalized against the target: `Target` is the
     /// target's own, including where the attribute is inert.
-    pub call_conv: Option<crate::c5::codegen::CallConv>,
+    pub call_conv: Option<crate::badc_codegen::target::CallConv>,
     /// `used`: the definition stays in the object unreferenced.
     pub used: bool,
     /// `visibility(...)`: `Some` of the visibility it names (`Some(None)`
     /// for `"default"`), `None` for the `#pragma GCC visibility` extent's
     /// choice.
-    pub visibility: Option<Option<crate::c5::program::SymVisibility>>,
+    pub visibility: Option<Option<crate::badc_codegen::program::SymVisibility>>,
     pub section: Option<alloc::string::String>,
+    /// `deprecated`, or unavailable on the target.
+    pub deprecated: Option<crate::badc_codegen::symbol::Disuse>,
+    pub deprecated_type: Option<alloc::boxed::Box<diag::DeprecatedUse>>,
     /// `error("message")` (`true`) or `warning("message")`.
     pub call_diagnostic: Option<(bool, alloc::string::String)>,
     pub patchable_entry: Option<(u32, u32)>,
@@ -1946,6 +1582,10 @@ pub(super) struct DeclAttrs {
     pub returns_twice: bool,
     /// `address_space(N)`: non-generic address space number for DWARF.
     pub addr_space: Option<u32>,
+    /// WebAssembly `import_module("...")`, `import_name("...")`, `export_name("...")`.
+    pub import_module: Option<alloc::string::String>,
+    pub import_name: Option<alloc::string::String>,
+    pub export_name: Option<alloc::string::String>,
 }
 
 /// The declaration-specifier carriers of an enclosing, still-open
@@ -2058,7 +1698,7 @@ pub(super) struct DeclTypeCarriers {
     base_is_function_type: bool,
     fn_ptr_indirection: Option<i64>,
     fn_ptr_ret_indirection: i64,
-    fn_ptr_type: Option<crate::c5::symbol::FnType>,
+    fn_ptr_type: Option<crate::badc_codegen::symbol::FnType>,
     typedef_base_array_size: i64,
     typedef_base_zero_len: bool,
     typedef_base_array_dims: alloc::vec::Vec<i64>,
@@ -2105,12 +1745,15 @@ impl Default for Pending {
             vm_bound_stores: alloc::vec::Vec::new(),
             vm_param_bounds: alloc::vec::Vec::new(),
             declarator_zero_len_array: false,
+            declarator_name_at: None,
             sizeof_vla_size_slot: None,
             sizeof_vla_store: None,
+            sizeof_spelling: None,
             const_expr_nonconst: false,
             const_expr_compound_literal: false,
             fn_ptr_type: None,
             group_conv: None,
+            group_block: false,
             indirect_callee_ret_fn_ptr: 0,
             parsing_fn_ptr_proto: false,
             member_decl_save: None,
@@ -2176,7 +1819,7 @@ pub(super) struct LocalLabelScopes {
     /// declaration pushes, its block's exit pops. `last()` is the
     /// binding a reference resolves to, so an inner declaration
     /// shadows an outer one.
-    active: hashbrown::HashMap<usize, Vec<LocalLabelBinding>>,
+    active: crate::hash::HashMap<usize, Vec<LocalLabelBinding>>,
     /// Per open block, the names it declared, so its exit pops exactly
     /// its own bindings.
     declared: Vec<Vec<usize>>,
@@ -2199,7 +1842,7 @@ impl LocalLabelScopes {
 
     fn close(&mut self) {
         for idx in self.declared.pop().unwrap_or_default() {
-            if let hashbrown::hash_map::Entry::Occupied(mut e) = self.active.entry(idx) {
+            if let crate::hash::Entry::Occupied(mut e) = self.active.entry(idx) {
                 e.get_mut().pop();
                 if e.get().is_empty() {
                     e.remove();
@@ -2386,7 +2029,7 @@ pub struct Compiler {
     /// True once the current function has applied the address-of operator
     /// to one of its automatic objects, directly or through a member,
     /// element or cast of one. Feeds
-    /// [`crate::c5::ir::SspFacts::addr_taken`], which
+    /// [`crate::badc_codegen::ir::SspFacts::addr_taken`], which
     /// `-fstack-protector-strong` reads. Reset per function.
     @[copy frame]
     func_local_addr_taken: bool,
@@ -2412,7 +2055,7 @@ pub struct Compiler {
     /// the slot the count is stored in: the `-Wvla-larger-than=` bound of
     /// an object declared through the type.
     @[keep Tree]
-    vla_type_sizes: hashbrown::HashMap<i64, super::ast::ExprId>,
+    vla_type_sizes: crate::hash::HashMap<i64, super::ast::ExprId>,
 
     /// Half-open `self.ast.stmts` ranges owned by statement
     /// expressions `({ ... })` parsed in the current function. A
@@ -2440,15 +2083,15 @@ pub struct Compiler {
     folded_builtin_lits: Vec<super::ast::ExprId>,
     /// The `fallthrough` attribute statements of the function being parsed.
     @[keep Tree]
-    fallthrough_marks: hashbrown::HashSet<super::ast::StmtId>,
+    fallthrough_marks: crate::hash::HashSet<super::ast::StmtId>,
     /// The parameter lists declaring no prototype that `-Wstrict-prototypes`
     /// reports: `(id, file, line)`.
     @[keep Completion]
-    unprototyped_lists: Vec<(u32, String, diag::Site)>,
+    unprototyped_lists: Vec<(u32, String, crate::badc_codegen::diag::Site)>,
     /// The functions a file-scope declaration that is no definition named,
     /// and whether one of those declarations had a prototype.
     @[keep Keyed]
-    file_scope_fn_decls: hashbrown::HashMap<String, bool>,
+    file_scope_fn_decls: crate::hash::HashMap<String, bool>,
 
     /// Nesting depth of unevaluated constant-expression operands
     /// (short-circuited `&&` / `||` right sides and not-taken `?:`
@@ -2503,7 +2146,7 @@ pub struct Compiler {
     /// one, and its pointer depth: the prototype a call through it takes.
     @[keep Tree]
     pub(super) expr_fns:
-        alloc::collections::BTreeMap<super::ast::ExprId, (super::symbol::FnType, i64)>,
+        alloc::collections::BTreeMap<super::ast::ExprId, (crate::badc_codegen::symbol::FnType, i64)>,
 
     /// The enumerated type of an expression whose node type does not give
     /// it: a constant, a conditional, a unary `+` (none) sharing its node.
@@ -2534,13 +2177,13 @@ pub struct Compiler {
     /// by `FinishedFunction::ent_pc` so repeated CTFE calls do not re-walk
     /// every function in the unit.
     @[keep Keyed]
-    pub(super) ctfe_ssa_cache: alloc::collections::BTreeMap<usize, Vec<super::ir::FunctionSsa>>,
+    pub(super) ctfe_ssa_cache: alloc::collections::BTreeMap<usize, Vec<crate::badc_codegen::ir::FunctionSsa>>,
 
     /// Synthesized `FunctionSsa` entries for parser-emitted
     /// helpers that aren't built from source (sys-trampolines).
     /// The codegen reads these directly via `produce_ssa_funcs`.
     @[keep Keyed]
-    pub(super) synthetic_ssa_funcs: Vec<super::ir::FunctionSsa>,
+    pub(super) synthetic_ssa_funcs: Vec<crate::badc_codegen::ir::FunctionSsa>,
 
     /// Cross-helper carry: `emit_local_init_store` stashes the
     /// initializer's ExprId here so the calling `parse_*_local_decl`
@@ -2651,7 +2294,10 @@ pub struct Compiler {
     /// again after a rewind -- a type probe, a pre-scan -- reads the entry
     /// the first reading made, so the type both readings name is one.
     @[keep Keyed]
-    tag_bodies: hashbrown::HashMap<usize, (usize, crate::c5::lexer::LexerSnapshot)>,
+    tag_bodies: crate::hash::HashMap<usize, (usize, crate::c5::lexer::LexerSnapshot)>,
+    /// The `va_list` record `__builtin_va_list` names, once registered.
+    @[keep Keyed]
+    va_list_record: Option<usize>,
     /// Struct, union and enum tags share one name space (C99 6.2.3) and
     /// have block scope (6.2.1): the file scope first, a scope per open
     /// block. `self.structs` keeps a popped scope's tags reachable by id.
@@ -2666,11 +2312,15 @@ pub struct Compiler {
     /// the types built on the tag's entry.
     @[keep Keyed]
     pub(super) enum_placeholder_tags: Vec<u32>,
+    /// The `deprecated` struct, union and enum tags and members: the entry,
+    /// the member's name or an empty one for the tag, and the message.
+    @[keep Keyed]
+    pub(super) deprecated_tags: Vec<(u32, alloc::boxed::Box<str>, crate::badc_codegen::symbol::Disuse)>,
 
     /// Where every controllable diagnostic the front end reports goes.
     /// The sink resolves each one's level and drops the ignored ones.
     @[hand]
-    sink: crate::c5::diag::Sink,
+    sink: crate::badc_codegen::diag::Sink,
 
     /// Diagnostics still formatted as text at their site: the
     /// preprocessor's warnings and the auto-include notes.
@@ -2695,11 +2345,11 @@ pub struct Compiler {
     pub(super) asm_global_names: Vec<String>,
     /// The names the two lists above hold.
     @[keep Completion]
-    pub(super) asm_bound_names: [hashbrown::HashSet<String>; 2],
+    pub(super) asm_bound_names: [crate::hash::HashSet<String>; 2],
     /// Symbol visibility named by `.hidden` / `.internal` / `.protected` in
     /// file-scope asm.
     @[keep Completion]
-    pub(super) asm_visibility: Vec<(String, crate::c5::program::SymVisibility)>,
+    pub(super) asm_visibility: Vec<(String, crate::badc_codegen::program::SymVisibility)>,
     /// Names `.variant_pcs` marks in file-scope asm.
     @[keep Completion]
     pub(super) asm_variant_pcs: Vec<String>,
@@ -2721,7 +2371,7 @@ pub struct Compiler {
     /// a location expression may reach a label an earlier template
     /// defined (`.size name, .-name` split across two `asm()`).
     @[keep Completion]
-    pub(super) asm_validate_sink: crate::c5::asm::AsmSectionSink,
+    pub(super) asm_validate_sink: crate::badc_codegen::asm::AsmSectionSink,
 
     /// Include resolutions recorded by the preprocessor when
     /// [`CompileOptions::track_includes`] was set. Empty otherwise.
@@ -2743,7 +2393,7 @@ pub struct Compiler {
     /// preprocessor. Default `None` means "PE writer
     /// picks `Console`". Read only by the PE writers.
     @[keep Unit]
-    pp_subsystem: Option<crate::c5::preprocessor::Subsystem>,
+    pp_subsystem: Option<crate::badc_codegen::target::Subsystem>,
     /// `#pragma comment(lib, ...)` names drained from the preprocessor.
     @[keep Unit]
     pp_default_libs: Vec<String>,
@@ -2763,7 +2413,7 @@ pub struct Compiler {
     pp_functions: alloc::collections::BTreeSet<String>,
     /// [`Preprocessor::unresolved_intrinsics`].
     @[keep Unit]
-    pp_unresolved_intrinsics: Vec<(String, crate::c5::diag::Loc)>,
+    pp_unresolved_intrinsics: Vec<(String, crate::badc_codegen::diag::Loc)>,
 
     /// Thread-local data segment. Same shape as `data` but the
     /// codegen lowers accesses with the per-target TLS sequence
@@ -2794,11 +2444,11 @@ pub struct Compiler {
     /// either an absolute write (ELF / ET_EXEC), a Mach-O
     /// rebase opcode, or a PE `.reloc` entry.
     @[hand]
-    data_relocs: Vec<crate::c5::program::DataReloc>,
+    data_relocs: Vec<crate::badc_codegen::program::DataReloc>,
     /// Pointer-to-extern-data static initializers; the target symbol is
-    /// resolved by name at link time. See [`program::ExternDataReloc`](crate::c5::program::ExternDataReloc).
+    /// resolved by name at link time. See [`program::ExternDataReloc`](crate::badc_codegen::program::ExternDataReloc).
     @[hand]
-    pub(super) extern_data_relocs: Vec<crate::c5::program::ExternDataReloc>,
+    pub(super) extern_data_relocs: Vec<crate::badc_codegen::program::ExternDataReloc>,
     /// Function-pointer relocations for static initializers like
     /// `static const VTable v = { .xClose = my_close };`. Each
     /// entry is the byte offset in `data` of an 8-byte slot plus
@@ -2808,17 +2458,17 @@ pub struct Compiler {
     /// function pointers carry the small `CODE_BASE + ent_pc` bias
     /// and the indirect-call lowering recognizes that range.
     @[hand]
-    code_relocs: Vec<crate::c5::program::CodeReloc>,
+    code_relocs: Vec<crate::badc_codegen::program::CodeReloc>,
     /// Address-constant initializers of `_Thread_local` objects. Slots are
-    /// `tls_data` offsets; see [`program::Program::tls_data_relocs`](crate::c5::program::Program::tls_data_relocs).
+    /// `tls_data` offsets; see [`program::Program::tls_data_relocs`](crate::badc_codegen::program::Program::tls_data_relocs).
     @[len]
-    pub(super) tls_data_relocs: Vec<crate::c5::program::DataReloc>,
+    pub(super) tls_data_relocs: Vec<crate::badc_codegen::program::DataReloc>,
     /// [`Self::extern_data_relocs`] whose slot is in `tls_data`.
     @[len]
-    pub(super) tls_extern_data_relocs: Vec<crate::c5::program::ExternDataReloc>,
+    pub(super) tls_extern_data_relocs: Vec<crate::badc_codegen::program::ExternDataReloc>,
     /// [`Self::code_relocs`] whose slot is in `tls_data`.
     @[len]
-    pub(super) tls_code_relocs: Vec<crate::c5::program::CodeReloc>,
+    pub(super) tls_code_relocs: Vec<crate::badc_codegen::program::CodeReloc>,
     /// Per-`tls_code_relocs` originating symbol index, as
     /// [`Self::code_reloc_sym_idx`] is for `code_relocs`.
     @[len]
@@ -2852,11 +2502,11 @@ pub struct Compiler {
     /// `Program::init_funcs`. Populated at each function-body open
     /// when the symbol carries `is_constructor` / `is_destructor`.
     @[keep Completion]
-    init_funcs: Vec<crate::c5::program::InitFunc>,
+    init_funcs: Vec<crate::badc_codegen::program::InitFunc>,
     /// `__attribute__((alias("target")))` function declarations, moved
     /// onto `Program::function_aliases`.
     @[keep Completion]
-    function_aliases: Vec<crate::c5::program::FunctionAlias>,
+    function_aliases: Vec<crate::badc_codegen::program::FunctionAlias>,
     /// Aliases whose target was not yet defined when the declarator was
     /// parsed. The target may be defined later in the unit, so resolution
     /// is retried once the unit is complete.
@@ -2911,6 +2561,9 @@ pub struct Compiler {
     /// 7.15.1.4p1). Set at function-body entry, cleared at exit.
     @[keep Completion]
     current_func_variadic: bool,
+    /// A `__builtin_va_arg_pack()` no call has taken yet, and its line.
+    @[copy]
+    pending_arg_pack: Option<(super::ast::ExprId, usize)>,
     /// The last named parameter of the function being defined, which
     /// `va_start` names (C99 7.15.1.4p4): its symbol, its slot, and whether
     /// it was declared `register`.
@@ -2926,7 +2579,7 @@ pub struct Compiler {
     /// its symbol at the opening brace. Propagated onto
     /// `FinishedFunction::conv`.
     @[keep Completion]
-    current_func_conv: crate::c5::codegen::CallConv,
+    current_func_conv: crate::badc_codegen::target::CallConv,
     /// The attributes and function specifiers of the definition whose
     /// body is being parsed, taken from the declaration before the body
     /// so its own declarations start from none.
@@ -2935,7 +2588,7 @@ pub struct Compiler {
     /// `FnType::ret` of the function body being parsed: the function
     /// type a returned pointer to a function points to.
     @[keep Completion]
-    current_func_ret_fn: Option<(alloc::boxed::Box<crate::c5::symbol::FnType>, i64)>,
+    current_func_ret_fn: Option<(alloc::boxed::Box<crate::badc_codegen::symbol::FnType>, i64)>,
     /// `_Noreturn` (C11 6.7.4) on any declaration of the function whose
     /// body is being parsed, taken off its symbol at the opening brace.
     /// Propagated onto `FinishedFunction::is_noreturn`.
@@ -2972,7 +2625,7 @@ pub struct Compiler {
     operand_start: usize,
     /// Where the last expression parsed began.
     @[keep Transient]
-    value_start: diag::Site,
+    value_start: crate::badc_codegen::diag::Site,
     /// Where the innermost statement being parsed began, the position its
     /// AST nodes give the diagnostic pragmas.
     @[keep Transient]
@@ -2980,7 +2633,7 @@ pub struct Compiler {
     /// The function type the elements of the array being initialized lead
     /// to and their depth, for the conversion check of each element.
     @[keep Transient]
-    array_elem_fn: Option<(crate::c5::symbol::FnType, i64)>,
+    array_elem_fn: Option<(crate::badc_codegen::symbol::FnType, i64)>,
     /// An initializer fill runs only to measure what it reaches: a value
     /// is skipped rather than evaluated, so a run-time one takes its place.
     @[keep Paired]
@@ -2989,7 +2642,7 @@ pub struct Compiler {
     /// linkage, by its spelling: every declaration of it denotes the one
     /// entity whatever slot binds it (C99 6.2.2p2).
     @[keep Keyed]
-    linked_entities: hashbrown::HashMap<alloc::string::String, redeclaration::LinkedEntity>,
+    linked_entities: crate::hash::HashMap<alloc::string::String, redeclaration::LinkedEntity>,
 
     /// The native target this compilation is producing for.
     /// Drives data-model picks: `long` is 8 bytes on LP64
@@ -3003,6 +2656,9 @@ pub struct Compiler {
     /// `__BIGGEST_ALIGNMENT__`, 32 under AVX.
     @[keep Unit]
     biggest_align: i64,
+    /// The macOS deployment target, `major << 16 | minor << 8 | patch`.
+    @[keep Unit]
+    macos_min: u32,
 
     /// Side-channel state shared between parser layers -- the
     /// transient flags / decay records / chain-depth counters
@@ -3040,6 +2696,11 @@ pub struct Compiler {
     /// Mirror of [`CompileOptions::prototypes`].
     @[keep Unit]
     prototypes: bool,
+    /// The declarations and macros [`CompileOptions::zig_translate`]
+    /// translates; entries are keyed by tag or added as a file-scope
+    /// declaration completes.
+    @[keep Completion]
+    zig: Option<alloc::boxed::Box<zig_record::ZigRecord>>,
 
     /// Base alignment the `.data` image requires, at least 8. Raised
     /// to 16 when a file-scope object requests `_Alignas(16)`.
@@ -3047,12 +2708,12 @@ pub struct Compiler {
     data_align: usize,
     /// The static storage no initializer names, at provisional offsets.
     @[mark]
-    zero_region: crate::c5::layout::ZeroRegion,
+    zero_region: crate::badc_codegen::layout::ZeroRegion,
     /// The same for thread-local storage, at provisional template offsets.
     @[mark]
-    tls_zero_region: crate::c5::layout::ZeroRegion,
+    tls_zero_region: crate::badc_codegen::layout::ZeroRegion,
     @[keep Transient]
-    image_align_error: Option<crate::c5::diag::Diagnostic>,
+    image_align_error: Option<crate::badc_codegen::diag::Diagnostic>,
     /// Alignment of the thread-local image, at least 8: the largest
     /// alignment among the objects reserved in it.
     @[copy]
@@ -3064,7 +2725,7 @@ pub struct Compiler {
     @[keep Unit]
     export_all_functions: bool,
     @[keep Unit]
-    default_visibility: Option<crate::c5::program::SymVisibility>,
+    default_visibility: Option<crate::badc_codegen::program::SymVisibility>,
     /// Mirror of [`CompileOptions::no_builtin`] and
     /// [`CompileOptions::no_builtin_fns`]. Read by the library-name
     /// folds, which decline under them, and by a builtin's fallback
@@ -3101,10 +2762,13 @@ pub struct Compiler {
     static_storage_limit: Option<usize>,
     /// Mirror of [`CompileOptions::x86_features`], which the program carries.
     @[keep Unit]
-    x86_features: crate::c5::X86Features,
+    x86_features: crate::badc_codegen::X86Features,
     /// Mirror of [`CompileOptions::no_fp_regs`], which the program carries.
     @[keep Unit]
     no_fp_regs: bool,
+    /// Mirror of [`CompileOptions::wasm_simd128`], which the program carries.
+    @[keep Unit]
+    wasm_simd128: bool,
     /// The `_Atomic` object types the unit forms, for
     /// [`Self::declare_atomic_libcalls`].
     @[keep Keyed]
@@ -3160,14 +2824,14 @@ pub struct Compiler {
     /// Mirror of [`CompileOptions::elf_class`]: the assembler's
     /// starting code mode.
     @[keep Unit]
-    elf_class: crate::c5::ElfClass,
+    elf_class: crate::badc_codegen::ElfClass,
 
     /// The unit's default inline linkage model, from
     /// [`CompileOptions::gnu89_inline`]. A function carrying
-    /// `__attribute__((gnu_inline))` uses [`InlineModel::Gnu89`](crate::c5::symbol::InlineModel::Gnu89)
+    /// `__attribute__((gnu_inline))` uses [`InlineModel::Gnu89`](crate::badc_codegen::symbol::InlineModel::Gnu89)
     /// regardless.
     @[keep Unit]
-    inline_model: crate::c5::symbol::InlineModel,
+    inline_model: crate::badc_codegen::symbol::InlineModel,
     /// Mirror of [`CompileOptions::strict_flex_arrays`].
     @[keep Unit]
     strict_flex_arrays: u8,
@@ -3185,7 +2849,10 @@ pub struct Compiler {
     /// this is a pure index over it; without it every declaration site
     /// re-scans the whole table comparing full paths.
     @[keep Keyed]
-    source_file_index: hashbrown::HashMap<String, usize>,
+    source_file_index: crate::hash::HashMap<String, usize>,
+    /// The index the last lookup found: a run of declarations is in one file.
+    @[keep Keyed]
+    last_source_file: usize,
     /// Label of the primary translation-unit source as supplied
     /// through [`CompileOptions::source_label`]. Compared against
     /// [`lexer::Lexer::file`] at declaration sites so unused-symbol
@@ -3206,7 +2873,7 @@ pub struct Compiler {
     /// matching subprogram, which lets lldb's `frame variable` and
     /// `watchpoint set variable foo` work for c5-emitted code.
     @[keep Completion]
-    variables: Vec<crate::c5::program::VariableInfo>,
+    variables: Vec<crate::badc_codegen::program::VariableInfo>,
     /// Block-scoped locals captured at each block exit, before the
     /// shadow-symbol restore unwinds their binding and removes them
     /// from the symbol table the function-close collection walks.
@@ -3214,7 +2881,7 @@ pub struct Compiler {
     /// entry PC. The entries flatten into function scope; precise
     /// `DW_TAG_lexical_block` ranges are not emitted yet (TODO).
     @[len frame]
-    pending_block_locals: Vec<crate::c5::program::VariableInfo>,
+    pending_block_locals: Vec<crate::badc_codegen::program::VariableInfo>,
     /// Stack of block scopes carrying `__attribute__((cleanup(fn)))`
     /// variables, innermost last, in declaration order. A block exit emits
     /// `fn(&var)` in reverse order (C++-style) on every path
@@ -3404,237 +3071,8 @@ impl Compiler {
 
     /// Cataloged diagnostics reported so far. Construction reports the
     /// ones that come out of the `#pragma` set, before any parse.
-    pub fn diagnostics(&self) -> &[crate::c5::diag::Diagnostic] {
+    pub fn diagnostics(&self) -> &[crate::badc_codegen::diag::Diagnostic] {
         self.sink.diagnostics()
-    }
-
-    /// Construct a compiler with the full set of preprocessor /
-    /// driver knobs bundled into a [`CompileOptions`] struct.
-    /// This is the single shared implementation behind every
-    /// `Compiler::new` and `Compiler::with_target` callable;
-    /// callers that need `-D` / `-I` / `-include` / source-label
-    /// / `-H` flags reach for this directly.
-    ///
-    /// Preprocessor failures (unterminated `#if`, duplicate
-    /// `#else`, ...) are stored on the struct and surfaced when
-    /// [`Self::compile`] runs -- this keeps the construction API
-    /// infallible so the `Compiler::new(src).compile()` shape
-    /// every existing caller uses keeps working.
-    /// Run the preprocessor on `source` with the same setup
-    /// `with_options` performs and return the expanded text. Used
-    /// by the `--dump-pp` / `-E` CLI mode to surface what the
-    /// lexer is about to see, without paying for the parse / codegen
-    /// passes. Errors propagate via `Result` rather than the
-    /// deferred-error channel because the caller has no compiler
-    /// state to attach them to.
-    pub fn preprocess(
-        source: String,
-        target: Target,
-        opts: CompileOptions,
-    ) -> Result<String, C5Error> {
-        Self::preprocess_tracked(source, target, opts).map(|(text, _)| text)
-    }
-
-    /// As [`Self::preprocess`], also returning the include records the run
-    /// opened. The assembler driver needs both from one pass: the expanded
-    /// text to assemble and the records to render `-M` dependencies from.
-    pub fn preprocess_tracked(
-        source: String,
-        target: Target,
-        opts: CompileOptions,
-    ) -> Result<(String, Vec<IncludeRecord>), C5Error> {
-        let mut pp = Self::configure_preprocessor(target, &opts);
-        let text = pp.process(&source)?;
-        Ok((text, pp.include_records))
-    }
-
-    /// The `#define` lines of the macros `source` ends with (`-dM -E`).
-    pub fn preprocess_macros(
-        source: String,
-        target: Target,
-        opts: CompileOptions,
-    ) -> Result<Vec<String>, C5Error> {
-        let mut pp = Self::configure_preprocessor(target, &opts);
-        pp.process(&source)?;
-        Ok(pp.macro_definitions())
-    }
-
-    /// One unit through the preprocessor to its end, for `-E`: the text, the
-    /// include records, the closing macro definitions when `macros` asks for
-    /// them (`-dM`), and every diagnostic the pass reported. An error among
-    /// those fails the unit after its text is written; a hard error stops
-    /// the pass and carries the ones before it.
-    pub fn preprocess_unit(
-        source: String,
-        target: Target,
-        opts: CompileOptions,
-        macros: bool,
-    ) -> Result<Preprocessed, C5Error> {
-        let mut pp = Self::configure_preprocessor(target, &opts);
-        let text = pp.process_to_end(&source)?;
-        Ok(Preprocessed {
-            macros: if macros {
-                pp.macro_definitions()
-            } else {
-                Vec::new()
-            },
-            diagnostics: pp.sink.take(),
-            include_records: pp.include_records,
-            text,
-        })
-    }
-
-    /// Assemble one assembly source unit for `target`, yielding the program the
-    /// object writers consume. The unit routes through the same
-    /// section-directive engine as a file-scope `asm("...")`, so the two
-    /// accept the same constructs and diagnose the rest identically, each
-    /// error at its source line.
-    pub fn assemble(text: &str, target: Target, opts: CompileOptions) -> Result<Program, C5Error> {
-        let label = opts.source_label.clone();
-        let (text, lines) = crate::c5::asm::AsmSourceMap::read(text, &label);
-        // No C source and no retry state: the auto-include retry rebuilds
-        // from the source string, which would drop the ingested unit.
-        let mut this = Self::build("", target, opts);
-        // A row at the level its code resolves to; an ignored warning is none.
-        let diagnostic = |sink: &crate::c5::diag::Sink, e: crate::c5::asm::AsmError| {
-            let loc = lines.loc(e.line);
-            let level = match e.is_error() {
-                true => Level::Error,
-                false => sink.level(e.code, loc.as_ref()),
-            };
-            let text = crate::c5::asm::source_message(&e.text);
-            let d = match loc {
-                Some(loc) => Diagnostic::new(e.code, level, Some(loc), text),
-                None => Diagnostic::new(e.code, level, None, alloc::format!("{label}: {text}")),
-            };
-            let d = e.invoked_at.iter().fold(d, |d, &line| {
-                d.with_note(lines.loc(line), "macro invoked from here")
-            });
-            (level != Level::Ignore).then_some(d)
-        };
-        match this.ingest_file_scope_asm(&text, false) {
-            Ok(warnings) => {
-                for e in warnings {
-                    if let Some(d) = diagnostic(&this.sink, e) {
-                        this.sink.record(d);
-                    }
-                }
-            }
-            Err(rows) => {
-                let rows = rows.0.into_iter();
-                let rows = rows.filter_map(|e| diagnostic(&this.sink, e));
-                return Err(C5Error::Compile(rows.collect()));
-            }
-        }
-        let mut program = this.compile_one_pass()?;
-        // The reserved `.data` prefix keeps a c5 global's address away from
-        // the null pointer. An assembled unit has no C source and so no c5
-        // global; every byte it defines lives in an asm section, leaving the
-        // prefix as eight bytes of `.data` the source does not define.
-        program.data.clear();
-        Ok(program)
-    }
-
-    /// Construct a `Preprocessor` from `opts`. Shared by the `-E`
-    /// dump path and the compile path, which differ only in how they
-    /// drive `process()` afterward.
-    fn configure_preprocessor(target: Target, opts: &CompileOptions) -> Preprocessor {
-        let mut pp = Preprocessor::new(target.id_str(), target, env!("CARGO_PKG_VERSION"));
-        // The `-W` family governs this pass's diagnostics too; the
-        // pragmas it records then refine them per position.
-        pp.sink.set_config(opts.diag_config());
-        // `-m16` / `-m32` reach the front end as an ELFCLASS32 object, and
-        // those units take the i386 predefine set.
-        // `-mcmodel` moves the `__code_model_*__` name the same way, and
-        // `-fshort-wchar` the `wchar_t` pair.
-        pp.set_unit_model(opts.elf_class, opts.code_model, opts.short_wchar);
-        if target == Target::MacOSAarch64 {
-            pp.set_macos_min(opts.macos_min);
-        }
-        if opts.no_fp_regs {
-            pp.drop_simd_macros();
-        }
-        if target.is_x86_64() {
-            pp.set_x86_features(opts.x86_features);
-        }
-        if target.is_aarch64() {
-            let features = opts.aarch64_features.unwrap_or_else(|| {
-                crate::c5::Aarch64Features::default_for(target == Target::MacOSAarch64)
-            });
-            let features = if opts.no_fp_regs {
-                features.without_fp()
-            } else {
-                features
-            };
-            pp.set_aarch64_features(features, opts.short_wchar);
-        }
-        pp.set_plain_char_signed(opts.plain_char_signed(target));
-        if opts.gnu {
-            if let Some(version) = opts.gnuc_version {
-                pp.set_gnuc_version(version);
-            }
-            pp.enable_gnu(opts.gnu89_inline, !opts.gnu_dialect);
-        }
-        if opts.msvc && target.is_windows() {
-            pp.enable_msvc(target);
-        }
-        pp.set_source_label(&opts.source_label);
-        pp.set_std(opts.std);
-        pp.set_trigraphs(opts.trigraphs);
-        pp.set_track_includes(opts.track_includes);
-        pp.set_keep_pragmas(opts.keep_pragmas);
-        pp.set_preprocessed(opts.preprocessed);
-        pp.set_asm_source(opts.asm_source);
-        if let Some(secs) = opts.translation_time {
-            pp.set_translation_time(secs);
-        }
-        for path in &opts.include_paths {
-            pp.add_search_path(path);
-        }
-        for path in &opts.quote_include_paths {
-            pp.add_quote_path(path);
-        }
-        for path in &opts.embed_paths {
-            pp.add_embed_path(path);
-        }
-        for path in &opts.isystem_paths {
-            pp.add_isystem_path(path);
-        }
-        for path in &opts.system_include_paths {
-            pp.add_system_fallback_path(path);
-        }
-        for path in &opts.own_header_roots {
-            pp.add_own_header_root(path);
-        }
-        pp.set_files(&opts.files);
-        pp.set_nostdinc(opts.nostdinc);
-        pp.set_nostdlibinc(opts.nostdlibinc);
-        if let Some(dir) = &opts.compiler_include_dir {
-            pp.set_compiler_include_dir(dir);
-        }
-        pp.set_no_builtin(opts.no_builtin);
-        for name in &opts.no_builtin_fns {
-            pp.set_no_builtin_name(name);
-        }
-        pp.set_hosted(!opts.freestanding);
-        if let Some(tokens) = opts.macro_expansion_limit {
-            pp.set_expansion_limit(tokens);
-        }
-        for name in &opts.force_includes {
-            pp.add_force_include(name);
-        }
-        // `-O` predefines `__OPTIMIZE__` before the CLI lists so `-D` and
-        // `-U` override it. `NDEBUG` is the user's.
-        if opts.optimize {
-            pp.define("__OPTIMIZE__", "1");
-        }
-        for (name, body) in &opts.defines {
-            pp.define(name, body);
-        }
-        for name in &opts.undefines {
-            pp.undef(name);
-        }
-        pp
     }
 
     /// Reserve `n_slots` eight-byte frame cells and return the
@@ -3656,1295 +3094,46 @@ impl Compiler {
     pub(super) fn commit_block_slot(&mut self, base: i64) {
         self.committed_loc_offs = self.committed_loc_offs.max(-base);
     }
-
-    pub fn with_options(source: String, target: Target, opts: CompileOptions) -> Self {
-        // The retry re-runs the compile from this source, so it is kept
-        // rather than copied; only the options, which the retry extends
-        // with a force-include, need a copy. Recording for pass reuse is
-        // skipped when the retry is off for every name.
-        let retry_opts = opts.clone();
-        let record = !(opts.library_headers_withdrawn()
-            || opts.freestanding
-            || opts.no_builtin
-            || opts.preprocessed);
-        let source = alloc::sync::Arc::new(source);
-        let mut this = Self::build_recording(&source, target, opts, record);
-        this.unit_text = Some(source.clone());
-        this.retry_state = Some((source, retry_opts));
-        this
-    }
-
-    fn build(source: &str, target: Target, opts: CompileOptions) -> Self {
-        Self::build_recording(source, target, opts, false)
-    }
-
-    /// Run the preprocessor and construct the compiler. With `record`,
-    /// the run additionally captures the reuse state the auto-include
-    /// retry consults ([`Self::build_retry`]).
-    fn build_recording(source: &str, target: Target, opts: CompileOptions, record: bool) -> Self {
-        // Run the preprocessor first so we know the
-        // `#pragma binding(...)` set before seeding the symbol
-        // table. The bindings come from whichever standard headers
-        // the source `#include`s (or doesn't); a fixture that needs
-        // `printf` but skips `<stdio.h>` will fail with a clear
-        // "no `#pragma binding(... ::printf, ...)` is in scope"
-        // error out of the codegen's import resolver, not a
-        // mysterious link-time mismatch.
-        let mut pp = Self::configure_preprocessor(target, &opts);
-        #[cfg(feature = "codegen_test")]
-        let pp_start = std::time::Instant::now();
-        let (preprocessed, pp_reuse, deferred_error) = if record {
-            match pp.process_recording(source) {
-                Ok((s, cache)) => (s, Some(cache), None),
-                Err(e) => (String::new(), None, Some(e)),
-            }
-        } else {
-            match pp.process(source) {
-                Ok(s) => (s, None, None),
-                Err(e) => (String::new(), None, Some(e)),
-            }
-        };
-        #[cfg(feature = "codegen_test")]
-        if std::env::var("BADC_TIME_PASSES").is_ok() {
-            eprintln!("pass: preprocess -- {}us", pp_start.elapsed().as_micros());
-        }
-        let mut this = Self::finish_build(pp, preprocessed, deferred_error, target, opts);
-        this.pp_reuse = pp_reuse;
-        this
-    }
-
-    /// One auto-include retry pass: reuse the recorded first pass when
-    /// the appended force-include provably cannot change it, else run a
-    /// full build from source.
-    fn build_retry(
-        source: &str,
-        target: Target,
-        opts: CompileOptions,
-        prior: Option<&PpReuse>,
-    ) -> Self {
-        if let Some(prior) = prior {
-            let mut pp = Self::configure_preprocessor(target, &opts);
-            #[cfg(feature = "codegen_test")]
-            let pp_start = std::time::Instant::now();
-            if let Some(text) = pp.process_reusing(prior) {
-                #[cfg(feature = "codegen_test")]
-                if std::env::var("BADC_TIME_PASSES").is_ok() {
-                    eprintln!(
-                        "pass: preprocess (source pass reused) -- {}us",
-                        pp_start.elapsed().as_micros()
-                    );
-                }
-                return Self::finish_build(pp, text, None, target, opts);
-            }
-        }
-        Self::build(source, target, opts)
-    }
-
-    /// Construct the compiler from a finished preprocessor run.
-    fn finish_build(
-        mut pp: Preprocessor,
-        preprocessed: String,
-        deferred_error: Option<C5Error>,
-        target: Target,
-        opts: CompileOptions,
-    ) -> Self {
-        // Debug knob: when BADC_DUMP_PP is set, write the post-
-        // preprocessor source to /tmp/badc-pp.c so the exact token
-        // stream the lexer is about to see can be inspected. Read
-        // only under the `codegen_test` feature so a production build
-        // never consults the environment.
-        #[cfg(feature = "codegen_test")]
-        if std::env::var("BADC_DUMP_PP").is_ok() {
-            let _ = std::fs::write("/tmp/badc-pp.c", &preprocessed);
-        }
-        let mut dylibs = pp.dylibs;
-        for spec in &mut dylibs {
-            (spec.bindings).retain(|b| !opts.link_defined_fns.contains(&b.local_name));
-        }
-        let pending_exports = pp.exports;
-        let pragma_weak = pp.weak_pragmas;
-        // The preprocessor's diagnostics head the unit's, and the pragmas
-        // it recorded are keyed on byte offsets into `preprocessed`, which
-        // is what the lexer reads, so they govern the parser's as well.
-        let pp_diagnostics = pp.sink.take();
-        let pp_control = pp.sink.into_control();
-        let pp_include_records = pp.include_records;
-        let pp_system_headers = pp.system_headers;
-        let pp_entrypoint = pp.entrypoint;
-        let pp_subsystem = pp.subsystem;
-        let pp_default_libs = pp.default_libs;
-        let pp_linker_directives = pp.linker_directives;
-        let pp_intrinsics = pp.intrinsics;
-        let pp_functions = pp.functions;
-        let pp_unresolved_intrinsics = pp.unresolved_intrinsics;
-
-        let mut symbols = Vec::new();
-        let mut symbol_index = lexer::SymbolIndex::new();
-        let shadowed = lexer::init_symbols(&mut symbols, &mut symbol_index, &dylibs);
-        if opts.std.c23_keywords() {
-            lexer::init_c23_keywords(&mut symbols, &mut symbol_index);
-        }
-        if target.ms_extensions() {
-            lexer::init_ms_keywords(&mut symbols, &mut symbol_index);
-        }
-        // The dead-store bookkeeping is a cost the parser pays only when
-        // the row reports somewhere, which a pragma decides as much as
-        // the command line does.
-        let warn_dead_store = opts.diag.level(crate::c5::diag::Code::DEAD_STORE)
-            != crate::c5::diag::Level::Ignore
-            || pp_control.may_report(crate::c5::diag::Code::DEAD_STORE);
-        let mut sink = crate::c5::diag::Sink::new(opts.diag_config(), pp_control);
-        for d in pp_diagnostics {
-            sink.record(d);
-        }
-        for b in shadowed {
-            sink.emit(
-                crate::c5::diag::Code::SHADOWED_BINDING,
-                None,
-                format!(
-                    "`#pragma binding({}::{}, \"{}\")` is shadowed by an earlier \
-                     binding from `{}`; the later binding is ignored. Remove or \
-                     reorder one of the two.",
-                    b.dylib, b.local_name, b.real_symbol, b.kept_dylib
-                ),
-            );
-        }
-
-        // Pointers are data offsets in the interpreter and in constant
-        // folding, so no object may sit at offset 0, the null pointer.
-        let data: Vec<u8> = alloc::vec![0u8; crate::c5::layout::DATA_GUARD];
-
-        let lex = {
-            let mut l = Lexer::new(preprocessed);
-            l.column_places = core::mem::take(&mut pp.column_places);
-            // Wide literals take their element width, and `L'...'` its
-            // type, from the target's `wchar_t`.
-            let wchar = target.wchar_type(opts.short_wchar);
-            l.wchar_bytes = wchar.bytes;
-            l.wchar_signed = wchar.signed;
-            l.char_signed = opts.plain_char_signed(target);
-            l.ms_int_suffixes = target.ms_extensions();
-            l.fp_contract_default = opts.fp_contract == FpContract::On;
-            l.fp_contract = l.fp_contract_default;
-            l
-        };
-        Self {
-            lex,
-            symbols,
-            symbol_index,
-            scope_bound: Vec::new(),
-            block_scopes: Vec::new(),
-            param_list_scopes: 0,
-            deferred_error,
-            dylibs,
-            warned_string_overruns: alloc::collections::BTreeSet::new(),
-            operand_start: 0,
-            value_start: diag::Site::default(),
-            stmt_start: None,
-            array_elem_fn: None,
-            measuring_init: false,
-            linked_entities: hashbrown::HashMap::new(),
-            target,
-            biggest_align: if target.is_x86_64() {
-                i64::from(opts.x86_features.biggest_alignment())
-            } else {
-                16
-            },
-            next_ent_pc: 0,
-            data,
-            data_object_starts: Vec::new(),
-            const_data_ranges: Vec::new(),
-            pending_empty_literal: None,
-            data_pad_ranges: Vec::new(),
-            data_align_marks: Vec::new(),
-            flex_array_measured_count: None,
-            ty: 0,
-            loc_offs: 0,
-            committed_loc_offs: 0,
-            max_loc_offs: 0,
-            multi_cell_temps: alloc::vec::Vec::new(),
-            array_temps: alloc::vec::Vec::new(),
-            vector_temps: alloc::vec::Vec::new(),
-            func_over_aligned: alloc::vec::Vec::new(),
-            func_local_addr_taken: false,
-            uses_alloca_in_current_fn: false,
-            func_vla_decls: 0,
-            vla_type_sizes: hashbrown::HashMap::new(),
-            stmt_expr_arena_ranges: Vec::new(),
-            const_unevaluated: 0,
-            unevaluated: 0,
-            folded_builtin_lits: Vec::new(),
-            fallthrough_marks: hashbrown::HashSet::new(),
-            unprototyped_lists: Vec::new(),
-            file_scope_fn_decls: hashbrown::HashMap::new(),
-            const_object_fold: 0,
-            address_probe_miss: None,
-            static_duration_init: 0,
-            constexpr_init: 0,
-            ast: super::ast::Ast::new(),
-            ast_acc: None,
-            expr_fns: alloc::collections::BTreeMap::new(),
-            expr_enums: alloc::collections::BTreeMap::new(),
-            ast_vstack: Vec::new(),
-            finished_functions: Vec::new(),
-            ctfe_ssa_cache: alloc::collections::BTreeMap::new(),
-            synthetic_ssa_funcs: Vec::new(),
-            pending_local_init_ast: None,
-            pending_local_aggregate_ast: None,
-            pending_local_runtime_elements: Default::default(),
-            loop_break_depth: 0,
-            loop_continue_depth: 0,
-            seh_contexts: Vec::new(),
-            seh_funclets: 0,
-            seh_trys: 0,
-            nest_depth: 0,
-            ptr_levels_past: core::cell::Cell::new(false),
-            size_past: core::cell::Cell::new(false),
-            labels: staged::LoggedMap::default(),
-            unresolved_gotos: Vec::new(),
-            local_label_scopes: LocalLabelScopes::default(),
-            switch_cases: Vec::new(),
-            param_sizes: Vec::new(),
-            param_nonnull: Vec::new(),
-            switch_defaults: Vec::new(),
-            structs: Vec::new(),
-            tag_bodies: hashbrown::HashMap::new(),
-            tag_scopes: type_layout::TagScopes::file_scope(),
-            enums: Vec::new(),
-            enum_placeholder_tags: Vec::new(),
-            sink,
-            notes: Vec::new(),
-            file_asm: Vec::new(),
-            asm_weak_names: Vec::new(),
-            asm_global_names: Vec::new(),
-            asm_bound_names: Default::default(),
-            asm_visibility: Vec::new(),
-            asm_variant_pcs: Vec::new(),
-            asm_sym_sets: Vec::new(),
-            pragma_weak,
-            asm_file_names: Vec::new(),
-            asm_idents: Vec::new(),
-            asm_validate_sink: Default::default(),
-            include_records: pp_include_records,
-            system_headers: pp_system_headers,
-            pp_entrypoint,
-            pp_subsystem,
-            pp_default_libs,
-            pp_linker_directives,
-            pp_intrinsics,
-            pp_functions,
-            pp_unresolved_intrinsics,
-            tls_data: Vec::new(),
-            tls_init_size: 0,
-            data_relocs: Vec::new(),
-            extern_data_relocs: Vec::new(),
-            code_relocs: Vec::new(),
-            tls_data_relocs: Vec::new(),
-            tls_extern_data_relocs: Vec::new(),
-            tls_code_relocs: Vec::new(),
-            tls_code_reloc_sym_idx: Vec::new(),
-            pending_label_relocs: Vec::new(),
-            in_function_body: false,
-            pending_exports,
-            declspec_exports: alloc::collections::BTreeSet::new(),
-            init_funcs: Vec::new(),
-            function_aliases: Vec::new(),
-            pending_aliases: Vec::new(),
-            object_aliases: Vec::new(),
-            pending_incomplete_objects: Vec::new(),
-            provisional_bounds: alloc::collections::BTreeSet::new(),
-            pending_asm_globl: Vec::new(),
-            current_func_return_ty: 0,
-            object_size_scope: None,
-            current_func_returns_void: false,
-            current_func_variadic: false,
-            current_func_last_param: None,
-            register_decays: Vec::new(),
-            current_func_conv: crate::c5::codegen::CallConv::Target,
-            current_func_attrs: DeclAttrs::default(),
-            current_func_ret_fn: None,
-            current_func_is_noreturn: false,
-            current_func_returns_nonnull: None,
-            pending: Pending::default(),
-            pending_store_symbols: Vec::new(),
-            warn_dead_store,
-            no_entry_point: opts.no_entry_point,
-            prototypes: opts.prototypes,
-            msvc: opts.msvc && target.is_windows(),
-            data_align: 8,
-            zero_region: Default::default(),
-            tls_zero_region: Default::default(),
-            image_align_error: None,
-            tls_align: crate::c5::layout::TLS_ALIGN_MIN,
-            export_all_functions: opts.export_all_functions,
-            default_visibility: opts.default_visibility,
-            no_builtin: opts.no_builtin,
-            inline_stringops: opts.inline_stringops,
-            lax_vectors: opts
-                .lax_vectors
-                .unwrap_or(if opts.msvc && target.is_windows() {
-                    LaxVectors::All
-                } else {
-                    LaxVectors::None
-                }),
-            nostdinc: opts.library_headers_withdrawn(),
-            freestanding: opts.freestanding,
-            static_storage_limit: opts.static_storage_limit,
-            x86_features: opts.x86_features,
-            no_fp_regs: opts.no_fp_regs,
-            atomic_types_formed: Vec::new(),
-            atomic_generic_libcalls: false,
-            preprocessed: opts.preprocessed,
-            auto_var_init: opts.auto_var_init,
-            wrapv: opts.wrapv,
-            sanitize: opts.sanitize,
-            ubsan_types: alloc::collections::BTreeMap::new(),
-            ubsan_files: alloc::collections::BTreeMap::new(),
-            ubsan_interned_end: 0,
-            bounds_subscript: None,
-            ubsan_handlers: alloc::collections::BTreeMap::new(),
-            operator_at: (0, 0),
-            lvalue_at: (0, 0),
-            fp_contract: opts.fp_contract,
-            no_builtin_fns: opts.no_builtin_fns.clone(),
-            optimize: opts.optimize,
-            std: opts.std,
-            vla_larger_than: opts.vla_larger_than,
-            elf_class: opts.elf_class,
-            inline_model: if opts.gnu89_inline {
-                crate::c5::symbol::InlineModel::Gnu89
-            } else {
-                crate::c5::symbol::InlineModel::C99
-            },
-            strict_flex_arrays: opts.strict_flex_arrays,
-            source_files: Vec::new(),
-            source_file_index: hashbrown::HashMap::new(),
-            source_label: opts.source_label.clone(),
-            asm_unit: opts.asm_source,
-            variables: Vec::new(),
-            pending_block_locals: Vec::new(),
-            cleanup_scopes: Vec::new(),
-            return_exits: alloc::collections::BTreeMap::new(),
-            jumps: jumps::Jumps::default(),
-            break_cleanup_depths: Vec::new(),
-            continue_cleanup_depths: Vec::new(),
-            current_function_name: String::new(),
-            code_reloc_sym_idx: Vec::new(),
-            sys_trampoline_sym: alloc::collections::BTreeMap::new(),
-            sys_trampolines: Vec::new(),
-            decl_count: 0,
-            init_reloc_slots: alloc::collections::BTreeSet::new(),
-            next_compound_literal_id: 0,
-            staged_literal_syms: Vec::new(),
-            func_name_objects: Vec::new(),
-            next_func_name_id: 0,
-            pending_block_static_syms: Vec::new(),
-            next_block_static_id: 0,
-            retry_state: None,
-            unit_text: None,
-            written: core::cell::RefCell::default(),
-            pp_reuse: None,
-        }
-    }
-
-    /// Resolve the ent_pcs for the program entry point
-    /// (`main` or the `#pragma entrypoint(<name>)` override) and
-    /// for an optional user-defined `DllMain`.
-    ///
-    /// `main` is optional today: shared-library output
-    /// (`OutputKind::SharedLibrary`) doesn't need an entry point,
-    /// and the executable-output writer surfaces a clear error if
-    /// `entry_pc` doesn't land on real code. When neither `main`,
-    /// any `#pragma export(...)`, nor a user-defined `DllMain` is
-    /// present we still refuse, since the result would be an
-    /// image with no callable entries at all.
-    ///
-    /// `#pragma entrypoint(<name>)` overrides the canonical
-    /// `main`. The override goes through the same symbol-table
-    /// lookup so the diagnostic is uniform: a missing entrypoint
-    /// always reads `<name>() not defined`.
-    ///
-    /// A user-defined `DllMain` (any source-level function with
-    /// that exact name) overrides the boilerplate `mov eax, 1;
-    /// ret` DllMain stub the PE shared-library writer otherwise
-    /// emits. We record the ent_pc here unconditionally --
-    /// the VM / JIT / non-PE writers ignore it, and the PE writer
-    /// only consults it for `--shared` builds. No signature
-    /// validation: c5 trusts user `main` the same way and DllMain
-    /// is just a different ABI.
-    fn resolve_entry_and_dllmain_pcs(
-        &self,
-    ) -> Result<(usize, Option<usize>, Option<String>), C5Error> {
-        let pragma_name = self.pp_entrypoint.as_deref();
-        let default_name: &str = pragma_name.unwrap_or("main");
-        let lookup_fun = |name: &str| {
-            lexer::find_symbol(&self.symbols, &self.symbol_index, name)
-                .filter(|&idx| self.symbols[idx].class == Token::Fun as i64)
-        };
-        // Without `#pragma entrypoint(<name>)`, accept any of
-        // `main` / `wmain` / `WinMain` / `wWinMain` in that
-        // priority order; the last three are the Windows C runtime's.
-        let resolved_idx = lookup_fun(default_name).or_else(|| {
-            if pragma_name.is_some() || !self.target.is_windows() {
-                None
-            } else {
-                ["wmain", "WinMain", "wWinMain"]
-                    .iter()
-                    .find_map(|&n| lookup_fun(n).map(|idx| (n, idx)))
-                    .map(|(_, idx)| idx)
-            }
-        });
-
-        let dllmain_idx = lexer::find_symbol(&self.symbols, &self.symbol_index, "DllMain");
-        let has_user_dllmain =
-            dllmain_idx.is_some_and(|idx| self.symbols[idx].class == Token::Fun as i64);
-
-        let (entry_pc, entry_name) = match resolved_idx {
-            Some(idx) => (
-                self.symbols[idx].val as usize,
-                Some(self.symbols[idx].link_name().into()),
-            ),
-            None if !self.pending_exports.is_empty() || has_user_dllmain || self.no_entry_point => {
-                (0, None)
-            }
-            None => {
-                return Err(self.compile_err(
-                    Code::UNDECLARED_IDENTIFIER,
-                    format!("{default_name}() not defined"),
-                ));
-            }
-        };
-        let dllmain_pc =
-            dllmain_idx.and_then(|idx| has_user_dllmain.then(|| self.symbols[idx].val as usize));
-        Ok((entry_pc, dllmain_pc, entry_name))
-    }
-
-    /// Resolve `#pragma export(<name>)` directives against the
-    /// now-finalized symbol table: the functions, and the names of the
-    /// objects with external linkage, this unit defines. Anything else
-    /// gets a clear diagnostic so a misspelled export doesn't silently
-    /// produce a shared object missing the symbol the user expected.
-    ///
-    /// Drains `self.pending_exports` -- callers should only invoke
-    /// once on the way out of `compile()`.
-    /// The file-scope typedef names (C17 6.7.8) with the size and alignment
-    /// of the type each names, an array's included, and the record a
-    /// typedef of a complete structure or union names.
-    fn typedef_layouts(&self) -> Vec<crate::c5::program::TypedefLayout> {
-        let mut out = Vec::new();
-        // A function type has no size (C17 6.5.3.4p1).
-        let named = |s: &&crate::c5::symbol::Symbol| {
-            s.class == Token::Typedef as i64 && !s.is_function_type
-        };
-        for s in self.symbols.iter().filter(named) {
-            let ty = s.type_;
-            let record = (types::is_struct_ty(ty) && types::struct_ptr_depth(ty) == 0)
-                .then(|| types::struct_id_of(ty));
-            if record.is_some_and(|id| {
-                let d = &self.structs[id];
-                !d.is_complete || d.is_vector || d.is_array
-            }) || s.array_size < 0
-            {
-                continue;
-            }
-            let count = match s.array_dims.len() {
-                0 | 1 => s.array_size.max(1),
-                _ => s.array_dims.iter().product(),
-            } as usize;
-            let align = match s.type_align {
-                0 => self.align_of_type(ty),
-                a => a as usize,
-            };
-            let integer = s.array_size == 0 && types::is_integer_scalar_ty(ty);
-            out.push(crate::c5::program::TypedefLayout {
-                name: s.name.clone(),
-                size: self.size_of_type(ty) * count,
-                align,
-                record: record.filter(|_| s.array_size == 0),
-                signed: integer.then(|| !types::is_unsigned_ty(ty) && !types::is_bool_ty(ty)),
-            });
-        }
-        out
-    }
-
-    /// Each file-scope function declaration with a prototype, each object
-    /// declared and not defined, and each named record's member, with the
-    /// type of its address, and each typedef name, spelled in C. A record or enum a typedef names is
-    /// spelled by the first such name, as the tag may be the implementation's
-    /// own or absent where the C library's typedef is the interface, and a
-    /// `va_list` parameter by that name.
-    fn function_prototypes(&self) -> Vec<(String, String)> {
-        // A copy of the registry whose entries to rename carry a placeholder
-        // tag, replaced in the spelling by the typedef name.
-        let mut structs = self.structs.clone();
-        let mut names: Vec<(String, &str)> = Vec::new();
-        let rename = |structs: &mut Vec<StructDef>, id: usize| -> Option<String> {
-            let d = &mut structs[id];
-            if d.name.starts_with("__badc_typedef_") {
-                return None;
-            }
-            let kind = match (d.enum_underlying.is_some(), d.is_union) {
-                (true, _) => "enum",
-                (false, true) => "union",
-                (false, false) => "struct",
-            };
-            d.name = alloc::format!("__badc_typedef_{id}");
-            Some(alloc::format!("{kind} {}", d.name))
-        };
-        for s in self
-            .symbols
-            .iter()
-            .filter(|s| s.class == Token::Typedef as i64)
-        {
-            let ty = s.type_;
-            let id = match types::enum_id_of(ty) {
-                Some(id) => id,
-                None if types::is_struct_ty(ty) => types::struct_id_of(ty),
-                None => continue,
-            };
-            let bare = s.array_size == 0
-                && if types::enum_id_of(ty).is_some() {
-                    types::ptr_depth_of(ty) == 0
-                } else {
-                    types::struct_ptr_depth(ty) == 0
-                };
-            if bare && let Some(spelled) = rename(&mut structs, id) {
-                names.push((spelled, s.name.as_str()));
-            }
-        }
-        let functions = (self.symbols.iter()).filter(|s| {
-            (s.class == Token::Fun as i64 || s.class == Token::Sys as i64)
-                && s.fn_type.params.prototyped
-                && !s.name.is_empty()
-        });
-        let mut out = Vec::new();
-        for s in functions {
-            let mut text =
-                types::fn_type_spelling(self.ptr_level(s.type_), &s.fn_type, 1, &structs);
-            for (spelled, name) in &names {
-                text = replace_word(&text, spelled, name);
-            }
-            text = replace_word(&text, "struct __builtin_va_list*", "va_list");
-            out.push((s.name.clone(), text));
-        }
-        // An object declared and not defined, as the type of its address:
-        // `char**` for `char *optarg`, `char* (*)[2]` for `char *tzname[2]`.
-        let objects = (self.symbols.iter()).filter(|s| {
-            s.class == Token::Glo as i64
-                && s.linkage == crate::c5::symbol::Linkage::External
-                && !s.defined_here
-                && !s.is_thread_local
-                && !s.name.is_empty()
-                && !s.fn_type.params.prototyped
-                && s.fn_type.ret.is_none()
-        });
-        for s in objects {
-            let elem = types::format_type(s.type_, &structs);
-            let mut text = match (s.array_size, s.array_dims.len()) {
-                (0, _) => alloc::format!("{elem}*"),
-                (n, _) if n < 0 => alloc::format!("{elem} (*)[]"),
-                (n, 0 | 1) => alloc::format!("{elem} (*)[{n}]"),
-                (_, _) => continue,
-            };
-            for (spelled, name) in &names {
-                text = replace_word(&text, spelled, name);
-            }
-            out.push((s.name.clone(), text));
-        }
-        // A typedef name, as `typedef <name>`, with the type of a pointer to
-        // the type it names: `long*` for `typedef long ssize_t`. One naming
-        // a record or an enumeration is its spelling of that type.
-        for (idx, s) in self.symbols.iter().enumerate() {
-            if s.class != Token::Typedef as i64 || s.name.is_empty() || s.array_dims.len() > 1 {
-                continue;
-            }
-            let ty = s.type_;
-            let tagged = (types::is_struct_ty(ty) && types::struct_ptr_depth(ty) == 0)
-                || (types::enum_id_of(ty).is_some() && types::ptr_depth_of(ty) == 0);
-            let mut text = match (self.symbol_fn(idx), s.array_size) {
-                (Some((f, _)), 0) if s.is_function_type => {
-                    types::fn_type_spelling(ty, &f, 1, &structs)
-                }
-                (Some((f, depth)), 0) => {
-                    types::fn_type_spelling(self.ptr_level(ty), &f, depth + 1, &structs)
-                }
-                (Some(_), _) => continue,
-                (None, 0) if tagged => continue,
-                (None, 0) => alloc::format!("{}*", types::format_type(ty, &structs)),
-                (None, n) if n < 0 => continue,
-                (None, n) => alloc::format!("{} (*)[{n}]", types::format_type(ty, &structs)),
-            };
-            for (spelled, name) in &names {
-                text = replace_word(&text, spelled, name);
-            }
-            text = replace_word(&text, "struct __builtin_va_list*", "va_list");
-            out.push((alloc::format!("typedef {}", s.name), text));
-        }
-        // Each member of a named record, as `member <record>.<member>`, with
-        // the type of its address; a bit-field has none.
-        for d in &structs {
-            if !d.is_complete || d.is_vector || d.is_array || d.enum_underlying.is_some() {
-                continue;
-            }
-            let kind = if d.is_union { "union" } else { "struct" };
-            let spelled = alloc::format!("{kind} {}", d.name);
-            let record = match names.iter().find(|(s, _)| *s == spelled) {
-                Some((_, name)) => (*name).to_string(),
-                None if d.name.starts_with("__anon_") => continue,
-                None => spelled,
-            };
-            for f in &d.fields {
-                if f.bit_width > 0 || f.name.is_empty() || f.array_dims.len() > 1 {
-                    continue;
-                }
-                let elem = types::format_type(f.ty, &structs);
-                let mut text = match (f.fn_ptr_indirection, f.array_size) {
-                    (0, 0) => alloc::format!("{elem}*"),
-                    (0, n) if n < 0 => alloc::format!("{elem} (*)[]"),
-                    (0, n) => alloc::format!("{elem} (*)[{n}]"),
-                    (k, 0) => {
-                        types::fn_type_spelling(self.ptr_level(f.ty), &f.fn_type, k + 1, &structs)
-                    }
-                    _ => continue,
-                };
-                for (spelled, name) in &names {
-                    text = replace_word(&text, spelled, name);
-                }
-                text = replace_word(&text, "struct __builtin_va_list*", "va_list");
-                // A member of an unnamed record type has no spelling.
-                if text.contains("__anon_") {
-                    continue;
-                }
-                out.push((alloc::format!("member {record}.{}", f.name), text));
-            }
-        }
-        out
-    }
-
-    fn resolve_exports(
-        &mut self,
-    ) -> Result<(Vec<crate::c5::program::ExportedFunction>, Vec<String>), C5Error> {
-        use crate::c5::symbol::Linkage;
-        let mut exports = Vec::with_capacity(self.pending_exports.len());
-        let mut objects = Vec::new();
-        for name in core::mem::take(&mut self.pending_exports) {
-            let Some(idx) = lexer::find_symbol(&self.symbols, &self.symbol_index, &name) else {
-                return Err(self.compile_err(
-                    Code::UNDECLARED_IDENTIFIER,
-                    format!(
-                        "`#pragma export({name})` -- no such symbol; the name must \
-                     refer to a function or an object defined in this source"
-                    ),
-                ));
-            };
-            let sym = &self.symbols[idx];
-            if sym.class == Token::Glo as i64
-                && sym.defined_here
-                && sym.linkage == Linkage::External
-                && !sym.is_thread_local
-            {
-                objects.push(sym.link_name().into());
-                continue;
-            }
-            let defined_fn = sym.class == Token::Fun as i64 && sym.defined_here;
-            if self.declspec_exports.contains(&name) && !defined_fn {
-                continue;
-            }
-            if sym.class != Token::Fun as i64 {
-                return Err(self.compile_err(
-                    Code::INVALID_PRAGMA,
-                    format!(
-                        "`#pragma export({name})` -- `{name}` is not a function or an \
-                         object with external linkage this source defines"
-                    ),
-                ));
-            }
-            exports.push(crate::c5::program::ExportedFunction {
-                name,
-                ent_pc: self.symbols[idx].val as usize,
-            });
-        }
-        // For a `--shared` build, export every non-static function
-        // defined in this unit, matching the default visibility a
-        // system toolchain gives a shared library: a runtime `dlopen`
-        // consumer resolves an entry point (e.g. a module init
-        // function) by name without a source-level pragma.
-        // Functions named by `#pragma export` above are skipped here to
-        // avoid duplicate export entries.
-        if self.export_all_functions {
-            use crate::c5::symbol::Linkage;
-            for sym in &self.symbols {
-                if sym.class != Token::Fun as i64
-                    || sym.linkage != Linkage::External
-                    || !sym.defined_here
-                {
-                    continue;
-                }
-                if exports.iter().any(|e| e.name == sym.link_name()) {
-                    continue;
-                }
-                exports.push(crate::c5::program::ExportedFunction {
-                    name: sym.link_name().into(),
-                    ent_pc: sym.val as usize,
-                });
-            }
-        }
-        Ok((exports, objects))
-    }
-
-    fn failed(&mut self, e: C5Error) -> C5Error {
-        self.with_echoes(e).after(self.sink.take())
-    }
-
-    /// Recover the function name from a compile error whose
-    /// message has the shape ``unknown function `<name>`...``,
-    /// returning `None` for any other error. Used to drive the
-    /// auto-include retry in [`Self::compile`]: `header_declaring`
-    /// keys off the extracted name to pick the right `#include`.
-    fn parse_unknown_function_name_from(err: &C5Error) -> Option<String> {
-        err.diagnostics().iter().find_map(|d| {
-            let start = d.text.find("unknown function `")? + "unknown function `".len();
-            let rest = &d.text[start..];
-            let end = rest.find('`')?;
-            Some(rest[..end].to_string())
-        })
-    }
-
-    /// Compile the source. On success, the returned `Program`
-    /// carries the per-function SSA + static data segment + the
-    /// ent_pc of `main`.
-    ///
-    /// Auto-include retry: when the first pass fails with
-    /// `unknown function `name`` and `name` is declared by one of
-    /// the embedded standard headers (per `headers::header_declaring`
-    /// + the build-time index in `BINDING_TO_HEADER`), this method
-    /// transparently re-runs the compile with the matching header
-    /// force-included, supplying the declaration a call needs (C17
-    /// 6.5.1p2). The retry runs only once -- a second-pass failure
-    /// propagates the original error.
-    pub fn compile(mut self) -> Result<Program, C5Error> {
-        let retry_state = self.retry_state.take();
-        let pp_reuse = self.pp_reuse.take();
-        let target = self.target;
-        let mut result = self.compile_one_pass();
-        let Some((source, mut opts)) = retry_state else {
-            return result;
-        };
-        // Auto-include retry. Each pass that fails on an undeclared
-        // function names the header declaring it; force-include that
-        // header and run again. Looping (rather than retrying once)
-        // resolves several independent missing headers. The
-        // force-include set only grows, and a header already in it ends
-        // the loop, so progress is monotone.
-        let mut infos: Vec<String> = Vec::new();
-        let mut autos: Vec<crate::c5::program::AutoInclude> = Vec::new();
-        loop {
-            let e = match result {
-                Ok(mut prog) => {
-                    // Surface each recovery through the same diagnostic
-                    // pipeline the CLI colourizes (`info:` -> bold
-                    // green), oldest first above the retry pass's own
-                    // warnings.
-                    for info in infos.into_iter().rev() {
-                        prog.notes.insert(0, info);
-                    }
-                    for a in &mut autos {
-                        a.bound = (prog.symbols.iter())
-                            .any(|s| s.name == a.name && s.class == Token::Sys as i64);
-                    }
-                    prog.auto_includes = autos;
-                    return Ok(prog);
-                }
-                Err(e) => e,
-            };
-            let Some(name) = Self::parse_unknown_function_name_from(&e) else {
-                return Err(e);
-            };
-            if opts.declines_auto_include(&name) {
-                return Err(e);
-            }
-            let header = match super::headers::header_declaring(&name, target) {
-                Some(h) => h,
-                None => return Err(e),
-            };
-            if opts.force_includes.iter().any(|h| h == header) {
-                return Err(e);
-            }
-            opts.force_includes.push(header.to_string());
-            infos.push(format!(
-                "info: auto-including <{header}> for undeclared `{name}`"
-            ));
-            autos.push(crate::c5::program::AutoInclude {
-                name,
-                header: header.to_string(),
-                bound: false,
-            });
-            let mut pass = Self::build_retry(&source, target, opts.clone(), pp_reuse.as_ref());
-            pass.unit_text = Some(source.clone());
-            result = pass.compile_one_pass();
-        }
-    }
-
-    /// C99 6.9.2: a tentative definition and the later declarations of the
-    /// object denote one object. A definition that did not fit the
-    /// tentative's reservation, or a type completed after it, took fresh
-    /// storage, leaving the references emitted before it addressing the
-    /// abandoned slot. Move them onto the object's final storage: identifier
-    /// snapshots in the parsed functions, and the pointer initializers
-    /// already written into the data segment. Only object base addresses
-    /// reach either channel, and the abandoned slot holds no other object,
-    /// so the byte range identifies the relocated object alone.
-    fn rebase_relocated_globals(&mut self) {
-        let moves: Vec<(i64, i64, i64)> = self
-            .symbols
-            .iter()
-            .flat_map(|s| {
-                s.relocated_from
-                    .iter()
-                    .filter(|&&(old_off, _)| old_off != s.val)
-                    .map(|&(old_off, old_bytes)| (old_off, old_bytes, s.val))
-            })
-            .collect();
-        if moves.is_empty() {
-            return;
-        }
-        let remap = RelocatedGlobals(moves.clone());
-        for f in &mut self.finished_functions {
-            use crate::c5::layout::DataOffsets;
-            f.ast.remap_data_offsets(&remap);
-        }
-        for r in &mut self.data_relocs {
-            let Some(&(old, _, new)) = moves.iter().find(|m| m.0 == r.target_anchor as i64) else {
-                continue;
-            };
-            let target = r.target_offset as i64 - old + new;
-            r.target_offset = target as u64;
-            r.target_anchor = new as u64;
-            let at = r.data_offset as usize;
-            self.data[at..at + 8].copy_from_slice(&(target as u64).to_le_bytes());
-        }
-        for r in &mut self.tls_data_relocs {
-            let Some(&(old, _, new)) = moves.iter().find(|m| m.0 == r.target_anchor as i64) else {
-                continue;
-            };
-            let target = r.target_offset as i64 - old + new;
-            r.target_offset = target as u64;
-            r.target_anchor = new as u64;
-            let at = r.data_offset as usize;
-            self.tls_data[at..at + 8].copy_from_slice(&(target as u64).to_le_bytes());
-        }
-        for s in &mut self.symbols {
-            s.relocated_from.clear();
-        }
-    }
-
-    /// Run the full compile pipeline once with no auto-include
-    /// retry. Shared by [`Self::compile`] (first pass) and by the
-    /// retry branch inside the same method.
-    fn compile_one_pass(mut self) -> Result<Program, C5Error> {
-        if let Some(e) = self.deferred_error.take() {
-            return Err(self.with_echoes(e));
-        }
-        // A hard error leaves with the diagnostics reported before it,
-        // which the sink would otherwise keep for a caller that never
-        // comes. The preprocessor's error already carries its own.
-        #[cfg(feature = "codegen_test")]
-        let parse_start = std::time::Instant::now();
-        self.run_compile().map_err(|e| self.failed(e))?;
-        self.declare_atomic_libcalls();
-        self.declare_ubsan_handlers();
-        #[cfg(feature = "codegen_test")]
-        if std::env::var("BADC_TIME_PASSES").is_ok() {
-            eprintln!(
-                "pass: run_compile (parse + AST build) -- {}us",
-                parse_start.elapsed().as_micros()
-            );
-        }
-        #[cfg(feature = "codegen_test")]
-        let post_start = std::time::Instant::now();
-        // Trampolines must land before the code-reloc resolve
-        // pass: every static-init function-pointer site that
-        // names a libc symbol references its trampoline by
-        // sym idx, and `resolve_code_relocs` reads the
-        // trampoline's `Symbol::val` (set during
-        // `emit_sys_trampolines`) to backfill each CodeReloc's
-        // `target_ent_pc`.
-        self.emit_sys_trampolines();
-        self.resolve_code_relocs().map_err(|e| self.failed(e))?;
-        // Cross-TU / undefined extern linkage. One model for every
-        // consumer: the linker resolves the references, the VM and
-        // the JIT refuse the unresolved ones, and no mode falls
-        // back to phantom storage or a colliding pc.
-        //
-        // Every extern-declared `Token::Fun` symbol with no body in
-        // this TU gets a unique placeholder ent_pc (past
-        // `text.len()`), then has `Symbol::val` rewritten to that
-        // PC. The walker reads `Symbol::val` through `live_fun_val`
-        // when lowering an `Inst::Call`, so the matching call site
-        // carries the placeholder as its `target_pc`. The native
-        // codegen detects the placeholder (outside `[0,
-        // text.len())`) and emits a `RelocCallSite` against the
-        // symbol's name instead of resolving in place.
-        let extern_imports = {
-            use crate::c5::symbol::Linkage;
-            let undefined_by_name = |sym: &crate::c5::symbol::Symbol| match sym.linkage {
-                Linkage::External => true,
-                Linkage::Internal => !sym.is_alias,
-                _ => false,
-            };
-            let mut imports: alloc::vec::Vec<(usize, String)> = alloc::vec::Vec::new();
-            let mut next_pc = self.next_ent_pc + 1;
-            for sym in self.symbols.iter_mut() {
-                // `is_fun_entity`: a scoped function declaration keeps
-                // its entity on the slot after the name unbinds; it
-                // still needs an import placeholder for its calls.
-                // So does a `static` one no body defines (C99 6.9p3).
-                if !sym.is_fun_entity() || sym.defined_here || !undefined_by_name(sym) {
-                    continue;
-                }
-                imports.push((next_pc, sym.link_name().into()));
-                sym.val = next_pc as i64;
-                next_pc += 1;
-            }
-            // C99 6.2.2p2: an inline definition's identifier keeps
-            // external linkage, so `&f` must denote the program's one
-            // definition. The body carries `inline_body_name`, so the
-            // identifier is free to take an import placeholder; `val`
-            // keeps the real ent_pc and direct calls stay local. An
-            // entry nothing references emits no symbol.
-            for sym in self.symbols.iter_mut() {
-                if !sym.is_fun_entity() || sym.inline_body_name.is_none() {
-                    continue;
-                }
-                imports.push((next_pc, sym.link_name().into()));
-                sym.inline_addr_pc = Some(next_pc as i64);
-                next_pc += 1;
-            }
-            // C99 6.7.1 + 6.9.2: an `extern T x;` / `extern T
-            // x[N];` declaration with no defining initializer in
-            // this TU contributes no storage. The parser-time
-            // tentative slot at `sym.val` is meaningless once the
-            // unit is linked against the defining TU; clear it so
-            // the walker's `live_glo_addr` returns
-            // `GloAddr::Extern` and routes the address producer
-            // through `imm_data_extern`. Without this clear, the
-            // walker emits `Inst::ImmData(stale_offset)` and the
-            // ET_REL writer lowers it as a `.data section symbol +
-            // 0` reloc, losing the symbol identity needed for
-            // cross-TU resolution. The same clear keeps a `#pragma
-            // binding(data ...)` local (e.g. environ) undefined so
-            // its references route through the GOT / loader import
-            // instead of an uninitialized local slot.
-            for sym in self.symbols.iter_mut() {
-                if sym.declares_no_storage() {
-                    sym.defined_here = false;
-                    sym.val = 0;
-                }
-            }
-            // A pointer-to-data initializer parsed while its target was an
-            // undefined extern was recorded by name. When this unit later
-            // defines the object, rewrite the entry as a direct data
-            // relocation: the reference must bind to the definition, not
-            // surface as an import of a symbol the unit itself defines.
-            let mut still_extern = alloc::vec::Vec::new();
-            for r in core::mem::take(&mut self.extern_data_relocs) {
-                let defined = self.symbols.iter().position(|s| {
-                    s.class == Token::Glo as i64
-                        && s.defined_here
-                        && !s.is_thread_local
-                        && s.link_name() == r.symbol_name
-                });
-                let Some(sym_idx) = defined else {
-                    still_extern.push(r);
-                    continue;
-                };
-                let target = self.symbols[sym_idx].val + r.addend;
-                let off = r.data_offset as usize;
-                self.data[off..off + 8].copy_from_slice(&(target as u64).to_le_bytes());
-                self.data_relocs.push(crate::c5::program::DataReloc {
-                    data_offset: r.data_offset,
-                    target_offset: target as u64,
-                    target_anchor: self.symbols[sym_idx].val as u64,
-                    target_sym: Some(sym_idx as u32),
-                });
-            }
-            self.extern_data_relocs = still_extern;
-            // Same rewrite for a `_Thread_local` slot: only the segment the
-            // slot lives in differs.
-            let mut still_extern = alloc::vec::Vec::new();
-            for r in core::mem::take(&mut self.tls_extern_data_relocs) {
-                let defined = self.symbols.iter().position(|s| {
-                    s.class == Token::Glo as i64
-                        && s.defined_here
-                        && !s.is_thread_local
-                        && s.link_name() == r.symbol_name
-                });
-                let Some(sym_idx) = defined else {
-                    still_extern.push(r);
-                    continue;
-                };
-                let target = self.symbols[sym_idx].val + r.addend;
-                let off = r.data_offset as usize;
-                self.tls_data[off..off + 8].copy_from_slice(&(target as u64).to_le_bytes());
-                self.tls_data_relocs.push(crate::c5::program::DataReloc {
-                    data_offset: r.data_offset,
-                    target_offset: target as u64,
-                    target_anchor: self.symbols[sym_idx].val as u64,
-                    target_sym: Some(sym_idx as u32),
-                });
-            }
-            self.tls_extern_data_relocs = still_extern;
-            self.rebase_relocated_globals();
-            // Record each defined object's byte size for the object
-            // writers' symbol tables; the writers have no type layout.
-            for i in 0..self.symbols.len() {
-                let s = &self.symbols[i];
-                if s.class != Token::Glo as i64 || !s.defined_here {
-                    continue;
-                }
-                // A staged literal recorded its own reserved extent; its
-                // `type_` describes one element.
-                if s.is_compound_literal {
-                    continue;
-                }
-                let elem = self.size_of_type(s.type_) as i64;
-                let s = &mut self.symbols[i];
-                s.data_byte_size = if s.is_zero_len_array {
-                    0
-                } else if s.array_size > 0 {
-                    elem * s.array_size
-                } else {
-                    elem + s.fam_init_bytes
-                };
-            }
-            // An object alias keeps its declared type; its symbol takes
-            // the aliased object's size.
-            for &(alias, target) in &self.object_aliases {
-                self.symbols[alias].data_byte_size = self.symbols[target].data_byte_size;
-            }
-            // Function-pointer initializers (`int (*const fp)
-            // (...) = some_fn;`) recorded a `code_relocs` row
-            // whose `target_ent_pc` was the symbol's val at
-            // parse time -- before the loop above assigned
-            // placeholder PCs to extern callees. Refresh each
-            // row whose source symbol is an extern function so
-            // the ET_REL writer can identify it as a cross-TU
-            // reference. Local code_relocs already carry the
-            // function's ent_pc and keep it. An inline definition's
-            // address takes the same route through `inline_addr_pc`:
-            // the slot must hold the program's definition, not this
-            // unit's body (C99 6.2.2p2).
-            let addr_pc = |sym: &crate::c5::symbol::Symbol| -> Option<u64> {
-                if let Some(pc) = sym.inline_addr_pc {
-                    return Some(pc as u64);
-                }
-                (sym.is_fun_entity() && !sym.defined_here && undefined_by_name(sym))
-                    .then_some(sym.val as u64)
-            };
-            for (reloc, &sym_idx) in self
-                .code_relocs
-                .iter_mut()
-                .zip(self.code_reloc_sym_idx.iter())
-            {
-                if sym_idx == usize::MAX || sym_idx >= self.symbols.len() {
-                    continue;
-                }
-                if let Some(pc) = addr_pc(&self.symbols[sym_idx]) {
-                    reloc.target_ent_pc = pc;
-                }
-            }
-            for (reloc, &sym_idx) in self
-                .tls_code_relocs
-                .iter_mut()
-                .zip(self.tls_code_reloc_sym_idx.iter())
-            {
-                if sym_idx == usize::MAX || sym_idx >= self.symbols.len() {
-                    continue;
-                }
-                if let Some(pc) = addr_pc(&self.symbols[sym_idx]) {
-                    reloc.target_ent_pc = pc;
-                }
-            }
-            imports
-        };
-        let (entry_pc, dllmain_pc, resolved_entry_name) = self
-            .resolve_entry_and_dllmain_pcs()
-            .map_err(|e| self.failed(e))?;
-        let (exports, exported_objects) = self.resolve_exports().map_err(|e| self.failed(e))?;
-        self.lay_out_thread_locals();
-        let tls_zero_fill_len = self.place_thread_local_zero_region();
-        let typedefs = self.typedef_layouts();
-        let prototypes = if self.prototypes {
-            self.function_prototypes()
-        } else {
-            Vec::new()
-        };
-        #[cfg(feature = "codegen_test")]
-        if std::env::var("BADC_TIME_PASSES").is_ok() {
-            eprintln!(
-                "pass: compiler post-parse (trampolines, relocs, imports, exports) -- {}us",
-                post_start.elapsed().as_micros()
-            );
-        }
-        // `.set name, target` aliases from file-scope asm. The binding follows
-        // the unit's `.globl` / `.weak` directives, in either order and from
-        // either statement, so the object writer settles it.
-        let strlen_folds = !self.library_name_is_opaque("strlen");
-        let variant_pcs = self.variant_pcs_names();
-        let mut function_aliases = self.function_aliases;
-        for (name, target, addend) in self.asm_sym_sets {
-            function_aliases.push(crate::c5::program::FunctionAlias {
-                name,
-                target,
-                bind: crate::c5::program::AliasBind::Assigned,
-                addend,
-            });
-        }
-        let zero_region = self.zero_region;
-        let mut program = Program {
-            target: self.target,
-            data: self.data,
-            file_asm: self.file_asm,
-            asm_weak_names: self.asm_weak_names,
-            asm_global_names: self.asm_global_names,
-            asm_visibility: self.asm_visibility,
-            variant_pcs,
-            asm_unit: self.asm_unit,
-            asm_file_names: self.asm_file_names,
-            asm_idents: self.asm_idents,
-            data_align: self.data_align,
-            image_align_error: self.image_align_error,
-            data_ro_len: 0,
-            data_relro_len: 0,
-            zero_fill_len: 0,
-            data_object_starts: self.data_object_starts,
-            const_data_ranges: self.const_data_ranges,
-            data_pad_ranges: self.data_pad_ranges,
-            data_align_marks: self.data_align_marks,
-            entry_pc,
-            warnings: self.sink.take(),
-            diag_control: self.sink.control().clone(),
-            notes: self.notes,
-            tls_data: self.tls_data,
-            tls_init_size: self.tls_init_size,
-            tls_zero_fill_len,
-            tls_align: self.tls_align,
-            exports,
-            exported_objects,
-            data_relocs: self.data_relocs,
-            extern_data_relocs: self.extern_data_relocs,
-            code_relocs: self.code_relocs,
-            sys_trampolines: self.sys_trampolines,
-            bind_trampoline_slots: false,
-            weak_refs_by_name: false,
-            interposable_refs: false,
-            no_plt_calls: false,
-            fp_contract_fast: self.fp_contract == FpContract::Fast,
-            tls_data_relocs: self.tls_data_relocs,
-            tls_extern_data_relocs: self.tls_extern_data_relocs,
-            tls_code_relocs: self.tls_code_relocs,
-            dylibs: self.dylibs,
-            dllmain_pc,
-            source_files: self.source_files,
-            // `source_label` carries the path the CLI passed at
-            // `with_source_label`; mirror it onto the returned
-            // `Program` so DWARF emitters that consume the path
-            // (DW_AT_name on the CU DIE, line-program file 0)
-            // don't surface empty fields when the caller forgets
-            // to set it explicitly. Downstream emitters overwrite
-            // the field when they have a more specific value.
-            source_path: self.source_label.clone(),
-            variables: self.variables,
-            // Struct registry, exposed so the DWARF emitter can
-            // walk member offsets / bitfield layouts and produce
-            // `DW_TAG_structure_type` DIEs. The VM /
-            // JIT / interpreter ignore this field.
-            typedefs,
-            prototypes,
-            structs: self.structs,
-            enums: self.enums,
-            // Resolved entry name. Includes the value from a
-            // source-level `#pragma entrypoint(<name>)` plus the
-            // CRT-recognized fallbacks (`wmain`, `WinMain`,
-            // `wWinMain`) chosen when `main` is absent.
-            entry_name: resolved_entry_name,
-            entry_pragma: self.pp_entrypoint.clone(),
-            default_libs: core::mem::take(&mut self.pp_default_libs),
-            linker_directives: core::mem::take(&mut self.pp_linker_directives),
-            auto_includes: Vec::new(),
-            freestanding: self.freestanding,
-            x86_features: self.x86_features,
-            no_fp_regs: self.no_fp_regs,
-            strlen_folds,
-            subsystem: self.pp_subsystem,
-            // Compile output is pre-optimizer; only the explicit
-            // `optimize()` step flips this on.
-            finished_functions: self.finished_functions,
-            // Snapshot the symbol table for the SSA walker. Only
-            // the `array_size` and `type_` fields are read today,
-            // but cloning the full Symbol keeps the walker's view
-            // in sync with any later field additions.
-            symbols: self.symbols,
-            synthetic_ssa_funcs: self.synthetic_ssa_funcs,
-            // The single-TU compile path doesn't run the walker
-            // eagerly; produce_ssa_funcs invokes it at codegen
-            // time via finished_functions. Leave empty so the
-            // codegen sees the walker as the source of truth.
-            user_ssa_funcs: Vec::new(),
-            extern_function_imports: extern_imports,
-            init_funcs: self.init_funcs,
-            function_aliases,
-        };
-        program.place_zero_region(zero_region);
-        Ok(program)
-    }
 }
 
-/// Objects moved off their tentative reservation, as `(old offset, reserved
-/// bytes, new offset)`. Reuses the compaction pass's offset surface so both
-/// rebases reach the same fields.
-struct RelocatedGlobals(Vec<(i64, i64, i64)>);
-
-impl RelocatedGlobals {
-    fn shift(&self, off: i64) -> i64 {
-        match self
-            .0
-            .iter()
-            .find(|&&(old, bytes, _)| off >= old && off < old + bytes)
-        {
-            Some(&(old, _, new)) => new + (off - old),
-            None => off,
-        }
-    }
-}
-
-impl crate::c5::layout::DataRemap for RelocatedGlobals {
-    /// Every offset is a candidate: an object outside the move table
-    /// shifts by zero.
-    fn in_data(&self, _off: i64) -> bool {
-        true
-    }
-
-    fn remap(&self, off: i64, _anchor: i64) -> Option<i64> {
-        Some(self.shift(off))
-    }
-
-    fn remap_span(&self, lo: i64, hi: i64) -> Option<(i64, i64)> {
-        Some((self.shift(lo), self.shift(lo) + (hi - lo)))
-    }
-}
-
-/// `text` with each occurrence of `word` that no identifier character
-/// continues replaced by `with`.
+/// `text` with each occurrence of `word` that is a whole word replaced by
+/// `with`: where an edge of `word` is an identifier character, no identifier
+/// character continues it on that side. An empty `word` occurs nowhere.
 fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(i) = rest.find(word) {
-        let end = i + word.len();
-        let bounded = !rest[end..].starts_with(|c: char| c == '_' || c.is_ascii_alphanumeric());
-        out += &rest[..i];
-        out += if bounded { with } else { word };
-        rest = &rest[end..];
+    if word.is_empty() {
+        return text.to_string();
     }
-    out + rest
+    let ident = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    let (open, close) = (word.starts_with(ident), word.ends_with(ident));
+    let mut out = String::new();
+    let mut from = 0;
+    for (i, _) in text.match_indices(word) {
+        let end = i + word.len();
+        if (open && text[..i].ends_with(ident)) || (close && text[end..].starts_with(ident)) {
+            continue;
+        }
+        out += &text[from..i];
+        out += with;
+        from = end;
+    }
+    out + &text[from..]
+}
+
+#[cfg(test)]
+mod replace_word_tests {
+    use super::replace_word;
+
+    #[test]
+    fn an_empty_word_occurs_nowhere() {
+        assert_eq!(replace_word("int (*)(void)", "", "x"), "int (*)(void)");
+    }
+
+    #[test]
+    fn a_word_neither_continues_nor_ends_an_identifier() {
+        let text = "void (*)(va_list, __builtin_va_list, va_list_t, va_list)";
+        let want = "void (*)(V, __builtin_va_list, va_list_t, V)";
+        assert_eq!(replace_word(text, "va_list", "V"), want);
+        // An edge that is no identifier character bounds nothing.
+        assert_eq!(replace_word("struct S**", "struct S*", "T"), "T*");
+    }
 }

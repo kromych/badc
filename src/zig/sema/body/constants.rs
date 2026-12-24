@@ -1,0 +1,556 @@
+//! Storage and HIR representation of constant values.
+
+use super::super::comptime_val::*;
+use super::{FnAnalyzer, literal_val};
+use crate::zig::ast::*;
+use crate::zig::hir::*;
+use crate::zig::span::Span;
+use crate::zig::types::*;
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+
+impl<'a> FnAnalyzer<'a> {
+    /// The constant global that holds the aggregate constant `cv` at run
+    /// time, for the container-level declaration `decl` of this scope or
+    /// for a local: its places are that global's, at comptime too.
+    pub(super) fn const_global_expr(
+        &mut self,
+        cv: &TypedComptime,
+        decl: Option<&str>,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        if !self.sema.types.is_aggregate(cv.ty) || target_ty.is_some_and(|t| t != cv.ty) {
+            return None;
+        }
+        let owner = decl.and_then(|n| self.sema.declaring_container(self.cid, n));
+        let slot = match (owner, decl) {
+            (Some(owner), Some(name)) => self.sema.decl_const_slot(owner, name, cv)?,
+            _ => self.sema.const_slot(cv)?,
+        };
+        let id = self.sema.const_slot_global(slot, self.file, span);
+        Some(HirExpr {
+            kind: HirExprKind::Global(id),
+            ty: cv.ty,
+            span,
+        })
+    }
+
+    /// The constant global that holds the comptime-known value of the
+    /// `const` local `id`: the one for its aggregate value, or its own when
+    /// it states an alignment.
+    pub(super) fn local_const_global(
+        &mut self,
+        id: LocalId,
+        cv: &TypedComptime,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        if self.locals[id.0 as usize].align.is_none() {
+            return self.const_global_expr(cv, None, target_ty, span);
+        }
+        if target_ty.is_some_and(|t| t != cv.ty) {
+            return None;
+        }
+        let slot = self.aligned_const_slot(id, cv)?;
+        let gid = self.sema.const_slot_global(slot, self.file, span);
+        Some(HirExpr {
+            kind: HirExprKind::Global(gid),
+            ty: cv.ty,
+            span,
+        })
+    }
+
+    /// The constant slot of the `const` local `id` that states an alignment
+    /// and holds the comptime-known `cv`, made on first use.
+    pub(super) fn aligned_const_slot(&mut self, id: LocalId, cv: &TypedComptime) -> Option<u32> {
+        let align = self.locals[id.0 as usize].align?;
+        if let Some(&slot) = self.aligned_const_slots.get(&id.0) {
+            return Some(slot);
+        }
+        if !self.sema.const_representable(cv) {
+            return None;
+        }
+        let slot = self.sema.heap.alloc_const(cv.ty, cv.val.clone());
+        self.sema.heap.set_align(slot, align);
+        self.aligned_const_slots.insert(id.0, slot);
+        Some(slot)
+    }
+
+    /// `cv`, a pointer into a constant slot made a pointer into the constant
+    /// global that the slot lowers to.
+    fn const_ptr_as_global(&mut self, cv: TypedComptime, span: Span) -> TypedComptime {
+        let (slot, path, offset, len) = match &cv.val {
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
+                (*slot, path.clone(), *offset, None)
+            }
+            ComptimeVal::Slice {
+                ptr: ComptimePtr::Slot { slot, path, offset },
+                len,
+            } => (*slot, path.clone(), *offset, Some(*len)),
+            _ => return cv,
+        };
+        let heap = &self.sema.heap;
+        let Some(at) = (heap.is_const(slot))
+            .then(|| heap.place_offset(&self.sema.types, slot, &path, offset))
+            .flatten()
+        else {
+            return cv;
+        };
+        let id = self.sema.const_slot_global(slot, self.file, span);
+        let ptr = ComptimePtr::Global { id, offset: at };
+        let val = match len {
+            Some(len) => ComptimeVal::Slice { ptr, len },
+            None => ComptimeVal::Ptr(ptr),
+        };
+        TypedComptime::new(cv.ty, val)
+    }
+
+    /// A `*const T` to the first element of `cv`, the comptime-known sequence
+    /// `expr` gives with `elem` its element type, sentinel and length: the
+    /// address `expr` has at run time, which pointers taken into it share,
+    /// none for a sequence in a comptime variable. With it, the comptime
+    /// pointer to the sequence when there is one.
+    pub(super) fn inline_seq_base(
+        &mut self,
+        expr: ExprId,
+        cv: TypedComptime,
+        elem: (TypeId, Option<Sentinel>, usize),
+        span: Span,
+    ) -> (Option<HirExpr>, Option<TypedComptime>) {
+        let (ety, sent, len) = elem;
+        let addr = if matches!(self.sema.types.get(cv.ty), TypeKind::Pointer(_)) {
+            Some(cv.clone())
+        } else {
+            let slots = self.current_comptime_slots();
+            let cp = self.sema.begin_speculation();
+            let a = (self.sema).eval_comptime_addr_of(self.file, self.cid, slots, expr);
+            let a = a.filter(|_| !self.sema.reported_since(cp));
+            self.sema.end_speculation(cp, a.is_some());
+            a.filter(|a| !a.val.refs_comptime_var(&self.sema.heap))
+        };
+        if addr
+            .as_ref()
+            .is_some_and(|a| a.val.refs_comptime_var(&self.sema.heap))
+        {
+            return (None, addr);
+        }
+        let seq = addr.clone();
+        let ptr = match addr {
+            Some(a) if self.sema.types.is_slice(a.ty) => {
+                let mptr = self.sema.types.intern_many_ptr(ety, true, sent);
+                let slice = self.comptime_to_hir(a, None, span);
+                HirExpr {
+                    kind: HirExprKind::SlicePtr(Box::new(slice)),
+                    ty: mptr,
+                    span,
+                }
+            }
+            Some(a) => self.comptime_to_hir(a, None, span),
+            None => self.const_seq_ptr(ety, sent, &cv.val, len, span),
+        };
+        let base = HirExpr {
+            kind: HirExprKind::Cast {
+                kind: HirCastKind::PtrToPtr,
+                operand: Box::new(ptr),
+            },
+            ty: self.sema.types.intern_one_ptr(ety, true),
+            span,
+        };
+        (Some(base), seq)
+    }
+
+    /// A division builtin or exact shift of two constants, folded.
+    pub(super) fn fold_binary_builtin(
+        &mut self,
+        name: &str,
+        a: &HirExpr,
+        b: &HirExpr,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let (x, y) = (literal_val(&a.kind)?, literal_val(&b.kind)?);
+        let (x, y) = (TypedComptime::new(a.ty, x), TypedComptime::new(b.ty, y));
+        let reports = self.sema.reports;
+        let folded = match name {
+            "shlExact" | "shrExact" => self.sema.comptime_exact_shift(self.file, span, name, x, y),
+            _ => self.sema.comptime_div_builtin(self.file, span, name, x, y),
+        };
+        match folded {
+            Some(cv) => Some(self.comptime_to_hir(cv, None, span)),
+            None if self.sema.reports != reports => Some(self.void_expr(span)),
+            None => None,
+        }
+    }
+
+    /// A pointer to the interned read-only object holding the comptime
+    /// sequence `val`. A slice of comptime bytes points into the whole
+    /// string, sentinel included: the object a pointer to those bytes
+    /// serializes to, so both have one address.
+    fn const_seq_ptr(
+        &mut self,
+        elem_ty: TypeId,
+        sentinel: Option<Sentinel>,
+        val: &ComptimeVal,
+        len: usize,
+        span: Span,
+    ) -> HirExpr {
+        let (gid, offset) = match val {
+            ComptimeVal::Slice {
+                ptr: ptr @ ComptimePtr::Bytes { .. },
+                ..
+            } if self.sema.size_of(elem_ty) == 1 => {
+                let (data, at) = ptr.byte_object().unwrap_or_default();
+                let n = data.len();
+                let whole = ComptimeVal::Bytes(data);
+                let g =
+                    (self.sema).intern_const_seq_global(elem_ty, None, &whole, n, self.file, span);
+                (g, at as i64)
+            }
+            _ => (
+                self.sema
+                    .intern_const_seq_global(elem_ty, sentinel, val, len, self.file, span),
+                0,
+            ),
+        };
+        let gty = self.sema.hir_globals[gid.0 as usize].ty;
+        let base = HirExpr {
+            kind: HirExprKind::AddrOf(Box::new(HirExpr {
+                kind: HirExprKind::Global(gid),
+                ty: gty,
+                span,
+            })),
+            ty: self.sema.types.intern_one_ptr(gty, true),
+            span,
+        };
+        match offset {
+            0 => base,
+            byte_offset => {
+                let ty = self.sema.types.intern_many_ptr(elem_ty, true, None);
+                let kind = HirExprKind::PtrByteOffset {
+                    base: Box::new(base),
+                    byte_offset,
+                };
+                HirExpr { kind, ty, span }
+            }
+        }
+    }
+
+    /// The array `elems` of type `ty`, followed by the sentinel `ty` has.
+    pub(super) fn array_init(&mut self, elems: Vec<HirExpr>, ty: TypeId, span: Span) -> HirExpr {
+        let sentinel = self.array_sentinel(ty, span);
+        HirExpr {
+            kind: HirExprKind::ArrayInit { elems, sentinel },
+            ty,
+            span,
+        }
+    }
+
+    pub(super) fn array_sentinel(&mut self, ty: TypeId, span: Span) -> Option<Box<HirExpr>> {
+        let TypeKind::Array(a) = self.sema.types.get(ty) else {
+            return None;
+        };
+        Some(Box::new(self.sentinel_hir(a.sentinel?, a.child, span)))
+    }
+
+    /// The sentinel `s` as a value of `elem`.
+    pub(super) fn sentinel_hir(&mut self, s: Sentinel, elem: TypeId, span: Span) -> HirExpr {
+        let v = TypedComptime::new(elem, self.sema.types.sentinel_val(s).clone());
+        self.comptime_to_hir(v, Some(elem), span)
+    }
+
+    pub(super) fn comptime_to_hir(
+        &mut self,
+        cv: TypedComptime,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let coerced = if let Some(tt) = target_ty {
+            if !self.sema.comptime_only(tt) {
+                self.sema.coerce_comptime(self.file, span, cv, tt)
+            } else {
+                cv
+            }
+        } else {
+            cv
+        };
+        let ty = coerced.ty;
+        if !self.sema.comptime_only(ty) && coerced.val.refs_comptime_var(&self.sema.heap) {
+            self.sema.err_with_notes(
+                self.file,
+                span,
+                "runtime value contains reference to comptime var",
+                vec![(
+                    span,
+                    "comptime var pointers are not available at runtime".into(),
+                )],
+            );
+        }
+        let coerced = self.const_ptr_as_global(coerced, span);
+        match coerced.val {
+            ComptimeVal::Void => HirExpr {
+                kind: HirExprKind::Void,
+                ty: TypeId::VOID,
+                span,
+            },
+            ComptimeVal::Undef => HirExpr {
+                kind: HirExprKind::Undef,
+                ty,
+                span,
+            },
+            ComptimeVal::Null => HirExpr {
+                kind: HirExprKind::Null,
+                ty,
+                span,
+            },
+            ComptimeVal::Bool(b) => HirExpr {
+                kind: HirExprKind::Bool(b),
+                ty: TypeId::BOOL,
+                span,
+            },
+            ComptimeVal::Int(i) | ComptimeVal::Ptr(ComptimePtr::Address(i)) => HirExpr {
+                kind: HirExprKind::Int(i),
+                ty,
+                span,
+            },
+            ComptimeVal::BigInt(v)
+                if (self.sema.types.int_info(self.sema.types.tag_int_ty(ty)))
+                    .is_some_and(|(_, bits)| bits > 128) =>
+            {
+                HirExpr {
+                    kind: HirExprKind::WideInt(*v),
+                    ty,
+                    span,
+                }
+            }
+            // A `comptime_int` above i128::MAX is held at run time as a `u128`.
+            ComptimeVal::BigInt(v) if v.fits(false, 128) => HirExpr {
+                kind: HirExprKind::Int(v.low_u128() as i128),
+                ty: TypeId::U128,
+                span,
+            },
+            ComptimeVal::BigInt(v) if ty == TypeId::COMPTIME_INT => HirExpr {
+                kind: HirExprKind::WideInt(*v),
+                ty,
+                span,
+            },
+            ComptimeVal::BigInt(v) => {
+                let msg = format!("integer value `{v}` does not fit a run-time integer type");
+                self.sema.err(self.file, span, msg);
+                self.void_expr(span)
+            }
+            ComptimeVal::Float(f) => self.float_lit(f, ty, span),
+            ComptimeVal::Error(e) => HirExpr {
+                kind: HirExprKind::ErrorCode(e),
+                ty,
+                span,
+            },
+            ComptimeVal::Type(t) => HirExpr {
+                kind: HirExprKind::Comptime(ComptimeVal::Type(t)),
+                ty: TypeId::TYPE,
+                span,
+            },
+            ComptimeVal::FnTemplate(key) => {
+                if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
+                    HirExpr {
+                        kind: HirExprKind::FnAddr(fid),
+                        ty,
+                        span,
+                    }
+                } else {
+                    self.void_expr(span)
+                }
+            }
+            ComptimeVal::FnConcrete(fid) => HirExpr {
+                kind: HirExprKind::FnAddr(fid),
+                ty,
+                span,
+            },
+            ComptimeVal::ExternFn(eid) => HirExpr {
+                kind: HirExprKind::ExternFnAddr(eid),
+                ty,
+                span,
+            },
+            ComptimeVal::Ptr(ComptimePtr::Fn(fid)) => HirExpr {
+                kind: HirExprKind::FnAddr(fid),
+                ty,
+                span,
+            },
+            ComptimeVal::Ptr(ComptimePtr::ExternFn(eid)) => HirExpr {
+                kind: HirExprKind::ExternFnAddr(eid),
+                ty,
+                span,
+            },
+            ComptimeVal::Ptr(ptr @ ComptimePtr::Bytes { .. }) => {
+                let (bytes, offset) = ptr.byte_object().unwrap_or_default();
+                let base = HirExpr {
+                    kind: HirExprKind::ConstData {
+                        bytes,
+                        align: 1,
+                        relocs: Vec::new(),
+                    },
+                    ty,
+                    span,
+                };
+                if offset > 0 {
+                    HirExpr {
+                        kind: HirExprKind::PtrByteOffset {
+                            base: Box::new(base),
+                            byte_offset: offset as i64,
+                        },
+                        ty,
+                        span,
+                    }
+                } else {
+                    base
+                }
+            }
+            ComptimeVal::Ptr(ComptimePtr::Global { id, offset }) => {
+                let gty = self.sema.hir_globals[id.0 as usize].ty;
+                let base = HirExpr {
+                    kind: HirExprKind::AddrOf(Box::new(HirExpr {
+                        kind: HirExprKind::Global(id),
+                        ty: gty,
+                        span,
+                    })),
+                    ty,
+                    span,
+                };
+                if offset != 0 {
+                    HirExpr {
+                        kind: HirExprKind::PtrByteOffset {
+                            base: Box::new(base),
+                            byte_offset: offset,
+                        },
+                        ty,
+                        span,
+                    }
+                } else {
+                    base
+                }
+            }
+            ComptimeVal::Ptr(ComptimePtr::Const { val, ty: inner_ty }) => {
+                let (bytes, relocs) = self.sema.serialize_value(inner_ty, &val, self.file, span);
+                HirExpr {
+                    kind: HirExprKind::ConstData {
+                        bytes,
+                        align: self.sema.align_of(inner_ty).max(1) as usize,
+                        relocs,
+                    },
+                    ty,
+                    span,
+                }
+            }
+            ComptimeVal::Ptr(ComptimePtr::Null) => HirExpr {
+                kind: HirExprKind::Null,
+                ty,
+                span,
+            },
+            ComptimeVal::Slice {
+                ptr: ptr @ (ComptimePtr::Global { .. } | ComptimePtr::Address(_)),
+                len,
+            } if self.sema.types.is_slice(ty) => {
+                // A global or numeric address has no elements to copy.
+                let TypeKind::Pointer(p) = self.sema.types.get(ty).clone() else {
+                    unreachable!()
+                };
+                let mptr = self
+                    .sema
+                    .types
+                    .intern_many_ptr(p.child, p.is_const, p.sentinel);
+                let at = TypedComptime::new(mptr, ptr.into_val());
+                let ptr = self.comptime_to_hir(at, None, span);
+                let len = HirExpr {
+                    kind: HirExprKind::Int(len as i128),
+                    ty: TypeId::USIZE,
+                    span,
+                };
+                HirExpr {
+                    kind: HirExprKind::SliceInit {
+                        ptr: Box::new(ptr),
+                        len: Box::new(len),
+                    },
+                    ty,
+                    span,
+                }
+            }
+            ComptimeVal::Slice { ref ptr, len } => {
+                if let TypeKind::Pointer(p) = self.sema.types.get(ty).clone()
+                    && p.size == PtrSize::Slice
+                    && len > 0
+                    && self.sema.size_of(p.child) != 0
+                {
+                    let slice_val = ComptimeVal::Slice {
+                        ptr: ptr.clone(),
+                        len,
+                    };
+                    let base = self.const_seq_ptr(p.child, p.sentinel, &slice_val, len, span);
+                    let mptr = self
+                        .sema
+                        .types
+                        .intern_many_ptr(p.child, p.is_const, p.sentinel);
+                    return HirExpr {
+                        kind: HirExprKind::SliceInit {
+                            ptr: Box::new(HirExpr {
+                                kind: HirExprKind::Cast {
+                                    kind: HirCastKind::PtrToPtr,
+                                    operand: Box::new(base),
+                                },
+                                ty: mptr,
+                                span,
+                            }),
+                            len: Box::new(HirExpr {
+                                kind: HirExprKind::Int(len as i128),
+                                ty: TypeId::USIZE,
+                                span,
+                            }),
+                        },
+                        ty,
+                        span,
+                    };
+                }
+                let rty = ty;
+                let (bytes, relocs) = self.sema.serialize_value(
+                    rty,
+                    &ComptimeVal::Slice {
+                        ptr: ptr.clone(),
+                        len,
+                    },
+                    self.file,
+                    span,
+                );
+                HirExpr {
+                    kind: HirExprKind::ConstAggregate {
+                        bytes,
+                        align: self.sema.align_of(rty).max(1) as usize,
+                        relocs,
+                    },
+                    ty: rty,
+                    span,
+                }
+            }
+            other => {
+                // Serialize any aggregate / slice / optional / error union / array / vector / struct constant into static data
+                let rty = ty;
+                if self.sema.size_of(rty) == 0 {
+                    return HirExpr {
+                        kind: HirExprKind::Void,
+                        ty: rty,
+                        span,
+                    };
+                }
+                let (bytes, relocs) = self.sema.serialize_value(rty, &other, self.file, span);
+                HirExpr {
+                    kind: HirExprKind::ConstAggregate {
+                        bytes,
+                        align: self.sema.align_of(rty).max(1) as usize,
+                        relocs,
+                    },
+                    ty: rty,
+                    span,
+                }
+            }
+        }
+    }
+}

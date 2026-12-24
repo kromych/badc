@@ -1,4 +1,4 @@
-//! Hare language frontend targeting badc's SSA middle end and native backends.
+//! Hare frontend lowering directly to `badc`'s SSA for native code and WebAssembly.
 
 pub mod ast;
 pub mod check;
@@ -86,7 +86,8 @@ pub fn parse_and_check(
     })?;
     hir.full_source_files = full_file_names;
     attach_source_lines(&mut hir.warnings, &names, sources);
-    let td = typedef::emit_typedefs(&hir);
+    let td = typedef::emit_typedefs(&hir)
+        .map_err(|m| HareError::new(ErrorKind::Internal, error::Loc::default(), m))?;
     Ok((hir, td))
 }
 
@@ -113,7 +114,7 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
     let target = opts.target;
     let fallback = opts.runtime_fallback.then(|| opts.clone());
     let (mut hir, mut typedefs) = parse_and_check(sources, opts)?;
-    let mut program = lower::lower_unit(&hir, target);
+    let mut program = lower::lower_unit(&hir, target)?;
     if let Some(opts) = fallback {
         // The lowering names a runtime function in the program only where it
         // calls it, so an image without a C library, which calls none, takes
@@ -133,13 +134,14 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
         };
         let missing: Vec<&str> = (RUNTIME_ENTRY_POINTS.iter().copied())
             .filter(|n| calls(n) && !defines(n))
+            .filter(|n| !opts.runtime_elsewhere.iter().any(|e| e == n))
             .collect();
         if !missing.is_empty() {
             let src = runtime_fallback_source(target, &missing, false);
             let mut all = sources.to_vec();
             all.push(("<badc_rt_fallback>", &src));
             (hir, typedefs) = parse_and_check(&all, opts)?;
-            program = lower::lower_unit(&hir, target);
+            program = lower::lower_unit(&hir, target)?;
         }
     }
     program.warnings = core::mem::take(&mut hir.warnings);
@@ -171,47 +173,149 @@ pub const RUNTIME_ENTRY_POINTS: &[&str] = &[
 /// doubling its capacity.
 pub fn runtime_fallback_source(target: Target, missing: &[&str], export: bool) -> String {
     let vis = if export { "export " } else { "" };
-    let (write_sym, count_ty) = if target.is_windows() {
-        ("_write", "uint")
+    let freestanding_wasm = target.is_wasm() && !target.is_wasi();
+    let needs_abort = missing
+        .iter()
+        .any(|&n| n == "rt.abort" || n == "rt.abort_fixed");
+    let mut src = String::new();
+    if freestanding_wasm {
+        src.push_str(
+            "type __badc_slice = struct { data: nullable *opaque, length: size, capacity: size };\n",
+        );
+        for name in missing {
+            let def = match *name {
+                "rt.abort_fixed" => {
+                    "@symbol(\"rt.abort_fixed\") fn __badc_rt_abort_fixed(\
+                         p: *str, l: u64, c: u64, r: u64) never = {\n\
+                         _ = p; _ = l; _ = c; _ = r;\n\
+                         *(null: *u8) = 0;\n\
+                         for (true) {};\n\
+                     };\n"
+                }
+                "rt.abort" => {
+                    "@symbol(\"rt.abort\") fn __badc_rt_abort(\
+                         p: *str, l: u64, c: u64, msg: str) never = {\n\
+                         _ = p; _ = l; _ = c; _ = msg;\n\
+                         *(null: *u8) = 0;\n\
+                         for (true) {};\n\
+                     };\n"
+                }
+                "rt.memcpy" => {
+                    "@symbol(\"rt.memcpy\") fn __badc_rt_memcpy(\
+                         dst: *opaque, src: *opaque, amt: size) void = {\n\
+                         const d = dst: *[*]u8, s = src: *[*]u8;\n\
+                         for (let i = 0z; i < amt; i += 1) d[i] = s[i];\n\
+                     };\n"
+                }
+                "rt.memmove" => {
+                    "@symbol(\"rt.memmove\") fn __badc_rt_memmove(\
+                         dst: *opaque, src: *opaque, amt: size) void = {\n\
+                         const d = dst: *[*]u8, s = src: *[*]u8;\n\
+                         if (dst: uintptr < src: uintptr) {\n\
+                             for (let i = 0z; i < amt; i += 1) d[i] = s[i];\n\
+                         } else if (dst: uintptr > src: uintptr) {\n\
+                             for (let i = amt; i > 0; i -= 1) d[i - 1] = s[i - 1];\n\
+                         };\n\
+                     };\n"
+                }
+                "rt.memset" => {
+                    "@symbol(\"rt.memset\") fn __badc_rt_memset(\
+                         dst: *opaque, val: u8, amt: size) void = {\n\
+                         const d = dst: *[*]u8;\n\
+                         for (let i = 0z; i < amt; i += 1) d[i] = val;\n\
+                     };\n"
+                }
+                "rt.strcmp" => {
+                    "@symbol(\"rt.strcmp\") fn __badc_rt_strcmp(a: str, b: str) bool = {\n\
+                         if (len(a) != len(b)) return false;\n\
+                         const ap = *(&a: **[*]u8), bp = *(&b: **[*]u8);\n\
+                         for (let i = 0z; i < len(a); i += 1) {\n\
+                             if (ap[i] != bp[i]) return false;\n\
+                         };\n\
+                         return true;\n\
+                     };\n"
+                }
+                "rt.malloc" => {
+                    "@symbol(\"rt.malloc\") fn __badc_rt_malloc(n: size) nullable *opaque = {\n\
+                         _ = n;\n\
+                         return null;\n\
+                     };\n"
+                }
+                "rt.free" => {
+                    "@symbol(\"rt.free\") fn __badc_rt_free(p: nullable *opaque) void = {\n\
+                         _ = p;\n\
+                     };\n"
+                }
+                "rt.ensure" => {
+                    "@symbol(\"rt.ensure\") fn __badc_rt_ensure(\
+                         sp: *opaque, membsz: size) bool = {\n\
+                         _ = membsz;\n\
+                         const s = sp: *__badc_slice;\n\
+                         return s.capacity >= s.length;\n\
+                     };\n"
+                }
+                "rt.unensure" => {
+                    "@symbol(\"rt.unensure\") fn __badc_rt_unensure(\
+                         s: *opaque, membsz: size) void = {\n\
+                         _ = s;\n\
+                         _ = membsz;\n\
+                     };\n"
+                }
+                _ => "",
+            };
+            if !def.is_empty() {
+                src.push_str(vis);
+                src.push_str(def);
+            }
+        }
+        return src;
+    }
+
+    let (write_sym, count_ty, write_ret_ty) = if target.is_windows() {
+        ("_write", "uint", "int")
     } else {
-        ("write", "size")
+        ("write", "size", "size")
     };
-    let reasons: Vec<String> = (hir::FixedAbort::ALL.iter())
-        .map(|r| format!("\"{}\"", r.message()))
-        .collect();
-    let mut src = format!(
-        "@symbol(\"abort\") fn __badc_c_abort() never;\n\
-         @symbol(\"{write_sym}\") fn __badc_c_write(fd: int, buf: *opaque, n: {count_ty}) int;\n\
-         @symbol(\"memcpy\") fn __badc_c_memcpy(d: *opaque, s: *opaque, n: size) *opaque;\n\
+    src.push_str(
+        "@symbol(\"memcpy\") fn __badc_c_memcpy(d: *opaque, s: *opaque, n: size) *opaque;\n\
          @symbol(\"memmove\") fn __badc_c_memmove(d: *opaque, s: *opaque, n: size) *opaque;\n\
          @symbol(\"memset\") fn __badc_c_memset(d: *opaque, c: int, n: size) *opaque;\n\
          @symbol(\"malloc\") fn __badc_c_malloc(n: size) nullable *opaque;\n\
          @symbol(\"realloc\") fn __badc_c_realloc(p: nullable *opaque, n: size) nullable *opaque;\n\
          @symbol(\"free\") fn __badc_c_free(p: nullable *opaque) void;\n\
-         type __badc_slice = struct {{ data: nullable *opaque, length: size, capacity: size }};\n\
-         fn __badc_put(s: str) void = {{\n\
-             __badc_c_write(2, *(&s: **opaque), len(s): {count_ty});\n\
-         }};\n\
-         fn __badc_put_u64(v: u64) void = {{\n\
-             if (v >= 10) __badc_put_u64(v / 10);\n\
-             let d = 48u8 + (v % 10): u8;\n\
-             __badc_c_write(2, &d, 1);\n\
-         }};\n\
-         fn __badc_report(p: *str, l: u64, c: u64, msg: str) never = {{\n\
-             __badc_put(\"Abort: \");\n\
-             __badc_put(*p);\n\
-             __badc_put(\":\");\n\
-             __badc_put_u64(l);\n\
-             __badc_put(\":\");\n\
-             __badc_put_u64(c);\n\
-             __badc_put(\": \");\n\
-             __badc_put(msg);\n\
-             __badc_put(\"\\n\");\n\
-             __badc_c_abort();\n\
-         }};\n\
-         const __badc_reasons: [_]str = [{}];\n",
-        reasons.join(", ")
+         type __badc_slice = struct { data: nullable *opaque, length: size, capacity: size };\n",
     );
+    if needs_abort {
+        let reasons: Vec<String> = (hir::FixedAbort::ALL.iter())
+            .map(|r| format!("\"{}\"", r.message()))
+            .collect();
+        src.push_str(&format!(
+            "@symbol(\"abort\") fn __badc_c_abort() never;\n\
+             @symbol(\"{write_sym}\") fn __badc_c_write(fd: int, buf: *opaque, n: {count_ty}) {write_ret_ty};\n\
+             fn __badc_put(s: str) void = {{\n\
+                 __badc_c_write(2, *(&s: **opaque), len(s): {count_ty});\n\
+             }};\n\
+             fn __badc_put_u64(v: u64) void = {{\n\
+                 if (v >= 10) __badc_put_u64(v / 10);\n\
+                 let d = 48u8 + (v % 10): u8;\n\
+                 __badc_c_write(2, &d, 1);\n\
+             }};\n\
+             fn __badc_report(p: *str, l: u64, c: u64, msg: str) never = {{\n\
+                 __badc_put(\"Abort: \");\n\
+                 __badc_put(*p);\n\
+                 __badc_put(\":\");\n\
+                 __badc_put_u64(l);\n\
+                 __badc_put(\":\");\n\
+                 __badc_put_u64(c);\n\
+                 __badc_put(\": \");\n\
+                 __badc_put(msg);\n\
+                 __badc_put(\"\\n\");\n\
+                 __badc_c_abort();\n\
+             }};\n\
+             const __badc_reasons: [_]str = [{}];\n",
+            reasons.join(", ")
+        ));
+    }
     for name in missing {
         let def = match *name {
             "rt.abort_fixed" => {

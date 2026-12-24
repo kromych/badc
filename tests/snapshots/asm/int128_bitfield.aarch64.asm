@@ -16,8 +16,7 @@ Disassembly of section .text:
 <main>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x0, [x0, #0x8]
+               	ldp	x1, x0, [x0]
                	and	x2, x0, #0xfffffffff
                	mov	x17, #0x1234            // =4660
                	cmp	x1, x17
@@ -27,8 +26,7 @@ Disassembly of section .text:
                	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x0, [x1]
-               	ldr	x2, [x1, #0x8]
+               	ldp	x0, x2, [x1]
                	and	x2, x2, #0xfffffffff
                	cmp	x0, #0x7
                	b.eq	<addr>

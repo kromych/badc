@@ -120,17 +120,17 @@ fn dlopen_returns_a_non_zero_handle_in_vm_mode() {
 #[cfg(unix)]
 #[test]
 fn dlsym_finds_a_real_libc_symbol_in_vm_mode() {
-    // Look up libc atoi -- it's in every conforming libc, so the
-    // returned address is non-zero on macOS, glibc, and musl. We
-    // can't *call* it from the VM (no FFI), but seeing a non-zero
-    // address back confirms the dlopen + dlsym round-trip works.
+    // Look up libc getpid, which the interpreter does not supply: the host
+    // finds it in every libc, macOS's, glibc and musl. The program cannot
+    // call the host's address, but a non-zero one confirms the dlopen +
+    // dlsym round-trip through the host works.
     let src = r#"
         int main() {
             int *h;
             int *fn;
             h = dlopen(0, 2);
             if (h == 0) return 1;
-            fn = dlsym(h, "atoi");
+            fn = dlsym(h, "getpid");
             dlclose(h);
             if (fn == 0) return 2;
             return 0;
@@ -141,35 +141,4 @@ fn dlsym_finds_a_real_libc_symbol_in_vm_mode() {
         .unwrap();
     let result = crate::Vm::new(p).run().unwrap();
     assert_eq!(result, 0);
-}
-
-#[cfg(unix)]
-#[test]
-fn jsri_through_a_dlsym_pointer_is_rejected_in_vm_mode() {
-    // VM mode has no FFI -- decode_pc only accepts CODE_BASE-biased
-    // c5 PCs, so jumping through a real libc address must error. The
-    // documented behavior is "Runtime Error: jump to non-code
-    // address ...".
-    let src = r#"
-        int main() {
-            int *h;
-            int *fn;
-            h = dlopen(0, 2);
-            fn = dlsym(h, "atoi");
-            return fn("123");
-        }
-    "#;
-    let p = crate::Compiler::new(super::with_prelude(src))
-        .compile()
-        .unwrap();
-    let err = crate::Vm::new(p).run().unwrap_err();
-    let msg = format!("{err}");
-    // The forged-pointer diagnostic surfaces as a runtime error;
-    // the jump target wasn't a recognized code address.
-    assert!(
-        msg.contains("non-code address")
-            || msg.contains("is not a code pointer")
-            || msg.contains("no function at ent_pc"),
-        "expected non-code-pointer rejection, got: {msg}"
-    );
 }

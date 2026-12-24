@@ -15,15 +15,16 @@ Disassembly of section .text:
 
 <main>:
                	mov	x0, #0x0                // =0
-               	add	x0, x0, #0x1
-               	add	x0, x0, #0x1
-               	add	x0, x0, #0x1
-               	add	x0, x0, #0x1
-               	add	x0, x0, #0x1
-               	add	x0, x0, #0x1
-               	add	x0, x0, #0x1
-               	add	x0, x0, #0x1
-               	cmp	x0, #0x8
+               	mov	x1, x0
+               	add	x1, x1, #0x1
+               	add	x1, x1, #0x1
+               	add	x1, x1, #0x1
+               	add	x1, x1, #0x1
+               	add	x1, x1, #0x1
+               	add	x1, x1, #0x1
+               	add	x1, x1, #0x1
+               	add	x1, x1, #0x1
+               	cmp	x1, #0x8
                	mov	x17, #0x1               // =1
-               	csel	x0, xzr, x17, eq
+               	csel	x0, x0, x17, eq
                	ret

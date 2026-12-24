@@ -5,7 +5,7 @@ Absolute compile seconds are not comparable between runs: the hosted
 runner class changes underneath them, and the reference compiler on the
 same corpus has moved by a factor of six across a fortnight of CI. What
 is comparable is a ratio taken *within one run on one machine*, where
-the machine cancels. This reports three over the whole corpus and two
+the machine cancels. This reports four over the whole corpus and five
 over generated inputs:
 
   * `-O0 / -O` -- the cost of the unoptimised build over the optimized
@@ -29,18 +29,53 @@ over generated inputs:
     functions, as its largest unit holds two thousand: a search of the
     whole symbol table per function took a unit of 40,000 from 0.7 s to
     18 s and left every corpus counter where it was.
-  * `rounds / allocation` -- the register allocator's colorings per
+  * `rounds / allocation` -- the register allocator's scratch rounds per
     allocation over the corpus at `-O` for linux-x64, which
     `BADC_ALLOC_STATS` reports. An x86-64 allocation colors again while a
     site is left without its two scratch registers; a count, it is the
     same on every host, and it sees an allocator that reruns on a crowded
-    function, which the times do not.
+    function, which the times do not. The separate coloring count
+    includes density trials and retries within a scratch round.
   * `2N / N asm statements` -- the same over functions that each hold an
     `asm` statement declaring a symbol, compiled only. A copy of the
     unit's symbol declarations per statement took 16,000 of them from
     0.3 s to 24 s.
+  * `2N / N loops` -- the cost at `-O` of one function of 2N loops in
+    sequence, with values live across all of them, over that of one of
+    N. Such a function's dominator tree is as deep as the function, and
+    the register pressure has the allocator save values around its loops
+    and branch arms: a search up that tree from every block for the arm
+    holding it made a function of 16,000 loops cost 28 s.
+  * `2N / N saves` -- the same over loops with no `if`s and more values
+    live across them than there are registers, which the allocator saves
+    around each loop. Searches of the saves made so far per save, of a
+    saved value's every definition, and of every block with saves per
+    block made a function of 16,000 loops cost 27 s.
+  * `2N / N struct returns` -- the same over a function of N pairs of
+    inlined calls in sequence, returning a three-word structure and a tag
+    with a value set on one path only, the results kept on one arm of an
+    `if`. Carrying every slot written so far through each block's state
+    made one of 2,000 pairs take 86 s. A member read on a path no store
+    reaches, live from the read back to the entry, and a walk of the
+    frame's objects per access made 8,000 pairs cost 2.52 to 2.68 times
+    4,000, where 2,000 against 1,000 read under the ceiling.
+
+Each scaling pair also reports its compiles' user and system CPU time
+and minor page faults, where the platform reports a child's: a `2N / N`
+over its ceiling whose user time grows no faster than the pair's input
+is spent in the system. The faults' own `2N / N` has no ceiling, as it
+follows the allocator rather than the compiler: glibc returns a freed
+block of 32 MiB or more to the kernel and keeps a smaller one for
+reuse, and the tables of 8,000 struct returns pass 32 MiB where those
+of 4,000 do not, so the pair reads 2.64 to 2.78 on Linux against 2.09
+to 2.18 on macOS, with user time at 2.09 to 2.14.
 
 `--check` fails when any is over its committed ceiling.
+
+The two costs of a ratio are taken back to back, so load that starts or
+stops between them does not cancel: struct returns read 1.57 to 3.40 in
+one VM lane while its host's load average went from 24 to 56. The
+measurement holds the load lock exclusively (`host_load.py`).
 
 The corpus defaults to the eight QuickJS units `demos/quickjs/smoke.py`
 builds, on the defines it uses. They are gitignored -- `demos/quickjs/
@@ -60,6 +95,14 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
+
+try:
+    import resource
+except ImportError:  # Windows reports no child's CPU time.
+    resource = None
+
+import host_load
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 QJS = REPO_ROOT / "demos" / "quickjs"
@@ -122,6 +165,19 @@ DEFINES = ("_GNU_SOURCE", 'CONFIG_VERSION="0"', "CONFIG_ALL_UNICODE")
 # declarations, and 3.6 while each label definition scanned its section's
 # labels.
 #
+# `2N / N loops` reads 2.12 to 2.14 on macos-aarch64, and 2.92 to 2.94
+# with the dominator-tree search per block. 2.5 clears the first by 17%
+# and stops 14% short of the second. `2N / N saves` reads 2.20 to 2.23
+# there, 2.88 to 2.90 with the search of every block with saves per
+# block, and 3.47 with the searches per save as well. 2.5 clears the first
+# by 12% and stops 13% short of the second.
+#
+# `2N / N struct returns` at 4,000 pairs reads 2.09 to 2.23 on the five
+# targets, idle, and 2.52 to 2.68 with a member read on a path no store
+# reaches live back to the entry and a walk of the frame's objects per
+# access. At 1,000 pairs the two read 1.94 to 2.16 and 2.14 to 2.40, and
+# overlap. 2.4 clears the first by 8% and stops 5% short of the second.
+#
 # `rounds / allocation` reads 1.07 (2,295 rounds over 2,137 allocations,
 # at most 8 in one); one more round for every allocation would read 2.07.
 # 1.30 clears the first by 21%.
@@ -132,11 +188,17 @@ CEILINGS = {
     "slowest_over_next_o": 35.0,
     "functions_2n_over_n": 2.6,
     "asm_2n_over_n": 2.6,
+    "loops_2n_over_n": 2.5,
+    "saves_2n_over_n": 2.5,
+    "returns_2n_over_n": 2.4,
 }
 
 # N of each generated input.
 SCALING_FUNCTIONS = 20000
 SCALING_ASM = 8000
+SCALING_LOOPS = 2000
+SCALING_SAVES = 4000
+SCALING_RETURNS = 4000
 
 
 def scaling_source(n: int) -> str:
@@ -153,33 +215,120 @@ def asm_source(n: int) -> str:
     return declares + defines
 
 
-def build_once(badc: Path, src: Path, tmp: Path, link: bool) -> float:
-    """Seconds to compile `src` with `-g` and, with `link`, to link it."""
+def loops_source(n: int, live: int = 24, ifs: int = 3) -> str:
+    """One function of `n` loops in sequence, each followed by `ifs` `if`s,
+    with `live` values live across all of them."""
+    lines = ["extern void g(int);", "int f(const unsigned char *p, int len) {"]
+    lines += [f"  int a{j} = len * {j + 3};" for j in range(live)]
+    for s in range(n):
+        lines.append(
+            f"  for (int i = 0; i < len; i++) {{ if (p[i] == {s % 251}) "
+            f"{{ g(a{s % live}); break; }} a{(s * 3 + 1) % live} += p[i]; }}"
+        )
+        lines += [
+            f"  if (p[{t}] > {(s + t) % 200}) a{(s + 5 * t + 2) % live} ^= {s};"
+            for t in range(ifs)
+        ]
+    lines.append("  return " + " + ".join(f"a{j}" for j in range(live)) + ";\n}")
+    return "\n".join(lines) + "\n"
+
+
+def saves_source(n: int) -> str:
+    """`n` loops with 32 values live across them and no `if`s."""
+    return loops_source(n, 32, 0)
+
+
+def returns_source(n: int) -> str:
+    """One function of `n` pairs of inlined calls that return a structure."""
+    lines = [
+        "struct P { long a, b, c; };",
+        "struct O { long tag, val; };",
+        "static inline __attribute__((always_inline)) struct P mk(long x, long y) "
+        "{ struct P p = { x, y, x ^ y }; return p; }",
+        "static inline __attribute__((always_inline)) struct O opt(long x) "
+        "{ struct O o; o.tag = x & 1; if (o.tag) o.val = x * 3; return o; }",
+        "extern void g(long);",
+        "long f(long x, const unsigned char *s) {",
+        "  struct P r = mk(x, x + 1);",
+    ]
+    lines += [
+        f"  {{ struct P t = mk(r.a + s[{i % 64}], r.b ^ {i}); struct O o = opt(t.c); "
+        f"if (o.tag) {{ r = t; r.c += o.val; }} else {{ r.a += t.b; g(r.c); }} }}"
+        for i in range(n)
+    ]
+    lines.append("  return r.a + r.b + r.c;\n}")
+    return "\n".join(lines) + "\n"
+
+
+class Cost(NamedTuple):
+    """Wall seconds of a build, its user and system CPU seconds, and its
+    minor page faults; the last three 0 where the platform reports none."""
+
+    wall: float
+    user: float
+    sys: float
+    faults: int
+
+
+def build_once(
+    badc: Path, src: Path, tmp: Path, link: bool, flags: tuple[str, ...] = ("-g",)
+) -> Cost:
+    """The cost of compiling `src` with `flags` and, with `link`, of linking it."""
     obj, exe = tmp / "scale.o", tmp / "scale.out"
-    cmds = [[str(badc), "-g", "-c", str(src), "-o", str(obj)]]
+    cmds = [[str(badc), *flags, "-c", str(src), "-o", str(obj)]]
     if link:
-        cmds.append([str(badc), "-g", str(obj), "-o", str(exe)])
+        cmds.append([str(badc), *flags, str(obj), "-o", str(exe)])
+    before = resource.getrusage(resource.RUSAGE_CHILDREN) if resource else None
     start = time.perf_counter()
     for cmd in cmds:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
         if r.returncode != 0:
             tail = (r.stderr or r.stdout).strip().splitlines()[-3:]
             raise SystemExit(f"[throughput] {src.name} failed:\n" + "\n".join(tail))
-    return time.perf_counter() - start
+    wall = time.perf_counter() - start
+    if before is None:
+        return Cost(wall, 0.0, 0.0, 0)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return Cost(
+        wall,
+        after.ru_utime - before.ru_utime,
+        after.ru_stime - before.ru_stime,
+        after.ru_minflt - before.ru_minflt,
+    )
 
 
-def scaling(badc: Path, reps: int, tmp: Path, n: int, source, link: bool) -> tuple[float, float]:
-    """The minimum cost of the unit `source` writes for `n` and for `2 * n`,
-    measured back to back as `measure` does its two levels."""
+def scaling(
+    badc: Path, reps: int, tmp: Path, n: int, source, link: bool, flags: tuple[str, ...] = ("-g",)
+) -> tuple[Cost, Cost]:
+    """The cost of the fastest build of the unit `source` writes for `n` and
+    for `2 * n`, measured back to back as `measure` does its two levels."""
     srcs = []
     for size in (n, 2 * n):
         srcs.append(tmp / f"{source.__name__}{size}.c")
         srcs[-1].write_text(source(size), encoding="ascii")
-    best = [float("inf"), float("inf")]
+    best: list[Cost | None] = [None, None]
     for _ in range(reps):
         for i, src in enumerate(srcs):
-            best[i] = min(best[i], build_once(badc, src, tmp, link))
+            cost = build_once(badc, src, tmp, link, flags)
+            if best[i] is None or cost.wall < best[i].wall:
+                best[i] = cost
     return best[0], best[1]
+
+
+def growth(pair: tuple[Cost, Cost]) -> tuple[float, str]:
+    """`2N / N` of a scaling pair's wall time, and the pair's CPU times and
+    faults with their `2N / N` where the platform reports them."""
+    n, n2 = pair
+    ratio = n2.wall / n.wall if n.wall else float("inf")
+    if resource is None:
+        return ratio, ""
+    user = n2.user / n.user if n.user else float("inf")
+    faults = n2.faults / n.faults if n.faults else float("inf")
+    return ratio, (
+        f"; user {n.user:.3f}s, {n2.user:.3f}s, 2N/N {user:.2f}; "
+        f"sys {n.sys:.3f}s, {n2.sys:.3f}s; "
+        f"minor faults {n.faults}, {n2.faults}, 2N/N {faults:.2f}"
+    )
 
 
 def compile_once(badc: Path, src: Path, opt: bool, out: Path) -> float:
@@ -204,11 +353,11 @@ def compile_once(badc: Path, src: Path, opt: bool, out: Path) -> float:
     return elapsed
 
 
-def allocation_rounds(badc: Path, corpus: list[Path], out: Path) -> tuple[int, int, int]:
-    """Allocations, rounds and the most rounds of one allocation over the
+def allocation_rounds(badc: Path, corpus: list[Path], out: Path) -> tuple[int, int, int, int, int]:
+    """Allocations, scratch rounds and colorings with both maxima over the
     corpus at `-O` for linux-x64, from the compiler's `BADC_ALLOC_STATS`."""
     env = dict(os.environ, BADC_ALLOC_STATS="1")
-    allocations = rounds = most = 0
+    allocations = rounds = most = colorings = most_colorings = 0
     for src in corpus:
         cmd = [
             str(badc),
@@ -224,13 +373,20 @@ def allocation_rounds(badc: Path, corpus: list[Path], out: Path) -> tuple[int, i
             str(out),
         ]
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env)
-        m = re.search(r"allocation stats: allocations=(\d+) rounds=(\d+) most=(\d+)", r.stderr)
+        m = re.search(
+            r"allocation stats: allocations=(\d+) rounds=(\d+) most=(\d+)"
+            r"(?: colorings=(\d+) most_colorings=(\d+))?",
+            r.stderr,
+        )
         if r.returncode != 0 or not m:
             raise SystemExit(f"[throughput] {src.name}: no allocation stats for linux-x64")
         allocations += int(m.group(1))
         rounds += int(m.group(2))
         most = max(most, int(m.group(3)))
-    return allocations, rounds, most
+        if m.group(4) is not None:
+            colorings += int(m.group(4))
+            most_colorings = max(most_colorings, int(m.group(5)))
+    return allocations, rounds, most, colorings, most_colorings
 
 
 def measure(badc: Path, corpus: list[Path], reps: int, out: Path):
@@ -252,9 +408,12 @@ def measure(badc: Path, corpus: list[Path], reps: int, out: Path):
 def report(
     o0: dict[str, float],
     o1: dict[str, float],
-    scale: tuple[float, float],
-    asm: tuple[float, float],
-    alloc: tuple[int, int, int],
+    scale: tuple[Cost, Cost],
+    asm: tuple[Cost, Cost],
+    loops: tuple[Cost, Cost],
+    saves: tuple[Cost, Cost],
+    returns: tuple[Cost, Cost],
+    alloc: tuple[int, int, int, int, int],
     check: bool,
 ) -> int:
     total0, total1 = sum(o0.values()), sum(o1.values())
@@ -274,21 +433,41 @@ def report(
         f"({slowest[0]} over {runner_up[0]}), at -O {tail_o:.1f} "
         f"({slowest_o[0]} over {runner_up_o[0]})"
     )
-    grows = scale[1] / scale[0] if scale[0] else float("inf")
+    grows, cpu = growth(scale)
     print(
-        f"[throughput] {SCALING_FUNCTIONS} functions {scale[0]:.3f}s, "
-        f"{2 * SCALING_FUNCTIONS} functions {scale[1]:.3f}s, 2N/N {grows:.2f}"
+        f"[throughput] {SCALING_FUNCTIONS} functions {scale[0].wall:.3f}s, "
+        f"{2 * SCALING_FUNCTIONS} functions {scale[1].wall:.3f}s, 2N/N {grows:.2f}{cpu}"
     )
-    asm_grows = asm[1] / asm[0] if asm[0] else float("inf")
+    asm_grows, cpu = growth(asm)
     print(
-        f"[throughput] {SCALING_ASM} asm statements {asm[0]:.3f}s, "
-        f"{2 * SCALING_ASM} {asm[1]:.3f}s, 2N/N {asm_grows:.2f}"
+        f"[throughput] {SCALING_ASM} asm statements {asm[0].wall:.3f}s, "
+        f"{2 * SCALING_ASM} {asm[1].wall:.3f}s, 2N/N {asm_grows:.2f}{cpu}"
+    )
+    loops_grow, cpu = growth(loops)
+    print(
+        f"[throughput] {SCALING_LOOPS} loops at -O {loops[0].wall:.3f}s, "
+        f"{2 * SCALING_LOOPS} {loops[1].wall:.3f}s, 2N/N {loops_grow:.2f}{cpu}"
+    )
+    saves_grow, cpu = growth(saves)
+    print(
+        f"[throughput] {SCALING_SAVES} loops of saves at -O {saves[0].wall:.3f}s, "
+        f"{2 * SCALING_SAVES} {saves[1].wall:.3f}s, 2N/N {saves_grow:.2f}{cpu}"
+    )
+    returns_grow, cpu = growth(returns)
+    print(
+        f"[throughput] {SCALING_RETURNS} struct-return pairs at -O {returns[0].wall:.3f}s, "
+        f"{2 * SCALING_RETURNS} {returns[1].wall:.3f}s, 2N/N {returns_grow:.2f}{cpu}"
     )
     per_alloc = alloc[1] / alloc[0] if alloc[0] else float("inf")
     print(
         f"[throughput] linux-x64 -O: {alloc[0]} allocations, {alloc[1]} rounds, "
         f"rounds/allocation {per_alloc:.2f}, most {alloc[2]}"
     )
+    if alloc[3]:
+        print(
+            f"[throughput] linux-x64 -O: {alloc[3]} colorings, "
+            f"colorings/allocation {alloc[3] / alloc[0]:.2f}, most {alloc[4]}"
+        )
     if not check:
         return 0
     rc = 0
@@ -308,6 +487,34 @@ def report(
             f"cost more than twice as much; look for a statement or a "
             f"checkpoint that copies or searches what the unit's earlier "
             f"statements declared."
+        )
+        rc = 1
+    if loops_grow > CEILINGS["loops_2n_over_n"]:
+        print(
+            f"[throughput] 2N/N loops {loops_grow:.2f} is over the "
+            f"{CEILINGS['loops_2n_over_n']:.1f} ceiling. A function of twice "
+            f"the loops costs more than twice as much at -O; look for a pass "
+            f"that walks the function, or a dominator chain, once per block, "
+            f"loop or region."
+        )
+        rc = 1
+    if saves_grow > CEILINGS["saves_2n_over_n"]:
+        print(
+            f"[throughput] 2N/N saves {saves_grow:.2f} is over the "
+            f"{CEILINGS['saves_2n_over_n']:.1f} ceiling. A function of twice "
+            f"the loops, with values saved around each, costs more than twice "
+            f"as much at -O; look for a search of every save, or of every "
+            f"definition of a saved value, per save or per block."
+        )
+        rc = 1
+    if returns_grow > CEILINGS["returns_2n_over_n"]:
+        print(
+            f"[throughput] 2N/N struct returns {returns_grow:.2f} is over the "
+            f"{CEILINGS['returns_2n_over_n']:.1f} ceiling. A function of twice "
+            f"the inlined calls costs more than twice as much at -O; look for "
+            f"per-block state that holds every frame slot written so far, a "
+            f"slot live from its reads back to the function's entry, or a "
+            f"search of the frame's objects per access."
         )
         rc = 1
     if grows > CEILINGS["functions_2n_over_n"]:
@@ -389,13 +596,20 @@ def main() -> int:
 
     import tempfile
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, host_load.held(exclusive=True) as waited:
+        if waited > 1:
+            print(f"[throughput] waited {waited:.0f} s for the load lock", file=sys.stderr)
         out = Path(tmp) / "unit.o"
         o0, o1 = measure(badc, corpus, args.reps, out)
         scale = scaling(badc, args.reps, Path(tmp), SCALING_FUNCTIONS, scaling_source, True)
         asm = scaling(badc, args.reps, Path(tmp), SCALING_ASM, asm_source, False)
+        loops = scaling(badc, args.reps, Path(tmp), SCALING_LOOPS, loops_source, False, ("-O",))
+        saves = scaling(badc, args.reps, Path(tmp), SCALING_SAVES, saves_source, False, ("-O",))
+        returns = scaling(
+            badc, args.reps, Path(tmp), SCALING_RETURNS, returns_source, False, ("-O",)
+        )
         alloc = allocation_rounds(badc, corpus, out)
-    return report(o0, o1, scale, asm, alloc, args.check)
+    return report(o0, o1, scale, asm, loops, saves, returns, alloc, args.check)
 
 
 if __name__ == "__main__":

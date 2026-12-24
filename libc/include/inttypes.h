@@ -190,26 +190,35 @@
 // 7.8.2 -- intmax_t arithmetic helpers. imaxabs / imaxdiv reduce to a
 // sign test and the / and % operators (the quotient truncates toward
 // zero per 6.5.5p6); strtoimax / strtoumax forward to the long long
-// conversions, which intmax_t matches in width.
+// conversions, which intmax_t matches in width. libc/lib/inttypes_defs.c
+// and libc/lib/strtoimax.c define __BADC_INTTYPES_FN and
+// __BADC_STRTOIMAX_FN empty to take these bodies as external definitions
+// (C17 7.1.4p2).
 
 typedef struct {
     intmax_t quot;
     intmax_t rem;
 } imaxdiv_t;
 
-static inline intmax_t imaxabs(intmax_t j) {
+#ifndef __BADC_INTTYPES_FN
+#define __BADC_INTTYPES_FN static inline
+#endif
+#ifndef __BADC_STRTOIMAX_FN
+#define __BADC_STRTOIMAX_FN static inline
+#endif
+__BADC_INTTYPES_FN intmax_t imaxabs(intmax_t j) {
     return j < 0 ? -j : j;
 }
-static inline imaxdiv_t imaxdiv(intmax_t numer, intmax_t denom) {
+__BADC_INTTYPES_FN imaxdiv_t imaxdiv(intmax_t numer, intmax_t denom) {
     imaxdiv_t r;
     r.quot = numer / denom;
     r.rem = numer % denom;
     return r;
 }
-static inline intmax_t strtoimax(const char *nptr, char **endptr, int base) {
+__BADC_STRTOIMAX_FN intmax_t strtoimax(const char *nptr, char **endptr, int base) {
     return strtoll((char *)nptr, endptr, base);
 }
-static inline uintmax_t strtoumax(const char *nptr, char **endptr, int base) {
+__BADC_STRTOIMAX_FN uintmax_t strtoumax(const char *nptr, char **endptr, int base) {
     return strtoull((char *)nptr, endptr, base);
 }
 

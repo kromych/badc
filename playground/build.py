@@ -9,6 +9,7 @@ it. `wasm-opt -Oz` shrinks it where binaryen is installed. The examples under
 
 import argparse
 import gzip
+import hashlib
 import json
 import re
 import shutil
@@ -21,8 +22,10 @@ CRATE = HERE / "wasm"
 MODULE = HERE / "site" / "badc_playground.wasm"
 EXAMPLES = HERE / "examples"
 EXAMPLES_JS = HERE / "site" / "examples.js"
+EXAMPLE_FILES = HERE / "site" / "examples"
+LIMITS_JS = HERE / "site" / "limits.js"
 # The languages an example may come in, in the order the page offers them.
-LANGS = ("c", "modula2", "hare", "c3", "asm")
+LANGS = ("c", "modula2", "hare", "c3", "zig", "fortran", "asm")
 TARGET = "wasm32-unknown-unknown"
 # The wasm features rustc enables for the target, by its names, and the
 # wasm-opt flags that allow them. wasm-opt is told each one, so the result
@@ -54,24 +57,75 @@ def wasm_opt_features() -> list[str]:
 
 def lead_first(lang: str, files: list[dict]) -> list[dict]:
     """The files with the one the editor opens first: the assembly source, or
-    `main.*`, or the Modula-2 program module."""
+    `main.*`, the Modula-2 program module, or the Fortran `PROGRAM` unit; the
+    language's own sources come before C ones, and headers last."""
     def rank(f: dict) -> int:
         name = f["name"]
         if lang == "asm":
             return 0 if name.endswith((".S", ".s")) else 1
         program = re.match(r"\s*(\(\*.*?\*\)\s*)*MODULE\s", f["content"], re.S)
-        return 0 if name.startswith("main.") or (name.endswith(".mod") and program) else 1
+        f_prog = re.search(r"(?im)^\s*program\b", f["content"])
+        if (name.startswith("main.")
+                or (name.endswith(".mod") and program)
+                or (lang == "fortran" and f_prog)):
+            return 0
+        if name.endswith(".h"):
+            return 3
+        return 2 if lang != "c" and name.endswith(".c") else 1
     return sorted(files, key=lambda f: (rank(f), f["name"]))
 
 
-def bundle_examples() -> None:
+# A path beside the page, or a page of another site.
+LINK = r"(https://)?[A-Za-z0-9._][A-Za-z0-9._/%#?=&-]*"
+
+
+def check_data(name: str, meta: dict) -> None:
+    """`data` lists the files the page downloads before the example runs, and
+    `links` the pages it names beside the example."""
+    kinds = {"path": r"/data/[A-Za-z0-9._-]+", "url": r"[A-Za-z0-9._/-]+",
+             "label": r".*\S.*", "sha256": r"[0-9a-f]{64}"}
+    for entry in meta.get("data", []):
+        for key, pattern in kinds.items():
+            if not re.fullmatch(pattern, str(entry.get(key))):
+                sys.exit(f"{name}: data: {key} is {entry.get(key)!r}")
+        for key in ("size", "downloadSize"):
+            if type(entry.get(key)) is not int or entry[key] <= 0:
+                sys.exit(f"{name}: data: {key} is {entry.get(key)!r}")
+        if "license" in entry and not re.fullmatch(LINK, str(entry["license"])):
+            sys.exit(f"{name}: data: license is {entry['license']!r}")
+    for link in meta.get("links", []):
+        if not link.get("label") or not re.fullmatch(LINK, str(link.get("url"))):
+            sys.exit(f"{name}: links: {link!r}")
+
+
+def limit(name: str) -> int:
+    return int(re.search(rf"{name} = (\d+);", LIMITS_JS.read_text())[1])
+
+
+def bundle_examples(extra: list[Path]) -> None:
     """Write `site/examples.js`: each example's name, mode and flags from its
     `example.json`, and the files of each language it comes in. Assembly does
     not run in the interpreter, so a run example's assembly is built. A
-    language named in `flagsByLang` takes those flags instead of `flags`."""
+    language named in `flagsByLang` takes those flags instead of `flags`.
+    `extra` names directories of more examples in the same layout. A version
+    past the size of a saved project goes to a file of its own under
+    `site/examples/`, which the page reads when the example is opened."""
+    saved_bytes, saved_files = limit("MAX_SAVED_BYTES"), limit("MAX_SAVED_FILES")
+    shutil.rmtree(EXAMPLE_FILES, ignore_errors=True)
     out = []
-    for d in sorted(p for p in EXAMPLES.iterdir() if p.is_dir()):
+    dirs = [p for root in (EXAMPLES, *extra) for p in root.iterdir() if p.is_dir()]
+    names = [d.name for d in dirs]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        sys.exit(f"build.py: more than one example named {twice}")
+    for d in sorted(dirs):
         meta = json.loads((d / "example.json").read_text())
+        group = meta.get("group")
+        if group is not None:
+            if (not isinstance(group, list)
+                    or not all(isinstance(s, str) and s.strip() for s in group)):
+                sys.exit(f"{d.name}: group must be a list of non-empty strings")
+        check_data(d.name, meta)
         flags_by_lang = meta.pop("flagsByLang", {})
         unknown = set(flags_by_lang) - {lang for lang in LANGS if (d / lang).is_dir()}
         if unknown:
@@ -80,9 +134,18 @@ def bundle_examples() -> None:
         for lang in LANGS:
             if not (d / lang).is_dir():
                 continue
-            files = [{"name": f.name, "content": f.read_text()}
-                     for f in sorted((d / lang).iterdir()) if f.is_file()]
-            variant = {"files": lead_first(lang, files)}
+            files = [{"name": f.relative_to(d / lang).as_posix(), "content": f.read_text()}
+                     for f in sorted((d / lang).rglob("*")) if f.is_file()]
+            files = lead_first(lang, files)
+            variant = {"files": files}
+            size = sum(len(f["content"].encode()) for f in files)
+            if size > saved_bytes or len(files) > saved_files:
+                text = json.dumps(files)
+                digest = hashlib.sha256(text.encode()).hexdigest()[:8]
+                path = EXAMPLE_FILES / f"{d.name}-{lang}-{digest}.json"
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text)
+                variant = {"src": f"examples/{path.name}", "bytes": size}
             if lang in flags_by_lang:
                 variant["flags"] = flags_by_lang[lang]
             if lang == "asm" and meta["mode"] == "run":
@@ -102,8 +165,10 @@ def main() -> int:
     ap.add_argument("--no-opt", action="store_true", help="skip wasm-opt")
     ap.add_argument("--examples-only", action="store_true",
                     help="write site/examples.js and stop")
+    ap.add_argument("--extra-examples", type=Path, action="append", default=[],
+                    metavar="DIR", help="also bundle the examples under DIR")
     args = ap.parse_args()
-    bundle_examples()
+    bundle_examples(args.extra_examples)
     if args.examples_only:
         return 0
     target_dir = args.target_dir.resolve()

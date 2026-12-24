@@ -79,13 +79,24 @@ fn compile_unit_for(name: &str, target: &str, body: &str) -> Unit {
 
 /// The parsed compile unit and the object's bytes.
 fn compile_object_for(name: &str, target: &str, body: &str) -> (Unit, Vec<u8>) {
+    compile_file_for(name, target, "a.c", &["--gnu"], body)
+}
+
+/// `compile_object_for` for the source file `file`, with `opts`.
+fn compile_file_for(
+    name: &str,
+    target: &str,
+    file: &str,
+    opts: &[&str],
+    body: &str,
+) -> (Unit, Vec<u8>) {
     let dir = tempdir(name);
-    let src = dir.join("a.c");
+    let src = dir.join(file);
     std::fs::write(&src, body).expect("write source");
     let obj = dir.join("a.o");
     let out = Command::new(badc())
         .arg("-g")
-        .arg("--gnu")
+        .args(opts)
         .arg(format!("--target={target}"))
         .arg("-c")
         .arg(&src)
@@ -1906,4 +1917,29 @@ fn pointer_address_spaces_emit_in_linked_image() {
     let g_ptr = u.type_of(u.named(DW_TAG_FORMAL_PARAMETER, "g"));
     assert_eq!(g_ptr.tag, DW_TAG_POINTER_TYPE);
     assert_eq!(g_ptr.at(DW_AT_ADDRESS_CLASS).map(|v| v.as_uint()), Some(2));
+}
+
+/// A C3 function's DW_AT_name is its declaration's name and its
+/// DW_AT_linkage_name its symbol, when the two differ.
+#[cfg(feature = "c3")]
+#[test]
+fn c3_functions_carry_their_declared_and_linkage_names() {
+    const DW_AT_LINKAGE_NAME: u64 = 0x6e;
+    let src = "module a::b;\nstruct Sx { int v; }\nfn int Sx.meth(&self) @export => self.v + 1;\n\
+               fn int plain() @export(\"plain\") => 3;\n\
+               module g <Type> @export;\nfn Type gf(Type x) => x * 2;\n\
+               module u;\nimport a::b, g;\n\
+               fn int use() @export {\n\
+               Sx s = { 1 }; return s.meth() + g::gf{int}(2) + b::plain(); }\n";
+    let (unit, _) = compile_file_for("c3-names", "linux-x64", "a.c3", &[], src);
+    let names = [
+        ("meth", Some("a.b.Sx__meth")),
+        ("gf", Some("g__gf$int$")),
+        ("use", Some("u__use")),
+        ("plain", None),
+    ];
+    for (name, link) in names {
+        let die = unit.named(DW_TAG_SUBPROGRAM, name);
+        assert_eq!(die.at(DW_AT_LINKAGE_NAME).map(Val::as_str), link, "{name}");
+    }
 }

@@ -1,7 +1,9 @@
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::diag::ParseError;
 use super::span::Span;
 use super::types::{M2TypeId, TypeTable};
 
@@ -41,16 +43,20 @@ impl ParamId {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ConstVal {
     Int(i128),
-    Real(f64),
-    Complex(f64, f64),
+    Real(crate::badc_codegen::softfloat::F128),
+    Complex(
+        crate::badc_codegen::softfloat::F128,
+        crate::badc_codegen::softfloat::F128,
+    ),
     Char(u32),
     Bool(bool),
     Set(u64),
     WideSet(Vec<u64>),
-    String(String),
+    /// A string constant's bytes, without a terminating 0C.
+    String(Vec<u8>),
     Nil,
     Aggregate(Vec<u8>),
 }
@@ -64,6 +70,8 @@ pub struct GlobalVar {
     pub qualified_name: String,
     pub ty: M2TypeId,
     pub exported: bool,
+    /// A variable another unit defines: a reference to `name`.
+    pub external: bool,
     pub address: Option<u64>,
     pub span: Span,
 }
@@ -94,6 +102,8 @@ pub struct TypedProc {
     pub return_type: Option<M2TypeId>,
     /// The result is written `: [T]`; see `ProcSig::optional_result`.
     pub optional_result: bool,
+    /// The value a call that omits the optional last parameter passes.
+    pub default_arg: Option<ConstVal>,
     pub locals: Vec<LocalVar>,
     pub body: Vec<TypedStmt>,
     pub except_body: Option<Vec<TypedStmt>>,
@@ -114,12 +124,15 @@ pub struct TypedProgram {
     pub globals: Vec<GlobalVar>,
     pub procs: Vec<TypedProc>,
     pub init_procs: Vec<ProcId>,
+    /// The link names of plain definition modules' declarations defined elsewhere.
+    pub defined_elsewhere: BTreeSet<String>,
     pub finally_procs: Vec<ProcId>,
     pub main_proc: Option<ProcId>,
     pub uses_exceptions: bool,
     pub uses_args: bool,
     pub uses_protection: bool,
     pub uses_termination: bool,
+    pub warnings: Vec<ParseError>,
 }
 
 #[derive(Debug, Clone)]
@@ -213,7 +226,7 @@ pub enum TypedStmtKind {
 /// An ASM statement's template, classified operands and clobbers, as
 /// `Inst::InlineAsm` takes them.
 #[derive(Debug, Clone)]
-pub struct AsmCode(pub(crate) Box<crate::c5::ir::AsmBlock>);
+pub struct AsmCode(pub(crate) Box<crate::badc_codegen::ir::AsmBlock>);
 
 /// An ASM operand: the address of an output or a memory operand, the value
 /// of any other input.
@@ -254,9 +267,10 @@ pub enum ExternPrim {
     FTell,
     FflushStream,
     Sqrt,
-    SqrtF32,
     ExcAllocSource,
     ExcRaise,
+    /// SYSTEM.THROW: raises an exception of the reserved throw source.
+    ExcThrow,
     ExcCurrentNumber,
     ExcCurrentSource,
     ExcIsHandling,
@@ -289,6 +303,8 @@ pub enum Callee {
         sig: super::types::ProcSig,
         is_variadic: bool,
         c_abi: bool,
+        /// Its constant string arguments were read with C's escape sequences.
+        c_escapes: bool,
     },
 }
 
@@ -318,7 +334,7 @@ pub enum OpenDimLen {
 #[derive(Debug, Clone)]
 pub enum OpenArraySource {
     LValue(TypedLValue),
-    StringLit(String),
+    StringLit(Vec<u8>),
     OpenParam(TypedLValue),
     TempExpr(Box<TypedExpr>),
 }
@@ -396,13 +412,15 @@ pub struct TypedExpr {
 #[derive(Debug, Clone)]
 pub enum TypedExprKind {
     Int(i128),
-    Real(f64),
+    Real(crate::badc_codegen::softfloat::F128),
     Char(u32),
     Bool(bool),
     Nil,
-    String(String),
+    String(Vec<u8>),
     ConstAggregate(Vec<u8>),
     ProcAddr(ProcId),
+    /// The code address of a procedure a separately compiled module defines.
+    ForeignProcAddr(String),
     Load(Box<TypedLValue>),
     Call {
         callee: Callee,

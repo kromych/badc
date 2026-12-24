@@ -1,0 +1,5 @@
+DEFINITION MODULE FOR "C" CV;
+PROCEDURE vstr(fill: INTEGER; ...);
+PROCEDURE vints(fill: INTEGER; ...);
+PROCEDURE vpoke(fill: INTEGER; ...);
+END CV.

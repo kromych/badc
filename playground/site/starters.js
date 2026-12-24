@@ -519,6 +519,63 @@ fn int main() {
     return 0;
 }
 `,
+  zig: `// Zig with the bundled std and @import("builtin")
+const std = @import("std");
+const builtin = @import("builtin");
+
+fn fib(n: u32) u64 {
+    var a: u64 = 0;
+    var b: u64 = 1;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const t = a + b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+const limit: u32 = 10;
+
+pub fn main() !void {
+    const out = std.io.getStdOut().writer();
+    if (builtin.os.tag == .linux) {
+        try out.print("Hello from Zig on Linux!\\n", .{});
+    } else {
+        try out.print("Hello from Zig!\\n", .{});
+    }
+    var i: u32 = 0;
+    while (i <= limit) : (i += 1) {
+        try out.print("fib({d:2}) = {d}\\n", .{ i, fib(i) });
+    }
+}
+`,
+  fortran: `! Fortran 90/77 frontend lowering directly to badc SSA and native code
+program fibonacci
+    implicit none
+    integer, parameter :: LIMIT = 10
+    integer :: i
+
+    print '(A)', 'Hello from Fortran 90!'
+    do i = 0, LIMIT
+        print '(A,I2,A,I0)', 'fib(', i, ') = ', fib(i)
+    end do
+contains
+    pure integer(8) function fib(n) result(res)
+        integer, intent(in) :: n
+        integer(8) :: a, b, t
+        integer :: k
+        a = 0_8
+        b = 1_8
+        do k = 1, n
+            t = a + b
+            a = b
+            b = t
+        end do
+        res = a
+    end function fib
+end program fibonacci
+`,
 };
 
 // An example names a `target` only when it is bound to that target's OS; the
@@ -527,6 +584,7 @@ export const EXAMPLES = [
   {
     id: "hello-fib",
     name: "Hello & Fibonacci",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O -Wall",
@@ -539,6 +597,8 @@ export const EXAMPLES = [
       modula2: { files: [{ name: "Fibonacci.mod", content: LANGUAGE_STARTERS.modula2 }] },
       hare: { files: [{ name: "main.ha", content: LANGUAGE_STARTERS.hare }] },
       c3: { files: [{ name: "main.c3", content: LANGUAGE_STARTERS.c3 }] },
+      zig: { files: [{ name: "main.zig", content: LANGUAGE_STARTERS.zig }] },
+      fortran: { files: [{ name: "main.f90", content: LANGUAGE_STARTERS.fortran }] },
       asm: (target) => ({
         files: [{ name: "main.s", content: getAsmStarter(target) }],
         mode: "build",
@@ -551,6 +611,7 @@ export const EXAMPLES = [
   {
     id: "modula2-modules",
     name: "Modula-2 Modules (Main.mod + Stack.def + Stack.mod)",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -627,6 +688,7 @@ END Stack.
   {
     id: "hare-tagged-unions",
     name: "Hare Tagged Unions & Errors",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -689,6 +751,7 @@ export fn main() void = {
   {
     id: "c3-optionals",
     name: "C3 Optionals, Faults & Generic List",
+    group: ["Cross-platform"],
     mode: "run",
     binaryKind: "exe",
     flags: "-O",
@@ -731,6 +794,143 @@ fn int main() {
       },
     ],
   },
+  {
+    id: "zig-comptime-errors",
+    name: "Zig Comptime Generics & Error Unions",
+    group: ["Cross-platform"],
+    mode: "run",
+    binaryKind: "exe",
+    flags: "-O",
+    files: [
+      {
+        name: "comptime_stack.zig",
+        content: `// Comptime generic stack, error unions, tagged unions, and @Vector reduction.
+const std = @import("std");
+
+const StackError = error{ Empty, Full };
+
+fn BoundedStack(comptime T: type, comptime cap: usize) type {
+    return struct {
+        items: [cap]T = undefined,
+        len: usize = 0,
+
+        pub fn push(self: *@This(), v: T) StackError!void {
+            if (self.len >= cap) return error.Full;
+            self.items[self.len] = v;
+            self.len += 1;
+        }
+
+        pub fn pop(self: *@This()) StackError!T {
+            if (self.len == 0) return error.Empty;
+            self.len -= 1;
+            return self.items[self.len];
+        }
+    };
+}
+
+pub fn main() !void {
+    const out = std.io.getStdOut().writer();
+    var stack = BoundedStack(i32, 4){};
+    var i: i32 = 1;
+    while (i <= 5) : (i += 1) {
+        stack.push(i * i) catch {
+            try out.print("stack full at {d}\\n", .{i});
+        };
+    }
+    try out.print("popped:", .{});
+    while (stack.pop()) |v| {
+        try out.print(" {d}", .{v});
+    } else |_| {}
+    try out.print("\\n", .{});
+
+    const a: @Vector(4, i32) = .{ 10, 20, 30, 40 };
+    const b: @Vector(4, i32) = .{ 1, 2, 3, 4 };
+    try out.print("dot = {d}\\n", .{@reduce(.Add, a * b)});
+}
+`,
+      },
+    ],
+  },
+  {
+    id: "fortran-modules",
+    name: "Fortran 90 Modules, Arrays & Linear Algebra",
+    group: ["Cross-platform"],
+    mode: "run",
+    binaryKind: "exe",
+    flags: "-O",
+    files: [
+      {
+        name: "main.f90",
+        content: `! Multi-file Fortran 90: modules, derived types, whole-array ops, MATMUL,
+! DOT_PRODUCT, ALLOCATABLE arrays, and formatted I/O.
+program fortran_demo
+    use linalg_mod, only: vec3, cross, norm2_vec, mat_trace
+    implicit none
+
+    type(vec3) :: u, v, w
+    real(8), allocatable :: a(:,:), b(:,:), c(:,:)
+    real(8) :: vals(6)
+    integer :: i, j
+
+    u = vec3(1.0d0, 2.0d0, 3.0d0)
+    v = vec3(4.0d0, 5.0d0, 6.0d0)
+    w = cross(u, v)
+    print '(A,3(F6.2,1X))', 'u x v = ', w%x, w%y, w%z
+    print '(A,F8.4)', '|u x v| = ', norm2_vec(w)
+
+    allocate(a(3, 3), b(3, 3), c(3, 3))
+    do j = 1, 3
+        do i = 1, 3
+            a(i, j) = dble(i + 2 * j)
+            b(i, j) = dble(4 - i + j)
+        end do
+    end do
+    c = matmul(a, b)
+    print '(A,F8.2)', 'trace(A * B) = ', mat_trace(c)
+    deallocate(a, b, c)
+
+    vals = [(dble(i * i), i = 1, 6)]
+    print '(A,F8.2,A,F8.2)', 'sum(squares) = ', sum(vals), ', dot(1..6, 1..6) = ', &
+        dot_product([(dble(i), i = 1, 6)], [(dble(i), i = 1, 6)])
+end program fortran_demo
+`,
+      },
+      {
+        name: "linalg_mod.f90",
+        content: `module linalg_mod
+    implicit none
+
+    type :: vec3
+        real(8) :: x, y, z
+    end type vec3
+
+contains
+    pure type(vec3) function cross(a, b) result(r)
+        type(vec3), intent(in) :: a, b
+        r%x = a%y * b%z - a%z * b%y
+        r%y = a%z * b%x - a%x * b%z
+        r%z = a%x * b%y - a%y * b%x
+    end function cross
+
+    pure real(8) function norm2_vec(v) result(r)
+        type(vec3), intent(in) :: v
+        r = sqrt(v%x * v%x + v%y * v%y + v%z * v%z)
+    end function norm2_vec
+
+    pure real(8) function mat_trace(m) result(tr)
+        real(8), intent(in) :: m(:,:)
+        integer :: k, n
+        n = min(size(m, 1), size(m, 2))
+        tr = 0.0d0
+        do k = 1, n
+            tr = tr + m(k, k)
+        end do
+    end function mat_trace
+end module linalg_mod
+`,
+      },
+    ],
+  },
 ];
 
 // Precomputed set of every unmodified starter/example source so we never
@@ -764,18 +964,206 @@ export function exampleVariant(ex, lang, target) {
   if (!variant) return null;
   return {
     lang,
-    files: variant.files,
+    files: variant.files || null,
+    bytes: variant.bytes,
     mode: variant.mode || ex.mode,
     binaryKind: variant.binaryKind || ex.binaryKind || "exe",
     flags: variant.flags ?? ex.flags,
   };
 }
 
+/// The version with its `files`, which a version build.py wrote to a file of
+/// its own (`src`) has once that file is read.
+export async function loadExampleVariant(ex, lang, target) {
+  const variant = exampleVariant(ex, lang, target);
+  if (!variant || variant.files) return variant;
+  const own = ex.variants[lang];
+  const url = new URL(own.src, import.meta.url);
+  if (url.protocol === "file:") {
+    const { readFile } = await import("node:fs/promises");
+    own.files = JSON.parse(await readFile(url, "utf8"));
+  } else {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    own.files = await resp.json();
+  }
+  return exampleVariant(ex, lang, target);
+}
+
+/// The order of the example menu's top-level groups.
+const EXAMPLE_GROUP_ORDER = ["Cross-platform", "Playground Graphics", "Linux", "macOS", "Windows", "UEFI"];
+
+/// The example menu's tree, from each example's `group` path (such as
+/// `["Windows", "Drivers"]`): `{ label, path, items, groups, count }` per group.
+export function buildExampleTree(examples = EXAMPLES) {
+  const root = { label: "", path: "", items: [], groups: [], count: 0 };
+  const byPath = new Map([["", root]]);
+
+  function ensureGroup(segments) {
+    let parent = root;
+    let acc = "";
+    for (const seg of segments) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      let node = byPath.get(acc);
+      if (!node) {
+        node = { label: seg, path: acc, items: [], groups: [], count: 0 };
+        byPath.set(acc, node);
+        parent.groups.push(node);
+      }
+      parent = node;
+    }
+    return parent;
+  }
+
+  for (const ex of examples) {
+    const segs = Array.isArray(ex.group) ? ex.group : [];
+    ensureGroup(segs).items.push(ex);
+  }
+
+  const rankGroup = (label) => {
+    const idx = EXAMPLE_GROUP_ORDER.indexOf(label);
+    return idx === -1 ? EXAMPLE_GROUP_ORDER.length : idx;
+  };
+  root.groups.sort((a, b) => rankGroup(a.label) - rankGroup(b.label) || a.label.localeCompare(b.label));
+
+  function tally(node) {
+    let total = node.items.length;
+    for (const child of node.groups) total += tally(child);
+    node.count = total;
+    return total;
+  }
+  tally(root);
+  return root;
+}
+
 /// The languages an example comes in, in the page's order.
 export function exampleLanguages(ex) {
-  return ["c", "modula2", "hare", "c3", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
+  return ["c", "modula2", "hare", "c3", "zig", "fortran", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
 }
 
 export function isStarterSource(src) {
   return src === "" || KNOWN_STARTER_SOURCES.has(src);
+}
+
+function exampleCatalogEntry(ex) {
+  const group = Array.isArray(ex.group) ? ex.group : [];
+  return {
+    id: ex.id,
+    name: ex.name,
+    group,
+    group_path: group.length ? group.join("/") : "root",
+    target: ex.target || "linux-x64",
+    binary_kind: ex.binaryKind || "exe",
+    mode: ex.mode || "run",
+    flags: ex.flags || "-O -Wall",
+    languages: exampleLanguages(ex),
+  };
+}
+
+/**
+ * Search built-in playground examples by keyword query, hierarchical group,
+ * and/or language. Returns ranked catalog entries.
+ */
+export function searchExamples({ query = "", group = "", language = "" } = {}, examples = EXAMPLES) {
+  const wantGroup = String(group || "").trim().toLowerCase();
+  const wantLang = String(language || "").trim().toLowerCase();
+  const q = String(query || "").trim().toLowerCase();
+  const tokens = q ? q.split(/[^a-z0-9_+]+/).filter(Boolean) : [];
+
+  const scored = [];
+  for (const ex of examples) {
+    const entry = exampleCatalogEntry(ex);
+    const gPath = entry.group_path.toLowerCase();
+    if (wantGroup) {
+      if (wantGroup === "root") {
+        if (gPath !== "root") continue;
+      } else if (gPath !== wantGroup && !gPath.startsWith(wantGroup + "/")) {
+        continue;
+      }
+    }
+    if (wantLang && !entry.languages.includes(wantLang)) continue;
+
+    if (!tokens.length) {
+      scored.push({ entry, score: 1 });
+      continue;
+    }
+
+    const idL = entry.id.toLowerCase();
+    const nameL = entry.name.toLowerCase();
+    const hay = [
+      idL,
+      nameL,
+      gPath,
+      entry.target.toLowerCase(),
+      entry.binary_kind.toLowerCase(),
+      entry.languages.join(" "),
+    ].join(" ");
+
+    let score = 0;
+    if (idL === q || nameL === q) {
+      score = 100;
+    } else if (idL.startsWith(q) || nameL.startsWith(q)) {
+      score = 85;
+    } else if (idL.includes(q) || nameL.includes(q)) {
+      score = 72;
+    } else {
+      let matched = 0;
+      let nameHits = 0;
+      for (const tok of tokens) {
+        if (hay.includes(tok)) {
+          matched++;
+          if (idL.includes(tok) || nameL.includes(tok)) nameHits++;
+        }
+      }
+      if (matched === 0) continue;
+      score = matched === tokens.length ? 50 + nameHits * 5 : matched * 10 + nameHits * 3;
+    }
+    scored.push({ entry, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name));
+  return scored.map(({ entry, score }) => (tokens.length ? { ...entry, score } : entry));
+}
+
+/**
+ * Resolve an example by exact ID/name or ranked keyword search.
+ * Returns `{ ok: true, example }` when unambiguously found, or
+ * `{ ok: false, ambiguous, error, matches }` otherwise.
+ */
+export function resolveExampleMatch({ id = "", query = "", group = "", language = "" } = {}, examples = EXAMPLES) {
+  const idClean = String(id || "").trim();
+  const qClean = String(query || "").trim();
+  if (!idClean && !qClean) {
+    return { ok: false, ambiguous: false, error: "Provide an example 'id' or search 'query'.", matches: [] };
+  }
+
+  if (idClean) {
+    const exact = examples.find(
+      (e) => e.id.toLowerCase() === idClean.toLowerCase() || e.name.toLowerCase() === idClean.toLowerCase()
+    );
+    if (exact) return { ok: true, example: exact, matches: [exampleCatalogEntry(exact)] };
+  }
+
+  const matches = searchExamples({ query: qClean || idClean, group, language }, examples);
+  if (!matches.length) {
+    return {
+      ok: false,
+      ambiguous: false,
+      error: `No built-in example matched "${qClean || idClean}".`,
+      matches: [],
+    };
+  }
+  if (
+    matches.length === 1 ||
+    ((matches[0].score ?? 0) >= 70 && (matches[0].score ?? 0) > (matches[1]?.score ?? 0))
+  ) {
+    const found = examples.find((e) => e.id === matches[0].id);
+    return { ok: true, example: found, matches: matches.slice(0, 5) };
+  }
+  return {
+    ok: false,
+    ambiguous: true,
+    error: `Multiple examples matched "${qClean || idClean}": ${matches.slice(0, 6).map((m) => `${m.id} (${m.name})`).join(", ")}. Specify an exact id.`,
+    matches: matches.slice(0, 8),
+  };
 }

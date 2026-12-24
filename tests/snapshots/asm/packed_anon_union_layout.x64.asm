@@ -42,20 +42,17 @@ Disassembly of section .text:
                	movl	$0x3, 0x80(%rsp)
                	movl	$0x8, 0xbc(%rsp)
                	movl	$0x14, 0xc4(%rsp)
-               	movzbq	0x80(%rsp), %rax
-               	cmpl	$0x3, %eax
+               	cmpb	$0x3, 0x80(%rsp)
                	je	<addr>
                	movl	$0xa, %eax
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
-               	movzbq	0xbc(%rsp), %rax
-               	cmpl	$0x8, %eax
+               	cmpb	$0x8, 0xbc(%rsp)
                	je	<addr>
                	movl	$0xb, %eax
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
-               	movzbq	0xc4(%rsp), %rax
-               	cmpl	$0x14, %eax
+               	cmpb	$0x14, 0xc4(%rsp)
                	je	<addr>
                	movl	$0xc, %eax
                	addq	$0x108, %rsp            # imm = 0x108

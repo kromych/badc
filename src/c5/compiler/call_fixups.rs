@@ -23,12 +23,12 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::diag::Code;
-use super::super::error::C5Error;
 use super::super::lexer;
 use super::super::token::Token;
 use super::Compiler;
-use super::types::{is_double_ty, is_float_ty};
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::{is_double_ty, is_float_ty};
 
 impl Compiler {
     /// The relocation of an 8-byte slot at `data_offset` holding `value`,
@@ -39,9 +39,9 @@ impl Compiler {
         data_offset: u64,
         sym_idx: usize,
         value: i64,
-    ) -> crate::c5::program::CodeReloc {
+    ) -> crate::badc_codegen::program::CodeReloc {
         let pc = self.symbols[sym_idx].val;
-        crate::c5::program::CodeReloc {
+        crate::badc_codegen::program::CodeReloc {
             data_offset,
             target_ent_pc: pc as u64,
             addend: value.wrapping_sub(pc),
@@ -165,13 +165,13 @@ impl Compiler {
         }
         let name = format!("__c5_sys_trampoline_{sys_sym_idx}");
         let hash = lexer::hash_name(name.as_bytes());
-        let sym = crate::c5::symbol::Symbol {
+        let sym = crate::badc_codegen::symbol::Symbol {
             name,
             token: Token::Id as i64,
             class: Token::Fun as i64,
             type_: self.symbols[sys_sym_idx].type_,
-            fn_type: crate::c5::symbol::FnType {
-                params: crate::c5::symbol::FnParams {
+            fn_type: crate::badc_codegen::symbol::FnType {
+                params: crate::badc_codegen::symbol::FnParams {
                     types: self.symbols[sys_sym_idx].params().to_vec(),
                     variadic: self.symbols[sys_sym_idx].is_variadic(),
                     ..Default::default()
@@ -222,8 +222,8 @@ impl Compiler {
     /// passes every register class and the stack through
     /// unchanged.
     pub(super) fn emit_sys_trampolines(&mut self) {
-        use crate::c5::codegen::ssa::build::SsaBuilder;
-        use crate::c5::ir::{LoadKind, NO_VALUE};
+        use crate::badc_codegen::ir::{LoadKind, NO_VALUE};
+        use crate::badc_codegen::ssa::build::SsaBuilder;
 
         let entries: Vec<(usize, usize)> = self
             .sys_trampoline_sym
@@ -339,7 +339,12 @@ impl Compiler {
             // This forwarding body is reached only for non-FP-touching
             // bindings (the `touches_fp` shapes take the `tail_ext` path
             // above), so the result is integer-classed.
-            let r = sb.call_ext(binding_idx, arg_vals, crate::c5::ir::FpMask::EMPTY, false);
+            let r = sb.call_ext(
+                binding_idx,
+                arg_vals,
+                crate::badc_codegen::ir::FpMask::EMPTY,
+                false,
+            );
             sb.return_(r);
             let mut func = sb.finish();
             // SsaBuilder doesn't know the ent_pc until the

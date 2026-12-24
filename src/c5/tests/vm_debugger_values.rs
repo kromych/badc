@@ -277,7 +277,7 @@ fn deeply_nested_unions_and_multidim_arrays_stay_bounded() {
         .expand
         .as_ref()
         .expect("depth-3 array should be lazily expandable");
-    let wide = crate::c5::vm::ExpandRef {
+    let wide = crate::badc_backend::vm::ExpandRef {
         unit_idx: aexp.unit_idx,
         type_tag: aexp.type_tag,
         addr: aexp.addr,
@@ -319,7 +319,7 @@ END Cyc.\n";
         .find(|s| s.name == "Cyc.p")
         .expect("Cyc.p symbol");
     assert!(
-        !crate::c5::compiler::types::is_struct_ty(p_sym.type_),
+        !crate::badc_codegen::types::is_struct_ty(p_sym.type_),
         "cyclic pointer tag escaped into struct band: {}",
         p_sym.type_
     );
@@ -334,9 +334,10 @@ END Cyc.\n";
     assert_eq!(pv.value, "NULL");
     let zv = find_var(&vars.globals, "Cyc.z");
     assert_eq!(zv.value, "[]");
-    assert!(
-        vars.globals.iter().all(|g| !g.name.starts_with("__M2")),
-        "internal __M2 stdlib globals leaked: {:?}",
+    assert_eq!(
+        vars.globals.len(),
+        2,
+        "only the two declared globals should be visible: {:?}",
         vars.globals
     );
 }
@@ -379,7 +380,7 @@ export fn main() void = {\n\
         .find(|s| s.name == "g_cyc")
         .expect("g_cyc symbol");
     assert!(
-        !crate::c5::compiler::types::is_struct_ty(cyc_sym.type_),
+        !crate::badc_codegen::types::is_struct_ty(cyc_sym.type_),
         "cyclic pointer tag escaped into struct band: {}",
         cyc_sym.type_
     );
@@ -551,7 +552,7 @@ int main(void) {\n\
     )
     .compile()
     .expect("compile unsized ptr");
-    let pu_pointee = crate::c5::compiler::types::pointee_ty(
+    let pu_pointee = crate::badc_codegen::types::pointee_ty(
         prog.variables
             .iter()
             .find(|v| v.name == "pu")
@@ -563,7 +564,7 @@ int main(void) {\n\
     let _ = udbg.resume(StepMode::Continue, 10_000).unwrap();
     let uvars = udbg.frame_variables(0);
     let arr_addr = find_var(&uvars.globals, "arr").addr.expect("arr addr");
-    let pu_children = udbg.expand_value(&crate::c5::vm::ExpandRef {
+    let pu_children = udbg.expand_value(&crate::badc_backend::vm::ExpandRef {
         unit_idx: 0,
         type_tag: pu_pointee,
         addr: arr_addr,
@@ -630,7 +631,7 @@ fn sve_parameters_are_formal_parameters_in_dwarf() {
     )
     .compile()
     .expect("compile");
-    let info = crate::c5::elf_debug_info(&prog, Target::LinuxAarch64);
+    let info = crate::badc_backend::elf_debug_info(&prog, Target::LinuxAarch64);
     let scale = (info.units.iter())
         .flat_map(|u| u.functions.iter())
         .find(|f| f.name == "scale")
@@ -715,6 +716,8 @@ fn c3_program(sources: &[(&str, &str)]) -> crate::Program {
             default_module: name.trim_end_matches(".c3").to_string(),
             file_name: name.to_string(),
             external_only: false,
+            is_stdlib: false,
+            is_interface: false,
             file: c3::parse(src).expect("parse c3"),
         })
         .collect();
@@ -1069,7 +1072,7 @@ fn int main() {\n\
     IntOp op = &add;\n\
     Ops ops = { &add, 1 };\n\
     int got = op(1, 2) + g_op(3, 4) + ops.op(5, 6) + (int)sl.len + sh.area() + vec[3] + (int)m + (int)u;\n\
-    return got + (opt ?? 0) + (int)f.kind + (a.type == Rect.typeid ? 1 : 0) + (int)text.len;\n\
+    return got + (opt ?? 0) + (int)f.kind + (a.type == Rect::typeid ? 1 : 0) + (int)text.len;\n\
 }\n";
     let mut dbg = debug_c3(src);
     stop_at_in(&mut dbg, "main.c3", 30);

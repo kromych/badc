@@ -9,6 +9,12 @@ use super::script_link::LinkInputCli;
 
 use super::diag::eprint_diagnostic;
 
+/// The C library a hosted executable of `cli`'s target links implicitly, as a
+/// compiler driver's `-lc` does; none for wasm or a freestanding link.
+pub(crate) fn executable_c_library(cli: &Cli) -> Option<badc::TargetCLibrary> {
+    (!cli.target.is_wasm() && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target))
+}
+
 /// The relocation machine `target`'s objects use, for selecting a
 /// universal (fat) Mach-O container's slice.
 pub(crate) fn target_machine(target: Target) -> badc::NativeMachine {
@@ -31,6 +37,9 @@ pub(crate) fn target_platform(target: Target) -> &'static str {
         badc::Target::MacOSAarch64 => "macos",
         badc::Target::LinuxAarch64 | badc::Target::LinuxX64 => "linux",
         badc::Target::WindowsAarch64 | badc::Target::WindowsX64 => "windows",
+        badc::Target::Wasm32 => "wasm32",
+        badc::Target::Wasm64 => "wasm64",
+        badc::Target::Wasm32Wasi | badc::Target::Wasm64Wasi => "wasi",
     }
 }
 
@@ -125,6 +134,34 @@ fn pe_library_spellings(name: &str) -> [String; 7] {
     ]
 }
 
+/// The directories `-framework` searches: the `-F` ones, then the SDK's
+/// `System/Library/Frameworks` and `Library/Frameworks` under a declared
+/// sysroot, as ld64 searches them under `-syslibroot`.
+pub(crate) fn framework_dirs(flags: &[String], sysroot: Option<&std::path::Path>) -> Vec<String> {
+    let mut dirs = flags.to_vec();
+    if let Some(root) = sysroot {
+        let std_dirs = [
+            "System/Library/Frameworks".to_string(),
+            "Library/Frameworks".to_string(),
+        ];
+        dirs.extend(super::paths::existing_dirs(root, &std_dirs));
+    }
+    dirs
+}
+
+/// Locate `-framework <name>`: `<name>.framework` in the first directory
+/// holding one, its `.tbd` text stub preferred over its library as ld64
+/// prefers it.
+pub(crate) fn find_framework(name: &str, dirs: &[String]) -> Option<String> {
+    dirs.iter().find_map(|dir| {
+        let fw = std::path::Path::new(dir).join(format!("{name}.framework"));
+        [fw.join(format!("{name}.tbd")), fw.join(name)]
+            .into_iter()
+            .find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+    })
+}
+
 /// Locate a `-l<name>` library on the search path. Prefers the
 /// unversioned shared library, then a versioned one (shortest match --
 /// the bare SONAME version), then the static archive. ELF spells the
@@ -142,6 +179,13 @@ pub(crate) fn find_library(name: &str, search_paths: &[String], target: Target) 
             .map(|p| p.to_string_lossy().into_owned());
     }
     let fmt = target.binary_format();
+    if fmt == badc::BinaryFormat::Wasm {
+        let archive = format!("lib{name}.a");
+        return (search_paths.iter())
+            .map(|d| std::path::Path::new(d).join(&archive))
+            .find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned());
+    }
     if fmt == badc::BinaryFormat::Pe {
         let names = pe_library_spellings(name);
         return (search_paths.iter())
@@ -376,6 +420,9 @@ pub(crate) fn native_defined_globals(
     if badc::is_mach_o_object(bytes) {
         return badc::mach_o_archive_symbols(bytes).map_err(|e| format!("badc: {path}: {e}"));
     }
+    if badc::is_wasm_object(bytes) {
+        return badc::wasm_archive_symbols(bytes).map_err(|e| format!("badc: {path}: {e}"));
+    }
     let obj = badc::parse_native_object_for(bytes, target_machine(target))
         .map_err(|e| format!("badc: {path}: {e}"))?;
     Ok(obj
@@ -443,6 +490,8 @@ enum Named {
     },
     /// A shared library given by its path, read as `-l` reads one.
     SharedPath(String),
+    /// `-framework <name>`.
+    Framework(String),
 }
 
 /// The positional inputs classified by extension, the libraries `-l`
@@ -522,6 +571,7 @@ impl Inputs {
                     }),
                     LinkMarker::Group(open) => named.push(Named::Input(LinkInput::Group(*open))),
                     LinkMarker::WholeArchive(on) => *whole = *on,
+                    LinkMarker::Framework(name) => named.push(Named::Framework(name.clone())),
                 }
             }
         };
@@ -536,8 +586,16 @@ impl Inputs {
                 "c" | "i" | "" | "s" | "S" | "sx" => InputKind::Source,
                 #[cfg(feature = "modula2")]
                 _ if super::m2::is_modula2_path(a) => InputKind::Source,
+                #[cfg(feature = "hare")]
+                "ha" => InputKind::Source,
                 #[cfg(feature = "c3")]
                 "c3" | "c3i" => InputKind::Source,
+                #[cfg(feature = "zig")]
+                "zig" => InputKind::Source,
+                #[cfg(feature = "zig")]
+                "h" if cli.front.zig_translate_c => InputKind::Source,
+                #[cfg(feature = "fortran")]
+                ext if super::fortran::is_fortran_ext(ext) => InputKind::Source,
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,
@@ -651,6 +709,29 @@ impl Inputs {
                     continue;
                 }
                 Named::Lib { name, whole } => (name, whole),
+                Named::Framework(name) if in_process => refuse(format!("`-framework {name}`")),
+                Named::Framework(name) => {
+                    if cli.target.binary_format() != badc::BinaryFormat::MachO {
+                        eprintln!("badc: error: `-framework {name}` names a Mach-O framework");
+                        std::process::exit(1);
+                    }
+                    let dirs = framework_dirs(&cli.link.framework_paths, cli.sysroot.as_deref());
+                    let Some(path) = find_framework(&name, &dirs) else {
+                        eprintln!(
+                            "badc: error: cannot find framework `{name}` ({} directories \
+                             probed; -F<dir> names a directory, --sysroot=<dir> the SDK)",
+                            dirs.len()
+                        );
+                        std::process::exit(1);
+                    };
+                    if let Err(e) =
+                        ingest_linker_input(self, &path, &search_paths, cli.target, false, 0)
+                    {
+                        eprintln!("badc: error: {e}");
+                        std::process::exit(1);
+                    }
+                    continue;
+                }
                 Named::SharedPath(path) if in_process => refuse(format!("`{path}`")),
                 Named::SharedPath(path) => {
                     if let Err(e) =
@@ -694,6 +775,8 @@ impl Inputs {
                 None => {
                     let spellings: Vec<String> = if let Some(file) = name.strip_prefix(':') {
                         vec![file.to_string()]
+                    } else if cli.target.binary_format() == badc::BinaryFormat::Wasm {
+                        vec![format!("lib{name}.a")]
                     } else if cli.target.binary_format() == badc::BinaryFormat::Pe {
                         pe_library_spellings(&name).into()
                     } else {
@@ -734,8 +817,26 @@ impl Inputs {
             Mode::SharedLibrary => cli.target.binary_format() != badc::BinaryFormat::Elf,
             _ => false,
         };
-        self.target_libc =
-            (hosted && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target));
+        // clang's Darwin driver ends every hosted link with `-lSystem`. Under
+        // a declared sysroot its `usr/lib/libSystem.tbd` resolves the exports
+        // no bundled header declares; without one the bundled list of them
+        // does (`TargetCLibrary::admit_system`).
+        if hosted
+            && !cli.freestanding
+            && cli.target.binary_format() == badc::BinaryFormat::MachO
+            && let Some(root) = &cli.sysroot
+            && let Some(p) = find_library(
+                "System",
+                &sysroot_library_paths(cli.target, root),
+                cli.target,
+            )
+            && !self.shared_lib_paths.contains(&p)
+            && let Err(e) = ingest_linker_input(self, &p, &search_paths, cli.target, false, 0)
+        {
+            eprintln!("badc: error: {e}");
+            std::process::exit(1);
+        }
+        self.target_libc = executable_c_library(cli).filter(|_| hosted);
     }
     /// Append a library name (as from a C3 manifest's `linked-libraries`) to be
     /// resolved on the next [`Self::resolve_libraries`] pass.

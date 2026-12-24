@@ -15,7 +15,7 @@ with a name rather than the generic `S<op0>_<op1>_c<n>_c<m>_<op2>` form.
 
 Usage:
     tools/gen_sysreg_a64.py [--llvm-mc llvm-mc] \
-        --out src/c5/codegen/aarch64/sysreg_a64_table.rs
+        --out src/badc_codegen/aarch64/sysreg_a64_table.rs
 """
 import argparse
 import re

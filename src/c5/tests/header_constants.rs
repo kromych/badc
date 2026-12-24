@@ -68,12 +68,19 @@ const DEPARTURES: &[(&[Target], &str, &str)] = &[
     (WINDOWS, "NTDDI_VERSION", WINDOWS_10),
     (WINDOWS, "MaximumFileInfoByHandleClass", WINDOWS_10),
     (WINDOWS, "REG_LEGAL_OPTION", CURRENT_SDK),
+    (
+        &[Target::LinuxX64, Target::LinuxAarch64, Target::WindowsX64],
+        "math_errhandling",
+        ERREXCEPT,
+    ),
 ];
 
 const FAST16: &str = "the 16-bit fast types are MSVC's int";
 const LONG_DOUBLE: &str = "long double is MSVC's 8-byte double, mingw-w64 gcc's the x87 type";
 const WINDOWS_10: &str = "the headers target Windows 10; mingw-w64 defaults to an earlier version";
 const CURRENT_SDK: &str = "the current SDK's value, which mingw-w64 lags";
+const ERREXCEPT: &str =
+    "sqrt, fabs, floor, ceil and trunc are one instruction, which sets no errno";
 
 /// Constants badc defines as something other than an integer on purpose,
 /// left out of the unit that evaluates the rest.

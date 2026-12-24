@@ -147,6 +147,12 @@ static int __c5_security_init_cookie(void) {
 __declspec(allocate(".CRT$XIAA")) int (*__c5_security_init_cookie_entry)(void) =
     __c5_security_init_cookie;
 
+// MSVC's `/GS` calls this when an index into a local array is out of
+// range: `__fastfail(8)` (FAST_FAIL_RANGE_CHECK_FAILURE), as vcruntime's.
+void __report_rangecheckfailure(void) {
+    __fastfail(8);
+}
+
 // The handler a `/GS` frame's unwind data names. The epilogue checks the
 // cookie, so a dispatch reaching it goes on (`ExceptionContinueSearch`, 1).
 int __GSHandlerCheck(void *record, void *frame, void *context, void *dispatcher) {

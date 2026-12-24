@@ -2,7 +2,7 @@
 //! operation performed in the type of `E1 op E2`, read off the SSA the
 //! walker builds.
 
-use crate::c5::ir::{BinOp, FpCastKind, FunctionSsa, Inst};
+use crate::badc_codegen::ir::{BinOp, FpCastKind, FunctionSsa, Inst};
 use crate::{CompileOptions, Compiler, Target};
 
 const TARGETS: [Target; 5] = [
@@ -15,7 +15,7 @@ const TARGETS: [Target; 5] = [
 
 /// The walker's SSA for `name`, before any pass.
 fn walked(src: &str, name: &str, target: Target) -> FunctionSsa {
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let opts = CompileOptions::default().with_no_entry_point(true);
     let program = Compiler::with_options(src.to_string(), target, opts)
         .compile()

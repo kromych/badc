@@ -34,8 +34,7 @@ Disassembly of section .text:
                	str	w4, [x0, #0x20]
                	subs	w0, w1, #0x2
                	b.ne	<addr>
-               	mov	x0, x4
-               	cmp	w0, #0x1
+               	cmp	w4, #0x1
                	cset	x0, eq
                	cmp	w0, #0x1
                	b.eq	<addr>

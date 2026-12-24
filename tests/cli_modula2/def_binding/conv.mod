@@ -1,0 +1,9 @@
+IMPLEMENTATION MODULE conv;
+FROM SYSTEM IMPORT ADDRESS;
+PROCEDURE strtold (s: ADDRESS; VAR error: BOOLEAN): LONGREAL;
+BEGIN
+  INC(calls); error := FALSE; RETURN 7.0
+END strtold;
+BEGIN
+  calls := 0
+END conv.

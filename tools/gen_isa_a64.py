@@ -2,7 +2,7 @@
 """Generate the badc AArch64 encoder catalog from an instruction-set database.
 
 Reads a machine-readable A64 database (the asmjit `db/isa_aarch64.json` schema)
-and emits `src/c5/codegen/aarch64/isa_a64_table.rs`: a `Form` per instruction
+and emits `src/badc_codegen/aarch64/isa_a64_table.rs`: a `Form` per instruction
 row as a base word plus the field list `super::table::encode` splices operands
 into. The base words -- the encoding facts -- come from the database. The
 operand-to-field mapping is derived by classifying each row's written operand
@@ -22,7 +22,7 @@ derived, not copied: the database is a strong starting point, not ground truth.
 
 Usage:
     tools/gen_isa_a64.py --db /path/to/db/isa_aarch64.json \
-        --out src/c5/codegen/aarch64/isa_a64_table.rs [--residuals]
+        --out src/badc_codegen/aarch64/isa_a64_table.rs [--residuals]
 """
 import argparse, collections, json, re, sys
 

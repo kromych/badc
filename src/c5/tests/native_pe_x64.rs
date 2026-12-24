@@ -399,7 +399,7 @@ fn asm_offsets_below_the_image_base_resolve() {
     for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
         let outcome = build_and_run_with_options(src, "below-base", &[], opts);
         if matches!(outcome, RunOutcome::HostCannotRun) {
-            eprintln!("skip below-base: no PE runner on this host");
+            super::skip("below-base: no PE runner on this host");
             return;
         }
         assert!(outcome.matches(0), "wrong addresses: {outcome:?}");
@@ -438,6 +438,71 @@ fn over_aligned_objects_keep_their_alignment() {
     match output {
         Some(o) => assert_eq!(o.expect("run").status.code(), Some(0), "two units"),
         None => eprintln!("skip overaligned_two_units: no PE runner on this host"),
+    }
+}
+
+/// PE/COFF specification 4.2: the `.lk$*` sections of both units join one
+/// `.lk` section ordered by suffix, then link order, so the `$a` and `$c`
+/// entries bracket both units' `$b` ones, beside a named code section or
+/// none; every section starts where the one before it ends.
+#[test]
+fn grouped_sections_join_their_base_across_units() {
+    let entries = r#"
+        __attribute__((used, section(".lk$c"))) const int lk_last = 0;
+        __attribute__((used, section(".lk$b"))) const int lk_one = 1;
+        __attribute__((used, section(".lk$a"))) const int lk_first = 0;
+        int count(void);
+        CODE
+        int main(void) { return count() + other(); }
+    "#;
+    let counter = r#"
+        extern const int lk_first, lk_last;
+        __attribute__((used, section(".lk$b"))) const int lk_two = 2;
+        int count(void) { return (int)(&lk_last - &lk_first); }
+    "#;
+    let compile = |src: &str| {
+        let opts = crate::CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(src.to_string(), Target::WindowsX64, opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("compile: {e}"))
+    };
+    for code in [
+        "static int other(void) { return 0; }",
+        "__attribute__((section(\"hot_code\"))) int other(void) { return 0; }",
+    ] {
+        let main = compile(&entries.replace("CODE", code));
+        let bytes = super::link_executable_with_runtime_multi(
+            &[&main, &compile(counter)],
+            Target::WindowsX64,
+            NativeOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("link: {e}"));
+        let at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let pe = at(0x3c) as usize;
+        let count = usize::from(u16::from_le_bytes([bytes[pe + 6], bytes[pe + 7]]));
+        let table = pe + 24 + usize::from(u16::from_le_bytes([bytes[pe + 20], bytes[pe + 21]]));
+        let align = at(pe + 24 + 32);
+        let headers: Vec<(&[u8], u32, u32, usize)> = (0..count)
+            .map(|i| table + i * 40)
+            .map(|h| (&bytes[h..h + 8], at(h + 8), at(h + 12), at(h + 20) as usize))
+            .collect();
+        let lk = headers.iter().find(|h| h.0 == b".lk\0\0\0\0\0");
+        let (_, _, _, raw) = lk.unwrap_or_else(|| panic!("no `.lk` section: {code}"));
+        assert_eq!(
+            bytes[*raw..raw + 16],
+            [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]
+        );
+        for w in headers.windows(2) {
+            assert_eq!(w[0].2 + w[0].1.next_multiple_of(align), w[1].2, "{code}");
+        }
+        let path = super::unique_temp_path("badc-pe64-test", "grouped_sections", ".exe");
+        std::fs::write(&path, &bytes).expect("write temp file");
+        let output = run_pe(&path, &[]);
+        let _ = std::fs::remove_file(&path);
+        match output {
+            Some(o) => assert_eq!(o.expect("run").status.code(), Some(3), "{code}"),
+            None => eprintln!("skip grouped_sections: no PE runner on this host"),
+        }
     }
 }
 
@@ -484,7 +549,7 @@ fn windows_crt_open_flags_defined() {
 
 #[test]
 fn cross_unit_thread_local_rebased() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // A cross-unit `extern _Thread_local` on Windows/x86_64 reads the
         // variable at its offset within the merged TLS block. When a padding
         // unit's TLS precedes the definer's, the definer's vars move past
@@ -627,8 +692,8 @@ fn build_pe_bytes(src: &str) -> Vec<u8> {
     // Byte-exact assertions hold only with the full register file; pin
     // the allocator to the full pool so the codegen_test pressure knobs
     // (BADC_MAX_GPR / BADC_MAX_FPR) do not perturb the encoding.
-    crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
-        crate::c5::object::emit_native_single_tu_for_test(
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::WindowsX64,
             NativeOptions::default(),
@@ -744,7 +809,7 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
 #[test]
 fn fixture_parity() {
     if !host_can_run_pe() {
-        eprintln!("skip fixture_parity: no PE runner on this host");
+        super::skip("no PE runner on this host");
         return;
     }
     let failures = super::parity_failures(
@@ -774,7 +839,7 @@ fn fixture_parity() {
 #[test]
 fn atoi_negative_sign_extends() {
     if !host_can_run_pe() {
-        eprintln!("skip atoi_negative_sign_extends: no PE runner on this host");
+        super::skip("no PE runner on this host");
         return;
     }
     let outcome = build_and_run_fixture("atoi_negative.c");
@@ -800,7 +865,9 @@ fn fixture_parity_with_values_crowded_out() {
 /// of `crowd` when it gives them.
 fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
     if !host_can_run_pe() {
-        eprintln!("skip fixture parity ({label}): no PE runner on this host");
+        super::skip(&format!(
+            "fixture parity ({label}): no PE runner on this host"
+        ));
         return;
     }
     let failures = failures_under(NATIVE_PE_X64_FIXTURES, label, optimize, crowd);
@@ -841,7 +908,7 @@ fn failures_under(
 #[test]
 fn badc_fixtures() {
     if !host_can_run_pe() {
-        eprintln!("skip badc_fixtures: no PE runner on this host");
+        super::skip("no PE runner on this host");
         return;
     }
     for (opts, suffix) in [
@@ -860,7 +927,7 @@ fn badc_fixtures() {
 #[test]
 fn original_c4_compiles_and_runs_hello_pe() {
     if !host_can_run_pe() {
-        eprintln!("skip c4 self-host: no PE runner on this host");
+        super::skip("c4 self-host: no PE runner on this host");
         return;
     }
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -914,7 +981,7 @@ fn dll_export_load_unload_reload_cycle() {
     let dll_name = format!("badc-pe64-ansdll-{uniq}.dll");
     // Record the DLL's own name in its export directory, as the CLI
     // does from the `-o` basename.
-    let dll_bytes = super::super::object::emit_native_with_options_named(
+    let dll_bytes = crate::emit::emit_native_with_options_named(
         dll_prog.clone(),
         Target::WindowsX64,
         NativeOptions::new().with_shared_library(),

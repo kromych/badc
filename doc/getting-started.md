@@ -7,6 +7,7 @@ builds need. `badc --help` describes the rest.
 
 * [Install](#install)
 * [First run](#first-run)
+* [Compile for WebAssembly](#compile-for-webassembly)
 * [Output modes](#output-modes)
 * [Options](#options)
 * [Diagnostics](#diagnostics)
@@ -22,9 +23,12 @@ Windows ARM64, named by the tag and the Rust target triple:
 `badc-<tag>-<triple>` (`badc-v0.5.2-x86_64-unknown-linux-gnu.tar.gz`) holds
 the `badc` binary, and `badc-x-<tag>-<triple>` holds `badc-x`, the same
 compiler with the
-[Modula-2, Hare and C3 frontends](additional-frontends.md). Each also holds
-`README.md` and `LICENSE`. The headers and the C runtime are built into the
-binary.
+[Modula-2, Hare, C3, Zig and Fortran frontends](languages.md). Each
+also holds `README.md` and `LICENSE`. The headers and the C runtime are built
+into the binary. A release also carries `SHA256SUMS`, and every archive and
+binary has a build-provenance attestation that ties it to the release
+workflow's run: `gh attestation verify <file> --repo kromych/badc` checks
+it.
 
 With Rust installed, build from a clone or from crates.io:
 
@@ -35,8 +39,9 @@ cargo install badc --features full       # from crates.io
 
 The `badc` binary requires the `full` feature. The default feature set builds
 only the library: the compiler, the optimizer, the interpreter, and the JIT,
-without the object writers and the linker. `--features "full modula2 hare c3"`
-builds the compiler `badc-x` ships.
+without the object writers and the linker.
+`--features "full modula2 hare c3 zig fortran"` builds the compiler `badc-x`
+ships.
 
 ## First run
 
@@ -76,7 +81,8 @@ Hello 123
 ```
 
 The executable goes next to the source and takes its name: `hello` for the
-macOS and Linux targets, `hello.exe` for the Windows targets. `-o <path>`
+macOS and Linux targets, `hello.exe` for the Windows targets, and `hello.wasm`
+for the WebAssembly targets. `-o <path>`
 names another file, and `-q` drops the `info: wrote file` line.
 
 A call to a standard library function that no header declared makes badc
@@ -96,12 +102,50 @@ info: wrote file hello for target macos-aarch64
 
 `-fno-builtin` turns this off.
 
+## Compile for WebAssembly
+
+To run the same `hello.c` in a WASI Preview 1 runtime, compile it with the
+bundled startup code and C library.
+
+```sh
+badc --target=wasm32-wasi hello.c -o hello.wasm
+```
+
+For a module whose functions a host calls directly, use a freestanding
+target and `--no-entry`. For example, save this as `add.zig`.
+
+```zig
+export fn add(a: i32, b: i32) i32 {
+    return a +% b;
+}
+```
+
+Use the release's `badc-x` for [Zig](../src/zig/README.md), or use
+`target/release/badc` after `cargo build --release --features "full zig"`.
+
+```sh
+badc-x --target=wasm32 --no-entry add.zig -o add.wasm
+```
+
+To call the exported function from Node.js, save this as `run.mjs` beside
+`add.wasm` and run `node run.mjs`. It prints `42`.
+
+```js
+import { readFile } from "node:fs/promises";
+const { instance } = await WebAssembly.instantiate(await readFile("add.wasm"));
+console.log(instance.exports.add(20, 22));
+```
+
+For 64-bit pointers, use `wasm64-wasi` or `wasm64` with an engine that
+supports 64-bit memories and tables. See [WebAssembly and WASI](native-compilation.md#webassembly-and-wasi).
+
 ## Output modes
 
 | option | result |
 |---|---|
-| (none) | an executable: Mach-O, ELF or PE32+ |
-| `-c` | an object file per source; badc writes ELF64 relocatable objects for every target |
+| (none) | an executable: Mach-O, ELF, PE32+, or WebAssembly (`.wasm`) |
+| `-c` | an object file per source: an ELF64 relocatable object for a native target, a relocatable WebAssembly module for a WebAssembly target |
+| `-S` | an assembly listing for a native target or WebAssembly text (WAT) for a WebAssembly target |
 | `--shared` | a shared library: `.dylib`, `.so` or `.dll` |
 | `--ar -o <lib>.a <inputs>` | an archive of the compiled sources and the objects |
 | `-E` | the preprocessed source, on stdout or to `-o` |
@@ -119,7 +163,7 @@ that run the program.
 
 | option | effect |
 |---|---|
-| `--target=<target>` | `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64` or `windows-arm64`; the default is the host |
+| `--target=<target>` | `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, `windows-arm64`, `wasm32`, `wasm32-wasi`, `wasm64`, or `wasm64-wasi`; the default is the host |
 | `-O` | run the SSA optimizer and define `__OPTIMIZE__`, not `NDEBUG`; `-O1` to `-O3`, `-Os`, `-Oz`, `-Ofast` and `-Og` mean the same, `-O0` turns it off |
 | `-g` | write DWARF debug information |
 | `-fsanitize=<checks>` | insert run-time checks for undefined behavior; `undefined` names every check badc implements ([the list](std-conformance.md#command-line-compatibility)) |
@@ -128,6 +172,7 @@ that run the program.
 | `-D NAME[=VALUE]`, `-U NAME` | define or undefine a macro |
 | `-I <dir>`, `-iquote <dir>`, `-isystem <dir>`, `-include <file>` | header search and forced includes |
 | `-L <dir>`, `-l <name>` | library search path and library |
+| `-F <dir>`, `-framework <name>` | Mach-O framework search path and framework, linked as ld64 links one |
 | `-M`, `-MM`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | make dependency rules; also `-Wp,-MD,<file>` and `-Wp,-MMD,<file>` |
 | `-H`, `--show-includes` | print the path of every included header to stderr |
 | `--gnu` | define the GNU C identity macros (`__GNUC__` and the rest); off by default |
@@ -140,6 +185,7 @@ that run the program.
 | `-q` | drop the `info: compiling` and `info: wrote file` lines |
 | `-v` | print the version and configuration to stderr and go on with the build; `--version` prints them and exits |
 | `--track-pointers`, `--trace` | interpreter options; `--interp` only |
+| `@<file>` | the arguments `<file>` holds, in place, as GCC and clang read response files: nested files expand, an unreadable one stays an argument; the quoting is GNU's on every host, and `--rsp-quoting=windows` takes `CommandLineToArgvW`'s |
 
 Options may come before or after the inputs. Under `--jit` and `--interp`,
 every argument after the source goes to the program, as for `tcc -run`,
@@ -208,6 +254,10 @@ Process 52314 stopped
 (int) a = 123
 ```
 
+On macOS a `-g` link writes the DWARF to the image's dSYM bundle beside it
+(`hello` gets `hello.dSYM`), in the layout `dsymutil` gives one; lldb and the
+stack traces of Zig programs find it by the image's UUID.
+
 On the Windows targets the DWARF sections are in the PE image, and a `-g` link
 also writes the program database beside it (`hello.exe` gets `hello.pdb`),
 which the image's debug directory names by its absolute path. The PDB holds
@@ -215,6 +265,10 @@ the CodeView types, the procedures with their locals relative to the frame or
 stack pointer, the line tables, and the global and public symbols of every
 unit the image carries DWARF for. `--strip-debug` (`-Wl,-S`) drops both. The
 driver's own `-S` writes the assembly listing of the object `-c` would write.
+
+On the WebAssembly targets `-g` writes DWARF 4 in the module's custom
+sections, `--strip-debug` drops them, and `-S` writes the module as WAT
+([WebAssembly and WASI](native-compilation.md#webassembly-and-wasi)).
 
 Under `-O`, x86-64 code keeps no frame pointer: debuggers unwind through the
 call-frame information, on Windows through the unwind codes, and a profiler
@@ -230,6 +284,10 @@ These help when badc itself is the suspect:
   placement of each value to stderr before lowering.
 * `--verify-ssa` checks the SSA form after each pass and stops at the first
   pass that breaks it. A debug build of badc always checks.
+* `--backend-threads=N` runs a lowering's per-function work on at most N
+  threads of the `--jobs` budget, even for a small unit, and
+  `--backend-threads=1` keeps it on one. The output is the same for every N,
+  so a difference between two counts is a defect.
 * A badc built with the `codegen_test` feature prints each function's SSA
   after every pass whose name contains `BADC_DUMP_AFTER` (`all` for every
   pass), for the functions `BADC_DUMP_FN` names, comma-separated: the first

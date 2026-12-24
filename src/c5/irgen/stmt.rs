@@ -42,7 +42,7 @@ impl<'a> Walker<'a> {
                 // whole statement: the seal's own trap is the code the
                 // intrinsic would emit, so the statement is the seal.
                 if let Expr::Intrinsic { kind, .. } = self.ast.expr(e)
-                    && *kind == crate::c5::op::Intrinsic::Trap as i64
+                    && *kind == crate::badc_codegen::op::Intrinsic::Trap as i64
                 {
                     // Under `-fsanitize=unreachable`, its handler's call first.
                     let check = self.ast.checks.get(&e).copied();
@@ -62,7 +62,9 @@ impl<'a> Walker<'a> {
                     if matches!(self.ast.expr(*callee), Expr::Ident { sym, .. }
                         if self.symbols.get(*sym as usize).is_some_and(|s| s.is_noreturn)));
                 let noreturn_intrinsic = match self.ast.expr(e) {
-                    Expr::Intrinsic { kind, .. } => crate::c5::op::Intrinsic::is_noreturn(*kind),
+                    Expr::Intrinsic { kind, .. } => {
+                        crate::badc_codegen::op::Intrinsic::is_noreturn(*kind)
+                    }
                     Expr::MsIntrinsic { op, .. } => op.is_noreturn(),
                     _ => false,
                 };
@@ -280,7 +282,9 @@ impl<'a> Walker<'a> {
         blk: Option<BlockId>,
         body: StmtId,
     ) -> Result<bool, WalkError> {
-        if let Some(blk) = blk {
+        if let Some(blk) = blk
+            && b.current_block() != Some(blk)
+        {
             if b.is_block_open() {
                 b.jmp(blk);
             }
@@ -351,6 +355,76 @@ impl<'a> Walker<'a> {
         true
     }
 
+    /// Compact bit-test dispatcher for switches with at most three distinct
+    /// non-default targets spanning fewer than 64 values (`active >= distinct + 2`):
+    /// one unsigned range check plus `(mask >> idx) & 1` per multi-case group.
+    fn emit_switch_bit_test(
+        &mut self,
+        b: &mut SsaBuilder,
+        disc: ValueId,
+        cases: &[(i64, BlockId)],
+        deflt: BlockId,
+    ) -> bool {
+        let active: alloc::vec::Vec<(i64, BlockId)> = cases
+            .iter()
+            .copied()
+            .filter(|&(_, blk)| blk != deflt)
+            .collect();
+        if active.len() < 3 {
+            return false;
+        }
+        let lo = active[0].0;
+        let hi = active[active.len() - 1].0;
+        let span = (hi as u64).wrapping_sub(lo as u64);
+        if span >= 64 {
+            return false;
+        }
+        let mut groups: alloc::vec::Vec<(BlockId, u64)> = alloc::vec::Vec::new();
+        for &(val, blk) in &active {
+            let bit = 1u64 << (val as u64).wrapping_sub(lo as u64);
+            if let Some(entry) = groups.iter_mut().find(|(t, _)| *t == blk) {
+                entry.1 |= bit;
+            } else {
+                if groups.len() >= 3 {
+                    return false;
+                }
+                groups.push((blk, bit));
+            }
+        }
+        if active.len() < groups.len() + 2 {
+            return false;
+        }
+        groups.sort_by_key(|&(_, mask)| core::cmp::Reverse(mask.count_ones()));
+        let idx = if lo != 0 {
+            b.binop_imm(BinOp::Sub, disc, lo)
+        } else {
+            disc
+        };
+        let inb = b.binop_imm(BinOp::Ult, idx, span as i64 + 1);
+        let check = b.new_block();
+        b.branch_zero(inb, deflt, check);
+        b.switch_to(check);
+        for (i, &(tgt, mask)) in groups.iter().enumerate() {
+            let miss = if i + 1 < groups.len() {
+                b.new_block()
+            } else {
+                deflt
+            };
+            let hit = if mask.count_ones() == 1 {
+                b.binop_imm(BinOp::Eq, idx, mask.trailing_zeros() as i64)
+            } else {
+                let m = b.imm(mask as i64);
+                let shifted = b.binop(BinOp::Shru, m, idx);
+                b.binop_imm(BinOp::And, shifted, 1)
+            };
+            b.branch_nonzero(hit, tgt, miss);
+            if i + 1 < groups.len() {
+                b.switch_to(miss);
+            }
+        }
+        true
+    }
+
     /// Emit a balanced binary search over a sorted, distinct case list
     /// as the switch dispatcher, closing the block it entered open.
     /// Internal nodes branch on `lt_op`; a leaf tests equality and falls
@@ -363,6 +437,9 @@ impl<'a> Walker<'a> {
         lt_op: BinOp,
         deflt: BlockId,
     ) {
+        if self.emit_switch_bit_test(b, disc, cases, deflt) {
+            return;
+        }
         match cases {
             [] => b.jmp(deflt),
             [(val, blk)] => {
@@ -420,7 +497,9 @@ impl<'a> Walker<'a> {
             let next = b.new_block();
             b.branch_nonzero(high_eq, hit, next);
             b.switch_to(hit);
-            if !self.jump_tables || !self.emit_switch_table(b, d.0, &low, deflt) {
+            if !self.emit_switch_bit_test(b, d.0, &low, deflt)
+                && (!self.jump_tables || !self.emit_switch_table(b, d.0, &low, deflt))
+            {
                 self.emit_switch_search(b, d.0, &low, BinOp::Ult, deflt);
             }
             b.switch_to(next);
@@ -437,6 +516,16 @@ impl<'a> Walker<'a> {
         stmt_id: StmtId,
         labels: &mut SwitchLabels,
     ) {
+        self.collect_switch_cases_shared(b, stmt_id, labels, None);
+    }
+
+    fn collect_switch_cases_shared(
+        &mut self,
+        b: &mut SsaBuilder,
+        stmt_id: StmtId,
+        labels: &mut SwitchLabels,
+        shared: Option<BlockId>,
+    ) -> Option<BlockId> {
         match self.ast.stmt(stmt_id) {
             Stmt::Case { val, hi, body } => {
                 let val = *val;
@@ -445,47 +534,63 @@ impl<'a> Walker<'a> {
                 // A range `case lo ... hi` reserves one block, looked up
                 // by `lo`, and dispatches through an explicit `lo <=
                 // disc <= hi` test, so a range spanning millions of
-                // values needs no per-value expansion.
-                let blk = b.new_block();
+                // values needs no per-value expansion. Stacked labels
+                // (nested or separated by an empty body) share one block.
+                let blk = shared.unwrap_or_else(|| b.new_block());
                 if val != hi {
                     labels.ranges.push((val, hi, blk));
-                } else if let hashbrown::hash_map::Entry::Vacant(e) = labels.block_of.entry(val) {
+                } else if let crate::hash::Entry::Vacant(e) = labels.block_of.entry(val) {
                     e.insert(blk);
                     labels.cases.push((val, blk));
                 }
-                self.collect_switch_cases(b, body, labels);
+                if matches!(self.ast.stmt(body), Stmt::Compound(items) if items.is_empty()) {
+                    return Some(blk);
+                }
+                self.collect_switch_cases_shared(b, body, labels, Some(blk))
             }
             Stmt::Default { body } => {
                 let body = *body;
-                if labels.default.is_none() {
-                    labels.default = Some(b.new_block());
+                let blk = match labels.default {
+                    Some(existing) => existing,
+                    None => {
+                        let blk = shared.unwrap_or_else(|| b.new_block());
+                        labels.default = Some(blk);
+                        blk
+                    }
+                };
+                if matches!(self.ast.stmt(body), Stmt::Compound(items) if items.is_empty()) {
+                    return Some(blk);
                 }
-                self.collect_switch_cases(b, body, labels);
+                self.collect_switch_cases_shared(b, body, labels, Some(blk))
             }
             Stmt::Compound(items) => {
                 let items = items.clone();
+                let mut carry = None;
                 for s in items {
-                    self.collect_switch_cases(b, s, labels);
+                    carry = self.collect_switch_cases_shared(b, s, labels, carry);
                 }
+                None
             }
             Stmt::If { then_s, else_s, .. } => {
                 let then_s = *then_s;
                 let else_s = *else_s;
-                self.collect_switch_cases(b, then_s, labels);
+                self.collect_switch_cases_shared(b, then_s, labels, None);
                 if let Some(e) = else_s {
-                    self.collect_switch_cases(b, e, labels);
+                    self.collect_switch_cases_shared(b, e, labels, None);
                 }
+                None
             }
             Stmt::While { body, .. }
             | Stmt::DoWhile { body, .. }
             | Stmt::For { body, .. }
             | Stmt::Labeled { body, .. } => {
                 let body = *body;
-                self.collect_switch_cases(b, body, labels);
+                self.collect_switch_cases_shared(b, body, labels, None);
+                None
             }
             // A nested switch owns its own case labels; every other
             // statement carries none.
-            _ => {}
+            _ => None,
         }
     }
 
@@ -821,8 +926,7 @@ impl<'a> Walker<'a> {
                 Some(self.int128_materialize(b, pair))
             } else if self.ret_in_regs && is_long_double_scalar(self.scalar_return_ty) {
                 // A `long double` returned as its image.
-                let v = self.walk_copy_operand(b, e)?;
-                Some(self.long_double_image(b, v, self.scalar_return_ty))
+                Some(self.walk_copy_operand(b, e)?)
             } else {
                 None
             };
@@ -843,7 +947,12 @@ impl<'a> Walker<'a> {
             // caller's result-temp address in slot 2. `return s;` copies
             // the struct into it and returns it, so the call site has a
             // stable value to chain from.
-            let out_ptr = b.load_local(2, LoadKind::I64);
+            let ptr_load = if self.target.ptr_width_bytes() == 4 {
+                LoadKind::U32
+            } else {
+                LoadKind::I64
+            };
+            let out_ptr = b.load_local(2, ptr_load);
             let src = match widened {
                 Some(addr) => addr,
                 None => self.walk_copy_operand(b, e)?,
@@ -851,11 +960,15 @@ impl<'a> Walker<'a> {
             if self.return_struct_size > 0 {
                 // The out-pointer is the caller's result temp, so
                 // only the returned type's own alignment holds.
-                let align = match widened {
-                    Some(_) => self.struct_align(self.scalar_return_ty),
-                    None => expr_ty(self.ast.expr(e))
-                        .map(|t| self.struct_align(t))
-                        .unwrap_or(1),
+                let align = if is_long_double_scalar(self.scalar_return_ty) {
+                    self.target.long_double().align() as u32
+                } else {
+                    match widened {
+                        Some(_) => self.struct_align(self.scalar_return_ty),
+                        None => expr_ty(self.ast.expr(e))
+                            .map(|t| self.struct_align(t))
+                            .unwrap_or(1),
+                    }
                 };
                 if self.expr_is_volatile(e) {
                     let size = self.return_struct_size;
@@ -1188,7 +1301,9 @@ impl<'a> Walker<'a> {
                 sorted.sort_by_key(|p| p.0);
             }
             let lt_op = if disc_unsigned { BinOp::Ult } else { BinOp::Lt };
-            if !self.jump_tables || !self.emit_switch_table(b, disc_val, &sorted, deflt) {
+            if !self.emit_switch_bit_test(b, disc_val, &sorted, deflt)
+                && (!self.jump_tables || !self.emit_switch_table(b, disc_val, &sorted, deflt))
+            {
                 self.emit_switch_search(b, disc_val, &sorted, lt_op, deflt);
             }
         }

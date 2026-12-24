@@ -55,15 +55,16 @@ impl ReachableSet {
             let is_root = !f.is_stdlib
                 || f.is_exported
                 || f.init_priority.is_some()
-                || f.is_finalizer
+                || f.finalizer_priority.is_some()
                 || (test_mode && f.is_test);
             if is_root {
                 ctx.enqueue_fn(f.id);
             }
         }
-        // 2. Seed root globals (all non-stdlib globals and exported globals).
+        // 2. Seed root globals: the named non-stdlib globals and the exported
+        // ones. A compiler-made global is live only through a reference.
         for g in &typed.globals {
-            if !g.is_stdlib || g.is_exported {
+            if (!g.is_stdlib && !g.artificial) || g.is_exported {
                 ctx.enqueue_glob(g.id);
             }
         }
@@ -109,6 +110,24 @@ impl ReachableSet {
     }
 }
 
+/// The globals `expr` names, by value or by address.
+pub(crate) fn globals_named_by(typed: &TypedProgram, expr: &TypedExpr) -> BTreeSet<GlobalId> {
+    let mut ctx = DceCtx {
+        typed,
+        extern_fn_ids: BTreeSet::new(),
+        reachable: ReachableSet {
+            fns: BTreeSet::new(),
+            extern_fns: BTreeSet::new(),
+            globals: BTreeSet::new(),
+        },
+        fn_queue: VecDeque::new(),
+        glob_queue: VecDeque::new(),
+        live_iface_hashes: BTreeSet::new(),
+    };
+    ctx.walk_expr(expr);
+    ctx.reachable.globals
+}
+
 impl DceCtx<'_> {
     fn enqueue_fn(&mut self, fid: FnId) {
         if self.extern_fn_ids.contains(&fid) {
@@ -128,7 +147,7 @@ impl DceCtx<'_> {
         match cv {
             ConstVal::GlobalAddr { gid, .. }
             | ConstVal::GlobalSlice { gid, .. }
-            | ConstVal::GlobalValue(gid) => {
+            | ConstVal::GlobalValue { gid, .. } => {
                 if *gid != u32::MAX {
                     self.enqueue_glob(GlobalId(*gid));
                 }
@@ -374,8 +393,8 @@ impl DceCtx<'_> {
                 }
             }
             TypedExprKind::StructLit { fields } => {
-                for (_, _, fe) in fields {
-                    self.walk_expr(fe);
+                for fi in fields {
+                    self.walk_expr(&fi.value);
                 }
             }
             TypedExprKind::ArrayLit(elems) | TypedExprKind::Builtin { args: elems, .. } => {

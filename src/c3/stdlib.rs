@@ -47,209 +47,719 @@ macro void printn(x = "") {
     $endif
 }
 
-fn void __c3_format_out(String fmt, any[] args) {
-    usz arg_i = 0;
-    usz i = 0;
-    while (i < fmt.len) {
-        char c = fmt.ptr[i];
-        if (c != '%' || i + 1 >= fmt.len) {
-            putchar((int)c);
-            i++;
-            continue;
-        }
-        if (fmt.ptr[i + 1] == '%') {
-            putchar('%');
-            i += 2;
-            continue;
-        }
-        usz start = i;
-        i++;
-        while (i < fmt.len) {
-            char ch = fmt.ptr[i];
-            if (ch == '-' || ch == '+' || ch == ' ' || ch == '#' || ch == '0'
-                || ch == '.' || (ch >= '0' && ch <= '9')) {
-                i++;
-            } else {
-                break;
-            }
-        }
-        usz prefix_end = i;
-        while (i < fmt.len && (fmt.ptr[i] == 'l' || fmt.ptr[i] == 'h' || fmt.ptr[i] == 'z')) {
-            i++;
-        }
-        if (i >= fmt.len) {
-            for (usz k = start; k < fmt.len; k++) { putchar((int)fmt.ptr[k]); }
-            break;
-        }
-        char conv = fmt.ptr[i];
-        i++;
-        if (arg_i >= args.len) {
-            for (usz k = start; k < i; k++) { putchar((int)fmt.ptr[k]); }
-            continue;
-        }
-        any arg = args[arg_i];
-        arg_i++;
-        char[32] spec;
-        usz sp = 0;
-        for (usz k = start; k < prefix_end && sp < 26; k++) {
-            spec[sp++] = fmt.ptr[k];
-        }
-        if (conv == 's') {
-            if (arg.ptr == null) {
-                spec[sp++] = 's';
-                spec[sp] = 0;
-                __c3_libc_printf(&spec[0], "(null)");
-            } else if (arg.type == String.typeid) {
-                String* sv = (String*)arg.ptr;
-                if (sp == 1) {
-                    print(*sv);
-                } else {
-                    // Check for explicit `.N` precision in spec and clamp `sv.len` to it.
-                    usz out_len = sv.len;
-                    usz dot_pos = sp;
-                    for (usz k = 1; k < sp; k++) {
-                        if (spec[k] == '.') {
-                            dot_pos = k;
-                            usz prec = 0;
-                            for (usz j = k + 1; j < sp; j++) {
-                                if (spec[j] >= '0' && spec[j] <= '9') {
-                                    prec = prec * 10 + (usz)(spec[j] - '0');
-                                }
-                            }
-                            if (prec < out_len) out_len = prec;
-                            break;
-                        }
-                    }
-                    sp = dot_pos;
-                    spec[sp++] = '.';
-                    spec[sp++] = '*';
-                    spec[sp++] = 's';
-                    spec[sp] = 0;
-                    __c3_libc_printf(&spec[0], (int)out_len, sv.ptr);
-                }
-            } else if (arg.type == int.typeid) {
-                __c3_libc_printf("%d", *(int*)arg.ptr);
-            } else if (arg.type == long.typeid) {
-                __c3_libc_printf("%lld", *(long*)arg.ptr);
-            } else if (arg.type == uint.typeid) {
-                __c3_libc_printf("%u", *(uint*)arg.ptr);
-            } else if (arg.type == ulong.typeid) {
-                __c3_libc_printf("%llu", *(ulong*)arg.ptr);
-            } else if (arg.type == double.typeid) {
-                __c3_libc_printf("%g", *(double*)arg.ptr);
-            } else if (arg.type == float.typeid) {
-                __c3_libc_printf("%g", (double)(*(float*)arg.ptr));
-            } else if (arg.type == bool.typeid) {
-                print(*(bool*)arg.ptr ? "true" : "false");
-            } else if (arg.type == char*.typeid || arg.type == ZString.typeid) {
-                char* cstr = *(char**)arg.ptr;
-                spec[sp++] = 's';
-                spec[sp] = 0;
-                __c3_libc_printf(&spec[0], cstr != null ? cstr : "(null)");
-            } else {
-                spec[sp++] = 's';
-                spec[sp] = 0;
-                __c3_libc_printf(&spec[0], (char*)arg.ptr);
-            }
-        } else if (conv == 'd' || conv == 'i') {
-            long val = 0;
-            if (arg.ptr != null) {
-                if (arg.type == int.typeid) { val = (long)(*(int*)arg.ptr); }
-                else if (arg.type == long.typeid) { val = *(long*)arg.ptr; }
-                else if (arg.type == short.typeid) { val = (long)(*(short*)arg.ptr); }
-                else if (arg.type == ichar.typeid) { val = (long)(*(ichar*)arg.ptr); }
-                else if (arg.type == char.typeid) { val = (long)(*(char*)arg.ptr); }
-                else if (arg.type == uint.typeid) { val = (long)(*(uint*)arg.ptr); }
-                else if (arg.type == ulong.typeid) { val = (long)(*(ulong*)arg.ptr); }
-                else if (arg.type == ushort.typeid) { val = (long)(*(ushort*)arg.ptr); }
-                else if (arg.type == bool.typeid) { val = *(bool*)arg.ptr ? 1L : 0L; }
-                else { val = (long)(*(int*)arg.ptr); }
-            }
-            spec[sp++] = 'l';
-            spec[sp++] = 'l';
-            spec[sp++] = conv;
-            spec[sp] = 0;
-            __c3_libc_printf(&spec[0], val);
-        } else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
-            ulong val = 0;
-            if (arg.ptr != null) {
-                if (arg.type == uint.typeid) { val = (ulong)(*(uint*)arg.ptr); }
-                else if (arg.type == ulong.typeid) { val = *(ulong*)arg.ptr; }
-                else if (arg.type == int.typeid) { val = (ulong)(uint)(*(int*)arg.ptr); }
-                else if (arg.type == long.typeid) { val = (ulong)(*(long*)arg.ptr); }
-                else if (arg.type == ushort.typeid) { val = (ulong)(*(ushort*)arg.ptr); }
-                else if (arg.type == short.typeid) { val = (ulong)(ushort)(*(short*)arg.ptr); }
-                else if (arg.type == char.typeid) { val = (ulong)(*(char*)arg.ptr); }
-                else if (arg.type == ichar.typeid) { val = (ulong)(char)(*(ichar*)arg.ptr); }
-                else if (arg.type == bool.typeid) { val = *(bool*)arg.ptr ? 1UL : 0UL; }
-                else { val = (ulong)(*(uint*)arg.ptr); }
-            }
-            spec[sp++] = 'l';
-            spec[sp++] = 'l';
-            spec[sp++] = conv;
-            spec[sp] = 0;
-            __c3_libc_printf(&spec[0], val);
-        } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') {
-            double val = 0.0;
-            if (arg.ptr != null) {
-                if (arg.type == double.typeid) { val = *(double*)arg.ptr; }
-                else if (arg.type == float.typeid) { val = (double)(*(float*)arg.ptr); }
-                else if (arg.type == int.typeid) { val = (double)(*(int*)arg.ptr); }
-                else if (arg.type == long.typeid) { val = (double)(*(long*)arg.ptr); }
-            }
-            spec[sp++] = conv;
-            spec[sp] = 0;
-            __c3_libc_printf(&spec[0], val);
-        } else if (conv == 'c') {
-            int chv = 0;
-            if (arg.ptr != null) {
-                if (arg.type == char.typeid) { chv = (int)(*(char*)arg.ptr); }
-                else if (arg.type == ichar.typeid) { chv = (int)(*(ichar*)arg.ptr); }
-                else if (arg.type == short.typeid) { chv = (int)(*(short*)arg.ptr); }
-                else if (arg.type == ushort.typeid) { chv = (int)(*(ushort*)arg.ptr); }
-                else if (arg.type == long.typeid) { chv = (int)(*(long*)arg.ptr); }
-                else if (arg.type == ulong.typeid) { chv = (int)(*(ulong*)arg.ptr); }
-                else { chv = *(int*)arg.ptr; }
-            }
-            putchar(chv);
-        } else if (conv == 'b') {
-            bool bv = false;
-            if (arg.ptr != null) {
-                if (arg.type == bool.typeid) { bv = *(bool*)arg.ptr; }
-                else if (arg.type == int.typeid || arg.type == uint.typeid) { bv = *(int*)arg.ptr != 0; }
-                else if (arg.type == long.typeid || arg.type == ulong.typeid) { bv = *(long*)arg.ptr != 0; }
-                else if (arg.type == short.typeid || arg.type == ushort.typeid) { bv = *(short*)arg.ptr != 0; }
-                else if (arg.type == char.typeid || arg.type == ichar.typeid) { bv = *(char*)arg.ptr != 0; }
-                else { bv = *(bool*)arg.ptr; }
-            }
-            print(bv ? "true" : "false");
-        } else if (conv == 'p') {
-            // A pointer passed to `any...` is the `any`'s own `ptr`. The C3
-            // library's formatter writes it as lowercase hex digits after
-            // `0x`, zero-padded to the field width, and a null pointer as
-            // `0`, on every host.
-            ulong pv = (ulong)(uptr)arg.ptr;
-            int width = 0;
-            for (usz k = 1; k < sp && spec[k] != '.'; k++) {
-                if (spec[k] >= '0' && spec[k] <= '9') { width = width * 10 + (int)(spec[k] - '0'); }
-            }
-            if (pv == 0) {
-                for (int k = 1; k < width; k++) { putchar('0'); }
-                putchar('0');
-            } else {
-                __c3_libc_printf("0x%0*llx", width, pv);
-            }
-        } else {
-            for (usz k = start; k < i; k++) { putchar((int)fmt.ptr[k]); }
-        }
+// The C3 library's printf formatting: conversions, flags and per-type
+// dispatch follow std::io::Formatter; floats print their exact decimal
+// expansion rounded half to even, as musl's printf does.
+struct FmtState @private {
+    bool left;
+    bool plus;
+    bool space;
+    bool zeropad;
+    bool hash;
+    bool upper;
+    bool has_prec;
+    bool dry;
+    int width;
+    int prec;
+    long count;
+}
+
+fn void FmtState.put(&self, char c) @private {
+    self.count++;
+    if (!self.dry) putchar((int)c);
+}
+
+fn void FmtState.pad(&self, char c, long width, long len) @private {
+    for (long i = len; i < width; i++) self.put(c);
+}
+
+fn void FmtState.substr(&self, String s) @private {
+    int prec = self.prec;
+    foreach (c : s) {
+        if ((c & 0xC0) != 0x80 && self.has_prec && !prec--) break;
+        self.put(c);
     }
 }
 
-fn void printf(String fmt, any... args) {
+fn void FmtState.reset(&self) @private {
+    self.left = false;
+    self.plus = false;
+    self.space = false;
+    self.zeropad = false;
+    self.hash = false;
+    self.upper = false;
+    self.has_prec = false;
+    self.width = 0;
+}
+
+fn void fmt_set_signed(int128 v, uint128* out, bool* neg) @private {
+    *neg = v < 0;
+    *out = *neg ? ~(uint128)v + 1 : (uint128)v;
+}
+
+fn bool fmt_int_of(any arg, uint128* out, bool* neg) @private {
+    *neg = false;
+    TypeKind kind = arg.type.kind;
+    if (kind == FUNC || kind == POINTER) {
+        *out = (uint128)(uptr)*(void**)arg.ptr;
+        return true;
+    }
+    if (kind == TYPEDEF || kind == CONSTDEF) return fmt_int_of($$any_make(arg.ptr, arg.type.inner), out, neg);
+    switch (arg.type) {
+        case bool: *out = *(bool*)arg.ptr ? 1 : 0;
+        case ichar: fmt_set_signed(*(ichar*)arg.ptr, out, neg);
+        case short: fmt_set_signed(*(short*)arg.ptr, out, neg);
+        case int: fmt_set_signed(*(int*)arg.ptr, out, neg);
+        case long: fmt_set_signed(*(long*)arg.ptr, out, neg);
+        case int128: fmt_set_signed(*(int128*)arg.ptr, out, neg);
+        case char: *out = *(char*)arg.ptr;
+        case ushort: *out = *(ushort*)arg.ptr;
+        case uint: *out = *(uint*)arg.ptr;
+        case ulong: *out = *(ulong*)arg.ptr;
+        case uint128: *out = *(uint128*)arg.ptr;
+        case float:
+            float f = *(float*)arg.ptr;
+            *neg = f < 0;
+            *out = (uint128)(*neg ? -f : f);
+        case double:
+            double d = *(double*)arg.ptr;
+            *neg = d < 0;
+            *out = (uint128)(*neg ? -d : d);
+        default: return false;
+    }
+    return true;
+}
+
+fn bool fmt_float_of(any arg, double* out) @private {
+    TypeKind kind = arg.type.kind;
+    if (kind == TYPEDEF || kind == CONSTDEF) return fmt_float_of($$any_make(arg.ptr, arg.type.inner), out);
+    switch (arg.type) {
+        case bool: *out = *(bool*)arg.ptr ? 1.0 : 0.0;
+        case ichar: *out = *(ichar*)arg.ptr;
+        case short: *out = *(short*)arg.ptr;
+        case int: *out = *(int*)arg.ptr;
+        case long: *out = *(long*)arg.ptr;
+        case int128: *out = *(int128*)arg.ptr;
+        case char: *out = *(char*)arg.ptr;
+        case ushort: *out = *(ushort*)arg.ptr;
+        case uint: *out = *(uint*)arg.ptr;
+        case ulong: *out = *(ulong*)arg.ptr;
+        case uint128: *out = *(uint128*)arg.ptr;
+        case float: *out = *(float*)arg.ptr;
+        case double: *out = *(double*)arg.ptr;
+        case bfloat: *out = *(bfloat*)arg.ptr;
+        case float16: *out = *(float16*)arg.ptr;
+        default: return false;
+    }
+    return true;
+}
+
+// Digits are built in reverse; a field wider than the buffer ends the call.
+fn bool FmtState.ntoa(&self, uint128 value, bool negative, uint base) @private {
+    char[256] buf;
+    int len = 0;
+    if (!value) self.hash = false;
+    if (!self.has_prec || value) {
+        char past_10 = (self.upper ? 'A' : 'a') - 10;
+        do {
+            char digit = (char)(value % base);
+            buf[len++] = digit + (digit < 10 ? '0' : past_10);
+            value /= base;
+        } while (value);
+    }
+    if (!self.left) {
+        if (self.width && self.zeropad && (negative || self.plus || self.space)) self.width--;
+        while (len < self.prec) {
+            if (len >= buf.len) return false;
+            buf[len++] = '0';
+        }
+        while (self.zeropad && len < self.width) {
+            if (len >= buf.len) return false;
+            buf[len++] = '0';
+        }
+    }
+    if (self.hash && base != 10) {
+        if (!self.has_prec && len && len == self.prec && len == self.width) {
+            len--;
+            if (len) len--;
+        }
+        if (len >= buf.len - 1) return false;
+        char tag = base == 16 ? 'x' : base == 8 ? 'o' : 'b';
+        buf[len++] = self.upper ? tag - 32 : tag;
+        buf[len++] = '0';
+    }
+    if (negative || self.plus || self.space) {
+        if (len >= buf.len) return false;
+        buf[len++] = negative ? '-' : self.plus ? '+' : ' ';
+    }
+    if (!len) return true;
+    if (!self.zeropad && !self.left) self.pad(' ', self.width, len);
+    for (int i = len; i > 0; i--) self.put(buf[i - 1]);
+    if (self.left) self.pad(' ', self.width, len);
+    return true;
+}
+
+// The exact decimal expansion of y > 0 as digits without trailing zeros;
+// *exp10 is the power of ten of the first digit.
+fn int fmt_float_digits(double y, char* digs, int* exp10) @private {
+    ulong bits = *(ulong*)&y;
+    int be = (int)((bits >> 52) & 0x7FF);
+    ulong m = bits & 0xFFFFFFFFFFFFF;
+    int e2 = -1074;
+    if (be) {
+        m |= 1UL << 52;
+        e2 = be - 1075;
+    }
+    uint[96] big;
+    int n = 0;
+    for (; m; m /= 1000000000) big[n++] = (uint)(m % 1000000000);
+    int k = e2 < 0 ? -e2 : 0;
+    for (int r = e2 < 0 ? -e2 : e2; r > 0;) {
+        int step = e2 < 0 ? (r < 13 ? r : 13) : (r < 29 ? r : 29);
+        ulong f = 1;
+        for (int i = 0; i < step; i++) f *= e2 < 0 ? 5 : 2;
+        ulong carry = 0;
+        for (int i = 0; i < n; i++) {
+            ulong x = big[i] * f + carry;
+            big[i] = (uint)(x % 1000000000);
+            carry = x / 1000000000;
+        }
+        for (; carry; carry /= 1000000000) big[n++] = (uint)(carry % 1000000000);
+        r -= step;
+    }
+    int len = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        char[9] tmp;
+        uint v = big[i];
+        for (int j = 8; j >= 0; j--, v /= 10) tmp[j] = (char)('0' + v % 10);
+        int j = 0;
+        if (i == n - 1) {
+            while (j < 8 && tmp[j] == '0') j++;
+        }
+        for (; j < 9; j++) digs[len++] = tmp[j];
+    }
+    *exp10 = len - 1 - k;
+    while (len > 0 && digs[len - 1] == '0') len--;
+    return len;
+}
+
+// Keeps the first `keep` digits, rounding half to even; returns 1 when a
+// carry adds a leading digit.
+fn int fmt_round_digits(char* d, int* n, int keep) @private {
+    if (keep >= *n) return 0;
+    if (keep < 0) {
+        *n = 0;
+        return 0;
+    }
+    char next = d[keep];
+    bool up = next > '5' || (next == '5' && (keep + 1 < *n || (keep > 0 && (d[keep - 1] - '0') % 2 == 1)));
+    *n = keep;
+    if (!up) return 0;
+    int i = keep - 1;
+    while (i >= 0 && d[i] == '9') d[i--] = '0';
+    if (i >= 0) {
+        d[i]++;
+        return 0;
+    }
+    d[0] = '1';
+    if (keep == 0) *n = 1;
+    return 1;
+}
+
+fn char fmt_digit_at(char* d, int n, int i) @private => i >= 0 && i < n ? d[i] : '0';
+
+
+fn double fmt_frexp(double y, int* e) @private {
+    ulong bits = *(ulong*)&y;
+    int be = (int)((bits >> 52) & 0x7FF);
+    if (!be) {
+        if (y == 0) {
+            *e = 0;
+            return y;
+        }
+        y *= 0x1p64;
+        bits = *(ulong*)&y;
+        be = (int)((bits >> 52) & 0x7FF) - 64;
+    }
+    *e = be - 1022;
+    bits = (bits & ~(0x7FFUL << 52)) | (1022UL << 52);
+    return *(double*)&bits;
+}
+
+fn void FmtState.float_hex(&self, double y, bool is_neg) @private {
+    long p = self.has_prec ? self.prec : -1;
+    long pl = is_neg || self.plus ? 3 : 2;
+    if (p > 0 && p < 12) {
+        double round = 16.0;
+        for (long re = 12 - p; re > 0; re--) round *= 16;
+        if (is_neg) {
+            y = -y;
+            y -= round;
+            y += round;
+            y = -y;
+        } else {
+            y += round;
+            y -= round;
+        }
+    }
+    int e2;
+    y = fmt_frexp(y, &e2) * 2;
+    if (y != 0) e2--;
+    String xdigits = self.upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    char[22] buf;
+    int outlen = 0;
+    do {
+        int xd = (int)y;
+        buf[outlen++] = xdigits[xd];
+        y = 16 * (y - xd);
+        if (outlen == 1 && (y != 0 || p > 0 || self.hash)) buf[outlen++] = '.';
+        if (p >= 0 && outlen >= 2 + p) break;
+    } while (y != 0);
+    char[12] ebuf;
+    int el = 0;
+    for (int e = e2 < 0 ? -e2 : e2; e; e /= 10) ebuf[el++] = (char)('0' + e % 10);
+    if (!el) ebuf[el++] = '0';
+    long explen = (long)el + 2;
+    long l = p && (long)outlen - 2 < p ? explen + p + 2 : outlen + explen;
+    if (!self.left && !self.zeropad) self.pad(' ', self.width, pl + l);
+    if (is_neg || self.plus) self.put(is_neg ? '-' : '+');
+    self.put('0');
+    self.put(self.upper ? 'X' : 'x');
+    if (self.zeropad) self.pad('0', self.width, pl + l);
+    for (int i = 0; i < outlen; i++) self.put(buf[i]);
+    self.pad('0', l - outlen - explen, 0);
+    self.put(self.upper ? 'P' : 'p');
+    self.put(e2 < 0 ? '-' : '+');
+    while (el) self.put(ebuf[--el]);
+    if (self.left) self.pad(' ', self.width, pl + l);
+}
+
+fn void FmtState.float_out(&self, char conv, double y) @private {
+    ulong bits = *(ulong*)&y;
+    bool is_neg = (bits >> 63) != 0;
+    if (is_neg) y = -y;
+    long pl = is_neg || self.plus ? 1 : 0;
+    if (((bits >> 52) & 0x7FF) == 0x7FF) {
+        bool nan = (bits & 0xFFFFFFFFFFFFF) != 0;
+        if (!self.left) self.pad(' ', self.width, 3 + pl);
+        if (pl) self.put(is_neg ? '-' : '+');
+        String s = nan ? (self.upper ? "NAN" : "nan") : (self.upper ? "INF" : "inf");
+        foreach (c : s) self.put(c);
+        if (self.left) self.pad(' ', self.width, 3 + pl);
+        return;
+    }
+    if (conv == 'a') {
+        self.float_hex(y, is_neg);
+        return;
+    }
+    char[800] digs;
+    int x = 0;
+    int n = y == 0 ? 0 : fmt_float_digits(y, &digs, &x);
+    long p = self.has_prec ? self.prec : 6;
+    bool exp_form = conv == 'e';
+    if (conv == 'g') {
+        if (!p) p = 1;
+        x += fmt_round_digits(&digs, &n, (int)p);
+        while (n > 0 && digs[n - 1] == '0') n--;
+        if (n == 0) x = 0;
+        exp_form = !(p > x && x >= -4);
+        p = exp_form ? p - 1 : p - 1 - x;
+        if (!self.hash) {
+            long sig = exp_form ? (long)n - 1 : (long)n - 1 - x;
+            if (p > sig) p = sig < 0 ? 0 : sig;
+        }
+    }
+    bool dot = p || self.hash;
+    x += fmt_round_digits(&digs, &n, exp_form ? (int)p + 1 : x + 1 + (int)p);
+    if (n == 0) x = 0;
+    char[8] ebuf;
+    int el = 0;
+    long l = (dot ? 2 : 1) + p;
+    if (exp_form) {
+        for (int e = x < 0 ? -x : x; e || el < 2; e /= 10) ebuf[el++] = (char)('0' + e % 10);
+        l += (long)el + 2;
+    } else if (x > 0) {
+        l += x;
+    }
+    if (!self.left && !self.zeropad) self.pad(' ', self.width, pl + l);
+    if (pl) self.put(is_neg ? '-' : '+');
+    if (self.zeropad) self.pad('0', self.width, pl + l);
+    if (exp_form) {
+        self.put(fmt_digit_at(&digs, n, 0));
+        if (dot) self.put('.');
+        for (long i = 1; i <= p; i++) self.put(fmt_digit_at(&digs, n, (int)i));
+        self.put(self.upper ? 'E' : 'e');
+        self.put(x < 0 ? '-' : '+');
+        while (el) self.put(ebuf[--el]);
+    } else {
+        for (int i = 0; i <= (x > 0 ? x : 0); i++) self.put(x < 0 ? '0' : fmt_digit_at(&digs, n, i));
+        if (dot) self.put('.');
+        for (long i = 1; i <= p; i++) self.put(fmt_digit_at(&digs, n, x + (int)i));
+    }
+    if (self.left) self.pad(' ', self.width, pl + l);
+}
+
+fn void FmtState.out_char(&self, any arg) @private {
+    if (!arg.type.kind.is_int()) {
+        self.substr("<NOT CHAR>");
+        return;
+    }
+    if (!self.left) self.pad(' ', self.width, 1);
+    uint128 v;
+    bool neg;
+    uint c = 0xFFFD;
+    if (fmt_int_of(arg, &v, &neg) && !neg && v <= uint::max) c = (uint)v;
+    if (c <= 0x7F) {
+        self.put((char)c);
+    } else if (c <= 0x7FF) {
+        self.put((char)(0xC0 | (c >> 6)));
+        self.put((char)(0x80 | (c & 0x3F)));
+    } else if (c <= 0xFFFF) {
+        self.put((char)(0xE0 | (c >> 12)));
+        self.put((char)(0x80 | ((c >> 6) & 0x3F)));
+        self.put((char)(0x80 | (c & 0x3F)));
+    } else {
+        self.put((char)(0xF0 | (c >> 18)));
+        self.put((char)(0x80 | ((c >> 12) & 0x3F)));
+        self.put((char)(0x80 | ((c >> 6) & 0x3F)));
+        self.put((char)(0x80 | (c & 0x3F)));
+    }
+    if (self.left) self.pad(' ', self.width, 1);
+}
+
+fn void FmtState.hex_buffer(&self, any arg) @private {
+    typeid t = arg.type;
+    bool bytes = t.kind == SLICE || t.kind == ARRAY;
+    if (bytes) bytes = t.inner == char::typeid || t.inner == ichar::typeid;
+    char[] out;
+    if (bytes && t.kind == SLICE) {
+        out = *(char[]*)arg.ptr;
+    } else if (bytes) {
+        out = ((char*)arg.ptr)[:t.size];
+    } else if (t.kind == POINTER) {
+        out = (*(char**)arg.ptr)[:t.inner.size];
+    } else {
+        self.substr("<INVALID>");
+        return;
+    }
+    String xdigits = self.upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    long len = (long)out.len * 2;
+    if (!self.left && self.width) self.pad(' ', self.width, len);
+    foreach (c : out) {
+        self.put(xdigits[c >> 4]);
+        self.put(xdigits[c & 0xF]);
+    }
+    if (self.left) self.pad(' ', self.width, len);
+}
+
+fn void FmtState.restore(&self, FmtState saved) @private {
+    saved.count = self.count;
+    saved.dry = self.dry;
+    *self = saved;
+}
+
+fn bool FmtState.out_number(&self, any arg) @private {
+    FmtState saved = *self;
+    self.reset();
+    bool ok = true;
+    uint128 v;
+    bool neg;
+    switch (arg.type.kind) {
+        case SIGNED_INT:
+        case UNSIGNED_INT:
+            if (fmt_int_of(arg, &v, &neg)) {
+                ok = self.ntoa(v, neg, 10);
+            } else {
+                self.substr("<INVALID>");
+            }
+        case FLOAT:
+            double d;
+            if (fmt_float_of(arg, &d)) {
+                self.float_out('f', d);
+            } else {
+                self.substr("ERR");
+            }
+        default:
+            self.substr("0x");
+            fmt_int_of(arg, &v, &neg);
+            ok = self.ntoa(v, false, 16);
+    }
+    self.restore(saved);
+    return ok;
+}
+
+fn bool FmtState.out_unknown(&self, String category, any arg) @private {
+    self.substr("<");
+    self.substr(category);
+    self.substr(" type:");
+    if (!self.ntoa((uptr)arg.type, false, 16)) return false;
+    self.substr(", addr:");
+    if (!self.ntoa((uptr)arg.ptr, false, 16)) return false;
+    self.substr(">");
+    return true;
+}
+
+fn bool FmtState.out_collection(&self, any arg, String open, String close) @private {
+    typeid inner = arg.type.inner;
+    if (inner == void::typeid) inner = char::typeid;
+    long size = inner.size;
+    char* data = arg.ptr;
+    long alen = arg.type.len;
+    if (arg.type.kind == SLICE) {
+        char[]* s = arg.ptr;
+        data = s.ptr;
+        alen = s.len;
+    }
+    FmtState saved = *self;
+    self.reset();
+    bool ok = true;
+    self.substr(open);
+    for (long i = 0; ok && i < alen; i++) {
+        if (i) self.substr(", ");
+        ok = self.out_str($$any_make(data, inner));
+        data += size;
+    }
+    if (ok) self.substr(close);
+    self.restore(saved);
+    return ok;
+}
+
+fn bool FmtState.out_str(&self, any arg) @private {
+    typeid t = arg.type;
+    if (t == String::typeid) {
+        self.substr(*(String*)arg.ptr);
+        return true;
+    }
+    if (t == ZString::typeid) {
+        char* z = *(char**)arg.ptr;
+        usz n = 0;
+        if (z) {
+            while (z[n]) n++;
+        }
+        self.substr(z ? (String)z[:n] : "(null)");
+        return true;
+    }
+    if (t == DString::typeid) {
+        self.substr((*(DString*)arg.ptr).str_view());
+        return true;
+    }
+    switch (t.kind) {
+        case VOID:
+            self.substr("void");
+        case FAULT:
+            fault f = *(fault*)arg.ptr;
+            self.substr(f ? f.description : "(empty-fault)");
+        case INTERFACE:
+        case ANY:
+            any a = *(any*)arg.ptr;
+            if (a) return self.out_str(a);
+            self.substr(t.kind == ANY ? "(empty-any)" : "(empty-interface)");
+        case SIGNED_INT:
+        case UNSIGNED_INT:
+        case FLOAT:
+        case FUNC:
+        case POINTER:
+            return self.out_number(arg);
+        case BOOL:
+            self.substr(*(bool*)arg.ptr ? "true" : "false");
+        case TYPEID:
+            self.substr("typeid[");
+            if (!self.ntoa((uptr)*(typeid*)arg.ptr, false, 16)) return false;
+            self.substr("]");
+        case ENUM:
+            uint128 ord;
+            bool neg;
+            fmt_int_of($$any_make(arg.ptr, t.inner), &ord, &neg);
+            assert(ord < (uint128)t.names.len, "Illegal enum value found");
+            self.substr(t.names[(usz)ord]);
+        case STRUCT:
+            return self.out_unknown("struct", arg);
+        case UNION:
+            return self.out_unknown("union", arg);
+        case BITSTRUCT:
+            return self.out_unknown("bitstruct", arg);
+        case CONSTDEF:
+        case TYPEDEF:
+            return self.out_str($$any_make(arg.ptr, t.inner));
+        case ARRAY:
+            return self.out_collection(arg, "[", "]");
+        case VECTOR:
+            return self.out_collection(arg, "[<", ">]");
+        case SLICE:
+            return self.out_collection(arg, "[", "]");
+        default:
+            self.substr("Invalid type");
+    }
+    return true;
+}
+
+fn bool FmtState.out_str_pad(&self, any arg) @private {
+    if (self.width && !self.left) {
+        bool dry = self.dry;
+        long count = self.count;
+        self.dry = true;
+        bool ok = self.out_str(arg);
+        long n = self.count - count;
+        self.dry = dry;
+        self.count = count;
+        if (!ok) return false;
+        self.pad(' ', self.width, n);
+    }
+    long start = self.count;
+    if (!self.out_str(arg)) return false;
+    if (self.left) self.pad(' ', self.width, self.count - start);
+    return true;
+}
+
+// A width or precision: digits, or `*` taking an int argument.
+fn bool fmt_field(String fmt, usz* i, any[] args, usz* ai, int* out) @private {
+    *out = 0;
+    char c = fmt[*i];
+    if (c >= '0' && c <= '9') {
+        int v = 0;
+        for (; *i < fmt.len && fmt[*i] >= '0' && fmt[*i] <= '9'; (*i)++) {
+            if (v >= 0) v = v * 10 + (fmt[*i] - '0');
+        }
+        *out = v < 0 ? int::max : v;
+        return *i < fmt.len;
+    }
+    if (c != '*') return true;
+    *i += 1;
+    if (*i >= fmt.len || *ai >= args.len) return false;
+    any val = args[(*ai)++];
+    if (!val.type.kind.is_int()) return false;
+    uint128 mag;
+    bool neg;
+    fmt_int_of(val, &mag, &neg);
+    if (mag > (neg ? (uint128)int::max + 1 : (uint128)int::max)) return false;
+    *out = neg ? (int)(0 - (long)mag) : (int)mag;
+    return true;
+}
+
+fn void __c3_format_out(String fmt, any[] args) {
+    FmtState f;
+    usz ai = 0;
+    usz len = fmt.len;
+    for (usz i = 0; i < len; i++) {
+        char c = fmt[i];
+        if (c != '%') {
+            f.put(c);
+            continue;
+        }
+        if (++i >= len) {
+            f.substr("%ERR");
+            return;
+        }
+        c = fmt[i];
+        if (c == '%') {
+            f.put(c);
+            continue;
+        }
+        f.reset();
+        while (c == '0' || c == '-' || c == '+' || c == ' ' || c == '#') {
+            switch (c) {
+                case '0': f.zeropad = true;
+                case '-': f.left = true;
+                case '+': f.plus = true;
+                case ' ': f.space = true;
+                default: f.hash = true;
+            }
+            if (++i >= len) {
+                f.substr("%ERR");
+                return;
+            }
+            c = fmt[i];
+        }
+        int w;
+        if (!fmt_field(fmt, &i, args, &ai, &w)) {
+            f.substr("%ERR");
+            return;
+        }
+        c = fmt[i];
+        if (w < 0) {
+            f.left = true;
+            w = -w;
+        }
+        f.width = w;
+        f.prec = 0;
+        if (c == '.') {
+            f.has_prec = true;
+            int p;
+            if (++i >= len || !fmt_field(fmt, &i, args, &ai, &p)) {
+                f.substr("<BAD FORMAT>");
+                return;
+            }
+            f.prec = p < 0 ? 0 : p;
+            c = fmt[i];
+        }
+        if (ai >= args.len) {
+            f.substr("<MISSING>");
+            continue;
+        }
+        any cur = args[ai++];
+        char conv = c;
+        if (c == 'X' || c == 'O' || c == 'B' || c == 'A' || c == 'F' || c == 'E' || c == 'G' || c == 'H') {
+            f.upper = true;
+            conv = c + 32;
+        }
+        uint base = 16;
+        switch (conv) {
+            case 'd':
+                base = 10;
+                f.hash = false;
+            case 'x':
+                base = 16;
+            case 'o':
+                base = 8;
+            case 'b':
+                base = 2;
+            case 'a':
+            case 'f':
+            case 'e':
+            case 'g':
+                double y;
+                if (!fmt_float_of(cur, &y)) {
+                    f.substr("<INVALID>");
+                    return;
+                }
+                f.float_out(conv, y);
+                continue;
+            case 'c':
+                f.out_char(cur);
+                continue;
+            case 'h':
+                f.hex_buffer(cur);
+                continue;
+            case 's':
+                if (!f.out_str_pad(cur)) return;
+                continue;
+            case 'p':
+                f.zeropad = true;
+                f.hash = true;
+            default:
+                f.substr("<BAD FORMAT>");
+                continue;
+        }
+        if (base != 10) {
+            f.plus = false;
+            f.space = false;
+        }
+        if (f.has_prec) f.zeropad = false;
+        uint128 v;
+        bool neg;
+        if (!fmt_int_of(cur, &v, &neg)) {
+            f.substr("<INVALID>");
+            return;
+        }
+        if (!f.ntoa(v, neg, base)) return;
+    }
+}
+
+fn void printf(String fmt, args...) {
     __c3_format_out(fmt, args);
 }
 
-fn void printfn(String fmt, any... args) {
+fn void printfn(String fmt, args...) {
     __c3_format_out(fmt, args);
     putchar(10);
 }
@@ -343,7 +853,7 @@ macro @pool(void* alloc = null; @body) @builtin { @body(); }
 
 macro any.as(self, $Type) => *($Type*)self.ptr;
 macro any.to(self, $Type) {
-    if (self.type != $Type.typeid) return TYPE_MISMATCH~;
+    if (self.type != $Type::typeid) return TYPE_MISMATCH~;
     return *($Type*)self.ptr;
 }
 macro any any.retype_to(self, typeid t) => $$any_make(self.ptr, t);
@@ -657,14 +1167,14 @@ fn void set(void* dst, char val, usz len) { memset(dst, (int)val, len); }
 fn void clear(void* dst, usz len) { memset(dst, 0, len); }
 fn bool equals(void* a, void* b, usz len) => memcmp(a, b, len) == 0;
 
-macro alloc($Type) => ($Type*)malloc($Type.sizeof);
-macro new($Type) => ($Type*)__c3_libc_calloc(1, $Type.sizeof);
-macro talloc($Type) => ($Type*)malloc($Type.sizeof);
-macro tnew($Type) => ($Type*)__c3_libc_calloc(1, $Type.sizeof);
-macro alloc_array($Type, usz n) => (($Type*)malloc($Type.sizeof * n))[0:n];
-macro new_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type.sizeof))[0:n];
-macro talloc_array($Type, usz n) => (($Type*)malloc($Type.sizeof * n))[0:n];
-macro tnew_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type.sizeof))[0:n];
+macro alloc($Type) => ($Type*)malloc($Type::size);
+macro new($Type) => ($Type*)__c3_libc_calloc(1, $Type::size);
+macro talloc($Type) => ($Type*)malloc($Type::size);
+macro tnew($Type) => ($Type*)__c3_libc_calloc(1, $Type::size);
+macro alloc_array($Type, usz n) => (($Type*)malloc($Type::size * n))[0:n];
+macro new_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type::size))[0:n];
+macro talloc_array($Type, usz n) => (($Type*)malloc($Type::size * n))[0:n];
+macro tnew_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type::size))[0:n];
 macro void* tmalloc(usz size, usz align = 0) => malloc(size);
 macro void* tcalloc(usz size, usz align = 0) => __c3_libc_calloc(1, size);
 macro @volatile_load(#x) => $$volatile_load(&#x);
@@ -725,11 +1235,14 @@ macro overflow_mul(a, b, out) => $$overflow_mul(a, b, out);
 
 const STD_LIBC_SRC: &str = r#"
 module libc;
+import std::core::env;
 
 alias CInt = int;
 alias CUInt = uint;
-alias CLong = long;
-alias CULong = ulong;
+alias CLong @if(env::ARCH_32_BIT || env::WIN32) = int;
+alias CLong @if(!env::ARCH_32_BIT && !env::WIN32) = long;
+alias CULong @if(env::ARCH_32_BIT || env::WIN32) = uint;
+alias CULong @if(!env::ARCH_32_BIT && !env::WIN32) = ulong;
 alias CShort = short;
 alias CUShort = ushort;
 alias CChar = ichar;
@@ -759,9 +1272,9 @@ extern fn void* calloc(usz nmemb, usz size);
 extern fn void* realloc(void* ptr, usz size);
 extern fn void free(void* ptr);
 extern fn int atoi(char* s);
-extern fn long atol(char* s);
+extern fn CLong atol(char* s);
 extern fn double atof(char* s);
-extern fn long strtol(char* s, char** end, int base);
+extern fn CLong strtol(char* s, char** end, int base);
 extern fn double strtod(char* s, char** end);
 extern fn void exit(int code) @noreturn;
 extern fn void abort() @noreturn;
@@ -772,8 +1285,8 @@ extern fn void* fopen(char* path, char* mode);
 extern fn int fclose(void* f);
 extern fn usz fread(void* ptr, usz size, usz nmemb, void* f);
 extern fn usz fwrite(void* ptr, usz size, usz nmemb, void* f);
-extern fn int fseek(void* f, long offset, int whence);
-extern fn long ftell(void* f);
+extern fn int fseek(void* f, CLong offset, int whence);
+extern fn CLong ftell(void* f);
 extern fn int fflush(void* f);
 extern fn char* getenv(char* name);
 extern fn int system(char* cmd);
@@ -860,6 +1373,8 @@ const bool NO_LIBC = $feat(NO_LIBC);
 const bool LINUX = $feat(LINUX);
 const bool DARWIN = $feat(DARWIN);
 const bool WIN32 = $feat(WIN32);
+const bool WASI = $feat(WASI);
+const bool WASM = $feat(WASM);
 const bool POSIX = $feat(POSIX);
 const bool X86 = $feat(X86);
 const bool X86_64 = $feat(X86_64);
@@ -887,7 +1402,7 @@ struct List {
 fn void List.init_cap(&self, usz initial_cap = 8) {
     self.size = 0;
     self.capacity = initial_cap;
-    self.entries = (Type*)realloc(null, initial_cap * Type.sizeof);
+    self.entries = (Type*)realloc(null, initial_cap * Type::size);
 }
 
 macro void List.init(&self, arg = 8) {
@@ -910,7 +1425,7 @@ fn void List.free(&self) {
 fn void List.push(&self, Type elem) {
     if (self.size >= self.capacity) {
         usz new_cap = self.capacity == 0 ? 8 : self.capacity * 2;
-        self.entries = (Type*)realloc(self.entries, new_cap * Type.sizeof);
+        self.entries = (Type*)realloc(self.entries, new_cap * Type::size);
         self.capacity = new_cap;
     }
     self.entries[self.size] = elem;
@@ -1063,7 +1578,7 @@ struct HashMap {
 }
 
 fn ulong hash_key(Key k) {
-    $if (Key.typeid == String.typeid):
+    $if (Key::typeid == String::typeid):
         ulong h = 14695981039346656037UL;
         for (usz i = 0; i < k.len; i++) {
             h ^= (ulong)k.ptr[i];
@@ -1073,7 +1588,7 @@ fn ulong hash_key(Key k) {
     $else
         char* p = (char*)&k;
         ulong h = 14695981039346656037UL;
-        for (usz i = 0; i < Key.sizeof; i++) {
+        for (usz i = 0; i < Key::size; i++) {
             h ^= (ulong)p[i];
             h *= 1099511628211UL;
         }
@@ -1082,17 +1597,17 @@ fn ulong hash_key(Key k) {
 }
 
 fn bool keys_equal(Key a, Key b) {
-    $if (Key.typeid == String.typeid):
+    $if (Key::typeid == String::typeid):
         return a == b;
     $else
-        return memcmp(&a, &b, Key.sizeof) == 0;
+        return memcmp(&a, &b, Key::size) == 0;
     $endif
 }
 
 fn void HashMap.init(&self, usz initial_cap = 16) {
     usz cap = 16;
     while (cap < initial_cap) { cap *= 2; }
-    self.table = (Entry*)calloc(cap, Entry.sizeof);
+    self.table = (Entry*)calloc(cap, Entry::size);
     self.count = 0;
     self.tombstones = 0;
     self.capacity = cap;
@@ -1111,7 +1626,7 @@ fn void HashMap.free(&self) {
 fn void HashMap.rehash(&self, usz new_cap) {
     Entry* old_table = self.table;
     usz old_cap = self.capacity;
-    self.table = (Entry*)calloc(new_cap, Entry.sizeof);
+    self.table = (Entry*)calloc(new_cap, Entry::size);
     self.capacity = new_cap;
     self.count = 0;
     self.tombstones = 0;
@@ -1223,13 +1738,15 @@ fn void HashMap.clear(&self) {
 
 const STD_IO_FILE_SRC: &str = r#"
 module std::io::file;
+import std::core::env;
+import libc;
 
 extern fn void* fopen(char* path, char* mode);
 extern fn int fclose(void* f);
 extern fn usz fread(void* ptr, usz size, usz nmemb, void* f);
 extern fn usz fwrite(void* ptr, usz size, usz nmemb, void* f);
-extern fn int fseek(void* f, long offset, int whence);
-extern fn long ftell(void* f);
+extern fn int fseek(void* f, libc::CLong offset, int whence);
+extern fn libc::CLong ftell(void* f);
 extern fn void* malloc(usz size);
 
 faultdef IO_ERROR;
@@ -1264,9 +1781,27 @@ fn usz File.read(&self, char[] buf) {
 
 extern fn int __c3_file_fflush(void* f) @cname("fflush");
 extern fn int __c3_file_putchar(int c) @cname("putchar");
+extern void* __c3_file_stdoutp @cname("__stdoutp") @if(env::DARWIN);
+extern void* __c3_file_stdout @cname("stdout") @if(env::LINUX || env::WASI);
+extern fn char* __c3_file_iob() @cname("__iob_func") @if(env::WIN32);
+
+// The C library's `stdout`, which a `File` with no handle writes through:
+// msvcrt's is the second 48-byte FILE of `__iob_func()`.
+fn void* __c3_file_stdout_stream() {
+    $if env::DARWIN:
+        return __c3_file_stdoutp;
+    $endif
+    $if env::LINUX || env::WASI:
+        return __c3_file_stdout;
+    $endif
+    $if env::WIN32:
+        return __c3_file_iob() + 48;
+    $endif
+    return null;
+}
 
 fn void File.flush(&self) {
-    __c3_file_fflush(self.handle);
+    __c3_file_fflush(self.handle == null ? __c3_file_stdout_stream() : self.handle);
 }
 
 fn void File.write_byte(&self, char c) {
@@ -1290,7 +1825,7 @@ fn char[]? load_new(char* path) {
     File f = open(path, "rb")!;
     defer f.close();
     fseek(f.handle, 0, 2); // SEEK_END
-    long flen = ftell(f.handle);
+    long flen = (long)ftell(f.handle);
     if (flen < 0) return IO_ERROR?;
     fseek(f.handle, 0, 0); // SEEK_SET
     usz n = (usz)flen;
@@ -1480,6 +2015,13 @@ fn collect_decl_embeds(decl: &super::ast::TopDecl, out: &mut Vec<String>) {
             }
         }
         TopDecl::Const(c) => collect_expr_embeds(&c.value, out),
+        TopDecl::CtAssert {
+            cond, msg, args, ..
+        } => {
+            for e in cond.iter().chain(msg).chain(args) {
+                collect_expr_embeds(e, out);
+            }
+        }
         TopDecl::Fn(f) => match &f.body {
             Some(FnBody::Block(stmts, _)) => stmts.iter().for_each(|s| collect_stmt_embeds(s, out)),
             Some(FnBody::Expr(e)) => collect_expr_embeds(e, out),
@@ -1563,8 +2105,11 @@ fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
                 }
             }
         }
-        StmtKind::Expr(e) | StmtKind::CtEcho(e) | StmtKind::CtError(e) => {
-            collect_expr_embeds(e, out)
+        StmtKind::Expr(e) | StmtKind::CtEcho(e) => collect_expr_embeds(e, out),
+        StmtKind::CtAssert { cond, msg, args } => {
+            for e in cond.iter().chain(msg).chain(args) {
+                collect_expr_embeds(e, out);
+            }
         }
         StmtKind::Return(Some(e)) => collect_expr_embeds(e, out),
         StmtKind::If {
@@ -1622,7 +2167,7 @@ fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
             }
         }
         StmtKind::Defer { body, .. } => collect_stmt_embeds(body, out),
-        StmtKind::Assert { cond, .. } | StmtKind::CtAssert { cond, .. } => {
+        StmtKind::Assert { cond, .. } => {
             collect_expr_embeds(cond, out);
         }
         StmtKind::CtIf {
@@ -1803,6 +2348,8 @@ pub fn resolve_stdlib_units(user_units: &[SourceUnit]) -> Vec<SourceUnit> {
                     default_module: String::from(mname),
                     file_name: alloc::format!("<stdlib:{mname}>"),
                     external_only: false,
+                    is_stdlib: true,
+                    is_interface: false,
                     file,
                 });
             }

@@ -99,13 +99,11 @@ Disassembly of section .text:
                	sxtw	x1, w1
                	mov	x0, #0x0                // =0
                	sub	x1, x1, #0x1
-               	cmp	w1, #0x0
-               	b.lt	<addr>
+               	tbnz	w1, #0x1f, <addr>
                	ldrsh	x3, [x2, x1, lsl #1]
                	add	x0, x0, x3
                	sub	x1, x1, #0x1
-               	cmp	w1, #0x0
-               	b.ge	<addr>
+               	tbz	w1, #0x1f, <addr>
                	ret
 
 <sum_from>:

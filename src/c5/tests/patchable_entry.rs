@@ -3,12 +3,14 @@
 //! `__patchable_function_entries` records, the `__fentry__` / `mcount`
 //! calls and the `__mcount_loc` table.
 
-use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_LINK_ORDER, SHF_WRITE, STT_FUNC, STT_SECTION};
+use crate::badc_backend::object::elf_abi::{
+    SHF_ALLOC, SHF_LINK_ORDER, SHF_WRITE, STT_FUNC, STT_SECTION,
+};
 
-use crate::c5::linker::relocatable::{
+use crate::badc_backend::linker::relocatable::{
     EtRel, EtSection, EtSym, EtSymRef, RelinkOptions, link_relocatable, parse_et_rel,
 };
-use crate::c5::{
+use crate::{
     CompileOptions, Compiler, Hardening, NativeOptions, OutputKind, PatchableEntry, Profiling,
     Target, emit_native_with_options,
 };
@@ -192,7 +194,7 @@ fn fentry_area_x86_64_options() -> NativeOptions {
 
 #[test]
 fn x86_64_call_padding_form_matches_gcc() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // -O2 -fpatchable-function-entry=16,16 -pg -mfentry -mrecord-mcount
         // -fmin-function-alignment=16: `one` at 0x10 behind 16 NOPs, 11 bytes
         // (`call __fentry__; mov $1, %eax; ret`), its record at `.text + 0`
@@ -263,7 +265,7 @@ fn x86_64_call_padding_form_matches_gcc() {
 
 #[test]
 fn an_area_without_nops_ahead_of_the_symbol_starts_at_it() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // -fpatchable-function-entry=16: `one` at the area's first byte,
         // 22 bytes (16 NOPs, `mov`, `ret`), recorded at `.text + 0`.
         let rel = compile(
@@ -464,7 +466,7 @@ fn the_area_takes_the_function_alignment_on_both_targets() {
 
 #[test]
 fn mcount_form_calls_after_the_prologue() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // -pg -mno-fentry -mrecord-mcount: `one` is `push %rbp; mov
         // %rsp, %rbp; call mcount; mov $1, %eax; pop %rbp; ret`, 16 bytes,
         // with the `__mcount_loc` entry at the call. The frame is forced on
@@ -725,7 +727,7 @@ fn profiling_needs_a_relocatable_x86_64_object() {
 /// definition, has no prefix.
 #[test]
 fn the_function_check_prefixes_each_prototyped_definition() {
-    use crate::c5::{Sanitize, SanitizerCheck};
+    use crate::{Sanitize, SanitizerCheck};
     let src = "int f(int a, const int b) { return a + b; }\n\
                int g(int a, int b) { return a - b; }\n\
                long w(long a, long b) { return a; }\n\
@@ -735,7 +737,7 @@ fn the_function_check_prefixes_each_prototyped_definition() {
         enabled: SanitizerCheck::Function.bit(),
         ..Sanitize::default()
     };
-    let signature = crate::c5::op::FUNCTION_PREFIX_SIGNATURE;
+    let signature = crate::badc_codegen::op::FUNCTION_PREFIX_SIGNATURE;
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let options = CompileOptions::default()
             .with_no_entry_point(true)

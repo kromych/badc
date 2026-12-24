@@ -1,6 +1,6 @@
 //! Host C ABI classification for C3 aggregate parameters and return values.
 //!
-//! Builds `c5::ir::AggDesc` descriptors matching `badc`'s native backends
+//! Builds `badc_codegen::ir::AggDesc` descriptors matching `badc`'s native backends
 //! (AAPCS64, System V AMD64, and Microsoft x64) so C3 `extern fn` calls,
 //! `@export` / `@cname` definitions, internal functions, and function pointers
 //! share the platform C ABI uniformly across VM, JIT, and native codegen.
@@ -8,10 +8,10 @@
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::abi_classify::{
+use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
 };
-use crate::c5::ir::AggDesc;
+use crate::badc_codegen::ir::AggDesc;
 
 use crate::c3::types::{TypeId, TypeKind, TypeTable};
 
@@ -47,7 +47,8 @@ impl C3ReturnAbi {
 /// Build the host-ABI `AggDesc` for any C3 aggregate type.
 pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> AggDesc {
     let ut = types.underlying_repr(ty);
-    let size = if matches!(target, Target::MacOSAarch64 | Target::WindowsAarch64)
+    let size = if (matches!(target, Target::MacOSAarch64 | Target::WindowsAarch64)
+        || target.is_wasm())
         && is_empty_struct(types, ut)
     {
         0
@@ -82,6 +83,13 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
 pub(crate) fn c3_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> Option<AggDesc> {
     if !types.is_aggregate(ty) {
         return None;
+    }
+    if target.is_wasm() {
+        let desc = build_agg_desc(types, target, ty);
+        return match classify_aggregate(&desc, target.abi(), false) {
+            AggClass::ByRef => None,
+            _ => Some(desc),
+        };
     }
     if !matches!(
         target,
@@ -122,6 +130,9 @@ pub(crate) fn c3_passes_by_reference(
         Target::LinuxAarch64 | Target::MacOSAarch64 => size > 16 && !homogeneous(),
         Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
         Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
+            !variadic && c3_param_agg_desc(types, target, ty).is_none()
+        }
         _ => false,
     }
 }
@@ -130,6 +141,13 @@ pub(crate) fn c3_passes_by_reference(
 pub(crate) fn c3_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> C3ReturnAbi {
     if ty == TypeId::VOID || !types.is_aggregate(ty) {
         return C3ReturnAbi::Scalar;
+    }
+    if target.is_wasm() {
+        let desc = build_agg_desc(types, target, ty);
+        return match classify_aggregate(&desc, target.abi(), true) {
+            AggClass::ReturnIndirect => C3ReturnAbi::OutPtr,
+            _ => C3ReturnAbi::Regs(desc),
+        };
     }
     let aarch64 = target.is_aarch64();
     let win64 = target == Target::WindowsX64;
@@ -234,7 +252,7 @@ fn flatten_type_fields(
                     size: sz,
                     kind: ScalarKind::Vector,
                     align: bound(sz.clamp(1, 16)),
-                    single_fp_vector,
+                    no_class: single_fp_vector,
                 });
                 return;
             }
@@ -292,49 +310,61 @@ fn flatten_type_fields(
             }
         }
         TypeKind::Slice(_) | TypeKind::Any | TypeKind::Interface(_) => {
+            let psz = types.ptr_size() as u32;
             out.push(FlatField {
                 offset: base_off,
-                size: 8,
+                size: psz,
                 kind: ScalarKind::Int,
-                align: bound(8),
-                single_fp_vector: false,
+                align: bound(psz),
+                no_class: false,
             });
             out.push(FlatField {
-                offset: base_off + 8,
-                size: 8,
+                offset: base_off + psz,
+                size: psz,
                 kind: ScalarKind::Int,
-                align: bound(8),
-                single_fp_vector: false,
+                align: bound(psz),
+                no_class: false,
             });
         }
         TypeKind::Int { bits: 128, .. } => {
-            out.push(FlatField {
-                offset: base_off,
-                size: 8,
-                kind: ScalarKind::Int,
-                align: bound(16),
-                single_fp_vector: false,
-            });
-            out.push(FlatField {
-                offset: base_off + 8,
-                size: 8,
-                kind: ScalarKind::Int,
-                align: bound(8),
-                single_fp_vector: false,
-            });
+            if target.is_wasm() {
+                out.push(FlatField {
+                    offset: base_off,
+                    size: 16,
+                    kind: ScalarKind::Int,
+                    align: bound(16),
+                    no_class: false,
+                });
+            } else {
+                out.push(FlatField {
+                    offset: base_off,
+                    size: 8,
+                    kind: ScalarKind::Int,
+                    align: bound(16),
+                    no_class: false,
+                });
+                out.push(FlatField {
+                    offset: base_off + 8,
+                    size: 8,
+                    kind: ScalarKind::Int,
+                    align: bound(8),
+                    no_class: false,
+                });
+            }
         }
         TypeKind::Optional(inner) => {
             let inner = *inner;
             if inner != TypeId::VOID {
                 flatten_type_fields(types, target, inner, base_off, checked, depth + 1, out);
             }
+            let fsz = types.ptr_size() as u32;
             let foff = types.optional_fault_offset(ut) as u32;
             out.push(FlatField {
                 offset: base_off.saturating_add(foff),
-                size: 8,
+                size: fsz,
                 kind: ScalarKind::Int,
-                align: bound(8),
-                single_fp_vector: false,
+                align: bound(fsz),
+                no_class: false,
             });
         }
         TypeKind::Void => {}
@@ -345,7 +375,7 @@ fn flatten_type_fields(
                 size: sz,
                 kind: scalar_kind_of(types, ut),
                 align: bound(sz.clamp(1, 16)),
-                single_fp_vector: false,
+                no_class: false,
             });
         }
     }

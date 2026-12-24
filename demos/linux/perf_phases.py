@@ -27,15 +27,15 @@ PHASES: list[tuple[str, str]] = [
     # the ssa-emit rule below or it reads as codegen time.
     ("asm-sections", r"(materialize_(file_)?asm|measure_(round|asm_section|fill)"
                      r"|AsmSection|asm_(non_local|weak_only)_names|section_name_keys)"),
-    ("regalloc", r"badc::c5::codegen::ssa::(reg_alloc|liveness|phi_class|slot_coalesce|shadow)"),
-    ("ssa-build", r"badc::c5::codegen::ssa::(build|mem2reg)"),
-    ("optimizer", r"badc::c5::codegen::passes::"),
-    ("ssa-emit", r"badc::c5::codegen::ssa::(emit_common|native|mod)"),
-    ("encode", r"badc::c5::codegen::(x86_64|aarch64|abi_classify|jit|mod)"),
-    ("object-write", r"badc::c5::object::"),
-    ("linker", r"badc::c5::linker::"),
-    ("parse+sema+ir", r"badc::c5::(compiler|ir|layout|symbol|program|types|headers|runtime|error|host|op)"),
-    ("vm", r"badc::c5::vm::"),
+    ("regalloc", r"badc::badc_codegen::ssa::(reg_alloc|liveness|phi_class|slot_coalesce|shadow)"),
+    ("ssa-build", r"badc::badc_codegen::ssa::(build|mem2reg)"),
+    ("optimizer", r"badc::badc_codegen::passes::"),
+    ("ssa-emit", r"badc::badc_codegen::ssa::(emit_common|native|mod)"),
+    ("encode", r"badc::(badc_codegen::(x86_64|aarch64|abi_classify|aggregate)|badc_backend::jit)::"),
+    ("object-write", r"badc::badc_backend::object::"),
+    ("linker", r"badc::badc_backend::linker::"),
+    ("parse+sema+ir", r"badc::(c5::(compiler|ast|irgen|headers)|badc_codegen::(ir|layout|symbol|program|types|error|op)|badc_backend::host|runtime)::"),
+    ("vm", r"badc::badc_backend::vm::"),
     ("driver", r"badc::(run|main|ingest|CompileOptions|Compiler)|^badc::[a-z_]+$"),
 ]
 COMPILED = [(name, re.compile(pat)) for name, pat in PHASES]

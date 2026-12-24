@@ -77,38 +77,32 @@ Disassembly of section .text:
                	movq	%rax, <rip> # <addr>
                	callq	<addr>
                	movq	<rip>, %rax # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	<rip>, %rax # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbp
                	retq
                	movq	<rip>, %rax # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	<rip>, %rax # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbp
                	retq
                	movq	<rip>, %rcx # <addr>
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	%rdx, %rcx
+               	cmpq	<rip>, %rcx # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%rbp
                	retq
                	movq	<rip>, %rdx # <addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rsi, %rdx
+               	cmpq	<rip>, %rdx # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%rbp
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rax, %rsi
+               	cmpq	%rax, <rip> # <addr>
                	je	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	%rcx, <rip> # <addr>
                	je	<addr>
                	cmpq	%rdx, %rcx
                	jne	<addr>

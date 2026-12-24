@@ -8,7 +8,6 @@ use super::super::types::{
     low_word_param,
 };
 use super::super::*;
-use crate::c5::codegen::abi_classify::RegClass;
 /// A struct or union member access (C99 6.5.2.3), shared by the read and
 /// the bitfield write.
 pub(super) struct MemberRef {
@@ -28,21 +27,6 @@ fn after_out_ptr(aggs: &[Option<u32>]) -> alloc::vec::Vec<Option<u32>> {
     shifted
 }
 
-/// The FP mask of a call through `abi`: empty for a variadic callee under
-/// the Microsoft ARM64 convention, which takes every argument in the
-/// integer bank, a named `float` as its 32 bits; else `fp_mask`.
-fn call_fp_mask(
-    abi: crate::c5::codegen::Abi,
-    callee_variadic: bool,
-    fp_mask: crate::c5::ir::FpMask,
-) -> crate::c5::ir::FpMask {
-    if callee_variadic && abi.win_arm64_variadic() {
-        crate::c5::ir::FpMask::EMPTY
-    } else {
-        fp_mask
-    }
-}
-
 /// One call site's arguments and the ABI facts that place them.
 struct CallArgs<'e> {
     /// Argument expressions in source order.
@@ -51,9 +35,9 @@ struct CallArgs<'e> {
     vals: alloc::vec::Vec<ValueId>,
     /// Bit per argument, set when the argument is a floating-point scalar,
     /// so `plan_call_args` places it in the right register bank.
-    fp_mask: crate::c5::ir::FpMask,
+    fp_mask: crate::badc_codegen::ir::FpMask,
     /// The convention the callee declares.
-    conv: crate::c5::codegen::CallConv,
+    conv: crate::badc_codegen::target::CallConv,
     /// The call expression's type.
     ty: i64,
 }
@@ -66,6 +50,26 @@ impl<'a> Walker<'a> {
         callee: ExprId,
         args: &'a [ExprId],
         ty: i64,
+    ) -> Result<ValueId, WalkError> {
+        // `__builtin_va_arg_pack()` is no value; the inliner supplies it.
+        let pack = args.last().is_some_and(|&a| {
+            matches!(self.ast.expr(a), Expr::Intrinsic { kind, .. }
+                if *kind == crate::badc_codegen::op::Intrinsic::VaArgPack as i64)
+        });
+        let args = if pack { &args[..args.len() - 1] } else { args };
+        let result = self.walk_call_args(b, callee, args, ty, pack);
+        debug_assert!(!b.pack_pending(), "a packed call built no call");
+        result
+    }
+
+    /// [`Self::walk_call`] less the argument pack, when `pack`.
+    fn walk_call_args(
+        &mut self,
+        b: &mut SsaBuilder,
+        callee: ExprId,
+        args: &'a [ExprId],
+        ty: i64,
+        pack: bool,
     ) -> Result<ValueId, WalkError> {
         let callee_conv = self.callee_conv(callee);
         // A dllimport function is called through the address its import
@@ -84,6 +88,12 @@ impl<'a> Walker<'a> {
             && (*class == Token::Fun as i64 || binding_defined_here(self.symbols, *sym, *class))
             && bound_later(self.symbols, *sym, *class).is_none()
         {
+            // TODO: a packed call to a function returning through the out-pointer.
+            if pack {
+                return Err(WalkError::Unsupported(
+                    "`__builtin_va_arg_pack` passed to a function returning a structure in memory",
+                ));
+            }
             return self.call_direct_out_ptr(b, *sym, *val, args, callee_conv, ty);
         }
         // The callee's evaluation order relative to the arguments
@@ -100,7 +110,7 @@ impl<'a> Walker<'a> {
         // `plan_call_args` places each argument in the right register
         // class. The argument's snapshotted type already carries the
         // implicit int-to-double lift the parser emitted here.
-        let mut fp_arg_mask = crate::c5::ir::FpMask::EMPTY;
+        let mut fp_arg_mask = crate::badc_codegen::ir::FpMask::EMPTY;
         for (i, a) in args.iter().enumerate() {
             let sve = crate::c5::ast::expr_ty(self.ast.expr(*a)).and_then(|t| self.sve_kind(t));
             arg_vals.push(match sve {
@@ -120,6 +130,9 @@ impl<'a> Walker<'a> {
             conv: callee_conv,
             ty,
         };
+        if pack {
+            b.pack_next_call();
+        }
         if let Expr::Ident {
             sym, class, val, ..
         } = self.ast.expr(callee)
@@ -147,17 +160,26 @@ impl<'a> Walker<'a> {
     /// True when the call returns its aggregate through the c5
     /// out-pointer convention: the caller allocates the result object
     /// and passes its address as the hidden first argument.
-    fn returns_through_out_ptr(&self, conv: crate::c5::codegen::CallConv, ty: i64) -> bool {
+    pub(super) fn returns_through_out_ptr(
+        &self,
+        conv: crate::badc_codegen::target::CallConv,
+        ty: i64,
+    ) -> bool {
         matches!(
             crate::c5::compiler::struct_return_abi_conv(self.structs, self.target, conv, ty),
             crate::c5::compiler::StructReturnAbi::OutPtr
         )
     }
 
-    fn hidden_result_ptr_is_host(&self, conv: crate::c5::codegen::CallConv) -> bool {
+    fn hidden_result_ptr_is_host(&self, conv: crate::badc_codegen::target::CallConv) -> bool {
         matches!(
             self.target.abi_row(conv),
-            crate::Target::LinuxX64 | crate::Target::WindowsX64
+            crate::Target::LinuxX64
+                | crate::Target::WindowsX64
+                | crate::Target::Wasm32
+                | crate::Target::Wasm32Wasi
+                | crate::Target::Wasm64
+                | crate::Target::Wasm64Wasi
         )
     }
 
@@ -169,7 +191,7 @@ impl<'a> Walker<'a> {
         sym: u32,
         val: i64,
         exprs: &'a [ExprId],
-        conv: crate::c5::codegen::CallConv,
+        conv: crate::badc_codegen::target::CallConv,
         ty: i64,
     ) -> Result<ValueId, WalkError> {
         if self.symbols[sym as usize].is_returns_twice_callee() {
@@ -179,7 +201,7 @@ impl<'a> Walker<'a> {
         let variadic = self.fun_is_variadic(sym);
         let hidden = self.hidden_result_ptr_is_host(conv);
         let mut vals: alloc::vec::Vec<ValueId> = alloc::vec::Vec::with_capacity(exprs.len());
-        let mut fp_mask = crate::c5::ir::FpMask::EMPTY;
+        let mut fp_mask = crate::badc_codegen::ir::FpMask::EMPTY;
         for (i, a) in exprs.iter().enumerate() {
             let arg_ty = arg_value_ty(self.ast.expr(*a));
             if hidden {
@@ -221,7 +243,7 @@ impl<'a> Walker<'a> {
         let call_fp_mask = if hidden {
             self.hidden_ptr_fp_mask(b, &mut args, variadic, named)
         } else {
-            crate::c5::ir::FpMask::EMPTY
+            crate::badc_codegen::ir::FpMask::EMPTY
         };
         let mut all_args: alloc::vec::Vec<ValueId> =
             alloc::vec::Vec::with_capacity(exprs.len() + 1);
@@ -238,6 +260,9 @@ impl<'a> Walker<'a> {
             call_fp_mask,
             conv,
         );
+        if hidden && variadic {
+            b.set_call_variadic(call, 1 + named);
+        }
         let params = Some(self.symbols[sym as usize].params());
         self.set_arg_widths(b, call, params, named, exprs, 1);
         b.set_call_out_slot(call, result_slot);
@@ -291,6 +316,7 @@ impl<'a> Walker<'a> {
             let call = emit_direct_call(
                 b, target_pc, sym, args.vals, fixed_args, fp_return, fp_mask, conv,
             );
+            b.set_call_variadic(call, fixed_args);
             let params = Some(self.symbols[sym as usize].params());
             self.set_arg_widths(b, call, params, fixed_args, args.exprs, 0);
             if !arg_aggs.is_empty() {
@@ -306,7 +332,6 @@ impl<'a> Walker<'a> {
         if callee_variadic {
             self.widen_variadic_fp(b, &mut args, fixed_args);
         }
-        let call_fp_mask = call_fp_mask(abi, callee_variadic, fp_mask);
         // C99 6.2.5p10: a floating-point return rides the FP return
         // register; tag the call so the codegen reads it there.
         let fp_return = self.crosses_in_fp_reg(conv, ty);
@@ -316,15 +341,11 @@ impl<'a> Walker<'a> {
         // operand, so it survives value renumbering.
         let ret_temp = self.call_ret_temp(b, conv, ty);
         let call = emit_direct_call(
-            b,
-            target_pc,
-            sym,
-            args.vals,
-            fixed_args,
-            fp_return,
-            call_fp_mask,
-            conv,
+            b, target_pc, sym, args.vals, fixed_args, fp_return, fp_mask, conv,
         );
+        if callee_variadic {
+            b.set_call_variadic(call, fixed_args);
+        }
         let params = Some(self.symbols[sym as usize].params());
         self.set_arg_widths(b, call, params, fixed_args, args.exprs, 0);
         if !arg_aggs.is_empty() {
@@ -365,82 +386,47 @@ impl<'a> Walker<'a> {
             let Some(ty_tag) = agg_ty else {
                 continue;
             };
-            if self.pass_by_reference(b, args, i, ty_tag, variadic) {
-                continue;
-            }
-            if variadic
-                && is_struct_value_ty(ty_tag)
-                && self.struct_size(ty_tag) <= 8
-                && self.agg_arg_rides_as_integer(args.conv, ty_tag)
-            {
-                let vol = is_volatile_ty(ty_tag) || self.expr_is_volatile(args.exprs[i]);
-                args.vals[i] = self.small_aggregate_bits(b, args.vals[i], ty_tag, vol);
-                continue;
-            }
-            self.record_arg_agg(b, &mut arg_aggs, args, i, ty_tag);
+            self.pass_aggregate(b, args, &mut arg_aggs, i, ty_tag, variadic);
         }
         arg_aggs
     }
 
-    /// The bytes of the aggregate of `ty`, at most eight, at `addr` as an
-    /// integer, the first byte least significant: accesses that stay inside
-    /// the object, each carrying the alignment its offset has.
-    fn small_aggregate_bits(
+    /// Pass argument `i`, of `ty`, as the call's convention passes it by value:
+    /// as its bytes, recorded in `aggs` with their layout, as the address of a
+    /// copy the callee owns, or as one integer; any other argument is left as
+    /// it is.
+    fn pass_aggregate(
         &self,
         b: &mut SsaBuilder,
-        addr: ValueId,
+        args: &mut CallArgs<'_>,
+        aggs: &mut alloc::vec::Vec<Option<u32>>,
+        i: usize,
         ty: i64,
-        volatile: bool,
-    ) -> ValueId {
-        let size = self.struct_size(ty) as u32;
-        let align = self.struct_align(ty);
-        let mut bits: Option<ValueId> = None;
-        for (off, width) in crate::c5::codegen::access_pieces(0, size, align, false) {
-            let kind = match width {
-                8 => LoadKind::I64,
-                4 => LoadKind::U32,
-                2 => LoadKind::U16,
-                _ => LoadKind::U8,
-            };
-            let at = if off == 0 {
-                addr
-            } else {
-                b.binop_imm(BinOp::Add, addr, i64::from(off))
-            };
-            let bound = offset_align(align, i64::from(off));
-            let proven = if bound < width { bound as u8 } else { 0 };
-            let piece = b.load_at(at, kind, volatile, proven);
-            let piece = if off == 0 {
-                piece
-            } else {
-                b.binop_imm(BinOp::Shl, piece, i64::from(off * 8))
-            };
-            bits = Some(bits.map_or(piece, |acc| b.binop(BinOp::Or, acc, piece)));
+        variadic: bool,
+    ) {
+        use crate::c5::compiler::{AggArg, aggregate_arg};
+        match aggregate_arg(self.structs, self.target, args.conv, ty, variadic) {
+            AggArg::Bytes(desc) => {
+                if aggs.is_empty() {
+                    *aggs = alloc::vec![None; args.vals.len()];
+                }
+                aggs[i] = Some(b.intern_agg_desc(desc));
+            }
+            AggArg::Copy => self.pass_copy(b, args, i, ty),
+            AggArg::Bits => {
+                let vol = is_volatile_ty(ty) || self.expr_is_volatile(args.exprs[i]);
+                let size = self.struct_size(ty) as u32;
+                let align = self.struct_align(ty);
+                args.vals[i] = b.aggregate_bits(args.vals[i], size, align, vol);
+            }
+            AggArg::Address => {}
         }
-        bits.unwrap_or_else(|| b.imm(0))
     }
 
     /// Pass argument `i`, an aggregate of `ty` the call's convention passes
     /// by reference, as the address of a copy the callee owns (AAPCS64 B.4;
-    /// the Microsoft x64 convention, which aligns the copy to 16). False,
-    /// leaving the argument alone, for any other argument.
-    fn pass_by_reference(
-        &self,
-        b: &mut SsaBuilder,
-        args: &mut CallArgs<'_>,
-        i: usize,
-        ty: i64,
-        variadic: bool,
-    ) -> bool {
-        if !crate::c5::compiler::passes_by_reference(
-            self.structs,
-            self.target,
-            args.conv,
-            ty,
-            variadic,
-        ) {
-            return false;
-        }
+    /// the Microsoft x64 convention, which aligns the copy to 16).
+    fn pass_copy(&self, b: &mut SsaBuilder, args: &mut CallArgs<'_>, i: usize, ty: i64) {
         let size = self.struct_size(ty);
         let align = self.struct_align(ty);
         let win64 = matches!(self.target.abi_row(args.conv), crate::Target::WindowsX64);
@@ -454,65 +440,16 @@ impl<'a> Walker<'a> {
             b.mcpy(dst, args.vals[i], size, align);
         }
         args.vals[i] = dst;
-        true
-    }
-
-    /// Whether a by-value aggregate argument of `ty`, at most an eightbyte,
-    /// is passed on `conv`'s ABI as its bytes in one general-purpose
-    /// register. Not one the ABI gives no register (an empty aggregate), the
-    /// SIMD bank, or memory: System V 3.2.3 sends an aggregate with an
-    /// unaligned field there whatever its size.
-    fn agg_arg_rides_as_integer(&self, conv: crate::c5::codegen::CallConv, ty: i64) -> bool {
-        use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
-        let Some(desc) =
-            crate::c5::compiler::host_abi_agg_desc_conv(self.structs, self.target, conv, ty)
-        else {
-            return true;
-        };
-        match classify_aggregate(&desc, self.target.abi_for(conv), false) {
-            AggClass::Regs(c) => {
-                !c.is_empty() && !(c.iter()).any(|r| matches!(r, RegClass::Sse | RegClass::Vector))
-            }
-            _ => false,
-        }
-    }
-
-    /// Record argument `i`'s host-ABI aggregate layout in `aggs`, which
-    /// stays empty until some argument needs one, and pass a `long double`
-    /// as its image. Inert on the ABIs and sizes the classifier declines.
-    fn record_arg_agg(
-        &self,
-        b: &mut SsaBuilder,
-        aggs: &mut alloc::vec::Vec<Option<u32>>,
-        args: &mut CallArgs<'_>,
-        i: usize,
-        ty_tag: i64,
-    ) {
-        let Some(desc) = crate::c5::compiler::host_abi_agg_desc_conv(
-            self.structs,
-            self.target,
-            args.conv,
-            ty_tag,
-        ) else {
-            return;
-        };
-        if aggs.is_empty() {
-            *aggs = alloc::vec![None; args.vals.len()];
-        }
-        if is_long_double_scalar(ty_tag) {
-            args.vals[i] = self.long_double_image(b, args.vals[i], ty_tag);
-        }
-        aggs[i] = Some(b.intern_agg_desc(desc));
     }
 
     /// Reserve the frame temp an aggregate return lands in, with its
     /// interned descriptor. `None` unless the host ABI hands the return
     /// back in the result registers or through the indirect-result
     /// register.
-    fn call_ret_temp(
+    pub(super) fn call_ret_temp(
         &self,
         b: &mut SsaBuilder,
-        conv: crate::c5::codegen::CallConv,
+        conv: crate::badc_codegen::target::CallConv,
         ty: i64,
     ) -> Option<(u32, i64)> {
         if let crate::c5::compiler::StructReturnAbi::Regs(desc)
@@ -531,7 +468,7 @@ impl<'a> Walker<'a> {
     /// through the indirect-result pointer; a `float` result is tagged
     /// single-precision (C99 6.2.5p10). `extend` widens a narrow scalar
     /// return whose high bits the callee may leave undefined.
-    fn call_result(
+    pub(super) fn call_result(
         &mut self,
         b: &mut SsaBuilder,
         call: ValueId,
@@ -539,6 +476,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         extend: bool,
     ) -> ValueId {
+        b.set_call_ret_type_tag(call, Some(ty));
         // An SVE result arrives in z0 or p0 (AAPCS64 6.9).
         if let Some(kind) = self.sve_kind(ty) {
             return b.sve_result(kind);
@@ -547,8 +485,8 @@ impl<'a> Walker<'a> {
             b.set_call_ret_agg(call, ridx, slot);
             self.call_temps.push(slot);
             let addr = b.local_addr(slot);
-            // A `long double` returns its image.
-            if is_long_double_scalar(ty) {
+            // A binary64-held `long double` loads its image.
+            if is_long_double_scalar(ty) && !self.wide_ld(ty) {
                 return b.load(addr, load_kind_for(ty, self.target));
             }
             return addr;
@@ -572,7 +510,7 @@ impl<'a> Walker<'a> {
         args: &mut CallArgs<'_>,
         variadic: bool,
         named: usize,
-    ) -> crate::c5::ir::FpMask {
+    ) -> crate::badc_codegen::ir::FpMask {
         if variadic {
             self.widen_variadic_fp(b, args, named);
         }
@@ -582,7 +520,7 @@ impl<'a> Walker<'a> {
     /// Whether a direct call on `conv` reaches `sym` without a prototype on
     /// the Microsoft x64 convention, which places such a call's arguments as
     /// a variadic call's.
-    fn win64_unprototyped(&self, sym: u32, conv: crate::c5::codegen::CallConv) -> bool {
+    fn win64_unprototyped(&self, sym: u32, conv: crate::badc_codegen::target::CallConv) -> bool {
         self.target.abi_for(conv).position_indexed_args
             && live_fun_sym(self.symbols, sym).is_some_and(|s| !s.prototyped())
     }
@@ -647,26 +585,12 @@ impl<'a> Walker<'a> {
                     None => continue,
                 }
             };
-            if self.pass_by_reference(b, &mut args, i, arg_ty, i >= nparams) {
-                continue;
-            }
-            if (is_struct_value_ty(arg_ty) || is_long_double_scalar(arg_ty))
-                && let Some(desc) =
-                    crate::c5::compiler::host_abi_agg_desc(self.structs, self.target, arg_ty)
-            {
-                if arg_aggs.is_empty() {
-                    arg_aggs = alloc::vec![None; args.vals.len()];
-                }
-                if is_long_double_scalar(arg_ty) {
-                    args.vals[i] = self.long_double_image(b, args.vals[i], arg_ty);
-                }
-                arg_aggs[i] = Some(b.intern_agg_desc(desc));
-            }
+            self.pass_aggregate(b, &mut args, &mut arg_aggs, i, arg_ty, i >= nparams);
         }
         let ty = args.ty;
         let callee = &self.symbols[sym as usize];
-        let abi = self.target.abi_for(args.conv);
-        let fp_mask = call_fp_mask(abi, callee.is_variadic(), args.fp_mask.clone());
+        let callee_variadic = callee.is_variadic();
+        let fp_mask = args.fp_mask.clone();
         let params = callee.params();
         // System V AMD64 MEMORY class / Win64 oversize: the caller
         // allocates the result buffer and passes its address as the
@@ -684,6 +608,9 @@ impl<'a> Walker<'a> {
             shifted.push(out_arg);
             shifted.extend_from_slice(&args.vals);
             let call = b.call_ext(val, shifted, fp_mask.shifted(1), false);
+            if callee_variadic {
+                b.set_call_variadic(call, nparams.min(args.exprs.len()) + 1);
+            }
             self.set_arg_widths(b, call, Some(params), nparams, args.exprs, 1);
             b.set_call_out_slot(call, result_slot);
             if !arg_aggs.is_empty() {
@@ -696,6 +623,9 @@ impl<'a> Walker<'a> {
         let ret_temp = self.call_ret_temp(b, args.conv, ty);
         let fp_return = self.crosses_in_fp_reg(args.conv, ty);
         let call = b.call_ext(val, args.vals, fp_mask, fp_return);
+        if callee_variadic {
+            b.set_call_variadic(call, nparams.min(args.exprs.len()));
+        }
         self.set_arg_widths(b, call, Some(params), nparams, args.exprs, 0);
         if !arg_aggs.is_empty() {
             b.set_call_arg_aggs(call, arg_aggs);
@@ -760,7 +690,7 @@ impl<'a> Walker<'a> {
                 self.hidden_ptr_fp_mask(b, &mut args, variadic, callee_fixed)
             } else {
                 self.widen_fp_through_int(b, &mut args);
-                crate::c5::ir::FpMask::EMPTY
+                crate::badc_codegen::ir::FpMask::EMPTY
             };
             let mut all_args: alloc::vec::Vec<ValueId> =
                 alloc::vec::Vec::with_capacity(args.vals.len() + 1);
@@ -811,7 +741,6 @@ impl<'a> Walker<'a> {
         if callee_variadic {
             self.widen_variadic_fp(b, &mut args, callee_fixed);
         }
-        let call_fp_mask = call_fp_mask(abi, callee_variadic, fp_mask);
         // Non-macOS targets keep the c5 cdecl stack-push shape for the
         // indirect call regardless of `callee_variadic` (`fixed_args` is
         // unused there); the prototype is passed through so only the macOS
@@ -822,7 +751,7 @@ impl<'a> Walker<'a> {
             callee_variadic,
             callee_fixed,
             fp_return,
-            call_fp_mask,
+            fp_mask,
             conv,
         );
         self.set_arg_widths(b, call, params, callee_fixed, args.exprs, 0);
@@ -843,7 +772,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Record `call`'s `low_word_args` and
-    /// `arg_widths` ([`Inst::Call`](crate::c5::ir::Inst::Call)): `exprs` pass `named` of the parameters
+    /// `arg_widths` ([`Inst::Call`](crate::badc_codegen::ir::Inst::Call)): `exprs` pass `named` of the parameters
     /// `params`, the rest promoted, `shift` positions up past a hidden
     /// leading argument. With the prototype unknown the parse converted
     /// no argument, so each keeps its own type and its whole register.
@@ -857,38 +786,77 @@ impl<'a> Walker<'a> {
         shift: usize,
     ) {
         let known = params.unwrap_or_default();
-        let (mut low, mut widths) = (0u64, crate::c5::ir::ArgWidths::default());
+        let (mut low, mut widths) = (0u64, crate::badc_codegen::ir::ArgWidths::default());
+        let mut extra_widths = alloc::vec::Vec::new();
+        if shift == 1 {
+            let pw = self.target.ptr_width_bytes() as u32;
+            widths.set(0, pw);
+            if pw == 4 {
+                low |= 1;
+            }
+        }
         for (i, &e) in exprs.iter().enumerate() {
             let param = known.get(i).filter(|_| i < named).copied();
             let promoted = param.is_none() && params.is_some();
             let Some(ty) = param.or_else(|| arg_value_ty(self.ast.expr(e))) else {
+                if i + shift >= 64 {
+                    extra_widths.push(8);
+                }
                 continue;
             };
-            widths.set(i + shift, arg_width(ty, self.target, promoted));
+            let w = if is_struct_value_ty(ty) {
+                if crate::c5::compiler::passes_by_reference(
+                    self.structs,
+                    self.target,
+                    crate::badc_codegen::target::CallConv::Target,
+                    ty,
+                    i >= named,
+                ) {
+                    self.target.ptr_width_bytes() as u32
+                } else if self.target.is_wasm() && self.struct_size(ty) <= 4 {
+                    4
+                } else {
+                    arg_width(ty, self.target, promoted)
+                }
+            } else {
+                arg_width(ty, self.target, promoted)
+            };
+            let pos = i + shift;
+            if pos < 64 {
+                widths.set(pos, w);
+            } else {
+                extra_widths.push(w as u8);
+            }
             // `va_arg` of an `int` reads four bytes on every target, so a
             // promoted argument is read in the low word as a parameter is.
-            if (param.is_some() || promoted) && i + shift < 64 && low_word_param(ty, self.target) {
-                low |= 1 << (i + shift);
+            if (param.is_some() || promoted) && pos < 64 && low_word_param(ty, self.target) {
+                low |= 1 << pos;
             }
         }
         b.set_call_low_word_args(call, low);
         b.set_call_arg_widths(call, widths);
+        b.set_call_extra_arg_widths(call, extra_widths);
     }
 
     /// Allocate the result object a c5 out-pointer return writes through,
     /// and route its address via an integer slot so the codegen passes it in
     /// a host integer argument register the way every other pointer argument
     /// goes. Returns the object's frame slot and the argument value.
-    fn out_ptr_arg(&mut self, b: &mut SsaBuilder, ty: i64) -> (i64, ValueId) {
-        // The callee writes the whole struct through the pointer, so the
-        // object holds `sizeof(struct)` bytes, not a single slot.
-        let result_size = self.struct_size(ty);
-        let result_slot = b.alloc_synthetic_struct(result_size, i64::from(self.struct_align(ty)));
+    pub(super) fn out_ptr_arg(&mut self, b: &mut SsaBuilder, ty: i64) -> (i64, ValueId) {
+        // The callee writes the whole aggregate (or wide `long double`) through
+        // the pointer, so the object holds its full size and alignment.
+        let (result_size, result_align) = self.value_size_align(ty);
+        let result_slot = b.alloc_synthetic_struct(result_size as i64, result_align as i64);
         self.call_temps.push(result_slot);
         let addr = b.local_addr(result_slot);
         let temp = b.alloc_synthetic_local();
-        b.store_local(temp, addr, StoreKind::I64);
-        (result_slot, b.load_local(temp, LoadKind::I64))
+        let (store_kind, load_kind) = if self.target.ptr_width_bytes() == 4 {
+            (StoreKind::I32, LoadKind::U32)
+        } else {
+            (StoreKind::I64, LoadKind::I64)
+        };
+        b.store_local(temp, addr, store_kind);
+        (result_slot, b.load_local(temp, load_kind))
     }
 
     /// C99 6.5.2.3 member access.
@@ -926,7 +894,7 @@ impl<'a> Walker<'a> {
         // C99 6.3.2.1p3: an array-typed field decays to a pointer to
         // its first element, so the field's address is the rvalue, as
         // it is for a struct-value field.
-        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) {
+        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
             return Ok(addr);
         }
         let kind = load_kind_for(ty, self.target);
@@ -950,7 +918,7 @@ impl<'a> Walker<'a> {
         // C99 6.5.2.1p2 with the address-as-value rule: for a
         // struct-value element `arr[i]` yields the element's address
         // and the enclosing site handles the bytes.
-        if is_struct_ty(ty) && struct_ptr_depth(ty) == 0 {
+        if (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
             return Ok(addr);
         }
         let kind = load_kind_for(ty, self.target);
@@ -1005,6 +973,16 @@ impl<'a> Walker<'a> {
         }
         if self.is_int128_value_ty(ty) {
             return self.walk_int128_inc(b, lvalue, by, yields);
+        }
+        if self.wide_ld(ty) {
+            let dst = self.walk_expr_lvalue(b, lvalue)?;
+            let old = self.ld_snapshot(b, dst);
+            let new = self.ld_step(b, old, by);
+            self.ld_copy(b, dst, new);
+            return Ok(match yields {
+                crate::c5::irgen::Yields::Old => old,
+                crate::c5::irgen::Yields::New => dst,
+            });
         }
         let RmwOpen {
             place,
@@ -1084,7 +1062,7 @@ impl<'a> Walker<'a> {
         // C99 6.5.2.5p4: a compound literal is an lvalue, so an array
         // decays to (and a struct is passed by) the object's address; a
         // scalar literal yields the loaded value.
-        if array_size != 0 || is_struct_value_ty(ty) {
+        if array_size != 0 || is_struct_value_ty(ty) || self.wide_ld(ty) {
             Ok(b.local_addr(slot_off))
         } else {
             let kind = load_kind_for(ty, self.target);
@@ -1097,15 +1075,15 @@ impl<'a> Walker<'a> {
 /// on its `ent_pc`; one the linker resolves goes through `b.call_extern`
 /// on its symbol.
 #[allow(clippy::too_many_arguments)]
-fn emit_direct_call(
+pub(super) fn emit_direct_call(
     b: &mut SsaBuilder,
     target_pc: i64,
     sym: u32,
     vals: alloc::vec::Vec<ValueId>,
     fixed_args: usize,
     fp_return: bool,
-    fp_mask: crate::c5::ir::FpMask,
-    conv: crate::c5::codegen::CallConv,
+    fp_mask: crate::badc_codegen::ir::FpMask,
+    conv: crate::badc_codegen::target::CallConv,
 ) -> ValueId {
     if target_pc == 0 {
         b.call_extern(sym, vals, fixed_args, fp_return, fp_mask, conv)

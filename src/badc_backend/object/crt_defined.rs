@@ -1,7 +1,5 @@
 //! Aliases for program definitions that override the bundled runtime.
 
-#[cfg(test)]
-use crate::badc_codegen::crt_symbols::CRT_DEFINED;
 pub(crate) use crate::badc_codegen::crt_symbols::crt_function;
 pub use crate::badc_codegen::crt_symbols::program_alias;
 
@@ -54,6 +52,7 @@ const HEADER_INLINE: &[&str] = &[
 mod tests {
     use super::*;
     use crate::badc_codegen::Target;
+    use crate::badc_codegen::crt_symbols::CRT_DEFINED;
     use crate::c5::compiler::{CompileOptions, Compiler};
     use alloc::collections::BTreeSet;
     use alloc::string::String;

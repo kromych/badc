@@ -957,6 +957,30 @@ fn generic_value_arguments_of_one_value_make_one_instance() {
     );
 }
 
+#[test]
+fn generic_instance_diagnostics_distinguish_named_values() {
+    let head = "module gm <N>; struct Box { int value; } module app; import gm; \
+                enum State { UP, DOWN } typedef Number = int; faultdef OOPS, OTHER;";
+    for (left, right) in [
+        ("2", "(Number)2"),
+        ("State.UP", "State.DOWN"),
+        ("OOPS", "OTHER"),
+    ] {
+        let src =
+            format!("{head} fn void f() {{ gm::Box{{{left}}} a; gm::Box{{{right}}} b; a = b; }}");
+        let errors = analyze(&src).expect_err(&src);
+        let expected =
+            format!("cannot implicitly convert `gm::Box{{{right}}}` to `gm::Box{{{left}}}`");
+        assert!(errors.iter().any(|e| e.message == expected), "{errors:?}");
+    }
+    let src = format!(r#"{head} $assert false : "fault %s", OOPS;"#);
+    let errors = analyze(&src).expect_err(&src);
+    assert!(
+        errors.iter().any(|e| e.message == "fault OOPS"),
+        "{errors:?}"
+    );
+}
+
 /// A generic value argument naming an enum value through its module, and a
 /// property of a generic type written with its module path, are
 /// expressions; a parenthesized type path before `{` stays a compound
@@ -1201,6 +1225,71 @@ fn checked_arithmetic_in_array_lengths_macro_arguments_and_lists() {
     assert_eq!(run_all(src), 23);
 }
 
+#[test]
+fn checked_constants_do_not_skip_casts_or_unselected_operands() {
+    for declaration in [
+        "int[(int?)4] x;",
+        "int[true] x;",
+        "int[true ? 2 : (fault)1] x;",
+        "int x @align((int?)4);",
+        "int[4] x = { [(int?)2] = 1 };",
+        "const VAL = take((int)int::typeid);",
+        "const VAL = take(1 == (fault)1);",
+        "const VAL = take(true ? 1 : (fault)1);",
+        "const VAL = take((char[2]){256, 0});",
+    ] {
+        let src = format!("macro int take($value) => 1; {declaration}");
+        analyze(&src).expect_err(declaration);
+    }
+}
+
+#[test]
+fn compile_time_arguments_and_elements_check_the_declared_type() {
+    for declaration in [
+        "macro int take(char $v) => 1; const VAL = take(256);",
+        "macro int take(char $v = 256) => 1; const VAL = take();",
+        "macro int take(int $v) => 1; const VAL = take(1.5);",
+        "macro int take(bool $v) => 1; const VAL = take(2);",
+        "macro void @emit(; @body(char $v)) { @body(256); } \
+         fn void f() { @emit(;$x) { $echo $x; }; }",
+        "macro void @emit(; @body(char $v)) { @body(1); } \
+         fn void f() { @emit(;int $x) { $echo $x; }; }",
+        "fn void f() { char[1] $a = { 256 }; }",
+        "fn void f() { char[] $a = { 256 }; }",
+        "fn void f() { char[1] $a = {}; $a[0] = 256; }",
+        "fn void f() { char[1] $a = {}; $a[0] += 256; }",
+    ] {
+        analyze(declaration).expect_err(declaration);
+    }
+    analyze(
+        "macro int take(char $v) => $v; const VAL = take(255); $assert VAL == 255; \
+         macro void @emit(; @body(char $v)) { @body(255); } \
+         fn void f() { char[1] $a = {}; $a[0] += 255; $assert $a[0] == 255; \
+             @emit(;$x) { $assert $x == 255; }; }",
+    )
+    .expect("the largest char fits");
+}
+
+#[test]
+fn vector_broadcasts_are_contextual() {
+    for body in [
+        "int[<2>] v; v = x;",
+        "int[<3>] v; v.xy = x;",
+        "take(x);",
+        "int[<2>][1] array = { x };",
+    ] {
+        let src = format!("fn void take(int[<2>] v) {{}} fn void f(int x) {{ {body} }}");
+        analyze(&src).expect_err(body);
+    }
+    analyze("fn int[<2>] f(int x) => x;").expect_err("returning a scalar as a vector");
+    analyze(
+        "fn void take(int[<2>] v) {} fn void f(int x) { \
+             int[<3>] v = x; v += 3; v.xy += x; take((int[<2>])x); \
+             int[<3>] shifted = 1 << v; }",
+    )
+    .expect("broadcasts in declarations, operators and explicit casts");
+}
+
 /// Type groups select the same rule in a cast and an implicit conversion.
 /// Pointer-sized representations only convert to sufficiently wide integers.
 #[test]
@@ -1250,6 +1339,8 @@ fn attribute_macro_constants_use_the_defining_module() {
 #[test]
 fn attribute_operands_must_be_constant_at_the_declaration() {
     for declaration in [
+        "alias Arr @if(g > 0) = int;",
+        "fn int read() => 1; alias get @if(false) = read; fn int f() => get();",
         "fn int f() @if(g > 0) => 1;",
         "fn int f() @if => 1;",
         "fn int f() @align(g) => 1;",
@@ -1308,6 +1399,7 @@ fn inferred_lengths_designators_and_lane_indices_require_constants() {
         "int[*] a = { [0..i] = 5 };",
         "int[2] a = { [1] = 5, 6 };",
         "int[*] a = { ...i };",
+        "var $a = { ...7 };",
         "int[] v; int[*] a = { ...v };",
         "int[*] a = i;",
         "int[<*>] a = i;",
@@ -1333,6 +1425,11 @@ fn lengths_follow_the_checked_initializer_and_expanded_splats() {
             int[*] b = { [4..6] = 7 };
             int[<*>] v = (int[<2>])pair;
             int[2] $xs = { 3, 4 };
+            var $ys = { 2, ...$xs };
+            $assert $ys.len == 3;
+            var $sum = 0;
+            $foreach $y : { ...$ys }: $sum += $y; $endforeach
+            $assert $sum == 9;
             $xs[0] += 1;
             return (int)(a.len + b.len + v.len) + a[2] + b[6] + $xs[0];
         }

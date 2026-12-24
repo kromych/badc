@@ -1034,33 +1034,14 @@ impl Analyzer {
     /// Evaluate `@if(...)` attributes returning `Some(true)` if all hold, `Some(false)` if any
     /// definitely fails, or `None` if a condition cannot yet be evaluated.
     pub(crate) fn eval_if_attrs_status(&mut self, attrs: &[Attribute]) -> Option<bool> {
-        let expanded = self.expand_attrs(attrs);
-        let mut unknown = false;
-        for a in &expanded {
-            if a.name == "feat" && !a.args.is_empty() {
-                let any_ok = a.args.iter().any(|arg| self.eval_feature_expr(arg));
-                if !any_ok {
-                    return Some(false);
-                }
-            }
-            if a.name == "if"
-                && let Some(cond) = a.args.first()
-            {
-                let err_mark = self.errors.len();
-                let res = self.eval_const_expr(cond);
-                if self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                    unknown = true;
-                } else if let Some(cv) = res {
-                    if !const_is_truthy(&cv) {
-                        return Some(false);
-                    }
-                } else {
-                    unknown = true;
-                }
-            }
+        let mark = self.errors.len();
+        let enabled = self.attrs_enabled(attrs);
+        if self.errors.len() > mark {
+            self.errors.truncate(mark);
+            None
+        } else {
+            Some(enabled)
         }
-        if unknown { None } else { Some(true) }
     }
 
     fn register_free_macro(
@@ -2668,9 +2649,9 @@ impl Analyzer {
             }
         }
 
-        // Install path aliases immediately, then resolve type/cond/const-type aliases and scalar
-        // consts together in a fixpoint loop so mutual dependencies (`env::WIN32`, `CLong -> Time_t`,
-        // forward-referenced consts) resolve in dependency order.
+        // Install path aliases first. Retry aliases whose names depend on
+        // another alias as names become available. Constants and layouts
+        // resolve on demand in their declaring scopes.
         let aliases = core::mem::take(&mut self.pending_aliases);
         let mut rem_aliases = Vec::new();
         let mut path_decls = Vec::new();
@@ -3784,7 +3765,12 @@ impl Analyzer {
                         TopDecl::Fn(_)
                             | TopDecl::GlobalVar(_)
                             | TopDecl::Macro(_)
-                            | TopDecl::Alias(_)
+                            | TopDecl::Alias(AliasDecl {
+                                target: super::ast::AliasTarget::Type(_)
+                                    | super::ast::AliasTarget::CondType { .. }
+                                    | super::ast::AliasTarget::ConstType(_),
+                                ..
+                            })
                     ));
             if let Some(attrs) = decl_attrs {
                 let enabled = if defer_if {

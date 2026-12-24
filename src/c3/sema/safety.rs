@@ -1332,7 +1332,7 @@ impl Analyzer {
             this.coerce_expr(rhs, vty)
         };
         if !self.safe_mode_panic_enabled() {
-            let lv = self.coerce_expr(l, vty);
+            let lv = self.coerce_vector_operand(l, vty);
             let rv = coerce_shift_rhs(self, r);
             return TypedExpr {
                 kind: TypedExprKind::Binary {
@@ -1407,7 +1407,7 @@ impl Analyzer {
         {
             stmts.push(chk);
         }
-        let lv = self.coerce_expr(lref, vty);
+        let lv = self.coerce_vector_operand(lref, vty);
         let rv = coerce_shift_rhs(self, rref);
         TypedExpr {
             kind: TypedExprKind::BlockExpr {

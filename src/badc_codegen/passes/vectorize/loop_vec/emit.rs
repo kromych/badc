@@ -1,0 +1,1795 @@
+//! Build the vector loop and scalar tail from a checked loop plan.
+
+use super::*;
+
+struct Builder<'a> {
+    func: &'a mut FunctionSsa,
+    scope_block: BlockId,
+}
+
+impl<'a> Builder<'a> {
+    fn push_inst(&mut self, inst: Inst, is_f32: bool) -> ValueId {
+        let id = self.func.insts.len() as ValueId;
+        self.func.insts.push(inst);
+        if !self.func.inst_src.is_empty() {
+            self.func.inst_src.push(InstSrc::default());
+        }
+        if !self.func.f32_values.is_empty() || is_f32 {
+            if self.func.f32_values.len() < id as usize {
+                self.func.f32_values.resize(id as usize, false);
+            }
+            self.func.f32_values.push(is_f32);
+        }
+        if !self.func.cmp32.is_empty() {
+            self.func.cmp32.push(false);
+        }
+        if !self.func.div32.is_empty() {
+            self.func.div32.push(false);
+        }
+        id
+    }
+
+    fn new_block(&mut self) -> BlockId {
+        let pos = self.func.insts.len() as u32;
+        let bid = self.func.blocks.len() as BlockId;
+        self.func.push_block_in_scope_of(
+            Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range: pos..pos,
+                terminator: Terminator::Unreachable,
+            },
+            self.scope_block,
+        );
+        bid
+    }
+
+    fn seal_block(&mut self, bid: BlockId, start: u32, term: Terminator) {
+        let end = self.func.insts.len() as u32;
+        self.func.blocks[bid as usize].inst_range = start..end;
+        self.func.blocks[bid as usize].terminator = term;
+    }
+}
+
+struct EmitCtx<'a> {
+    pre: BlockId,
+    idom: alloc::sync::Arc<Vec<BlockId>>,
+    dom: DomOrder,
+    holder: Vec<BlockId>,
+    body_op_set: BTreeSet<ValueId>,
+    dom_scalar_cache: BTreeMap<ValueId, ValueId>,
+    splat_cache: BTreeMap<(ValueId, VecLane, u8), ValueId>,
+    const_cache: BTreeMap<(u8, u8, i64), ValueId>,
+    b: Builder<'a>,
+}
+
+impl<'a> EmitCtx<'a> {
+    fn ensure_scalar(&mut self, v: ValueId) -> ValueId {
+        if is_available_at_pre(v, self.pre, &self.idom, &self.dom, &self.holder) {
+            return v;
+        }
+        if let Some(&cached) = self.dom_scalar_cache.get(&v) {
+            return cached;
+        }
+        let mut inst = self.b.func.insts[v as usize].clone();
+        assert!(
+            !matches!(inst, Inst::Phi { .. }),
+            "cannot clone phi into preheader"
+        );
+        let is_f32 = self.b.func.is_f32(v);
+        inst.for_each_operand_mut(|op| {
+            if *op != NO_VALUE {
+                *op = self.ensure_scalar(*op);
+            }
+        });
+        let new_id = self.b.push_inst(inst, is_f32);
+        if let Some(&(_, sym)) = self
+            .b
+            .func
+            .extern_imm_data_refs
+            .iter()
+            .find(|&&(id, _)| id == v)
+        {
+            self.b.func.extern_imm_data_refs.push((new_id, sym));
+            self.b
+                .func
+                .extern_imm_data_refs
+                .sort_unstable_by_key(|&(id, _)| id);
+        }
+        self.dom_scalar_cache.insert(v, new_id);
+        new_id
+    }
+
+    fn const_vec(&mut self, bytes: u8, sk: StoreKind, imm: i64) -> ValueId {
+        let key = (sk.bytes(), bytes, imm);
+        if let Some(&cv) = self.const_cache.get(&key) {
+            return cv;
+        }
+        let cv = self.b.push_inst(
+            Inst::VecConst {
+                imm,
+                kind: sk,
+                bytes,
+            },
+            false,
+        );
+        self.const_cache.insert(key, cv);
+        cv
+    }
+
+    fn prep_invariant(&mut self, u: ValueId, lane: VecLane, bytes: u8) {
+        if u == NO_VALUE
+            || self.body_op_set.contains(&u)
+            || self.splat_cache.contains_key(&(u, lane, bytes))
+        {
+            return;
+        }
+        if let Some((sk, imm)) = const_splat_imm(&self.b.func.insts[u as usize], lane) {
+            let cv = self.const_vec(bytes, sk, imm);
+            self.splat_cache.insert((u, lane, bytes), cv);
+            return;
+        }
+        let dom_u = self.ensure_scalar(u);
+        let sv = self.b.push_inst(
+            Inst::VecSplat {
+                value: dom_u,
+                kind: lane.store_kind(),
+                bytes,
+            },
+            false,
+        );
+        self.splat_cache.insert((u, lane, bytes), sv);
+    }
+
+    fn resolve_vec(
+        &self,
+        u: ValueId,
+        lane: VecLane,
+        bytes: u8,
+        vec_val: &BTreeMap<ValueId, ValueId>,
+    ) -> ValueId {
+        vec_val
+            .get(&u)
+            .or_else(|| self.splat_cache.get(&(u, lane, bytes)))
+            .copied()
+            .expect("vector operand materialized")
+    }
+
+    fn prep_cmp_mask(
+        &mut self,
+        cmp_lane: VecLane,
+        bytes: u8,
+        cmp_plan: CmpMaskPlan,
+        cmp_lhs: ValueId,
+        cmp_rhs: ValueId,
+        cmp_rhs_imm: Option<i64>,
+    ) {
+        self.prep_invariant(cmp_lhs, cmp_lane, bytes);
+        if cmp_rhs != NO_VALUE {
+            self.prep_invariant(cmp_rhs, cmp_lane, bytes);
+        } else if let Some(imm) = cmp_rhs_imm {
+            self.const_vec(bytes, cmp_lane.store_kind(), imm);
+        }
+        if cmp_plan.invert {
+            self.const_vec(bytes, StoreKind::I32, -1);
+        }
+        if cmp_plan.xor_sign_bias {
+            let sb = 1i64 << (8 * u32::from(cmp_lane.bytes()) - 1);
+            self.const_vec(bytes, cmp_lane.store_kind(), sb);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_cmp_mask(
+        &mut self,
+        cmp_lane: VecLane,
+        bytes: u8,
+        cmp_plan: CmpMaskPlan,
+        cmp_lhs: ValueId,
+        cmp_rhs: ValueId,
+        cmp_rhs_imm: Option<i64>,
+        vec_val: &BTreeMap<ValueId, ValueId>,
+    ) -> ValueId {
+        let mut cl = self.resolve_vec(cmp_lhs, cmp_lane, bytes, vec_val);
+        let mut cr = if cmp_rhs != NO_VALUE {
+            self.resolve_vec(cmp_rhs, cmp_lane, bytes, vec_val)
+        } else {
+            self.const_cache[&(cmp_lane.bytes(), bytes, cmp_rhs_imm.expect("cmp_rhs_imm"))]
+        };
+        if cmp_plan.xor_sign_bias {
+            let sb = 1i64 << (8 * u32::from(cmp_lane.bytes()) - 1);
+            let bias_v = self.const_cache[&(cmp_lane.bytes(), bytes, sb)];
+            cl = self.b.push_inst(
+                Inst::VecBinop {
+                    op: BinOp::Xor,
+                    lane: cmp_lane,
+                    bytes,
+                    lhs: cl,
+                    rhs: bias_v,
+                },
+                false,
+            );
+            cr = self.b.push_inst(
+                Inst::VecBinop {
+                    op: BinOp::Xor,
+                    lane: cmp_lane,
+                    bytes,
+                    lhs: cr,
+                    rhs: bias_v,
+                },
+                false,
+            );
+        }
+        let args = if cmp_plan.swap {
+            vec![cr, cl]
+        } else {
+            vec![cl, cr]
+        };
+        let mut mask = self.b.push_inst(
+            Inst::SimdVal {
+                op: cmp_plan.row,
+                imm: cmp_plan.imm,
+                args,
+            },
+            false,
+        );
+        if cmp_plan.invert {
+            let ones = self.const_cache[&(4, bytes, -1)];
+            mask = self.b.push_inst(
+                Inst::VecBinop {
+                    op: BinOp::Xor,
+                    lane: VecLane::I32,
+                    bytes,
+                    lhs: mask,
+                    rhs: ones,
+                },
+                false,
+            );
+        }
+        mask
+    }
+}
+
+fn emit_step_vec(b: &mut Builder<'_>, lane: VecLane, bytes: u8, vf: u8) -> ValueId {
+    if lane == VecLane::I32 && vf.is_multiple_of(2) {
+        let mut cur = b.push_inst(
+            Inst::VecConst {
+                imm: 1i64 << 32,
+                kind: StoreKind::I64,
+                bytes,
+            },
+            false,
+        );
+        for q in 1..(vf / 2) {
+            let lo = i64::from(2 * q);
+            let hi = lo + 1;
+            let pair = b.push_inst(Inst::Imm(lo | (hi << 32)), false);
+            cur = b.push_inst(
+                Inst::VecInsert {
+                    vec: cur,
+                    value: pair,
+                    off: q * 8,
+                    kind: StoreKind::I64,
+                    bytes,
+                },
+                false,
+            );
+        }
+        return cur;
+    }
+    let sk = lane.store_kind();
+    let w = lane.bytes();
+    let mut cur = b.push_inst(
+        Inst::VecConst {
+            imm: 0,
+            kind: sk,
+            bytes,
+        },
+        false,
+    );
+    for idx in 1..vf {
+        let iv = b.push_inst(Inst::Imm(i64::from(idx)), false);
+        cur = b.push_inst(
+            Inst::VecInsert {
+                vec: cur,
+                value: iv,
+                off: idx * w,
+                kind: sk,
+                bytes,
+            },
+            false,
+        );
+    }
+    cur
+}
+
+fn emit_vec_extract_scalar(
+    b: &mut Builder<'_>,
+    vec_v: ValueId,
+    lane: VecLane,
+    bytes: u8,
+    lane_idx: u8,
+    extract_256: Option<u32>,
+    hi128_cache: &mut BTreeMap<ValueId, ValueId>,
+) -> ValueId {
+    let byte_off = lane_idx * lane.bytes();
+    let is_f32 = lane == VecLane::F32;
+    let lkind = lane.load_kind();
+    if bytes == 32
+        && byte_off >= 16
+        && let Some(ext_row) = extract_256
+    {
+        let hi = *hi128_cache.entry(vec_v).or_insert_with(|| {
+            b.push_inst(
+                Inst::SimdVal {
+                    op: ext_row,
+                    imm: Some(1),
+                    args: vec![vec_v],
+                },
+                false,
+            )
+        });
+        return b.push_inst(
+            Inst::VecExtract {
+                vec: hi,
+                off: byte_off - 16,
+                kind: lkind,
+                bytes: 16,
+            },
+            is_f32,
+        );
+    }
+    b.push_inst(
+        Inst::VecExtract {
+            vec: vec_v,
+            off: byte_off,
+            kind: lkind,
+            bytes,
+        },
+        is_f32,
+    )
+}
+
+fn emit_horiz_int_reduction(
+    b: &mut Builder<'_>,
+    hplan: HorizIntRedPlan,
+    acc_lane: VecLane,
+    op: BinOp,
+    vec_acc: ValueId,
+    ext_kind: LoadKind,
+) -> ValueId {
+    let mut v16 = if let Some(ext128) = hplan.extract128 {
+        let lo = b.push_inst(
+            Inst::SimdVal {
+                op: ext128,
+                imm: Some(0),
+                args: vec![vec_acc],
+            },
+            false,
+        );
+        let hi = b.push_inst(
+            Inst::SimdVal {
+                op: ext128,
+                imm: Some(1),
+                args: vec![vec_acc],
+            },
+            false,
+        );
+        b.push_inst(hplan.op16.emit(acc_lane, 16, lo, hi), false)
+    } else {
+        vec_acc
+    };
+
+    if let Some(addv) = hplan.across16 {
+        let reduced = b.push_inst(
+            Inst::SimdVal {
+                op: addv,
+                imm: None,
+                args: vec![v16],
+            },
+            false,
+        );
+        return b.push_inst(
+            Inst::VecExtract {
+                vec: reduced,
+                off: 0,
+                kind: ext_kind,
+                bytes: 16,
+            },
+            false,
+        );
+    }
+
+    if let Some((shift_row, is_a64_ext)) = hplan.byte_shift16 {
+        let mut step = 8u8;
+        while step >= acc_lane.bytes() {
+            let args = if is_a64_ext {
+                vec![v16, v16]
+            } else {
+                vec![v16]
+            };
+            let shifted = b.push_inst(
+                Inst::SimdVal {
+                    op: shift_row,
+                    imm: Some(step),
+                    args,
+                },
+                false,
+            );
+            v16 = b.push_inst(hplan.op16.emit(acc_lane, 16, v16, shifted), false);
+            step /= 2;
+        }
+        return b.push_inst(
+            Inst::VecExtract {
+                vec: v16,
+                off: 0,
+                kind: ext_kind,
+                bytes: 16,
+            },
+            false,
+        );
+    }
+
+    let e0 = b.push_inst(
+        Inst::VecExtract {
+            vec: v16,
+            off: 0,
+            kind: LoadKind::I64,
+            bytes: 16,
+        },
+        false,
+    );
+    let e1 = b.push_inst(
+        Inst::VecExtract {
+            vec: v16,
+            off: 8,
+            kind: LoadKind::I64,
+            bytes: 16,
+        },
+        false,
+    );
+    b.push_inst(
+        Inst::Binop {
+            op,
+            lhs: e0,
+            rhs: e1,
+        },
+        false,
+    )
+}
+
+pub(super) fn apply_plan(
+    func: &mut FunctionSsa,
+    opts: &Options,
+    plan: &LoopPlan,
+) -> (BlockId, bool) {
+    let exact_const_trip = plan.const_trip.filter(|&ct| {
+        plan.runtime_checks.is_empty()
+            && ct >= u64::from(plan.vf)
+            && ct <= 0x4000_0000
+            && ct.is_multiple_of(u64::from(plan.vf))
+            && matches!(func.insts[plan.init as usize], Inst::Imm(a) if a >= 0)
+            && matches!(plan.bound, BoundVal::Const(b) if b > 0 && b <= i64::from(i32::MAX))
+            && plan.body_blocks.iter().all(|&bb| {
+                func.blocks[bb as usize]
+                    .inst_range
+                    .clone()
+                    .all(|pc| !func.insts[pc as usize].is_lifetime_marker())
+            })
+    });
+    let idom = dominators(func);
+    let dom = DomOrder::build(&idom);
+    let holder = build_inst_holders(func);
+    let extract_256 = (plan.bytes == 32)
+        .then(|| {
+            crate::badc_codegen::simd::find(
+                opts.target,
+                opts.x86_features,
+                Sem::Move,
+                Form::Narrow,
+                32,
+            )
+        })
+        .flatten();
+    let body_op_set: BTreeSet<ValueId> = plan.ops.iter().map(|s| s.pc).collect();
+
+    let mut ec = EmitCtx {
+        pre: plan.pre,
+        idom,
+        dom,
+        holder,
+        body_op_set,
+        dom_scalar_cache: BTreeMap::new(),
+        splat_cache: BTreeMap::new(),
+        const_cache: BTreeMap::new(),
+        b: Builder {
+            func,
+            scope_block: plan.header,
+        },
+    };
+
+    let guard_scalar = exact_const_trip
+        .is_none()
+        .then(|| (ec.b.new_block(), ec.b.new_block()));
+    let alias_block = (!plan.runtime_checks.is_empty()).then(|| ec.b.new_block());
+    let vec_pre = ec.b.new_block();
+    let vec_body = ec.b.new_block();
+    let vec_latch = ec.b.new_block();
+    let vec_exit_tramp = ec.b.new_block();
+
+    let elem_shift = plan.lane.bytes().trailing_zeros() as i64;
+    let vf_i64 = i64::from(plan.vf);
+    let min_trip = vf_i64 * 2;
+    let init_is_zero = matches!(ec.b.func.insts[plan.init as usize], Inst::Imm(0));
+    let has_mem = !plan.accesses.is_empty();
+
+    let shape = VecLoopShape {
+        exact_const_trip,
+        guard_scalar,
+        alias_block,
+        vec_pre,
+        vec_body,
+        vec_latch,
+        vec_exit_tramp,
+        extract_256,
+        elem_shift,
+        vf_i64,
+        min_trip,
+        init_is_zero,
+        has_mem,
+    };
+    let pre = emit_vec_preheader(&mut ec, opts, plan, &shape);
+    let body = emit_vec_body_ops(&mut ec, opts, plan, &shape, pre);
+    let tail = emit_vec_body_tail(&mut ec, opts, plan, &shape, body);
+    finish_vec_loop(ec, opts, plan, &shape, tail)
+}
+
+/// The blocks and the trip shape of a vector loop [`apply_plan`] emits.
+#[derive(Clone, Copy)]
+struct VecLoopShape {
+    exact_const_trip: Option<u64>,
+    guard_scalar: Option<(BlockId, BlockId)>,
+    alias_block: Option<BlockId>,
+    vec_pre: BlockId,
+    vec_body: BlockId,
+    vec_latch: BlockId,
+    vec_exit_tramp: BlockId,
+    extract_256: Option<u32>,
+    elem_shift: i64,
+    vf_i64: i64,
+    min_trip: i64,
+    init_is_zero: bool,
+    has_mem: bool,
+}
+
+/// What the vector preheader leaves for the body.
+struct PreheaderOut {
+    acc_start_base: Vec<ValueId>,
+    byte_end: ValueId,
+    iv_step_inits: BTreeMap<(VecLane, u8), (ValueId, ValueId)>,
+    red_vec_inits: Vec<ValueId>,
+    vec_end: ValueId,
+    zero_iv: Option<ValueId>,
+}
+
+/// What the vector body's phis and operations leave for its tail.
+struct BodyOut {
+    byte_end: ValueId,
+    byte_iv_phi: Option<ValueId>,
+    elem_iv_phi: Option<ValueId>,
+    iv_step_inits: BTreeMap<(VecLane, u8), (ValueId, ValueId)>,
+    iv_vec_phis: BTreeMap<(VecLane, u8), ValueId>,
+    red_body_phis: Vec<ValueId>,
+    red_vec_inits: Vec<ValueId>,
+    vb_start: u32,
+    vec_end: ValueId,
+    vec_val: BTreeMap<ValueId, ValueId>,
+}
+
+/// What the vector body leaves for the latch and the exit.
+struct TailOut {
+    byte_end: ValueId,
+    byte_iv_next: Option<ValueId>,
+    byte_iv_phi: Option<ValueId>,
+    elem_iv_next: Option<ValueId>,
+    elem_iv_phi: Option<ValueId>,
+    iv_vec_nexts: Vec<(ValueId, ValueId)>,
+    red_body_nexts: Vec<ValueId>,
+    red_body_phis: Vec<ValueId>,
+    vec_end: ValueId,
+}
+
+fn emit_vec_preheader(
+    ec: &mut EmitCtx<'_>,
+    _opts: &Options,
+    plan: &LoopPlan,
+    shape: &VecLoopShape,
+) -> PreheaderOut {
+    let VecLoopShape {
+        exact_const_trip,
+        guard_scalar,
+        alias_block,
+        vec_pre,
+        vec_body,
+        elem_shift,
+        vf_i64,
+        min_trip,
+        init_is_zero,
+        has_mem,
+        ..
+    } = *shape;
+    let n_iters = if let Some((guard_trip, scalar_pre_tramp)) = guard_scalar {
+        let guard_start = ec.b.func.insts.len() as u32;
+        let bound_val = match plan.bound {
+            BoundVal::LowU32(value) => ec.b.push_inst(
+                Inst::BinopI {
+                    op: BinOp::And,
+                    lhs: value,
+                    rhs_imm: 0xffff_ffff,
+                },
+                false,
+            ),
+            BoundVal::Value(bv) => bv,
+            BoundVal::Const(c) => ec.b.push_inst(Inst::Imm(c), false),
+        };
+        let (ok_trip, n_iters) = if init_is_zero {
+            let ge_op = if plan.is_unsigned {
+                BinOp::Uge
+            } else {
+                BinOp::Ge
+            };
+            let ok = ec.b.push_inst(
+                Inst::BinopI {
+                    op: ge_op,
+                    lhs: bound_val,
+                    rhs_imm: min_trip,
+                },
+                false,
+            );
+            (ok, bound_val)
+        } else {
+            let lt_op = if plan.is_unsigned {
+                BinOp::Ult
+            } else {
+                BinOp::Lt
+            };
+            let cmp_pos = ec.b.push_inst(
+                Inst::Binop {
+                    op: lt_op,
+                    lhs: plan.init,
+                    rhs: bound_val,
+                },
+                false,
+            );
+            let diff = ec.b.push_inst(
+                Inst::Binop {
+                    op: BinOp::Sub,
+                    lhs: bound_val,
+                    rhs: plan.init,
+                },
+                false,
+            );
+            let cmp_vf = ec.b.push_inst(
+                Inst::BinopI {
+                    op: BinOp::Uge,
+                    lhs: diff,
+                    rhs_imm: min_trip,
+                },
+                false,
+            );
+            let ok = ec.b.push_inst(
+                Inst::Binop {
+                    op: BinOp::And,
+                    lhs: cmp_pos,
+                    rhs: cmp_vf,
+                },
+                false,
+            );
+            (ok, diff)
+        };
+        let after_guard = alias_block.unwrap_or(vec_pre);
+        ec.b.seal_block(
+            guard_trip,
+            guard_start,
+            Terminator::Bz {
+                cond: ok_trip,
+                target: scalar_pre_tramp,
+                fall_through: after_guard,
+            },
+        );
+        n_iters
+    } else {
+        NO_VALUE
+    };
+
+    let pre_calc_start = ec.b.func.insts.len() as u32;
+    let vec_iters = if let Some(ct) = exact_const_trip {
+        ec.b.push_inst(Inst::Imm(ct as i64), false)
+    } else {
+        ec.b.push_inst(
+            Inst::BinopI {
+                op: BinOp::And,
+                lhs: n_iters,
+                rhs_imm: !(vf_i64 - 1),
+            },
+            false,
+        )
+    };
+    let byte_end = if !has_mem || elem_shift == 0 {
+        vec_iters
+    } else if let Some(ct) = exact_const_trip {
+        ec.b.push_inst(Inst::Imm((ct as i64) << elem_shift), false)
+    } else {
+        ec.b.push_inst(
+            Inst::BinopI {
+                op: BinOp::Shl,
+                lhs: vec_iters,
+                rhs_imm: elem_shift,
+            },
+            false,
+        )
+    };
+    let init_byte_off = if !has_mem || init_is_zero {
+        None
+    } else if elem_shift == 0 {
+        Some(plan.init)
+    } else {
+        Some(ec.b.push_inst(
+            Inst::BinopI {
+                op: BinOp::Shl,
+                lhs: plan.init,
+                rhs_imm: elem_shift,
+            },
+            false,
+        ))
+    };
+
+    let mut base_map: BTreeMap<BaseDispKey, ValueId> = BTreeMap::new();
+    let mut acc_start_base: Vec<ValueId> = Vec::with_capacity(plan.accesses.len());
+    for acc in &plan.accesses {
+        let key = (acc.base.canonical_key(), acc.disp);
+        if let Some(&sb) = base_map.get(&key) {
+            acc_start_base.push(sb);
+            continue;
+        }
+        let mut terms = acc.base.terms.clone();
+        let mut need_ibo = init_byte_off;
+        if !init_is_zero
+            && let Some(pos) = terms.iter().position(|&(tv, sh, neg)| {
+                neg && sh == elem_shift as u8 && strip_copy_nsw(ec.b.func, tv) == plan.init
+            })
+        {
+            terms.swap_remove(pos);
+            need_ibo = None;
+        }
+        // Emit positive terms before negative ones so `cur` starts from a base pointer.
+        terms.sort_by_key(|&(_, _, neg)| neg);
+        let mut cur: Option<ValueId> = None;
+        for (tv, sh, is_neg) in terms {
+            let dv = ec.ensure_scalar(tv);
+            let scaled = if sh == 0 {
+                dv
+            } else {
+                ec.b.push_inst(
+                    Inst::BinopI {
+                        op: BinOp::Shl,
+                        lhs: dv,
+                        rhs_imm: i64::from(sh),
+                    },
+                    false,
+                )
+            };
+            cur = Some(match (cur, is_neg) {
+                (None, false) => scaled,
+                (None, true) => ec.b.push_inst(Inst::Neg(scaled), false),
+                (Some(prev), false) => ec.b.push_inst(
+                    Inst::Binop {
+                        op: BinOp::Add,
+                        lhs: prev,
+                        rhs: scaled,
+                    },
+                    false,
+                ),
+                (Some(prev), true) => ec.b.push_inst(
+                    Inst::Binop {
+                        op: BinOp::Sub,
+                        lhs: prev,
+                        rhs: scaled,
+                    },
+                    false,
+                ),
+            });
+        }
+        let mut sb = cur.expect("non-empty base");
+        if let Some(ibo) = need_ibo {
+            sb = ec.b.push_inst(
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: sb,
+                    rhs: ibo,
+                },
+                false,
+            );
+        }
+        if acc.disp > 0 {
+            sb = ec.b.push_inst(
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs: sb,
+                    rhs_imm: acc.disp,
+                },
+                false,
+            );
+        } else if acc.disp < 0 {
+            sb = ec.b.push_inst(
+                Inst::BinopI {
+                    op: BinOp::Sub,
+                    lhs: sb,
+                    rhs_imm: acc.disp.wrapping_neg(),
+                },
+                false,
+            );
+        }
+        base_map.insert(key, sb);
+        acc_start_base.push(sb);
+    }
+
+    let vec_pre_start = if let Some(ab) = alias_block {
+        let mut all_ok: Option<ValueId> = None;
+        for &(wi, oi) in &plan.runtime_checks {
+            let sw = acc_start_base[wi];
+            let so = acc_start_base[oi];
+            let ew = ec.b.push_inst(
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: sw,
+                    rhs: byte_end,
+                },
+                false,
+            );
+            let eo = ec.b.push_inst(
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: so,
+                    rhs: byte_end,
+                },
+                false,
+            );
+            let c1 = ec.b.push_inst(
+                Inst::Binop {
+                    op: BinOp::Ule,
+                    lhs: ew,
+                    rhs: so,
+                },
+                false,
+            );
+            let c2 = ec.b.push_inst(
+                Inst::Binop {
+                    op: BinOp::Ule,
+                    lhs: eo,
+                    rhs: sw,
+                },
+                false,
+            );
+            let pair_ok = ec.b.push_inst(
+                Inst::Binop {
+                    op: BinOp::Or,
+                    lhs: c1,
+                    rhs: c2,
+                },
+                false,
+            );
+            all_ok = Some(match all_ok {
+                None => pair_ok,
+                Some(prev) => ec.b.push_inst(
+                    Inst::Binop {
+                        op: BinOp::And,
+                        lhs: prev,
+                        rhs: pair_ok,
+                    },
+                    false,
+                ),
+            });
+        }
+        let (_, scalar_pre_tramp) = guard_scalar.expect("guard_scalar present");
+        ec.b.seal_block(
+            ab,
+            pre_calc_start,
+            Terminator::Bz {
+                cond: all_ok.expect("non-empty runtime_checks"),
+                target: scalar_pre_tramp,
+                fall_through: vec_pre,
+            },
+        );
+        ec.b.func.insts.len() as u32
+    } else {
+        pre_calc_start
+    };
+
+    let vec_end = if init_is_zero {
+        vec_iters
+    } else {
+        ec.b.push_inst(
+            Inst::Binop {
+                op: BinOp::Add,
+                lhs: plan.init,
+                rhs: vec_iters,
+            },
+            false,
+        )
+    };
+    let zero_iv = has_mem.then(|| ec.b.push_inst(Inst::Imm(0), false));
+
+    let mut iv_step_inits: BTreeMap<(VecLane, u8), (ValueId, ValueId)> = BTreeMap::new();
+    for sop in &plan.ops {
+        let (pc, lane, bytes) = (sop.pc, sop.lane, sop.bytes);
+        match sop.op {
+            VecOp::IvStep => {
+                if let alloc::collections::btree_map::Entry::Vacant(e) =
+                    iv_step_inits.entry((lane, bytes))
+                {
+                    let base_step = emit_step_vec(&mut ec.b, lane, bytes, plan.vf);
+                    let init_vec = if init_is_zero {
+                        base_step
+                    } else {
+                        let init_splat = ec.b.push_inst(
+                            Inst::VecSplat {
+                                value: plan.init,
+                                kind: lane.store_kind(),
+                                bytes,
+                            },
+                            false,
+                        );
+                        ec.b.push_inst(
+                            Inst::VecBinop {
+                                op: BinOp::Add,
+                                lane,
+                                bytes,
+                                lhs: init_splat,
+                                rhs: base_step,
+                            },
+                            false,
+                        )
+                    };
+                    let step_vf = ec.const_vec(bytes, lane.store_kind(), vf_i64);
+                    e.insert((init_vec, step_vf));
+                }
+            }
+            VecOp::Load { .. } => {}
+            VecOp::Forward { src } => ec.prep_invariant(src, lane, bytes),
+            VecOp::SignBiasShr { lhs, .. } => ec.prep_invariant(lhs, lane, bytes),
+            VecOp::Int32ToFp { src_bytes, src, .. } => {
+                ec.prep_invariant(src, VecLane::I32, src_bytes);
+            }
+            VecOp::SelectCmp {
+                cmp_lane,
+                cmp_plan,
+                cmp_lhs,
+                cmp_rhs,
+                cmp_rhs_imm,
+                v_true,
+                v_false,
+                ..
+            } => {
+                ec.prep_cmp_mask(cmp_lane, bytes, cmp_plan, cmp_lhs, cmp_rhs, cmp_rhs_imm);
+                ec.prep_invariant(v_true, lane, bytes);
+                ec.prep_invariant(v_false, lane, bytes);
+            }
+            VecOp::Unary { plan: uplan, src } => {
+                ec.prep_invariant(src, lane, bytes);
+                if let Some((sk, imm)) = uplan.aux_const(lane) {
+                    ec.const_vec(bytes, sk, imm);
+                }
+            }
+            VecOp::Binary { lhs, rhs, .. } => {
+                ec.prep_invariant(lhs, lane, bytes);
+                if rhs == NO_VALUE {
+                    if let Inst::BinopI { rhs_imm, .. } = ec.b.func.insts[pc as usize] {
+                        ec.const_vec(bytes, lane.store_kind(), rhs_imm);
+                    }
+                } else {
+                    ec.prep_invariant(rhs, lane, bytes);
+                }
+            }
+            VecOp::Simd {
+                vec_args,
+                n_vec,
+                scalar_arg,
+                ..
+            } => {
+                for &u in &vec_args[..usize::from(n_vec)] {
+                    ec.prep_invariant(u, lane, bytes);
+                }
+                if scalar_arg != NO_VALUE {
+                    ec.ensure_scalar(scalar_arg);
+                }
+            }
+            VecOp::Store { val, .. } => ec.prep_invariant(val, lane, bytes),
+        }
+    }
+
+    let mut red_vec_inits: Vec<ValueId> = Vec::with_capacity(plan.reductions.len());
+    for red in &plan.reductions {
+        match red.kind {
+            ReductionKind::IntAssoc { op, feed, .. } => {
+                ec.prep_invariant(feed, red.lane, red.bytes);
+                let ident = if op == BinOp::And { -1 } else { 0 };
+                let iv = ec.const_vec(red.bytes, red.lane.store_kind(), ident);
+                red_vec_inits.push(iv);
+            }
+            ReductionKind::ByteWiden { src, .. } => {
+                match src {
+                    ByteWidenSource::UnsignedVal(feed) => {
+                        ec.prep_invariant(feed, VecLane::I8, red.bytes);
+                    }
+                    ByteWidenSource::CondCount { .. } => {
+                        let (cplan, clhs, crhs, cimm) = red.cond_cmp.expect("cond_cmp present");
+                        ec.prep_cmp_mask(VecLane::I8, red.bytes, cplan, clhs, crhs, cimm);
+                        ec.const_vec(red.bytes, StoreKind::I8, 1);
+                    }
+                }
+                let iv = ec.const_vec(red.bytes, StoreKind::I64, 0);
+                red_vec_inits.push(iv);
+            }
+            ReductionKind::OrderedFpFma { a, b: fb, .. } => {
+                ec.prep_invariant(a, red.lane, red.bytes);
+                ec.prep_invariant(fb, red.lane, red.bytes);
+                red_vec_inits.push(red.init);
+            }
+            ReductionKind::OrderedFpAddSub { term, .. } => {
+                ec.prep_invariant(term, red.lane, red.bytes);
+                red_vec_inits.push(red.init);
+            }
+        }
+    }
+
+    ec.b.seal_block(vec_pre, vec_pre_start, Terminator::Jmp(vec_body));
+
+    if let Some((_, scalar_pre_tramp)) = guard_scalar {
+        let spt_pos = ec.b.func.insts.len() as u32;
+        ec.b.seal_block(scalar_pre_tramp, spt_pos, Terminator::Jmp(plan.header));
+    }
+
+    PreheaderOut {
+        acc_start_base,
+        byte_end,
+        iv_step_inits,
+        red_vec_inits,
+        vec_end,
+        zero_iv,
+    }
+}
+
+fn emit_vec_body_ops(
+    ec: &mut EmitCtx<'_>,
+    _opts: &Options,
+    plan: &LoopPlan,
+    shape: &VecLoopShape,
+    input: PreheaderOut,
+) -> BodyOut {
+    let VecLoopShape {
+        vec_pre, has_mem, ..
+    } = *shape;
+    let PreheaderOut {
+        acc_start_base,
+        byte_end,
+        iv_step_inits,
+        red_vec_inits,
+        vec_end,
+        zero_iv,
+    } = input;
+    // Emit `vec_body`: phis come first.
+    let vb_start = ec.b.func.insts.len() as u32;
+    let byte_iv_phi = zero_iv.map(|ziv| {
+        ec.b.push_inst(
+            Inst::Phi {
+                incoming: vec![(vec_pre, ziv)],
+                kind: LoadKind::I64,
+            },
+            false,
+        )
+    });
+    let elem_iv_phi = (!has_mem).then(|| {
+        ec.b.push_inst(
+            Inst::Phi {
+                incoming: vec![(vec_pre, plan.init)],
+                kind: LoadKind::I64,
+            },
+            false,
+        )
+    });
+    let mut iv_vec_phis: BTreeMap<(VecLane, u8), ValueId> = BTreeMap::new();
+    for (&(lane, bytes), &(init_vec, _)) in &iv_step_inits {
+        let pkind = vec_load_kind(bytes).expect("vec phi kind");
+        let phi_id = ec.b.push_inst(
+            Inst::Phi {
+                incoming: vec![(vec_pre, init_vec)],
+                kind: pkind,
+            },
+            false,
+        );
+        iv_vec_phis.insert((lane, bytes), phi_id);
+    }
+    let mut red_body_phis: Vec<ValueId> = Vec::with_capacity(plan.reductions.len());
+    for (ri, red) in plan.reductions.iter().enumerate() {
+        let (pkind, is_f32) = match red.kind {
+            ReductionKind::IntAssoc { .. } | ReductionKind::ByteWiden { .. } => {
+                (vec_load_kind(red.bytes).expect("vec phi kind"), false)
+            }
+            ReductionKind::OrderedFpFma { .. } | ReductionKind::OrderedFpAddSub { .. } => {
+                (red.phi_kind, red.lane == VecLane::F32)
+            }
+        };
+        let rphi = ec.b.push_inst(
+            Inst::Phi {
+                incoming: vec![(vec_pre, red_vec_inits[ri])],
+                kind: pkind,
+            },
+            is_f32,
+        );
+        red_body_phis.push(rphi);
+    }
+
+    let mut vec_val: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    let mut body_addr_cache: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+
+    for sop in &plan.ops {
+        let (pc, lane, bytes) = (sop.pc, sop.lane, sop.bytes);
+        match sop.op {
+            VecOp::IvStep => {
+                vec_val.insert(pc, iv_vec_phis[&(lane, bytes)]);
+            }
+            VecOp::Load { mem_idx } => {
+                let sb = acc_start_base[mem_idx];
+                let biv = byte_iv_phi.expect("byte_iv_phi present");
+                let addr = *body_addr_cache.entry(sb).or_insert_with(|| {
+                    ec.b.push_inst(
+                        Inst::Binop {
+                            op: BinOp::Add,
+                            lhs: sb,
+                            rhs: biv,
+                        },
+                        false,
+                    )
+                });
+                let lv = ec.b.push_inst(
+                    Inst::Load {
+                        addr,
+                        disp: 0,
+                        kind: vec_load_kind(bytes).expect("vec load kind"),
+                        volatile: false,
+                        align: plan.accesses[mem_idx].align,
+                        pc_rel: false,
+                    },
+                    false,
+                );
+                vec_val.insert(pc, lv);
+            }
+            VecOp::Forward { src } => {
+                let sv = ec.resolve_vec(src, lane, bytes, &vec_val);
+                vec_val.insert(pc, sv);
+            }
+            VecOp::SignBiasShr {
+                sar31_row,
+                shr_row,
+                shr_imm,
+                lhs,
+            } => {
+                let lv = ec.resolve_vec(lhs, lane, bytes, &vec_val);
+                let sign_mask = ec.b.push_inst(
+                    Inst::SimdVal {
+                        op: sar31_row,
+                        imm: Some(31),
+                        args: vec![lv],
+                    },
+                    false,
+                );
+                let bias = ec.b.push_inst(
+                    Inst::SimdVal {
+                        op: shr_row,
+                        imm: Some(shr_imm),
+                        args: vec![sign_mask],
+                    },
+                    false,
+                );
+                vec_val.insert(pc, bias);
+            }
+            VecOp::Int32ToFp {
+                src_bytes,
+                plan: cplan,
+                src,
+            } => {
+                let sv = ec.resolve_vec(src, VecLane::I32, src_bytes, &vec_val);
+                let res = match cplan {
+                    Int32ToFpPlan::SingleRow(row) => ec.b.push_inst(
+                        Inst::SimdVal {
+                            op: row,
+                            imm: None,
+                            args: vec![sv],
+                        },
+                        false,
+                    ),
+                    Int32ToFpPlan::A64SshllScvtf { sshll_2s, scvtf_2d } => {
+                        let wide = ec.b.push_inst(
+                            Inst::SimdVal {
+                                op: sshll_2s,
+                                imm: Some(0),
+                                args: vec![sv],
+                            },
+                            false,
+                        );
+                        ec.b.push_inst(
+                            Inst::SimdVal {
+                                op: scvtf_2d,
+                                imm: None,
+                                args: vec![wide],
+                            },
+                            false,
+                        )
+                    }
+                };
+                vec_val.insert(pc, res);
+            }
+            VecOp::SelectCmp {
+                cmp_lane,
+                cmp_plan,
+                blend_plan,
+                cmp_lhs,
+                cmp_rhs,
+                cmp_rhs_imm,
+                v_true,
+                v_false,
+            } => {
+                let mask = ec.emit_cmp_mask(
+                    cmp_lane,
+                    bytes,
+                    cmp_plan,
+                    cmp_lhs,
+                    cmp_rhs,
+                    cmp_rhs_imm,
+                    &vec_val,
+                );
+                let vt = ec.resolve_vec(v_true, lane, bytes, &vec_val);
+                let vf_v = ec.resolve_vec(v_false, lane, bytes, &vec_val);
+                let blended = ec.b.push_inst(blend_plan.emit(mask, vt, vf_v), false);
+                vec_val.insert(pc, blended);
+            }
+            VecOp::Unary { plan: uplan, src } => {
+                let sv = ec.resolve_vec(src, lane, bytes, &vec_val);
+                let aux = uplan
+                    .aux_const(lane)
+                    .map(|(sk, imm)| ec.const_cache[&(sk.bytes(), bytes, imm)]);
+                let res = ec.b.push_inst(uplan.emit(lane, bytes, sv, aux), false);
+                vec_val.insert(pc, res);
+            }
+            VecOp::Binary {
+                plan: bplan,
+                lhs,
+                rhs,
+            } => {
+                let lv = ec.resolve_vec(lhs, lane, bytes, &vec_val);
+                let rv = if rhs == NO_VALUE {
+                    let Inst::BinopI { rhs_imm, .. } = ec.b.func.insts[pc as usize] else {
+                        unreachable!("BinopI expected");
+                    };
+                    ec.const_cache[&(lane.bytes(), bytes, rhs_imm)]
+                } else {
+                    ec.resolve_vec(rhs, lane, bytes, &vec_val)
+                };
+                let res = ec.b.push_inst(bplan.emit(lane, bytes, lv, rv), false);
+                vec_val.insert(pc, res);
+            }
+            VecOp::Simd {
+                row,
+                imm,
+                vec_args,
+                n_vec,
+                scalar_arg,
+            } => {
+                let mut args: Vec<ValueId> = Vec::with_capacity(usize::from(n_vec) + 1);
+                for &u in &vec_args[..usize::from(n_vec)] {
+                    args.push(ec.resolve_vec(u, lane, bytes, &vec_val));
+                }
+                if scalar_arg != NO_VALUE {
+                    let sv = ec
+                        .dom_scalar_cache
+                        .get(&scalar_arg)
+                        .copied()
+                        .unwrap_or(scalar_arg);
+                    args.push(sv);
+                }
+                let res = ec.b.push_inst(Inst::SimdVal { op: row, imm, args }, false);
+                vec_val.insert(pc, res);
+            }
+            VecOp::Store { mem_idx, val } => {
+                let sb = acc_start_base[mem_idx];
+                let biv = byte_iv_phi.expect("byte_iv_phi present");
+                let addr = *body_addr_cache.entry(sb).or_insert_with(|| {
+                    ec.b.push_inst(
+                        Inst::Binop {
+                            op: BinOp::Add,
+                            lhs: sb,
+                            rhs: biv,
+                        },
+                        false,
+                    )
+                });
+                let vv = ec.resolve_vec(val, lane, bytes, &vec_val);
+                ec.b.push_inst(
+                    Inst::Store {
+                        addr,
+                        disp: 0,
+                        value: vv,
+                        kind: vec_store_kind(bytes).expect("vec store kind"),
+                        volatile: false,
+                        align: plan.accesses[mem_idx].align,
+                        pc_rel: false,
+                    },
+                    false,
+                );
+            }
+        }
+    }
+
+    BodyOut {
+        byte_end,
+        byte_iv_phi,
+        elem_iv_phi,
+        iv_step_inits,
+        iv_vec_phis,
+        red_body_phis,
+        red_vec_inits,
+        vb_start,
+        vec_end,
+        vec_val,
+    }
+}
+
+fn emit_vec_body_tail(
+    ec: &mut EmitCtx<'_>,
+    _opts: &Options,
+    plan: &LoopPlan,
+    shape: &VecLoopShape,
+    input: BodyOut,
+) -> TailOut {
+    let VecLoopShape {
+        vec_body,
+        vec_latch,
+        extract_256,
+        vf_i64,
+        ..
+    } = *shape;
+    let BodyOut {
+        byte_end,
+        byte_iv_phi,
+        elem_iv_phi,
+        iv_step_inits,
+        iv_vec_phis,
+        red_body_phis,
+        red_vec_inits,
+        vb_start,
+        vec_end,
+        vec_val,
+    } = input;
+    let mut hi128_cache: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    let mut red_body_nexts: Vec<ValueId> = Vec::with_capacity(plan.reductions.len());
+    for (ri, red) in plan.reductions.iter().enumerate() {
+        let cur_acc = red_body_phis[ri];
+        let next_acc = match red.kind {
+            ReductionKind::IntAssoc { feed, .. } => {
+                let fv = ec.resolve_vec(feed, red.lane, red.bytes, &vec_val);
+                let bplan = red.int_vec_op.expect("int_vec_op present");
+                ec.b.push_inst(bplan.emit(red.lane, red.bytes, cur_acc, fv), false)
+            }
+            ReductionKind::ByteWiden { src, .. } => {
+                let byte_v = match src {
+                    ByteWidenSource::UnsignedVal(feed) => {
+                        ec.resolve_vec(feed, VecLane::I8, red.bytes, &vec_val)
+                    }
+                    ByteWidenSource::CondCount { .. } => {
+                        let (cplan, clhs, crhs, cimm) = red.cond_cmp.expect("cond_cmp present");
+                        let mask = ec.emit_cmp_mask(
+                            VecLane::I8,
+                            red.bytes,
+                            cplan,
+                            clhs,
+                            crhs,
+                            cimm,
+                            &vec_val,
+                        );
+                        let ones_b = ec.const_cache[&(1, red.bytes, 1)];
+                        ec.b.push_inst(
+                            Inst::VecBinop {
+                                op: BinOp::And,
+                                lane: VecLane::I8,
+                                bytes: red.bytes,
+                                lhs: mask,
+                                rhs: ones_b,
+                            },
+                            false,
+                        )
+                    }
+                };
+                match red.byte_widen_plan.expect("byte_widen_plan present") {
+                    ByteWidenAccPlan::X86Sad { psadbw, add_i64 } => {
+                        let zero_v = red_vec_inits[ri];
+                        let sad = ec.b.push_inst(
+                            Inst::SimdVal {
+                                op: psadbw,
+                                imm: None,
+                                args: vec![byte_v, zero_v],
+                            },
+                            false,
+                        );
+                        ec.b.push_inst(add_i64.emit(VecLane::I64, red.bytes, cur_acc, sad), false)
+                    }
+                    ByteWidenAccPlan::A64Uadalp {
+                        uaddlp_8,
+                        uaddlp_16,
+                        uadalp_32,
+                    } => {
+                        let h = ec.b.push_inst(
+                            Inst::SimdVal {
+                                op: uaddlp_8,
+                                imm: None,
+                                args: vec![byte_v],
+                            },
+                            false,
+                        );
+                        let s = ec.b.push_inst(
+                            Inst::SimdVal {
+                                op: uaddlp_16,
+                                imm: None,
+                                args: vec![h],
+                            },
+                            false,
+                        );
+                        ec.b.push_inst(
+                            Inst::SimdVal {
+                                op: uadalp_32,
+                                imm: None,
+                                args: vec![cur_acc, s],
+                            },
+                            false,
+                        )
+                    }
+                }
+            }
+            ReductionKind::OrderedFpFma {
+                a,
+                b: fb,
+                neg_product,
+            } => {
+                let va = ec.resolve_vec(a, red.lane, red.bytes, &vec_val);
+                let vb = ec.resolve_vec(fb, red.lane, red.bytes, &vec_val);
+                let is_f32 = red.lane == VecLane::F32;
+                // Extract higher lanes before lane 0 so `va` and `vb` die at lane 0's
+                // `VecExtract` and coalesce without extra `fmov` / `vmovap*` copies.
+                let mut pairs = Vec::with_capacity(usize::from(plan.vf));
+                for lidx in (0..plan.vf).rev() {
+                    let sa = emit_vec_extract_scalar(
+                        &mut ec.b,
+                        va,
+                        red.lane,
+                        red.bytes,
+                        lidx,
+                        extract_256,
+                        &mut hi128_cache,
+                    );
+                    let sb = emit_vec_extract_scalar(
+                        &mut ec.b,
+                        vb,
+                        red.lane,
+                        red.bytes,
+                        lidx,
+                        extract_256,
+                        &mut hi128_cache,
+                    );
+                    pairs.push((sa, sb));
+                }
+                pairs.reverse();
+                let mut acc_s = cur_acc;
+                for (sa, sb) in pairs {
+                    acc_s = ec.b.push_inst(
+                        Inst::Fma {
+                            a: sa,
+                            b: sb,
+                            c: acc_s,
+                            neg_product,
+                            neg_addend: false,
+                        },
+                        is_f32,
+                    );
+                }
+                acc_s
+            }
+            ReductionKind::OrderedFpAddSub { term, is_sub } => {
+                let vt = ec.resolve_vec(term, red.lane, red.bytes, &vec_val);
+                let is_f32 = red.lane == VecLane::F32;
+                let sop = if is_sub { BinOp::Fsub } else { BinOp::Fadd };
+                let mut lanes = Vec::with_capacity(usize::from(plan.vf));
+                for lidx in (0..plan.vf).rev() {
+                    lanes.push(emit_vec_extract_scalar(
+                        &mut ec.b,
+                        vt,
+                        red.lane,
+                        red.bytes,
+                        lidx,
+                        extract_256,
+                        &mut hi128_cache,
+                    ));
+                }
+                lanes.reverse();
+                let mut acc_s = cur_acc;
+                for st in lanes {
+                    acc_s = ec.b.push_inst(
+                        Inst::Binop {
+                            op: sop,
+                            lhs: acc_s,
+                            rhs: st,
+                        },
+                        is_f32,
+                    );
+                }
+                acc_s
+            }
+        };
+        red_body_nexts.push(next_acc);
+    }
+
+    let mut iv_vec_nexts: Vec<(ValueId, ValueId)> = Vec::with_capacity(iv_vec_phis.len());
+    for (&(lane, bytes), &iv_phi) in &iv_vec_phis {
+        let (_, step_vf) = iv_step_inits[&(lane, bytes)];
+        let next_iv = ec.b.push_inst(
+            Inst::VecBinop {
+                op: BinOp::Add,
+                lane,
+                bytes,
+                lhs: iv_phi,
+                rhs: step_vf,
+            },
+            false,
+        );
+        iv_vec_nexts.push((iv_phi, next_iv));
+    }
+    let byte_iv_next = byte_iv_phi.map(|biv| {
+        ec.b.push_inst(
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs: biv,
+                rhs_imm: i64::from(plan.bytes),
+            },
+            false,
+        )
+    });
+    let elem_iv_next = elem_iv_phi.map(|eiv| {
+        ec.b.push_inst(
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs: eiv,
+                rhs_imm: vf_i64,
+            },
+            false,
+        )
+    });
+    ec.b.seal_block(vec_body, vb_start, Terminator::Jmp(vec_latch));
+
+    TailOut {
+        byte_end,
+        byte_iv_next,
+        byte_iv_phi,
+        elem_iv_next,
+        elem_iv_phi,
+        iv_vec_nexts,
+        red_body_nexts,
+        red_body_phis,
+        vec_end,
+    }
+}
+
+fn finish_vec_loop(
+    mut ec: EmitCtx<'_>,
+    _opts: &Options,
+    plan: &LoopPlan,
+    shape: &VecLoopShape,
+    input: TailOut,
+) -> (BlockId, bool) {
+    let VecLoopShape {
+        guard_scalar,
+        vec_pre,
+        vec_body,
+        vec_latch,
+        vec_exit_tramp,
+        ..
+    } = *shape;
+    let TailOut {
+        byte_end,
+        byte_iv_next,
+        byte_iv_phi,
+        elem_iv_next,
+        elem_iv_phi,
+        iv_vec_nexts,
+        red_body_nexts,
+        red_body_phis,
+        vec_end,
+    } = input;
+    let vl_start = ec.b.func.insts.len() as u32;
+    let vec_cond = if let Some(bnext) = byte_iv_next {
+        ec.b.push_inst(
+            Inst::Binop {
+                op: BinOp::Ne,
+                lhs: bnext,
+                rhs: byte_end,
+            },
+            false,
+        )
+    } else {
+        ec.b.push_inst(
+            Inst::Binop {
+                op: BinOp::Ne,
+                lhs: elem_iv_next.expect("elem_iv_next present"),
+                rhs: vec_end,
+            },
+            false,
+        )
+    };
+    ec.b.seal_block(
+        vec_latch,
+        vl_start,
+        Terminator::Bnz {
+            cond: vec_cond,
+            target: vec_body,
+            fall_through: vec_exit_tramp,
+        },
+    );
+
+    let vet_start = ec.b.func.insts.len() as u32;
+    let mut red_exit_scalars: Vec<ValueId> = Vec::with_capacity(plan.reductions.len());
+    for (ri, red) in plan.reductions.iter().enumerate() {
+        let next_v = red_body_nexts[ri];
+        match red.kind {
+            ReductionKind::IntAssoc { op, ext_kind, .. } => {
+                let hplan = red.horiz_plan.expect("horiz_plan present");
+                let h = emit_horiz_int_reduction(&mut ec.b, hplan, red.lane, op, next_v, ext_kind);
+                let ident = if op == BinOp::And { -1 } else { 0 };
+                let init_is_ident =
+                    matches!(ec.b.func.insts[red.init as usize], Inst::Imm(c) if c == ident);
+                let merged = if init_is_ident {
+                    h
+                } else {
+                    let sum = ec.b.push_inst(
+                        Inst::Binop {
+                            op,
+                            lhs: red.init,
+                            rhs: h,
+                        },
+                        false,
+                    );
+                    if ext_kind != LoadKind::I64 {
+                        ec.b.push_inst(
+                            Inst::Extend {
+                                value: sum,
+                                kind: ext_kind,
+                                nsw: false,
+                            },
+                            false,
+                        )
+                    } else {
+                        sum
+                    }
+                };
+                red_exit_scalars.push(merged);
+            }
+            ReductionKind::ByteWiden { ext_kind, .. } => {
+                let hplan = red.horiz_plan.expect("horiz_plan present");
+                let h = emit_horiz_int_reduction(
+                    &mut ec.b,
+                    hplan,
+                    VecLane::I64,
+                    BinOp::Add,
+                    next_v,
+                    LoadKind::I64,
+                );
+                let init_is_zero_r = matches!(ec.b.func.insts[red.init as usize], Inst::Imm(0));
+                let sum = if init_is_zero_r {
+                    h
+                } else {
+                    ec.b.push_inst(
+                        Inst::Binop {
+                            op: BinOp::Add,
+                            lhs: red.init,
+                            rhs: h,
+                        },
+                        false,
+                    )
+                };
+                let merged = if ext_kind != LoadKind::I64 {
+                    ec.b.push_inst(
+                        Inst::Extend {
+                            value: sum,
+                            kind: ext_kind,
+                            nsw: false,
+                        },
+                        false,
+                    )
+                } else {
+                    sum
+                };
+                red_exit_scalars.push(merged);
+            }
+            ReductionKind::OrderedFpFma { .. } | ReductionKind::OrderedFpAddSub { .. } => {
+                red_exit_scalars.push(next_v);
+            }
+        }
+    }
+    ec.b.seal_block(vec_exit_tramp, vet_start, Terminator::Jmp(plan.header));
+
+    let func = ec.b.func;
+    if let (Some(biv), Some(bnext)) = (byte_iv_phi, byte_iv_next)
+        && let Inst::Phi { incoming, .. } = &mut func.insts[biv as usize]
+    {
+        incoming.push((vec_latch, bnext));
+    }
+    if let (Some(eiv), Some(enext)) = (elem_iv_phi, elem_iv_next)
+        && let Inst::Phi { incoming, .. } = &mut func.insts[eiv as usize]
+    {
+        incoming.push((vec_latch, enext));
+    }
+    for (iv_phi, next_iv) in iv_vec_nexts {
+        if let Inst::Phi { incoming, .. } = &mut func.insts[iv_phi as usize] {
+            incoming.push((vec_latch, next_iv));
+        }
+    }
+    for (ri, &rphi) in red_body_phis.iter().enumerate() {
+        if let Inst::Phi { incoming, .. } = &mut func.insts[rphi as usize] {
+            incoming.push((vec_latch, red_body_nexts[ri]));
+        }
+    }
+
+    // The initial value dominates both new entries. Reuse it on the
+    // vector edge for a phi with no live users.
+    let results = core::iter::once((plan.iv_phi, vec_end))
+        .chain(
+            plan.reductions
+                .iter()
+                .zip(&red_exit_scalars)
+                .map(|(red, &v)| (red.phi, v)),
+        )
+        .chain(plan.dead_phis.iter().copied());
+    if let Some((guard_trip, scalar_pre_tramp)) = guard_scalar {
+        func.blocks[plan.pre as usize].terminator = Terminator::Jmp(guard_trip);
+        if let Some(p) = func.predicted.get_mut(plan.pre as usize) {
+            *p = None;
+        }
+        for (phi, value) in results {
+            if let Inst::Phi { incoming, .. } = &mut func.insts[phi as usize] {
+                for (pb, _) in incoming.iter_mut() {
+                    if *pb == plan.pre {
+                        *pb = scalar_pre_tramp;
+                    }
+                }
+                incoming.push((vec_exit_tramp, value));
+            }
+        }
+        (vec_body, false)
+    } else {
+        func.blocks[plan.pre as usize].terminator = Terminator::Jmp(vec_pre);
+        if let Some(p) = func.predicted.get_mut(plan.pre as usize) {
+            *p = None;
+        }
+        let hdr_blk = &mut func.blocks[plan.header as usize];
+        hdr_blk.terminator = Terminator::Jmp(plan.exit_block);
+        if let Some(p) = func.predicted.get_mut(plan.header as usize) {
+            *p = None;
+        }
+        for (phi, value) in results {
+            if let Inst::Phi { incoming, .. } = &mut func.insts[phi as usize] {
+                *incoming = vec![(vec_exit_tramp, value)];
+            }
+        }
+        for &bb in &plan.body_blocks {
+            func.blocks[bb as usize].terminator = Terminator::Unreachable;
+        }
+        (vec_body, true)
+    }
+}

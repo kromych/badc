@@ -4,6 +4,7 @@
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -1005,7 +1006,7 @@ impl<'a> Parser<'a> {
             is_unsafe,
             is_const,
             abi,
-            params,
+            params: params.into(),
             is_variadic,
             ret,
             body: body.map(alloc::rc::Rc::new),
@@ -1424,6 +1425,7 @@ impl<'a> Parser<'a> {
             self.parse_trait_items_into(&mut items, true)?;
             self.expect(&TokenKind::RBrace)?
         };
+        let (item_attrs, items) = items.into_iter().unzip();
         Ok(TraitDecl {
             name,
             generics,
@@ -1433,6 +1435,7 @@ impl<'a> Parser<'a> {
             supertrait_fn_bound: supers.fn_bound,
             where_bounds,
             items,
+            item_attrs,
             is_alias,
             is_auto: false,
             span: start.merge(end),
@@ -1441,7 +1444,7 @@ impl<'a> Parser<'a> {
 
     fn parse_trait_items_into(
         &mut self,
-        items: &mut Vec<TraitItem>,
+        items: &mut Vec<(Vec<Attr>, TraitItem)>,
         stop_at_rbrace: bool,
     ) -> Result<(), RustError> {
         while !(stop_at_rbrace && self.at(&TokenKind::RBrace)) && !self.at_eof() {
@@ -1524,7 +1527,7 @@ impl<'a> Parser<'a> {
                 self.parse_where_clause(&mut generics)?;
                 let tend = self.expect(&TokenKind::Semi)?;
                 if enabled {
-                    items.push(TraitItem::Type {
+                    let item = TraitItem::Type {
                         name: tname,
                         generics,
                         fn_bound: bounds.fn_bound.map(Box::new),
@@ -1532,7 +1535,8 @@ impl<'a> Parser<'a> {
                         assoc_bounds: bounds.assocs,
                         default,
                         span: tstart.merge(tend),
-                    });
+                    };
+                    items.push((attrs, item));
                 }
             } else if self.at_kw(Kw::Const)
                 && self.peek(1).kind != TokenKind::Kw(Kw::Fn)
@@ -1550,17 +1554,18 @@ impl<'a> Parser<'a> {
                 };
                 let cend = self.expect(&TokenKind::Semi)?;
                 if enabled {
-                    items.push(TraitItem::Const {
+                    let item = TraitItem::Const {
                         name: cname,
                         ty: cty,
                         default,
                         span: cstart.merge(cend),
-                    });
+                    };
+                    items.push((attrs, item));
                 }
             } else {
                 let fdecl = self.parse_fn_decl_ex(false, true)?;
                 if enabled {
-                    items.push(TraitItem::Fn(fdecl));
+                    items.push((attrs, TraitItem::Fn(fdecl)));
                 }
             }
         }
@@ -1759,7 +1764,7 @@ impl<'a> Parser<'a> {
                     generics: Vec::new(),
                     where_assoc_bounds: Vec::new(),
                     where_trait_bounds: Vec::new(),
-                    params: Vec::new(),
+                    params: Rc::new([]),
                     ret: Some(ty.clone()),
                     is_const: false,
                     is_unsafe: false,
@@ -1833,7 +1838,7 @@ impl<'a> Parser<'a> {
                     generics: Vec::new(),
                     where_assoc_bounds: Vec::new(),
                     where_trait_bounds: Vec::new(),
-                    params: Vec::new(),
+                    params: Rc::new([]),
                     ret: Some(ptr_const_ty),
                     is_const: false,
                     is_unsafe: false,

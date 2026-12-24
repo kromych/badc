@@ -1181,6 +1181,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref();
                 self.quick_infer_method_call_expr_ty(expr, receiver, method, ty_args, args)
             }
@@ -1263,6 +1264,7 @@ impl<'a> BodyChecker<'a> {
                         method: mm,
                         ty_args: mta,
                         args: margs,
+                        ..
                     } = __mc.as_ref()
                     && let Some(rty_raw) = self.quick_infer_expr_ty(mrecv)
                 {
@@ -1458,6 +1460,7 @@ impl<'a> BodyChecker<'a> {
                         method: st_m,
                         ty_args: st_ta,
                         args: st_args,
+                        ..
                     } = __mc.as_ref()
                     && st_m == "next"
                     && st_ta.is_empty()

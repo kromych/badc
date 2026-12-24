@@ -489,34 +489,46 @@ pub mod sync {
             SeqCst,
         }
 
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_fence_acquire() {}
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_fence_release() {}
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_fence_acqrel() {}
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_fence_seqcst() {}
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_compiler_fence() {}
 
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_load_relaxed<T>(p: *const T) -> T { unsafe { *p } }
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_load_acquire<T>(p: *const T) -> T { unsafe { *p } }
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_load_seqcst<T>(p: *const T) -> T { unsafe { *p } }
 
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_store_relaxed<T>(p: *mut T, v: T) { unsafe { *p = v; } }
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_store_release<T>(p: *mut T, v: T) { unsafe { *p = v; } }
+        #[rustc_intrinsic]
         #[inline(always)]
         unsafe fn __atomic_store_seqcst<T>(p: *mut T, v: T) { unsafe { *p = v; } }
 
         macro_rules! decl_atomic_rmw_stubs {
             ($($op:ident),*) => {
                 $(
+                    #[rustc_intrinsic]
                     #[inline(always)]
                     unsafe fn $op<T>(p: *mut T, v: T) -> T {
                         unsafe { let old = *p; *p = v; old }
@@ -536,6 +548,7 @@ pub mod sync {
         macro_rules! decl_atomic_cas_stubs {
             ($($op:ident),*) => {
                 $(
+                    #[rustc_intrinsic]
                     #[inline(always)]
                     unsafe fn $op<T>(p: *mut T, _cur: T, new: T) -> T {
                         unsafe { let old = *p; *p = new; old }

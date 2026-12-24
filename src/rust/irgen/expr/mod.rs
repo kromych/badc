@@ -65,6 +65,8 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) scopes: Vec<Vec<i64>>,
     pub(super) let_extend_scope: Option<usize>,
     pub(super) addr_slot_origin: hashbrown::HashMap<ValueId, i64>,
+    /// The place of the current expression.
+    pub(super) span: Span,
 }
 
 fn extract_naked_asm_block(block: &HirBlock) -> Option<&str> {
@@ -319,12 +321,13 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         scopes: vec![Vec::new()],
         let_extend_scope: None,
         addr_slot_origin: hashbrown::HashMap::new(),
+        span: f.span,
     };
 
     ir.set_src(f.span);
     if let Some((bb_start, bb_poison)) = async_start_and_poison {
         ir.b.switch_to(bb_poison);
-        ir.emit_trap_with_msg("async fn resumed after completion");
+        ir.fail(Check::AsyncResumed, &[]);
         ir.terminated = false;
         ir.b.switch_to(bb_start);
     }
@@ -348,7 +351,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     pub(super) fn set_src(&mut self, span: Span) {
-        if !self.m.debug_info || (span.start == 0 && span.end == 0) {
+        if span.start == 0 && span.end == 0 {
+            return;
+        }
+        self.span = span;
+        if !self.m.debug_info {
             return;
         }
         let file = self.f.file.0;
@@ -935,20 +942,53 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let byte = self.b.load(addr, LoadKind::U8);
         let top = self.b.binop_imm(BinOp::And, byte, 0xc0);
         let continues = self.b.binop_imm(BinOp::Eq, top, 0x80);
-        self.trap_if(continues, "string index is not on a character boundary");
+        self.trap_if_with(continues, |ir| {
+            ir.emit_trap_with_msg("string index is not on a character boundary");
+        });
         self.b.jmp(bb_ok);
         self.b.switch_to(bb_ok);
     }
 
-    /// Traps with `msg` if `bad` is nonzero.
-    pub(super) fn trap_if(&mut self, bad: ValueId, msg: &str) {
+    /// Reports the failure `check`, which `args` describe, if `bad` is nonzero.
+    pub(super) fn trap_if(&mut self, bad: ValueId, check: Check, args: &[ValueId]) {
+        self.trap_if_with(bad, |ir| ir.fail(check, args));
+    }
+
+    fn trap_if_with(&mut self, bad: ValueId, trap: impl FnOnce(&mut Self)) {
         let (bb_fail, bb_ok) = (self.b.new_block(), self.b.new_block());
         self.b.expect(Some(false));
         self.b.branch_nonzero(bad, bb_fail, bb_ok);
         self.b.switch_to(bb_fail);
-        self.emit_trap_with_msg(msg);
+        trap(self);
         self.terminated = false;
         self.b.switch_to(bb_ok);
+    }
+
+    /// Calls the function of `core::panicking` for the failure.
+    pub(super) fn fail(&mut self, check: Check, args: &[ValueId]) {
+        let Some(pc) = self.m.hir.checks.get(&check).map(|f| self.m.fn_ent_pcs[f]) else {
+            self.emit_trap_with_msg(check.function().1);
+            return;
+        };
+        let mut args = args.to_vec();
+        args.push(self.caller_location());
+        let n = args.len();
+        let conv = CallConv::Target;
+        self.b.call(pc, args, n, false, FpMask::EMPTY, conv);
+        self.b.unreachable();
+        self.terminated = true;
+    }
+
+    /// The value of `HirExprKind::CallerLocation` at the current expression.
+    fn caller_location(&mut self) -> ValueId {
+        if self.m.hir.tracked.contains(&self.f.id)
+            && let Some(&(local, _)) = self.f.params.last()
+        {
+            let addr = self.local_addr_of(local);
+            return self.b.load(addr, LoadKind::I64);
+        }
+        let off = self.m.location(self.f.file, self.span);
+        self.b.imm_data(off)
     }
 
     pub(super) fn emit_trap_with_msg(&mut self, msg: &str) {
@@ -1224,7 +1264,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     && let Some(lv) = len_val
                 {
                     let oob = self.b.binop(BinOp::Uge, idx, lv);
-                    self.trap_if(oob, "index out of bounds");
+                    self.trap_if(oob, Check::Bounds, &[idx, lv]);
                 }
                 let esz = self.types().size_of(expr.ty) as i64;
                 let off = if esz == 1 {
@@ -1282,10 +1322,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.terminated {
             return IrVal::Void;
         }
+        // What the expression does with the values of its operands belongs to its own place.
+        let outer = self.span;
+        self.set_src(expr.span);
+        let value = self.eval_expr_kind(expr, dst);
+        if self.span != outer {
+            self.set_src(outer);
+        }
+        value
+    }
+
+    fn eval_expr_kind(&mut self, expr: &HirExpr, dst: Option<AggDst>) -> IrVal {
         let eff_dst = dst
             .filter(|_| !self.types().is_zero_sized(expr.ty) && self.types().is_aggregate(expr.ty));
         if let Some(d) = eff_dst {
-            self.set_src(expr.span);
             let ty = expr.ty;
             match &expr.kind {
                 HirExprKind::Block {
@@ -1444,7 +1494,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn eval_expr_default(&mut self, expr: &HirExpr) -> IrVal {
-        self.set_src(expr.span);
         let ty = expr.ty;
 
         match &expr.kind {
@@ -1545,6 +1594,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let addr = self.b.imm_data(off);
                 self.load_irval_from_addr(addr, ty, false)
             }
+            HirExprKind::CallerLocation => IrVal::Scalar(self.caller_location()),
             HirExprKind::Block { label_id, block } => {
                 if let Some(lid) = *label_id {
                     let merge_bb = self.b.new_block();
@@ -1706,7 +1756,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                             let lo_zero = self.b.binop_imm(BinOp::Eq, lo, 0);
                             let hi_min = self.b.binop_imm(BinOp::Eq, hi, i64::MIN);
                             let min = self.b.binop(BinOp::And, lo_zero, hi_min);
-                            self.trap_if(min, "attempt to negate with overflow");
+                            self.trap_if(min, Check::NegOverflow, &[]);
                         }
                         let (nlo, nhi) = neg128(&mut self.b, lo, hi);
                         let dst = self.alloc_temp_addr(ty);
@@ -1720,7 +1770,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let s = self.as_scalar(v, ty);
                         if checked && let Some(kind) = self.types().int_kind(ty) {
                             let min = self.b.binop_imm(BinOp::Eq, s, kind.min_val() as i64);
-                            self.trap_if(min, "attempt to negate with overflow");
+                            self.trap_if(min, Check::NegOverflow, &[]);
                         }
                         let r = self.b.neg(s);
                         IrVal::Scalar(self.normalize_int(r, ty))
@@ -2089,7 +2139,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let wrapped = self.b.binop_imm(BinOp::Eq, e_val, 0);
                         bad = self.b.binop(BinOp::Or, bad, wrapped);
                     }
-                    self.trap_if(bad, "slice index out of bounds");
+                    self.trap_if_with(bad, |ir| {
+                        ir.emit_trap_with_msg("slice index out of bounds");
+                    });
                     if self.types().is_str_ref(ty) {
                         for (_, at) in [(start, s_val), (end, e_val)]
                             .iter()

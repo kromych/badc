@@ -309,6 +309,7 @@ impl<'a> BodyChecker<'a> {
                         method: inner_m,
                         ty_args: inner_ta,
                         args: inner_args,
+                        ..
                     } = __mc.as_ref()
                     && inner_m == "into_iter"
                     && inner_ta.is_empty()
@@ -710,6 +711,7 @@ impl<'a> BodyChecker<'a> {
                     method: rm,
                     args: rargs,
                     ty_args: rta,
+                    ..
                 } = __mc.as_ref()
                     && rta.is_empty()
                     && ((rm == "unwrap" && rargs.is_empty())
@@ -765,6 +767,7 @@ impl<'a> BodyChecker<'a> {
                         method: rm,
                         args: rargs,
                         ty_args: rta,
+                        ..
                     } = __mc.as_ref()
                         && rm == "cast"
                         && rargs.is_empty()
@@ -1361,6 +1364,7 @@ impl<'a> BodyChecker<'a> {
                 method: rm,
                 args: rargs,
                 ty_args: rta,
+                ..
             } = __mc.as_ref()
             && matches!(rm.as_str(), "as_slice" | "as_mut_slice")
             && rargs.is_empty()
@@ -1524,6 +1528,7 @@ impl<'a> BodyChecker<'a> {
                 method: cast_m,
                 ty_args: cast_ta,
                 args: cast_args,
+                ..
             } = __mc.as_ref()
             && cast_m == "cast"
             && cast_ta.is_empty()

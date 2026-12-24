@@ -1644,6 +1644,16 @@ pub(super) fn has_attr(attrs: &[Attr], name: &str) -> bool {
     attrs.iter().any(|a| a.path.len() == 1 && a.path[0] == name)
 }
 
+/// The intrinsic that the function `name` declares with the attribute `rustc_intrinsic`, whose
+/// value replaces the name.
+pub(super) fn intrinsic_of(attrs: &[Attr], name: &str) -> Option<String> {
+    let is_it = |a: &&Attr| a.path.len() == 1 && a.path[0] == "rustc_intrinsic";
+    Some(match &attrs.iter().find(is_it)?.args {
+        AttrArgs::EqStr(s) => s.clone(),
+        _ => String::from(name),
+    })
+}
+
 pub(super) fn is_test_attr(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| {
         (a.path.len() == 1 && a.path[0] == "test")

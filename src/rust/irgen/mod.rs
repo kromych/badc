@@ -29,8 +29,9 @@ use crate::c5::program::{
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::token::{Token, Ty};
 
+use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
-use crate::rust::span::LineMap;
+use crate::rust::span::{LineCol, LineMap, Span};
 use crate::rust::types::*;
 
 use self::abi::{RustReturnAbi, rust_param_agg_desc, rust_return_abi};
@@ -219,6 +220,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
     pub(crate) const_blob_cache: BTreeMap<(Vec<u8>, usize), i64>,
     pub(crate) const_rc_blob_cache: BTreeMap<(usize, usize, usize), i64>,
+    /// The constants of type `Location` by file, line, and column.
+    pub(crate) locations: BTreeMap<(FileId, u32, u32), i64>,
     pub(crate) symbols: Vec<Symbol>,
     pub(crate) fn_ent_pcs: BTreeMap<FnId, usize>,
     pub(crate) fn_abis: BTreeMap<FnId, AbiSig>,
@@ -300,6 +303,7 @@ impl<'a> ModuleIrGen<'a> {
             string_cache: BTreeMap::new(),
             const_blob_cache: BTreeMap::new(),
             const_rc_blob_cache: BTreeMap::new(),
+            locations: BTreeMap::new(),
             symbols: Vec::new(),
             fn_ent_pcs: BTreeMap::new(),
             fn_abis: BTreeMap::new(),
@@ -463,6 +467,26 @@ impl<'a> ModuleIrGen<'a> {
         ));
         self.binding_map.insert(String::from(name), idx);
         idx
+    }
+
+    /// The constant `Location` for the start of `span`.
+    pub(crate) fn location(&mut self, file: FileId, span: Span) -> i64 {
+        let hir = self.hir;
+        let (name, at) = match hir.debug_sources.get(file.0 as usize) {
+            Some((name, lines)) => (name.as_str(), lines.line_col(span.start)),
+            None => ("", LineCol { line: 0, col: 0 }),
+        };
+        let key = (file, at.line, at.col);
+        if let Some(&off) = self.locations.get(&key) {
+            return off;
+        }
+        let Some(ty) = hir.location_ty else {
+            return 0;
+        };
+        let c = HirConstBytes::location(&hir.types, ty, name, at.line, at.col);
+        let off = self.alloc_const_blob(&c.bytes, c.align, &c.relocs);
+        self.locations.insert(key, off);
+        off
     }
 
     pub(crate) fn alloc_const_blob(
@@ -2109,7 +2133,10 @@ struct Reachability {
     asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
 }
 
-struct ReachState {
+struct ReachState<'a> {
+    hir: &'a HirProgram,
+    /// Whether the integer arithmetic of the current function panics on overflow.
+    overflow_checks: bool,
     fns: Vec<bool>,
     externs: Vec<bool>,
     globals: Vec<bool>,
@@ -2121,7 +2148,27 @@ struct ReachState {
     vt_queue: Vec<VtableId>,
 }
 
-impl ReachState {
+impl ReachState<'_> {
+    fn mark_check(&mut self, check: Check) {
+        if let Some(&id) = self.hir.checks.get(&check) {
+            self.mark_fn(id);
+        }
+    }
+
+    /// Marks what reports the failures of `op`.
+    fn mark_operator(&mut self, op: BinOpKind) {
+        use BinOpKind as B;
+        let divides = matches!(op, B::Div | B::Rem);
+        if divides {
+            self.mark_check(Check::zero_divisor(op));
+        }
+        if divides
+            || self.overflow_checks && matches!(op, B::Add | B::Sub | B::Mul | B::Shl | B::Shr)
+        {
+            self.mark_check(Check::overflow(op));
+        }
+    }
+
     fn mark_fn(&mut self, fid: FnId) {
         let idx = fid.0 as usize;
         if idx < self.fns.len() && !self.fns[idx] {
@@ -2182,8 +2229,17 @@ impl ReachState {
         }
     }
 
-    fn visit_expr(&mut self, e: &crate::rust::hir::HirExpr) {
-        use crate::rust::hir::HirExprKind;
+    fn visit_expr(&mut self, e: &HirExpr) {
+        match &e.kind {
+            HirExprKind::Binary { op, .. } | HirExprKind::CompoundAssign { op, .. } => {
+                self.mark_operator(*op);
+            }
+            HirExprKind::Unary {
+                op: UnaryOp::Neg, ..
+            } if self.overflow_checks => self.mark_check(Check::NegOverflow),
+            HirExprKind::Index { .. } => self.mark_check(Check::Bounds),
+            _ => {}
+        }
         match &e.kind {
             HirExprKind::FnRef(fid) => self.mark_fn(*fid),
             HirExprKind::ExternFnRef(eid) => self.mark_ext(*eid),
@@ -2384,6 +2440,7 @@ impl ReachState {
             | HirExprKind::AlignOf(_)
             | HirExprKind::StrLit(_)
             | HirExprKind::ByteStrLit(_)
+            | HirExprKind::CallerLocation
             | HirExprKind::Local(_)
             | HirExprKind::Continue { .. } => {}
         }
@@ -2392,6 +2449,8 @@ impl ReachState {
 
 fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -> Reachability {
     let mut st = ReachState {
+        hir,
+        overflow_checks: false,
         fns: vec![false; hir.fns.len()],
         externs: vec![false; hir.extern_fns.len()],
         globals: vec![false; hir.globals.len()],
@@ -2460,7 +2519,9 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -
     while !st.fn_queue.is_empty() || !st.glo_queue.is_empty() || !st.vt_queue.is_empty() {
         while let Some(fid) = st.fn_queue.pop() {
             let hfn = &hir.fns[fid.0 as usize];
+            st.overflow_checks = hir.overflow_checked.contains(&fid);
             if let Some(meta) = &hfn.async_meta {
+                st.mark_check(Check::AsyncResumed);
                 st.mark_fn(meta.drop_fn);
                 for ap in &meta.await_points {
                     if let Some(df) = ap.drop_fn {

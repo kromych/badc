@@ -778,6 +778,7 @@ impl Sema {
                 ty: pty,
                 is_mut: false,
                 is_param: true,
+                is_super: false,
                 span,
             });
             fn_params.push((lid, pty));
@@ -879,6 +880,7 @@ impl Sema {
                 ty: pty,
                 is_mut: false,
                 is_param: true,
+                is_super: false,
                 span,
             });
             fn_params.push((lid, pty));
@@ -1027,6 +1029,7 @@ impl Sema {
                 ty: pty,
                 is_mut: false,
                 is_param: true,
+                is_super: false,
                 span,
             });
             fn_params.push((lid, pty));

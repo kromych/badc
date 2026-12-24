@@ -350,6 +350,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                 && matches!(method.as_str(), "as_deref" | "as_deref_mut")
                 && ty_args.is_empty()

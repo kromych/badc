@@ -1322,7 +1322,7 @@ impl Sema {
                     }
                 }
             }
-            for fp in &pf.decl.params {
+            for fp in pf.decl.params.iter() {
                 if let FnParam::Typed {
                     pat:
                         Pat {
@@ -2214,6 +2214,7 @@ impl<'a> BodyChecker<'a> {
             ty,
             is_mut,
             is_param,
+            is_super: false,
             span,
         });
         id

@@ -1454,6 +1454,7 @@ impl<'a> BodyChecker<'a> {
                 method: inner_m,
                 ty_args: inner_ta,
                 args: inner_args,
+                ..
             } = __mc.as_ref()
             && inner_m == "array_windows"
             && inner_ta.is_empty()
@@ -1552,6 +1553,7 @@ impl<'a> BodyChecker<'a> {
                 method: inner_m,
                 ty_args: inner_ta,
                 args: inner_args,
+                ..
             } = __mc.as_ref()
             && matches!(inner_m.as_str(), "as_ref" | "as_mut")
             && inner_ta.is_empty()

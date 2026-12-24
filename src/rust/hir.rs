@@ -2,14 +2,15 @@
 //! consumed by SSA lowering (`irgen`).
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use super::ast::{BinOpKind, UnaryOp};
 use super::span::{LineMap, Span};
-use super::types::{FileId, TypeId, TypeTable};
+use super::types::{FileId, TypeId, TypeKind, TypeTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FnId(pub u32);
@@ -65,7 +66,112 @@ pub struct HirProgram {
     pub debug_sources: Vec<(String, LineMap)>,
     /// Functions whose integer arithmetic panics on overflow.
     pub overflow_checked: BTreeSet<FnId>,
+    /// The functions that report the failures that the program tests for.
+    pub checks: BTreeMap<Check, FnId>,
+    /// `core::panic::Location`
+    pub location_ty: Option<TypeId>,
+    /// The functions whose last parameter is the `Location` of their caller.
+    pub tracked: BTreeSet<FnId>,
     pub native_links: Vec<(String, Option<String>)>,
+}
+
+/// A failure of an operator for which the program tests at run time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Check {
+    AddOverflow,
+    SubOverflow,
+    MulOverflow,
+    DivOverflow,
+    RemOverflow,
+    NegOverflow,
+    ShlOverflow,
+    ShrOverflow,
+    DivByZero,
+    RemByZero,
+    Bounds,
+    AsyncResumed,
+}
+
+impl Check {
+    pub const ALL: [Self; 12] = [
+        Self::AddOverflow,
+        Self::SubOverflow,
+        Self::MulOverflow,
+        Self::DivOverflow,
+        Self::RemOverflow,
+        Self::NegOverflow,
+        Self::ShlOverflow,
+        Self::ShrOverflow,
+        Self::DivByZero,
+        Self::RemByZero,
+        Self::Bounds,
+        Self::AsyncResumed,
+    ];
+
+    pub fn overflow(op: BinOpKind) -> Self {
+        match op {
+            BinOpKind::Add => Self::AddOverflow,
+            BinOpKind::Sub => Self::SubOverflow,
+            BinOpKind::Mul => Self::MulOverflow,
+            BinOpKind::Div => Self::DivOverflow,
+            BinOpKind::Rem => Self::RemOverflow,
+            BinOpKind::Shl => Self::ShlOverflow,
+            BinOpKind::Shr => Self::ShrOverflow,
+            _ => unreachable!("not a checked operator"),
+        }
+    }
+
+    pub fn zero_divisor(op: BinOpKind) -> Self {
+        match op {
+            BinOpKind::Div => Self::DivByZero,
+            _ => Self::RemByZero,
+        }
+    }
+
+    /// The function in `core::panicking` for the failure, and the text it prints.
+    pub fn function(self) -> (&'static str, &'static str) {
+        match self {
+            Self::AddOverflow => ("panic_const_add_overflow", "attempt to add with overflow"),
+            Self::SubOverflow => (
+                "panic_const_sub_overflow",
+                "attempt to subtract with overflow",
+            ),
+            Self::MulOverflow => (
+                "panic_const_mul_overflow",
+                "attempt to multiply with overflow",
+            ),
+            Self::DivOverflow => (
+                "panic_const_div_overflow",
+                "attempt to divide with overflow",
+            ),
+            Self::RemOverflow => (
+                "panic_const_rem_overflow",
+                "attempt to calculate the remainder with overflow",
+            ),
+            Self::NegOverflow => (
+                "panic_const_neg_overflow",
+                "attempt to negate with overflow",
+            ),
+            Self::ShlOverflow => (
+                "panic_const_shl_overflow",
+                "attempt to shift left with overflow",
+            ),
+            Self::ShrOverflow => (
+                "panic_const_shr_overflow",
+                "attempt to shift right with overflow",
+            ),
+            Self::DivByZero => ("panic_const_div_by_zero", "attempt to divide by zero"),
+            Self::RemByZero => (
+                "panic_const_rem_by_zero",
+                "attempt to calculate the remainder with a divisor of zero",
+            ),
+            Self::Bounds => ("panic_bounds_check", "index out of bounds"),
+            Self::AsyncResumed => (
+                "panic_const_async_fn_resumed",
+                "`async fn` resumed after completion",
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +189,8 @@ pub struct HirLocal {
     pub ty: TypeId,
     pub is_mut: bool,
     pub is_param: bool,
+    /// Declared by `super let`: it lives as long as a temporary in the place of the block does.
+    pub is_super: bool,
     pub span: Span,
 }
 
@@ -460,7 +568,8 @@ impl HirExpr {
             | K::Global(_)
             | K::FnRef(_)
             | K::ExternFnRef(_)
-            | K::ConstBytes(_) => false,
+            | K::ConstBytes(_)
+            | K::CallerLocation => false,
             K::Unary { expr, .. }
             | K::Cast { expr }
             | K::Transmute(expr)
@@ -519,6 +628,42 @@ pub struct HirConstBytes {
     pub bytes: Vec<u8>,
     pub align: usize,
     pub relocs: Vec<HirReloc>,
+}
+
+impl HirConstBytes {
+    /// The value of `core::panic::Location`, which is the type `ty`, for a place in a file.
+    pub fn location(types: &TypeTable, ty: TypeId, file: &str, line: u32, column: u32) -> Self {
+        let mut bytes = vec![0; types.size_of(ty) as usize];
+        let mut relocs = Vec::new();
+        if let TypeKind::Struct(s) = types.get(ty) {
+            for f in &s.fields {
+                let at = f.offset as usize;
+                match f.name.as_str() {
+                    "file_" => {
+                        bytes[at + 8..at + 16].copy_from_slice(&(file.len() as u64).to_le_bytes());
+                        let mut text = file.as_bytes().to_vec();
+                        text.push(0);
+                        relocs.push(HirReloc::Bytes {
+                            offset: at,
+                            bytes: Rc::new(text),
+                            align: 1,
+                            addend: 0,
+                            mutable: false,
+                            sub_relocs: Rc::default(),
+                        });
+                    }
+                    "line_" => bytes[at..at + 4].copy_from_slice(&line.to_le_bytes()),
+                    "col_" => bytes[at..at + 4].copy_from_slice(&column.to_le_bytes()),
+                    _ => {}
+                }
+            }
+        }
+        Self {
+            bytes,
+            align: types.align_of(ty) as usize,
+            relocs,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -630,6 +775,8 @@ pub enum HirExprKind {
     FnRef(FnId),
     ExternFnRef(ExternFnId),
     ConstBytes(Box<HirConstBytes>),
+    /// The `Location` of the caller in a function that is `tracked`, else of the expression.
+    CallerLocation,
     Block {
         label_id: Option<u32>,
         block: Box<HirBlock>,

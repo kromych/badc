@@ -407,6 +407,7 @@ impl Sema {
                     ty: self_ref_ty,
                     is_mut: false,
                     is_param: true,
+                    is_super: false,
                     span,
                 },
                 HirLocal {
@@ -415,6 +416,7 @@ impl Sema {
                     ty: TY_U32,
                     is_mut: false,
                     is_param: false,
+                    is_super: false,
                     span,
                 },
                 HirLocal {
@@ -423,6 +425,7 @@ impl Sema {
                     ty: u8_mut_ptr,
                     is_mut: false,
                     is_param: false,
+                    is_super: false,
                     span,
                 },
             ];
@@ -1397,6 +1400,7 @@ impl<'a> BodyChecker<'a> {
                 ty: pin_self_ty,
                 is_mut: false,
                 is_param: true,
+                is_super: false,
                 span,
             },
             HirLocal {
@@ -1405,6 +1409,7 @@ impl<'a> BodyChecker<'a> {
                 ty: cx_mut_ref,
                 is_mut: false,
                 is_param: true,
+                is_super: false,
                 span,
             },
         ];
@@ -1429,6 +1434,7 @@ impl<'a> BodyChecker<'a> {
                 ty: cap.field_ty,
                 is_mut: cap.is_mut_binding,
                 is_param: false,
+                is_super: false,
                 span,
             });
             capture_locals.push((lid, cap.field_ty));
@@ -1824,6 +1830,7 @@ impl<'a> BodyChecker<'a> {
                 ty: state_mut_ref,
                 is_mut: false,
                 is_param: true,
+                is_super: false,
                 span,
             }],
             body: HirBlock {

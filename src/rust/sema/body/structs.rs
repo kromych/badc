@@ -1366,6 +1366,7 @@ impl<'a> BodyChecker<'a> {
                             method: imeth,
                             ty_args: ita,
                             args: iargs,
+                            ..
                         } = __mc.as_ref();
                         if imeth != "into" || !ita.is_empty() || !iargs.is_empty() {
                             return None;
@@ -1579,6 +1580,7 @@ impl<'a> BodyChecker<'a> {
                             method: into_m,
                             ty_args: into_ta,
                             args: into_args,
+                            ..
                         } = __mc.as_ref()
                         && into_m == "into"
                         && into_ta.is_empty()
@@ -1767,6 +1769,7 @@ impl<'a> BodyChecker<'a> {
                             method: imeth,
                             ty_args: ita,
                             args: iargs,
+                            ..
                         } = __mc.as_ref()
                         && imeth == "collect"
                         && ita.is_empty()

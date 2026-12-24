@@ -530,56 +530,68 @@ pub mod mem {
         replace(dest, <T as crate::default::Default>::default())
     }
 
+    #[rustc_intrinsic]
     pub const fn size_of<T>() -> usize {
         0
     }
+    #[rustc_intrinsic]
     pub const fn align_of<T>() -> usize {
         1
     }
+    #[rustc_intrinsic]
     pub const fn variant_count<T>() -> usize {
         0
     }
-    pub fn size_of_val<T>(_val: &T) -> usize {
+    #[rustc_intrinsic]
+    pub const fn size_of_val<T: ?Sized>(_val: &T) -> usize {
         0
     }
-    pub unsafe fn size_of_val_raw<T>(_val: *const T) -> usize {
+    #[rustc_intrinsic]
+    pub const unsafe fn size_of_val_raw<T: ?Sized>(_val: *const T) -> usize {
         0
     }
-    pub fn align_of_val<T>(_val: &T) -> usize {
+    #[rustc_intrinsic]
+    pub const fn align_of_val<T: ?Sized>(_val: &T) -> usize {
         1
     }
-    pub unsafe fn align_of_val_raw<T>(_val: *const T) -> usize {
+    #[rustc_intrinsic]
+    pub const unsafe fn align_of_val_raw<T: ?Sized>(_val: *const T) -> usize {
         1
     }
-    pub const fn needs_drop<T>() -> bool {
+    #[rustc_intrinsic]
+    pub const fn needs_drop<T: ?Sized>() -> bool {
         false
     }
+    #[rustc_intrinsic]
     pub const fn __is_bitwise_clone<T>() -> bool {
         false
     }
-    pub unsafe fn zeroed<T>() -> T {
+    #[rustc_intrinsic]
+    pub const unsafe fn zeroed<T>() -> T {
         panic!("zeroed intrinsic")
     }
+    #[rustc_intrinsic]
     pub const unsafe fn conjure_zst<T>() -> T {
         panic!("conjure_zst intrinsic")
     }
     pub unsafe fn uninitialized<T>() -> T {
         unsafe { zeroed() }
     }
-    pub unsafe fn transmute<T, U>(e: T) -> U {
+    #[rustc_intrinsic]
+    pub const unsafe fn transmute<T, U>(e: T) -> U {
         let r = unsafe { crate::ptr::read(&e as *const T as *const U) };
         crate::mem::forget(e);
         r
     }
-    pub unsafe fn transmute_copy<T, U>(src: &T) -> U {
-        unsafe { *(src as *const T as *const U) }
+    pub const unsafe fn transmute_copy<T, U>(src: &T) -> U {
+        unsafe { crate::ptr::read_unaligned(src as *const T as *const U) }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
     pub struct Discriminant<T>(pub u64, pub crate::marker::PhantomData<T>);
 
-    pub fn discriminant<T>(_v: &T) -> Discriminant<T> {
-        Discriminant(0, crate::marker::PhantomData)
+    pub const fn discriminant<T>(v: &T) -> Discriminant<T> {
+        Discriminant(crate::intrinsics::discriminant_value(v) as u64, crate::marker::PhantomData)
     }
 
     #[repr(transparent)]
@@ -785,29 +797,37 @@ pub mod ptr {
         let a: usize = hashee as *const () as usize;
         crate::hash::Hash::hash(&a, state);
     }
-    pub unsafe fn drop_in_place<T>(_to_drop: *mut T) {}
+    #[rustc_intrinsic]
+    pub unsafe fn drop_in_place<T: ?Sized>(_to_drop: *mut T) {}
+    #[rustc_intrinsic = "read_via_copy"]
     #[inline(always)]
-    pub unsafe fn read<T>(src: *const T) -> T {
+    pub const unsafe fn read<T>(src: *const T) -> T {
         unsafe { *src }
     }
+    #[rustc_intrinsic = "write_via_move"]
     #[inline]
-    pub unsafe fn write<T>(dst: *mut T, src: T) {
+    pub const unsafe fn write<T>(dst: *mut T, src: T) {
         unsafe {
             *(dst as *mut crate::mem::ManuallyDrop<T>) = crate::mem::ManuallyDrop::new(src);
         }
     }
+    // TODO: volatile accesses are ordinary ones.
+    #[rustc_intrinsic = "read_via_copy"]
     pub unsafe fn read_volatile<T>(src: *const T) -> T {
         unsafe { *src }
     }
+    #[rustc_intrinsic = "write_via_move"]
     pub unsafe fn write_volatile<T>(dst: *mut T, src: T) {
         unsafe {
             write(dst, src);
         }
     }
-    pub unsafe fn read_unaligned<T>(src: *const T) -> T {
+    #[rustc_intrinsic = "read_via_copy"]
+    pub const unsafe fn read_unaligned<T>(src: *const T) -> T {
         unsafe { *src }
     }
-    pub unsafe fn write_unaligned<T>(dst: *mut T, src: T) {
+    #[rustc_intrinsic]
+    pub const unsafe fn write_unaligned<T>(dst: *mut T, src: T) {
         unsafe {
             write(dst, src);
         }
@@ -847,10 +867,12 @@ pub mod ptr {
             usize::MAX
         }
     }
+    #[rustc_intrinsic]
     pub const fn slice_from_raw_parts<T>(data: *const T, len: usize) -> *const [T] {
         unsafe { crate::slice::from_raw_parts(data, len) as *const [T] }
     }
-    pub fn slice_from_raw_parts_mut<T>(data: *mut T, len: usize) -> *mut [T] {
+    #[rustc_intrinsic = "slice_from_raw_parts"]
+    pub const fn slice_from_raw_parts_mut<T>(data: *mut T, len: usize) -> *mut [T] {
         unsafe { crate::slice::from_raw_parts_mut(data, len) as *mut [T] }
     }
     #[inline]
@@ -2032,6 +2054,7 @@ pub mod hint {
     pub unsafe fn unreachable_unchecked() -> ! {
         panic!("entered unreachable_unchecked")
     }
+    #[rustc_intrinsic]
     pub fn spin_loop() {}
     #[inline]
     pub const fn select_unpredictable<T>(condition: bool, true_val: T, false_val: T) -> T {
@@ -2104,8 +2127,8 @@ pub mod intrinsics {
         crate::any::type_name::<T>()
     }
     #[inline]
-    pub const fn type_id<T: ?Sized + 'static>() -> u128 {
-        0
+    pub const fn type_id<T: ?Sized + 'static>() -> crate::any::TypeId {
+        crate::any::TypeId::of::<T>()
     }
     #[inline]
     #[track_caller]
@@ -2135,6 +2158,7 @@ pub mod intrinsics {
     #[inline]
     pub const fn wrapping_mul<T: crate::ops::Mul<Output = T>>(x: T, y: T) -> T { x * y }
     #[inline]
+    #[rustc_intrinsic]
     pub const fn discriminant_value<T>(_v: &T) -> isize { 0 }
 }
 

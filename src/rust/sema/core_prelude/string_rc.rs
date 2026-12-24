@@ -266,10 +266,19 @@ pub mod string {
     }
 
     impl<T: crate::fmt::Display + ?Sized> ToString for T {
+        #[cfg(not(badc_next))]
         fn to_string(&self) -> String {
             let mut s = String::new();
             let mut f = crate::fmt::__make_formatter(&mut s);
             let _ = crate::fmt::Display::fmt(self, &mut f);
+            s
+        }
+        #[cfg(badc_next)]
+        fn to_string(&self) -> String {
+            let mut s = String::new();
+            let mut f = crate::fmt::FormattingOptions::new().create_formatter(&mut s);
+            crate::fmt::Display::fmt(self, &mut f)
+                .expect("a Display implementation returned an error unexpectedly");
             s
         }
     }
@@ -601,7 +610,7 @@ pub mod string {
 
     impl crate::fmt::Debug for String {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::__write_str_debug(f, self.as_str())
+            crate::fmt::Debug::fmt(self.as_str(), f)
         }
     }
 
@@ -981,6 +990,7 @@ pub mod rc {
     __shared_pointer!(Rc, RcInner, __rc_ptr, __RcCount);
 }
 
+#[cfg(not(badc_next))]
 impl char {
     pub fn escape_debug(self) -> crate::char::EscapeDebug {
         crate::char::EscapeDebug::new(self)
@@ -1241,6 +1251,71 @@ impl u8 {
     }
 }
 
+macro_rules! __raw_pointer {
+    ($($ptr:ty)*) => { $(
+        impl<T: ?Sized> crate::cmp::PartialEq for $ptr {
+            #[inline]
+            fn eq(&self, other: &$ptr) -> bool { *self == *other }
+        }
+        impl<T: ?Sized> crate::cmp::Eq for $ptr {}
+        impl<T: ?Sized> crate::cmp::PartialOrd for $ptr {
+            #[inline]
+            fn partial_cmp(&self, other: &$ptr) -> Option<crate::cmp::Ordering> {
+                Some(crate::cmp::Ord::cmp(self, other))
+            }
+        }
+        impl<T: ?Sized> crate::cmp::Ord for $ptr {
+            #[inline]
+            fn cmp(&self, other: &$ptr) -> crate::cmp::Ordering {
+                if *self < *other {
+                    crate::cmp::Ordering::Less
+                } else if *self == *other {
+                    crate::cmp::Ordering::Equal
+                } else {
+                    crate::cmp::Ordering::Greater
+                }
+            }
+        }
+        impl<T: ?Sized> crate::hash::Hash for $ptr {
+            fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+                // The address, and the metadata if there is any.
+                let words = self as *const $ptr as *const usize;
+                let mut i = 0;
+                while i < crate::mem::size_of::<$ptr>() / crate::mem::size_of::<usize>() {
+                    state.write_usize(unsafe { *words.add(i) });
+                    i += 1;
+                }
+            }
+        }
+    )* };
+}
+__raw_pointer!(*const T *mut T);
+impl<F: crate::ops::FnPtr> crate::cmp::PartialEq for F {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.addr() == other.addr()
+    }
+}
+impl<F: crate::ops::FnPtr> crate::cmp::Eq for F {}
+impl<F: crate::ops::FnPtr> crate::cmp::PartialOrd for F {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> crate::option::Option<crate::cmp::Ordering> {
+        crate::cmp::PartialOrd::partial_cmp(&self.addr(), &other.addr())
+    }
+}
+impl<F: crate::ops::FnPtr> crate::cmp::Ord for F {
+    #[inline]
+    fn cmp(&self, other: &Self) -> crate::cmp::Ordering {
+        crate::cmp::Ord::cmp(&self.addr(), &other.addr())
+    }
+}
+impl<F: crate::ops::FnPtr> crate::hash::Hash for F {
+    fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+        state.write_usize(self.addr());
+    }
+}
+#[cfg(not(badc_next))]
+mod __fmt_impls {
 impl crate::fmt::Display for str {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
         f.pad(self)
@@ -1322,69 +1397,6 @@ impl<T: ?Sized> crate::fmt::Debug for *mut T {
         crate::fmt::__write_u64_hex(f, (*self as *const u8) as usize as u64, true, false, 0, false)
     }
 }
-macro_rules! __raw_pointer {
-    ($($ptr:ty)*) => { $(
-        impl<T: ?Sized> crate::cmp::PartialEq for $ptr {
-            #[inline]
-            fn eq(&self, other: &$ptr) -> bool { *self == *other }
-        }
-        impl<T: ?Sized> crate::cmp::Eq for $ptr {}
-        impl<T: ?Sized> crate::cmp::PartialOrd for $ptr {
-            #[inline]
-            fn partial_cmp(&self, other: &$ptr) -> Option<crate::cmp::Ordering> {
-                Some(crate::cmp::Ord::cmp(self, other))
-            }
-        }
-        impl<T: ?Sized> crate::cmp::Ord for $ptr {
-            #[inline]
-            fn cmp(&self, other: &$ptr) -> crate::cmp::Ordering {
-                if *self < *other {
-                    crate::cmp::Ordering::Less
-                } else if *self == *other {
-                    crate::cmp::Ordering::Equal
-                } else {
-                    crate::cmp::Ordering::Greater
-                }
-            }
-        }
-        impl<T: ?Sized> crate::hash::Hash for $ptr {
-            fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-                // The address, and the metadata if there is any.
-                let words = self as *const $ptr as *const usize;
-                let mut i = 0;
-                while i < crate::mem::size_of::<$ptr>() / crate::mem::size_of::<usize>() {
-                    state.write_usize(unsafe { *words.add(i) });
-                    i += 1;
-                }
-            }
-        }
-    )* };
-}
-__raw_pointer!(*const T *mut T);
-impl<F: crate::ops::FnPtr> crate::cmp::PartialEq for F {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.addr() == other.addr()
-    }
-}
-impl<F: crate::ops::FnPtr> crate::cmp::Eq for F {}
-impl<F: crate::ops::FnPtr> crate::cmp::PartialOrd for F {
-    #[inline]
-    fn partial_cmp(&self, other: &Self) -> crate::option::Option<crate::cmp::Ordering> {
-        crate::cmp::PartialOrd::partial_cmp(&self.addr(), &other.addr())
-    }
-}
-impl<F: crate::ops::FnPtr> crate::cmp::Ord for F {
-    #[inline]
-    fn cmp(&self, other: &Self) -> crate::cmp::Ordering {
-        crate::cmp::Ord::cmp(&self.addr(), &other.addr())
-    }
-}
-impl<F: crate::ops::FnPtr> crate::hash::Hash for F {
-    fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-        state.write_usize(self.addr());
-    }
-}
 impl<F: crate::ops::FnPtr> crate::fmt::Debug for F {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
         crate::fmt::__write_u64_hex(f, self.addr() as u64, true, false, 0, false)
@@ -1429,5 +1441,6 @@ impl<T: crate::fmt::Debug, const N: usize> crate::fmt::Debug for [T; N] {
     fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
         crate::fmt::Debug::fmt(&self[..], f)
     }
+}
 }
 

@@ -2,17 +2,28 @@
 //! analyzed by `badc`. Split by Rust core/alloc module seams and assembled
 //! into a single zero-allocation `&'static str` via `concat!(include_str!(...))`.
 
+/// The macros that are defined by rules.
+pub(crate) const MACROS: &str = include_str!("macros.rs");
+
 /// Name and text of each file, in the order the crate assembles them.
 pub(crate) const FILES: &[(&str, &str)] = &[
+    ("core/macros.rs", MACROS),
     ("core/option_result.rs", include_str!("option_result.rs")),
     ("core/slice.rs", include_str!("slice.rs")),
+    ("core/index.rs", include_str!("index.rs")),
     ("core/str.rs", include_str!("str.rs")),
+    ("core/str_new.rs", include_str!("str_new.rs")),
+    ("core/char.rs", include_str!("char.rs")),
+    ("core/unicode_tables.rs", include_str!("unicode_tables.rs")),
     ("core/fmt.rs", include_str!("fmt.rs")),
+    ("core/fmt_new.rs", include_str!("fmt_new.rs")),
     ("core/mem_cmp.rs", include_str!("mem_cmp.rs")),
     ("core/sync.rs", include_str!("sync.rs")),
     ("core/traits.rs", include_str!("traits.rs")),
     ("core/iter.rs", include_str!("iter.rs")),
     ("core/ops_num.rs", include_str!("ops_num.rs")),
+    ("core/primitive.rs", include_str!("primitive.rs")),
+    ("core/num_parse.rs", include_str!("num_parse.rs")),
     ("core/ffi_os.rs", include_str!("ffi_os.rs")),
     ("core/alloc_vec.rs", include_str!("alloc_vec.rs")),
     ("core/string_rc.rs", include_str!("string_rc.rs")),

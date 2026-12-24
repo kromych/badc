@@ -1,3 +1,4 @@
+#[cfg(not(badc_next))]
 pub mod char {
     pub const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
     pub const MAX: char = '\u{10FFFF}';

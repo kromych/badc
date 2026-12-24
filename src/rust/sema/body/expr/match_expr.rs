@@ -538,6 +538,7 @@ impl<'a> BodyChecker<'a> {
                             method,
                             ty_args,
                             args,
+                            ..
                         } = __mc.as_ref();
                         let is_collect_infer = args.is_empty()
                             && method == "collect"
@@ -1222,6 +1223,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                         && method == "variant"
                         && ty_args.is_empty()
@@ -1330,6 +1332,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args: margs,
+                ..
             } = __mc.as_ref()
             && matches!(method.as_str(), "first_chunk" | "last_chunk")
             && ty_args.is_empty()

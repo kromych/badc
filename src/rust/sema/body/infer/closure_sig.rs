@@ -816,7 +816,7 @@ impl<'a> BodyChecker<'a> {
                                     {
                                         let mut ptys = Vec::with_capacity(fdecl.params.len());
                                         let mut all_ok = true;
-                                        for fp in &fdecl.params {
+                                        for fp in fdecl.params.iter() {
                                             if let FnParam::Typed { ty: pte, .. } = fp {
                                                 if let Some(pt) = self.try_resolve_under(
                                                     pte,
@@ -1072,6 +1072,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref();
                 if is_var_path(receiver, name)
                     && matches!(method.as_str(), "map" | "and_then")

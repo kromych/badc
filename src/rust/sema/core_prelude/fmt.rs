@@ -1,3 +1,4 @@
+#[cfg(not(badc_next))]
 pub mod fmt {
     use crate::result::Result as CoreResult;
 

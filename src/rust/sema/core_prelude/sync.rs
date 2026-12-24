@@ -1273,13 +1273,13 @@ pub mod sync {
     }
 
     #[cfg(not(target_os = "windows"))]
-    extern "C" {
+    unsafe extern "C" {
         fn sched_yield() -> i32;
         fn usleep(usec: u32) -> i32;
     }
     #[cfg(target_os = "windows")]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn SwitchToThread() -> i32;
         fn Sleep(dwMilliseconds: u32);
     }

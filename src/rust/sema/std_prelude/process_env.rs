@@ -6,13 +6,13 @@ pub mod env {
     use crate::result::Result;
     use crate::string::String;
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub static mut __badc_rs_argc: i32 = 0;
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub static mut __badc_rs_argv: *const *const u8 = 0 as *const *const u8;
 
     #[cfg(not(windows))]
-    extern "C" {
+    unsafe extern "C" {
         fn getenv(name: *const crate::ffi::c_char) -> *const crate::ffi::c_char;
         fn setenv(name: *const crate::ffi::c_char, value: *const crate::ffi::c_char, overwrite: i32) -> i32;
         fn unsetenv(name: *const crate::ffi::c_char) -> i32;
@@ -21,7 +21,7 @@ pub mod env {
     }
     #[cfg(windows)]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetEnvironmentVariableA(
             lpName: *const crate::ffi::c_char,
             lpBuffer: *mut crate::ffi::c_char,
@@ -197,8 +197,7 @@ pub mod env {
     }
 
     pub fn set_current_dir<P: crate::convert::AsRef<crate::path::Path>>(path: P) -> IoResult<()> {
-        let s = <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str();
-        let cs = match CString::new(s.as_bytes()) {
+        let cs = match CString::new(path.as_ref().as_os_str().as_encoded_bytes()) {
             Result::Ok(c) => c,
             Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
         };
@@ -471,14 +470,14 @@ pub mod process {
     use crate::string::String;
     use crate::vec::Vec;
 
-    extern "C" {
+    unsafe extern "C" {
         #[link_name = "exit"]
         fn c_exit(status: i32) -> !;
         #[link_name = "abort"]
         fn c_abort() -> !;
     }
     #[cfg(not(windows))]
-    extern "C" {
+    unsafe extern "C" {
         fn _exit(status: i32) -> !;
         fn getpid() -> i32;
         fn fork() -> i32;
@@ -498,7 +497,7 @@ pub mod process {
     }
     #[cfg(windows)]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetCurrentProcessId() -> u32;
         fn TerminateProcess(hProcess: *mut u8, uExitCode: u32) -> i32;
         fn WaitForSingleObject(hHandle: *mut u8, dwMilliseconds: u32) -> u32;
@@ -566,21 +565,26 @@ pub mod process {
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct ExitCode(u8);
+    pub struct ExitCode(pub(crate) u8);
     impl ExitCode {
         pub const SUCCESS: ExitCode = ExitCode(0);
         pub const FAILURE: ExitCode = ExitCode(1);
+        pub fn exit_process(self) -> ! { exit(self.0 as i32) }
     }
     impl crate::convert::From<u8> for ExitCode {
         fn from(code: u8) -> ExitCode {
             ExitCode(code)
         }
     }
+    /// The types `main` may return.
     pub trait Termination {
         fn report(self) -> ExitCode;
     }
     impl Termination for () {
         fn report(self) -> ExitCode { ExitCode::SUCCESS }
+    }
+    impl Termination for ! {
+        fn report(self) -> ExitCode { self }
     }
     impl Termination for ExitCode {
         fn report(self) -> ExitCode { self }
@@ -588,8 +592,11 @@ pub mod process {
     impl<T: Termination, E: crate::fmt::Debug> Termination for Result<T, E> {
         fn report(self) -> ExitCode {
             match self {
-                Result::Ok(val) => val.report(),
-                Result::Err(_) => ExitCode::FAILURE,
+                Ok(value) => value.report(),
+                Err(error) => {
+                    eprintln!("Error: {error:?}");
+                    ExitCode::FAILURE
+                }
             }
         }
     }
@@ -690,7 +697,7 @@ pub mod process {
     #[cfg(not(target_os = "windows"))]
     impl crate::convert::From<crate::io::Stdin> for Stdio {
         fn from(_: crate::io::Stdin) -> Stdio {
-            extern "C" { fn dup(fd: i32) -> i32; }
+            unsafe extern "C" { fn dup(fd: i32) -> i32; }
             unsafe {
                 let d = dup(0);
                 if d >= 0 { Stdio { mode: 3, fd: d } } else { Stdio::inherit() }
@@ -700,7 +707,7 @@ pub mod process {
     #[cfg(not(target_os = "windows"))]
     impl crate::convert::From<crate::io::Stdout> for Stdio {
         fn from(_: crate::io::Stdout) -> Stdio {
-            extern "C" { fn dup(fd: i32) -> i32; }
+            unsafe extern "C" { fn dup(fd: i32) -> i32; }
             unsafe {
                 let d = dup(1);
                 if d >= 0 { Stdio { mode: 3, fd: d } } else { Stdio::inherit() }
@@ -710,7 +717,7 @@ pub mod process {
     #[cfg(not(target_os = "windows"))]
     impl crate::convert::From<crate::io::Stderr> for Stdio {
         fn from(_: crate::io::Stderr) -> Stdio {
-            extern "C" { fn dup(fd: i32) -> i32; }
+            unsafe extern "C" { fn dup(fd: i32) -> i32; }
             unsafe {
                 let d = dup(2);
                 if d >= 0 { Stdio { mode: 3, fd: d } } else { Stdio::inherit() }
@@ -750,7 +757,7 @@ pub mod process {
     #[cfg(target_os = "windows")]
     impl crate::convert::From<crate::fs::File> for Stdio {
         fn from(f: crate::fs::File) -> Stdio {
-            Stdio { mode: 3, fd: -1, handle: f.__into_raw_handle() }
+            Stdio { mode: 3, fd: -1, handle: crate::os::windows::io::IntoRawHandle::into_raw_handle(f) as *mut u8 }
         }
     }
     #[cfg(target_os = "windows")]
@@ -1367,7 +1374,7 @@ pub mod process {
         pub fn __set_gid(&mut self, id: u32) -> &mut Command { self.gid = crate::option::Option::Some(id); self }
         #[cfg(not(windows))]
         pub fn __exec(&mut self) -> Error {
-            extern "C" {
+            unsafe extern "C" {
                 fn setgid(gid: u32) -> i32;
                 fn setuid(uid: u32) -> i32;
             }
@@ -1919,6 +1926,13 @@ pub mod process {
     }
 }
 
+pub mod rt {
+    /// Run `main`; the result is the exit status of the program.
+    pub fn lang_start<T: crate::process::Termination>(main: fn() -> T) -> i32 {
+        main().report().0 as i32
+    }
+}
+
 pub mod any {
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub struct TypeId {
@@ -1968,7 +1982,7 @@ pub mod any {
     }
 
 
-    pub const fn type_name<T>() -> &str {
+    pub const fn type_name<T: ?Sized>() -> &'static str {
         ""
     }
 

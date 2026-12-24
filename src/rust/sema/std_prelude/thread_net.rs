@@ -12,7 +12,7 @@ pub mod thread {
     type __PthreadKey = u32;
 
     #[cfg(not(target_os = "windows"))]
-    extern "C" {
+    unsafe extern "C" {
         fn usleep(usec: u32) -> i32;
         fn sched_yield() -> i32;
         fn sysconf(name: i32) -> isize;
@@ -34,7 +34,7 @@ pub mod thread {
     }
     #[cfg(target_os = "windows")]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn Sleep(dwMilliseconds: u32);
         fn SwitchToThread() -> i32;
         fn GetCurrentThreadId() -> u32;
@@ -247,18 +247,15 @@ pub mod thread {
 
     impl<T> LocalKey<crate::cell::Cell<T>> {
         #[inline]
-        pub fn get(&self) -> T {
+        pub fn get(&self) -> T
+        where
+            T: Copy,
+        {
             self.with(|c| c.get())
         }
         #[inline]
         pub fn set(&self, value: T) {
             self.with(|c| c.set(value));
-        }
-        #[inline]
-        pub fn set(&self, value: T) {
-            self.with(|c| {
-                let _ = c.replace(value);
-            });
         }
         #[inline]
         pub fn replace(&self, value: T) -> T {
@@ -802,8 +799,8 @@ pub mod panic {
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-    pub struct Location {
-        file_: &str,
+    pub struct Location<'a> {
+        file_: &'a str,
         line_: u32,
         col_: u32,
     }
@@ -811,13 +808,13 @@ pub mod panic {
     static __BADC_CALLER_LOC_CELL: crate::thread::__TlsCell = crate::thread::__TlsCell::new();
 
     #[cfg(any(unix, windows))]
-    fn __badc_caller_loc_init() -> crate::cell::Cell<*const Location> {
+    fn __badc_caller_loc_init() -> crate::cell::Cell<*const Location<'static>> {
         crate::cell::Cell::new(core::ptr::null())
     }
 
     #[cfg(any(unix, windows))]
     #[inline]
-    pub fn __badc_caller_loc_swap(loc: *const Location) -> *const Location {
+    pub fn __badc_caller_loc_swap(loc: *const Location<'static>) -> *const Location<'static> {
         let cell = unsafe {
             &*crate::thread::__tls_get_or_init(&__BADC_CALLER_LOC_CELL, __badc_caller_loc_init)
         };
@@ -828,7 +825,7 @@ pub mod panic {
 
     #[cfg(any(unix, windows))]
     #[inline]
-    pub fn __badc_caller_loc_get(fallback: &'static Location) -> &'static Location {
+    pub fn __badc_caller_loc_get(fallback: &'static Location<'static>) -> &'static Location<'static> {
         let cell = unsafe {
             &*crate::thread::__tls_get_or_init(&__BADC_CALLER_LOC_CELL, __badc_caller_loc_init)
         };
@@ -842,26 +839,26 @@ pub mod panic {
 
     #[cfg(not(any(unix, windows)))]
     #[inline]
-    pub fn __badc_caller_loc_swap(_loc: *const Location) -> *const Location {
+    pub fn __badc_caller_loc_swap(_loc: *const Location<'static>) -> *const Location<'static> {
         core::ptr::null()
     }
 
     #[cfg(not(any(unix, windows)))]
     #[inline]
-    pub fn __badc_caller_loc_get(fallback: &'static Location) -> &'static Location {
+    pub fn __badc_caller_loc_get(fallback: &'static Location<'static>) -> &'static Location<'static> {
         fallback
     }
 
-    impl Location {
-        pub const fn caller() -> &Location {
-            static LOC: Location = Location { file_: "<unknown>", line_: 0, col_: 0 };
+    impl<'a> Location<'a> {
+        pub const fn caller() -> &'static Location<'static> {
+            static LOC: Location<'static> = Location { file_: "<unknown>", line_: 0, col_: 0 };
             &LOC
         }
         pub const fn file(&self) -> &str { self.file_ }
         pub const fn line(&self) -> u32 { self.line_ }
         pub const fn column(&self) -> u32 { self.col_ }
     }
-    impl crate::fmt::Display for Location {
+    impl crate::fmt::Display for Location<'_> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             write!(f, "{}:{}:{}", self.file_, self.line_, self.col_)
         }
@@ -987,7 +984,7 @@ pub mod panic {
         let _ = payload;
         panic!("resume_unwind")
     }
-    pub fn panic_any<M>(msg: M) -> ! {
+    pub fn panic_any<M: 'static + crate::any::Any + Send>(msg: M) -> ! {
         #[cfg(any(unix, windows))]
         unsafe {
             let frame = __badc_catch_slot().get();
@@ -1007,7 +1004,7 @@ pub mod panic {
         pub __msg: &'static str,
     }
     impl PanicHookInfo {
-        pub fn location(&self) -> crate::option::Option<&Location> {
+        pub fn location(&self) -> crate::option::Option<&Location<'_>> {
             crate::option::Option::None
         }
         pub fn can_unwind(&self) -> bool {
@@ -1632,7 +1629,7 @@ pub mod net {
     }
 
     #[cfg(not(windows))]
-    extern "C" {
+    unsafe extern "C" {
         fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
         fn bind(fd: i32, addr: *const u8, addrlen: u32) -> i32;
         fn listen(fd: i32, backlog: i32) -> i32;
@@ -1654,7 +1651,7 @@ pub mod net {
     }
     #[cfg(windows)]
     #[link(name = "ws2_32")]
-    extern "system" {
+    unsafe extern "system" {
         fn WSAStartup(wVersionRequested: u16, lpWSAData: *mut u8) -> i32;
         fn WSAGetLastError() -> i32;
         #[link_name = "socket"]
@@ -1690,7 +1687,7 @@ pub mod net {
     }
     #[cfg(windows)]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetCurrentProcessId() -> u32;
     }
 

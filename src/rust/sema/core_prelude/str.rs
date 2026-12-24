@@ -2194,7 +2194,7 @@ pub mod str {
         }
     }
 
-    extern "C" {
+    unsafe extern "C" {
         fn strtod(nptr: *const u8, endptr: *mut *mut u8) -> f64;
         #[cfg(not(windows))]
         fn strtof(nptr: *const u8, endptr: *mut *mut u8) -> f32;
@@ -2266,7 +2266,7 @@ pub mod str {
     pub fn __parse_f64(s: &str) -> Result<f64, crate::num::ParseFloatError> {
         let kind = __validate_float_str(s);
         if kind == 0 {
-            return Result::Err(crate::num::ParseFloatError);
+            return Result::Err(crate::num::ParseFloatError::__for(s));
         }
         if kind == 2 {
             return Result::Ok(-1.0_f64 / 0.0_f64);
@@ -2292,7 +2292,7 @@ pub mod str {
             } else {
                 let buf = crate::alloc::malloc(n + 1);
                 if (buf as usize) == 0 {
-                    return Result::Err(crate::num::ParseFloatError);
+                    return Result::Err(crate::num::ParseFloatError::__for(s));
                 }
                 crate::alloc::memcpy(buf, bs.as_ptr(), n);
                 *buf.add(n) = 0;
@@ -2306,7 +2306,7 @@ pub mod str {
     pub fn __parse_f32(s: &str) -> Result<f32, crate::num::ParseFloatError> {
         let kind = __validate_float_str(s);
         if kind == 0 {
-            return Result::Err(crate::num::ParseFloatError);
+            return Result::Err(crate::num::ParseFloatError::__for(s));
         }
         if kind == 2 {
             return Result::Ok((-1.0_f64 / 0.0_f64) as f32);
@@ -2332,7 +2332,7 @@ pub mod str {
             } else {
                 let buf = crate::alloc::malloc(n + 1);
                 if (buf as usize) == 0 {
-                    return Result::Err(crate::num::ParseFloatError);
+                    return Result::Err(crate::num::ParseFloatError::__for(s));
                 }
                 crate::alloc::memcpy(buf, bs.as_ptr(), n);
                 *buf.add(n) = 0;
@@ -2364,9 +2364,6 @@ pub mod str {
         }
     }
 
-    pub fn parse<F: FromStr>(s: &str) -> Result<F, F::Err> {
-        F::from_str(s)
-    }
 
     pub fn rfind(s: &str, pat: &str) -> Option<usize> {
         let sb = s.as_bytes();

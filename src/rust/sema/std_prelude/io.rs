@@ -1,18 +1,19 @@
 pub mod io {
+    use crate::fmt;
     use crate::option::Option;
     use crate::result::Result as CoreResult;
     use crate::string::String;
     use crate::vec::Vec;
 
     #[cfg(not(windows))]
-    extern "C" {
+    unsafe extern "C" {
         pub fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
         pub fn write(fd: i32, buf: *const u8, count: usize) -> isize;
         fn isatty(fd: i32) -> i32;
     }
     #[cfg(windows)]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetStdHandle(nStdHandle: u32) -> *mut crate::ffi::c_void;
         fn GetConsoleMode(hConsoleHandle: *mut crate::ffi::c_void, lpMode: *mut u32) -> i32;
         fn CreatePipe(
@@ -49,234 +50,457 @@ pub mod io {
         fn GetLastError() -> u32;
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
-    pub enum ErrorKind {
-        NotFound,
-        PermissionDenied,
-        ConnectionRefused,
-        ConnectionReset,
-        ConnectionAborted,
-        NotConnected,
-        AddrInUse,
-        AddrNotAvailable,
-        BrokenPipe,
-        AlreadyExists,
-        WouldBlock,
-        InvalidInput,
-        InvalidData,
-        TimedOut,
-        WriteZero,
-        Interrupted,
-        Unsupported,
-        UnexpectedEof,
-        OutOfMemory,
-        NotADirectory,
-        IsADirectory,
-        DirectoryNotEmpty,
-        ReadOnlyFilesystem,
-        ResourceBusy,
-        CrossesDevices,
-        StorageFull,
-        NetworkUnreachable,
-        HostUnreachable,
-        NetworkDown,
-        NotSeekable,
-        FileTooLarge,
-        ExecutableFileBusy,
-        Deadlock,
-        TooManyLinks,
-        InvalidFilename,
-        ArgumentListTooLong,
-        StaleNetworkFileHandle,
-        QuotaExceeded,
-        FilesystemLoop,
-        Other,
+    macro_rules! __error_kinds {
+        ($($kind:ident => $text:literal,)*) => {
+            #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+            #[non_exhaustive]
+            pub enum ErrorKind { $($kind,)* }
+            impl fmt::Display for ErrorKind {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str(match self { $(ErrorKind::$kind => $text,)* })
+                }
+            }
+        };
     }
-    impl crate::fmt::Display for ErrorKind {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(self, f)
+    __error_kinds! {
+        NotFound => "entity not found",
+        PermissionDenied => "permission denied",
+        ConnectionRefused => "connection refused",
+        ConnectionReset => "connection reset",
+        HostUnreachable => "host unreachable",
+        NetworkUnreachable => "network unreachable",
+        ConnectionAborted => "connection aborted",
+        NotConnected => "not connected",
+        AddrInUse => "address in use",
+        AddrNotAvailable => "address not available",
+        NetworkDown => "network down",
+        BrokenPipe => "broken pipe",
+        AlreadyExists => "entity already exists",
+        WouldBlock => "operation would block",
+        NotADirectory => "not a directory",
+        IsADirectory => "is a directory",
+        DirectoryNotEmpty => "directory not empty",
+        ReadOnlyFilesystem => "read-only filesystem or storage medium",
+        FilesystemLoop => "filesystem loop or indirection limit (e.g. symlink loop)",
+        StaleNetworkFileHandle => "stale network file handle",
+        InvalidInput => "invalid input parameter",
+        InvalidData => "invalid data",
+        TimedOut => "timed out",
+        WriteZero => "write zero",
+        StorageFull => "no storage space",
+        NotSeekable => "seek on unseekable file",
+        QuotaExceeded => "quota exceeded",
+        FileTooLarge => "file too large",
+        ResourceBusy => "resource busy",
+        ExecutableFileBusy => "executable file busy",
+        Deadlock => "deadlock",
+        CrossesDevices => "cross-device link or rename",
+        TooManyLinks => "too many links",
+        InvalidFilename => "invalid filename",
+        ArgumentListTooLong => "argument list too long",
+        Interrupted => "operation interrupted",
+        Unsupported => "unsupported",
+        UnexpectedEof => "unexpected end of file",
+        OutOfMemory => "out of memory",
+        InProgress => "in progress",
+        TooManyOpenFiles => "too many open files",
+        InputOutputError => "input/output error",
+        Other => "other error",
+        Uncategorized => "uncategorized error",
+    }
+
+    #[cfg(unix)]
+    fn __os_error_kind(code: i32) -> ErrorKind {
+        use ErrorKind::*;
+        match code {
+            1 | 13 => PermissionDenied,
+            2 => NotFound,
+            4 => Interrupted,
+            5 => InputOutputError,
+            7 => ArgumentListTooLong,
+            12 => OutOfMemory,
+            16 => ResourceBusy,
+            17 => AlreadyExists,
+            18 => CrossesDevices,
+            20 => NotADirectory,
+            21 => IsADirectory,
+            22 => InvalidInput,
+            23 | 24 => TooManyOpenFiles,
+            26 => ExecutableFileBusy,
+            27 => FileTooLarge,
+            28 => StorageFull,
+            29 => NotSeekable,
+            30 => ReadOnlyFilesystem,
+            31 => TooManyLinks,
+            32 => BrokenPipe,
+            _ => __target_error_kind(code),
         }
+    }
+    #[cfg(target_os = "macos")]
+    fn __target_error_kind(code: i32) -> ErrorKind {
+        use ErrorKind::*;
+        match code {
+            11 => Deadlock,
+            35 => WouldBlock,
+            36 => InProgress,
+            45 | 78 | 102 => Unsupported,
+            48 => AddrInUse,
+            49 => AddrNotAvailable,
+            50 => NetworkDown,
+            51 => NetworkUnreachable,
+            53 => ConnectionAborted,
+            54 => ConnectionReset,
+            57 => NotConnected,
+            60 => TimedOut,
+            61 => ConnectionRefused,
+            62 => FilesystemLoop,
+            63 => InvalidFilename,
+            65 => HostUnreachable,
+            66 => DirectoryNotEmpty,
+            69 => QuotaExceeded,
+            70 => StaleNetworkFileHandle,
+            _ => Uncategorized,
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn __target_error_kind(code: i32) -> ErrorKind {
+        use ErrorKind::*;
+        match code {
+            11 => WouldBlock,
+            35 => Deadlock,
+            36 => InvalidFilename,
+            38 | 95 => Unsupported,
+            39 => DirectoryNotEmpty,
+            40 => FilesystemLoop,
+            98 => AddrInUse,
+            99 => AddrNotAvailable,
+            100 => NetworkDown,
+            101 => NetworkUnreachable,
+            103 => ConnectionAborted,
+            104 => ConnectionReset,
+            107 => NotConnected,
+            110 => TimedOut,
+            111 => ConnectionRefused,
+            113 => HostUnreachable,
+            115 => InProgress,
+            116 => StaleNetworkFileHandle,
+            122 => QuotaExceeded,
+            _ => Uncategorized,
+        }
+    }
+    #[cfg(windows)]
+    fn __os_error_kind(code: i32) -> ErrorKind {
+        use ErrorKind::*;
+        match code {
+            2 | 3 | 15 | 53 | 67 => NotFound,
+            4 | 10024 => TooManyOpenFiles,
+            5 | 10013 => PermissionDenied,
+            8 | 14 => OutOfMemory,
+            17 => CrossesDevices,
+            19 => ReadOnlyFilesystem,
+            39 | 112 => StorageFull,
+            80 | 183 => AlreadyExists,
+            87 | 131 | 10022 => InvalidInput,
+            109 | 232 | 10058 => BrokenPipe,
+            120 => Unsupported,
+            121 | 258 | 594 | 995 | 1053 | 1121 | 1460 | 5910 | 7012 | 7040 | 8014 | 8226 | 9705
+            | 10060 | 13805 | 15402 | 15403 => TimedOut,
+            123 | 161 | 206 => InvalidFilename,
+            132 => NotSeekable,
+            145 => DirectoryNotEmpty,
+            170 => ResourceBusy,
+            223 => FileTooLarge,
+            267 => NotADirectory,
+            336 => IsADirectory,
+            1117 => InputOutputError,
+            1131 => Deadlock,
+            1142 => TooManyLinks,
+            1231 | 10051 => NetworkUnreachable,
+            1232 | 10065 => HostUnreachable,
+            1295 | 10069 => QuotaExceeded,
+            1921 => FilesystemLoop,
+            10035 => WouldBlock,
+            10048 => AddrInUse,
+            10049 => AddrNotAvailable,
+            10050 => NetworkDown,
+            10053 => ConnectionAborted,
+            10054 => ConnectionReset,
+            10057 => NotConnected,
+            10061 => ConnectionRefused,
+            _ => Uncategorized,
+        }
+    }
+
+    /// The system's text for an error number.
+    #[cfg(unix)]
+    fn __os_error_text(code: i32) -> String {
+        unsafe extern "C" {
+            // glibc keeps the name `strerror_r` for a function that returns the text.
+            #[cfg_attr(all(target_os = "linux", target_env = "gnu"), link_name = "__xpg_strerror_r")]
+            fn strerror_r(code: i32, buf: *mut crate::ffi::c_char, size: usize) -> i32;
+        }
+        let mut buf = [0u8; 128];
+        unsafe { strerror_r(code, buf.as_mut_ptr().cast(), buf.len()) };
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        String::from_utf8_lossy(&buf[..end]).into_owned()
+    }
+    #[cfg(windows)]
+    fn __os_error_text(code: i32) -> String {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn FormatMessageW(
+                flags: u32, source: *const u8, message: u32, language: u32, buf: *mut u16, size: u32,
+                args: *const u8,
+            ) -> u32;
+            fn GetModuleHandleW(name: *const u16) -> *const u8;
+        }
+        const FROM_SYSTEM_IGNORE_INSERTS: u32 = 0x1200;
+        const FROM_HMODULE: u32 = 0x800;
+        const FACILITY_NT_BIT: u32 = 0x1000_0000;
+        let (mut flags, mut message, mut module) = (FROM_SYSTEM_IGNORE_INSERTS, code as u32, crate::ptr::null());
+        if message & FACILITY_NT_BIT != 0 {
+            // The texts of NT status codes are in ntdll.
+            let name: Vec<u16> = "NTDLL.DLL\0".encode_utf16().collect();
+            module = unsafe { GetModuleHandleW(name.as_ptr()) };
+            if !module.is_null() {
+                flags |= FROM_HMODULE;
+                message ^= FACILITY_NT_BIT;
+            }
+        }
+        let mut buf = [0u16; 2048];
+        let n = unsafe {
+            FormatMessageW(flags, module, message, 0, buf.as_mut_ptr(), buf.len() as u32, crate::ptr::null())
+        };
+        if n == 0 {
+            let error = Error::last_os_error().raw_os_error().unwrap_or(0);
+            return format!("OS Error {code} (FormatMessageW() returned error {error})");
+        }
+        String::from_utf16_lossy(&buf[..n as usize]).trim_end().to_string()
+    }
+
+    /// The place of the calling thread's error number.
+    #[cfg(unix)]
+    pub(crate) unsafe fn __errno() -> *mut i32 {
+        unsafe extern "C" {
+            #[cfg_attr(target_os = "macos", link_name = "__error")]
+            fn __errno_location() -> *mut i32;
+        }
+        unsafe { __errno_location() }
+    }
+    /// The value of a system call, which returns -1 and sets the error number if it fails.
+    #[cfg(unix)]
+    pub(crate) fn __cvt<T: PartialEq + From<i8>>(value: T) -> Result<T> {
+        if value == T::from(-1) { Err(Error::last_os_error()) } else { Ok(value) }
+    }
+    /// The value of a system call that is repeated while signals interrupt it.
+    #[cfg(unix)]
+    pub(crate) fn __cvt_r<T: PartialEq + From<i8>, F: FnMut() -> T>(mut call: F) -> Result<T> {
+        loop {
+            match __cvt(call()) {
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+    /// The result of a Win32 call, which returns zero and sets the last error if it fails.
+    #[cfg(windows)]
+    pub(crate) fn __win_cvt(succeeded: i32) -> Result<()> {
+        if succeeded == 0 { Err(Error::last_os_error()) } else { Ok(()) }
     }
 
     pub struct Error {
-        kind_: ErrorKind,
-        msg_: String,
-        inner_: Option<crate::boxed::Box<dyn crate::error::Error>>,
-        os_code_: Option<i32>,
+        repr: Repr,
+    }
+    enum Repr {
+        Os(i32),
+        Simple(ErrorKind),
+        Message(ErrorKind, &'static str),
+        Custom(Box<Custom>),
+    }
+    #[derive(Debug)]
+    struct Custom {
+        kind: ErrorKind,
+        error: Box<dyn crate::error::Error + Send + Sync>,
     }
 
     impl Error {
-        pub fn new<E: crate::convert::Into<crate::boxed::Box<dyn crate::error::Error>>>(
-            kind: ErrorKind,
-            error: E,
-        ) -> Error {
-            let boxed: crate::boxed::Box<dyn crate::error::Error> = error.into();
-            let msg = format!("{}", &*boxed);
-            Error {
-                kind_: kind,
-                msg_: msg,
-                inner_: Option::Some(boxed),
-                os_code_: Option::None,
-            }
+        const INVALID_UTF8: Error =
+            Error::__const(ErrorKind::InvalidData, "stream did not contain valid UTF-8");
+        pub(crate) const READ_EXACT_EOF: Error =
+            Error::__const(ErrorKind::UnexpectedEof, "failed to fill whole buffer");
+        pub(crate) const WRITE_ALL_EOF: Error =
+            Error::__const(ErrorKind::WriteZero, "failed to write whole buffer");
+
+        /// An error with a fixed text, which needs no allocation.
+        pub(crate) const fn __const(kind: ErrorKind, message: &'static str) -> Error {
+            Error { repr: Repr::Message(kind, message) }
         }
-        pub fn other<E: crate::convert::Into<crate::boxed::Box<dyn crate::error::Error>>>(
-            error: E,
-        ) -> Error {
+        pub fn new<E: Into<Box<dyn crate::error::Error + Send + Sync>>>(kind: ErrorKind, error: E) -> Error {
+            Error { repr: Repr::Custom(Box::new(Custom { kind, error: error.into() })) }
+        }
+        pub fn other<E: Into<Box<dyn crate::error::Error + Send + Sync>>>(error: E) -> Error {
             Error::new(ErrorKind::Other, error)
         }
-        pub fn from_raw_os_error(code: i32) -> Error {
-            #[cfg(target_os = "macos")]
-            let kind = match code {
-                1 | 13 => ErrorKind::PermissionDenied,
-                2 => ErrorKind::NotFound,
-                4 => ErrorKind::Interrupted,
-                17 => ErrorKind::AlreadyExists,
-                20 => ErrorKind::NotADirectory,
-                21 => ErrorKind::IsADirectory,
-                22 => ErrorKind::InvalidInput,
-                32 => ErrorKind::BrokenPipe,
-                35 => ErrorKind::WouldBlock,
-                48 => ErrorKind::AddrInUse,
-                49 => ErrorKind::AddrNotAvailable,
-                54 => ErrorKind::ConnectionReset,
-                57 => ErrorKind::NotConnected,
-                60 => ErrorKind::TimedOut,
-                61 => ErrorKind::ConnectionRefused,
-                66 => ErrorKind::DirectoryNotEmpty,
-                28 => ErrorKind::StorageFull,
-                62 => ErrorKind::FilesystemLoop,
-                63 => ErrorKind::InvalidFilename,
-                _ => ErrorKind::Other,
-            };
-            #[cfg(target_os = "linux")]
-            let kind = match code {
-                1 | 13 => ErrorKind::PermissionDenied,
-                2 => ErrorKind::NotFound,
-                4 => ErrorKind::Interrupted,
-                11 => ErrorKind::WouldBlock,
-                17 => ErrorKind::AlreadyExists,
-                20 => ErrorKind::NotADirectory,
-                21 => ErrorKind::IsADirectory,
-                22 => ErrorKind::InvalidInput,
-                28 => ErrorKind::StorageFull,
-                32 => ErrorKind::BrokenPipe,
-                36 => ErrorKind::InvalidFilename,
-                39 => ErrorKind::DirectoryNotEmpty,
-                40 => ErrorKind::FilesystemLoop,
-                98 => ErrorKind::AddrInUse,
-                99 => ErrorKind::AddrNotAvailable,
-                104 => ErrorKind::ConnectionReset,
-                107 => ErrorKind::NotConnected,
-                110 => ErrorKind::TimedOut,
-                111 => ErrorKind::ConnectionRefused,
-                _ => ErrorKind::Other,
-            };
-            #[cfg(target_os = "windows")]
-            let kind = match code {
-                2 | 3 => ErrorKind::NotFound,
-                5 => ErrorKind::PermissionDenied,
-                8 | 14 => ErrorKind::OutOfMemory,
-                32 | 33 => ErrorKind::ResourceBusy,
-                80 | 183 => ErrorKind::AlreadyExists,
-                87 => ErrorKind::InvalidInput,
-                109 | 232 => ErrorKind::BrokenPipe,
-                112 => ErrorKind::StorageFull,
-                123 => ErrorKind::InvalidFilename,
-                145 => ErrorKind::DirectoryNotEmpty,
-                267 => ErrorKind::NotADirectory,
-                10035 => ErrorKind::WouldBlock,
-                10048 => ErrorKind::AddrInUse,
-                10049 => ErrorKind::AddrNotAvailable,
-                10050 => ErrorKind::NetworkDown,
-                10051 => ErrorKind::NetworkUnreachable,
-                10053 => ErrorKind::ConnectionAborted,
-                10054 => ErrorKind::ConnectionReset,
-                10057 => ErrorKind::NotConnected,
-                10060 => ErrorKind::TimedOut,
-                10061 => ErrorKind::ConnectionRefused,
-                10065 => ErrorKind::HostUnreachable,
-                _ => ErrorKind::Other,
-            };
-            Error {
-                kind_: kind,
-                msg_: format!("os error {}", code),
-                inner_: Option::None,
-                os_code_: Option::Some(code),
-            }
+        pub fn from_raw_os_error(code: i32) -> Error { Error { repr: Repr::Os(code) } }
+        pub fn last_os_error() -> Error {
+            #[cfg(unix)]
+            let code = unsafe { *__errno() };
+            #[cfg(windows)]
+            let code = unsafe { GetLastError() } as i32;
+            Error::from_raw_os_error(code)
         }
         pub fn raw_os_error(&self) -> Option<i32> {
-            self.os_code_
-        }
-        pub fn last_os_error() -> Error {
-            #[cfg(target_os = "macos")]
-            {
-                extern "C" {
-                    fn __error() -> *mut i32;
-                }
-                return Error::from_raw_os_error(unsafe { *__error() });
-            }
-            #[cfg(target_os = "linux")]
-            {
-                extern "C" {
-                    fn __errno_location() -> *mut i32;
-                }
-                return Error::from_raw_os_error(unsafe { *__errno_location() });
-            }
-            #[cfg(target_os = "windows")]
-            {
-                return Error::from_raw_os_error(unsafe { GetLastError() as i32 });
+            match self.repr {
+                Repr::Os(code) => Some(code),
+                _ => None,
             }
         }
         pub fn kind(&self) -> ErrorKind {
-            self.kind_
-        }
-        pub fn into_inner(self) -> Option<crate::boxed::Box<dyn crate::error::Error>> {
-            self.inner_
-        }
-        pub fn get_ref(&self) -> Option<&dyn crate::error::Error> {
-            match &self.inner_ {
-                Option::Some(b) => Option::Some(unsafe { &*b.__ptr }),
-                Option::None => Option::None,
+            match &self.repr {
+                Repr::Os(code) => __os_error_kind(*code),
+                Repr::Simple(kind) | Repr::Message(kind, _) => *kind,
+                Repr::Custom(custom) => custom.kind,
             }
         }
-        pub fn get_mut(&mut self) -> Option<&mut dyn crate::error::Error> {
-            match &mut self.inner_ {
-                Option::Some(b) => Option::Some(unsafe { &mut *b.__ptr }),
-                Option::None => Option::None,
+        pub fn get_ref(&self) -> Option<&(dyn crate::error::Error + Send + Sync + 'static)> {
+            match &self.repr {
+                Repr::Custom(custom) => Some(&*custom.error),
+                _ => None,
             }
         }
-        pub fn downcast<E: crate::error::Error + 'static>(
-            self,
-        ) -> CoreResult<E, Error> {
-            match self.inner_ {
-                Option::Some(b) => match b.downcast::<E>() {
-                    CoreResult::Ok(boxed) => CoreResult::Ok(*boxed),
-                    CoreResult::Err(orig) => CoreResult::Err(Error {
-                        kind_: self.kind_,
-                        msg_: self.msg_,
-                        inner_: Option::Some(orig),
-                        os_code_: self.os_code_,
-                    }),
+        pub fn get_mut(&mut self) -> Option<&mut (dyn crate::error::Error + Send + Sync + 'static)> {
+            match &mut self.repr {
+                Repr::Custom(custom) => Some(&mut *custom.error),
+                _ => None,
+            }
+        }
+        pub fn into_inner(self) -> Option<Box<dyn crate::error::Error + Send + Sync>> {
+            match self.repr {
+                Repr::Custom(custom) => Some(custom.error),
+                _ => None,
+            }
+        }
+        pub fn downcast<E>(self) -> CoreResult<E, Error>
+        where
+            E: crate::error::Error + Send + Sync + 'static,
+        {
+            match self.repr {
+                Repr::Custom(custom) if custom.error.is::<E>() => match custom.error.downcast::<E>() {
+                    Ok(error) => Ok(*error),
+                    Err(_) => unreachable!(),
                 },
-                Option::None => CoreResult::Err(self),
+                repr => Err(Error { repr }),
             }
         }
+    }
+    impl fmt::Debug for Error {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match &self.repr {
+                Repr::Os(code) => f
+                    .debug_struct("Os")
+                    .field("code", code)
+                    .field("kind", &self.kind())
+                    .field("message", &__os_error_text(*code))
+                    .finish(),
+                Repr::Simple(kind) => f.debug_tuple("Kind").field(kind).finish(),
+                Repr::Message(kind, message) => {
+                    f.debug_struct("Error").field("kind", kind).field("message", message).finish()
+                }
+                Repr::Custom(custom) => fmt::Debug::fmt(custom, f),
+            }
+        }
+    }
+    impl fmt::Display for Error {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match &self.repr {
+                Repr::Os(code) => write!(f, "{} (os error {code})", __os_error_text(*code)),
+                Repr::Simple(kind) => fmt::Display::fmt(kind, f),
+                Repr::Message(_, message) => fmt::Display::fmt(message, f),
+                Repr::Custom(custom) => fmt::Display::fmt(&custom.error, f),
+            }
+        }
+    }
+    impl crate::error::Error for Error {
+        fn source(&self) -> Option<&(dyn crate::error::Error + 'static)> {
+            match &self.repr {
+                Repr::Custom(custom) => custom.error.source(),
+                _ => None,
+            }
+        }
+    }
+    impl From<ErrorKind> for Error {
+        fn from(kind: ErrorKind) -> Error { Error { repr: Repr::Simple(kind) } }
+    }
+    impl From<crate::ffi::NulError> for Error {
+        fn from(_: crate::ffi::NulError) -> Error {
+            Error::__const(ErrorKind::InvalidInput, "data provided contains a nul byte")
+        }
+    }
+    impl From<crate::collections::TryReserveError> for Error {
+        fn from(_: crate::collections::TryReserveError) -> Error { ErrorKind::OutOfMemory.into() }
     }
 
-    impl crate::fmt::Debug for Error {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            if self.inner_.is_some() {
-                let mut d = f.debug_struct("Custom");
-                d.field("kind", &self.kind_);
-                d.field("error", &self.msg_);
-                d.finish()
-            } else {
-                let mut d = f.debug_tuple("Kind");
-                d.field(&self.kind_);
-                d.finish()
+    pub type Result<T> = CoreResult<T, Error>;
+
+    /// Appends the rest of the input to `buf`.
+    pub(crate) fn __read_to_end<R: Read + ?Sized>(reader: &mut R, buf: &mut Vec<u8>) -> Result<usize> {
+        const PROBE: usize = 32;
+        let (start, capacity) = (buf.len(), buf.capacity());
+        let mut chunk = 8 * 1024;
+        loop {
+            if buf.capacity() - buf.len() < PROBE {
+                if buf.capacity() == capacity {
+                    // The input may fit the buffer exactly; a small read tells it without growing.
+                    let mut probe = [0u8; PROBE];
+                    match reader.read(&mut probe) {
+                        Ok(0) => return Ok(buf.len() - start),
+                        Ok(n) => buf.extend_from_slice(&probe[..n]),
+                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                        Err(e) => return Err(e),
+                    }
+                    continue;
+                }
+                buf.try_reserve(PROBE)?;
+            }
+            let room = buf.spare_capacity_mut();
+            let size = room.len().min(chunk);
+            let mut target = BorrowedBuf::from(&mut room[..size]);
+            let mut cursor = target.unfilled();
+            let result = reader.read_buf(cursor.reborrow());
+            let read = cursor.written();
+            unsafe { buf.set_len(buf.len() + read) };
+            match result {
+                Ok(()) if read == 0 => return Ok(buf.len() - start),
+                Ok(()) if read == chunk => chunk *= 2,
+                Err(e) if e.kind() != ErrorKind::Interrupted => return Err(e),
+                _ => {}
             }
         }
     }
+    pub(crate) fn __read_to_string<R: Read + ?Sized>(reader: &mut R, buf: &mut String) -> Result<usize> {
+        __append_text(buf, |bytes| __read_to_end(reader, bytes))
+    }
+    /// Lets `read` append to the text's bytes, and removes what it appended unless that is UTF-8.
+    fn __append_text<F: FnOnce(&mut Vec<u8>) -> Result<usize>>(buf: &mut String, read: F) -> Result<usize> {
+        struct Guard<'a> {
+            bytes: &'a mut Vec<u8>,
+            valid: usize,
+        }
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) { self.bytes.truncate(self.valid); }
+        }
+        let valid = buf.len();
+        let guard = &mut Guard { bytes: unsafe { buf.as_mut_vec() }, valid };
+        let result = read(&mut *guard.bytes);
+        if crate::str::from_utf8(&guard.bytes[valid..]).is_err() {
+            return result.and(Err(Error::INVALID_UTF8));
+        }
+        guard.valid = guard.bytes.len();
+        result
+    }
+
+
+
 
     #[cfg(not(target_os = "windows"))]
     #[derive(Copy, Clone)]
@@ -435,48 +659,7 @@ pub mod io {
         }
     }
 
-    impl crate::convert::From<ErrorKind> for Error {
-        fn from(kind: ErrorKind) -> Error {
-            Error {
-                kind_: kind,
-                msg_: String::new(),
-                inner_: Option::None,
-                os_code_: Option::None,
-            }
-        }
-    }
-    impl crate::convert::From<crate::ffi::NulError> for Error {
-        fn from(_: crate::ffi::NulError) -> Error {
-            Error {
-                kind_: ErrorKind::InvalidInput,
-                msg_: String::from("data provided contains a nul byte"),
-                inner_: Option::None,
-                os_code_: Option::None,
-            }
-        }
-    }
-    impl crate::convert::From<crate::alloc::TryReserveError> for Error {
-        fn from(_: crate::alloc::TryReserveError) -> Error {
-            Error {
-                kind_: ErrorKind::OutOfMemory,
-                msg_: String::from("memory allocation failed"),
-                inner_: Option::None,
-                os_code_: Option::None,
-            }
-        }
-    }
-    impl crate::fmt::Display for Error {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            if self.msg_.is_empty() {
-                crate::fmt::Debug::fmt(&self.kind_, f)
-            } else {
-                crate::fmt::Write::write_str(f, self.msg_.as_str())
-            }
-        }
-    }
-    impl crate::error::Error for Error {}
 
-    pub type Result<T> = CoreResult<T, Error>;
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub enum SeekFrom {
@@ -632,45 +815,20 @@ pub mod io {
             false
         }
 
-        fn read_to_end(&mut self, buf: &mut Vec<u8>) -> Result<usize> {
-            let mut total: usize = 0;
-            let mut tmp = [0u8; 512];
-            loop {
-                match self.read(&mut tmp) {
-                    CoreResult::Ok(0) => return CoreResult::Ok(total),
-                    CoreResult::Ok(n) => {
-                        buf.extend_from_slice(&tmp[..n]);
-                        total += n;
-                    }
-                    CoreResult::Err(e) => return CoreResult::Err(e),
-                }
-            }
-        }
+        fn read_to_end(&mut self, buf: &mut Vec<u8>) -> Result<usize> { __read_to_end(self, buf) }
 
-        fn read_to_string(&mut self, buf: &mut String) -> Result<usize> {
-            let mut bytes: Vec<u8> = Vec::new();
-            let n = self.read_to_end(&mut bytes)?;
-            match crate::str::from_utf8(bytes.as_slice()) {
-                CoreResult::Ok(s) => {
-                    buf.push_str(s);
-                    CoreResult::Ok(n)
-                }
-                CoreResult::Err(_) => CoreResult::Err(Error::from(ErrorKind::InvalidData)),
-            }
-        }
+        fn read_to_string(&mut self, buf: &mut String) -> Result<usize> { __read_to_string(self, buf) }
 
         fn read_exact(&mut self, mut buf: &mut [u8]) -> Result<()> {
             while !buf.is_empty() {
                 match self.read(buf) {
-                    CoreResult::Ok(0) => return CoreResult::Err(Error::from(ErrorKind::UnexpectedEof)),
-                    CoreResult::Ok(n) => {
-                        let rest = &mut buf[n..];
-                        buf = rest;
-                    }
-                    CoreResult::Err(e) => return CoreResult::Err(e),
+                    Ok(0) => return Err(Error::READ_EXACT_EOF),
+                    Ok(n) => buf = &mut buf[n..],
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
                 }
             }
-            CoreResult::Ok(())
+            Ok(())
         }
 
         fn read_buf(&mut self, mut cursor: BorrowedCursor<'_>) -> Result<()> {
@@ -686,13 +844,15 @@ pub mod io {
 
         fn read_buf_exact(&mut self, mut cursor: BorrowedCursor<'_>) -> Result<()> {
             while cursor.capacity() > 0 {
-                let prev = cursor.written();
-                self.read_buf(cursor.reborrow())?;
-                if cursor.written() == prev {
-                    return CoreResult::Err(Error::from(ErrorKind::UnexpectedEof));
+                let written = cursor.written();
+                match self.read_buf(cursor.reborrow()) {
+                    Ok(()) if cursor.written() == written => return Err(Error::READ_EXACT_EOF),
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
                 }
             }
-            CoreResult::Ok(())
+            Ok(())
         }
 
         fn bytes(self) -> Bytes<Self>
@@ -882,12 +1042,13 @@ pub mod io {
         fn write_all(&mut self, mut buf: &[u8]) -> Result<()> {
             while !buf.is_empty() {
                 match self.write(buf) {
-                    CoreResult::Ok(0) => return CoreResult::Err(Error::from(ErrorKind::WriteZero)),
-                    CoreResult::Ok(n) => buf = &buf[n..],
-                    CoreResult::Err(e) => return CoreResult::Err(e),
+                    Ok(0) => return Err(Error::WRITE_ALL_EOF),
+                    Ok(n) => buf = &buf[n..],
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
                 }
             }
-            CoreResult::Ok(())
+            Ok(())
         }
 
         fn write_fmt(&mut self, fmt: crate::fmt::Arguments) -> Result<()> {
@@ -933,49 +1094,38 @@ pub mod io {
         }
     }
 
+    /// Pass the input through the first `byte`, or to its end, to `take`, and count it.
+    fn __until<R: BufRead + ?Sized, F: FnMut(&[u8])>(reader: &mut R, byte: u8, mut take: F) -> Result<usize> {
+        let mut total = 0;
+        loop {
+            let available = match reader.fill_buf() {
+                Ok(available) => available,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            let found = available.iter().position(|&b| b == byte);
+            let used = found.map_or(available.len(), |i| i + 1);
+            take(&available[..used]);
+            reader.consume(used);
+            total += used;
+            if found.is_some() || used == 0 {
+                return Ok(total);
+            }
+        }
+    }
+
     pub trait BufRead: Read {
         fn fill_buf(&mut self) -> Result<&[u8]>;
         fn consume(&mut self, amt: usize);
 
         fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> Result<usize> {
-            let mut total: usize = 0;
-            loop {
-                let available = self.fill_buf()?;
-                if available.is_empty() {
-                    return CoreResult::Ok(total);
-                }
-                let mut found: Option<usize> = Option::None;
-                let mut i: usize = 0;
-                while i < available.len() {
-                    if available[i] == byte {
-                        found = Option::Some(i);
-                        break;
-                    }
-                    i += 1;
-                }
-                let used = match found {
-                    Option::Some(pos) => pos + 1,
-                    Option::None => available.len(),
-                };
-                buf.extend_from_slice(&available[..used]);
-                self.consume(used);
-                total += used;
-                if found.is_some() {
-                    return CoreResult::Ok(total);
-                }
-            }
+            __until(self, byte, |part| buf.extend_from_slice(part))
         }
 
+        fn skip_until(&mut self, byte: u8) -> Result<usize> { __until(self, byte, |_| {}) }
+
         fn read_line(&mut self, buf: &mut String) -> Result<usize> {
-            let mut raw: Vec<u8> = Vec::new();
-            let n = self.read_until(b'\n', &mut raw)?;
-            match crate::str::from_utf8(raw.as_slice()) {
-                CoreResult::Ok(s) => {
-                    buf.push_str(s);
-                    CoreResult::Ok(n)
-                }
-                CoreResult::Err(_) => CoreResult::Err(Error::from(ErrorKind::InvalidData)),
-            }
+            __append_text(buf, |bytes| self.read_until(b'\n', bytes))
         }
 
         fn split(self, byte: u8) -> Split<Self>
@@ -1357,7 +1507,7 @@ pub mod io {
         }
     }
     impl<W> crate::error::Error for IntoInnerError<W> {
-        fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
+        fn source(&self) -> crate::option::Option<&(dyn crate::error::Error + 'static)> {
             crate::option::Option::Some(&self.1)
         }
     }
@@ -1542,24 +1692,6 @@ pub mod io {
         fn write(&mut self, buf: &[u8]) -> Result<usize> { stdout().write(buf) }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
-    impl crate::os::fd::AsFd for Stdout {
-        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(1) } }
-    }
-    impl crate::os::fd::AsFd for StdoutLock {
-        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(1) } }
-    }
-    impl crate::os::fd::AsRawFd for Stdout {
-        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 1 }
-    }
-    impl crate::os::fd::AsRawFd for StdoutLock {
-        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 1 }
-    }
-    impl crate::fmt::Debug for Stdout {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("Stdout") }
-    }
-    impl crate::fmt::Debug for StdoutLock {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("StdoutLock") }
-    }
 
     pub struct Stderr;
     pub struct StderrLock;
@@ -1610,24 +1742,6 @@ pub mod io {
     impl Write for StderrLock {
         fn write(&mut self, buf: &[u8]) -> Result<usize> { stderr().write(buf) }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
-    }
-    impl crate::os::fd::AsFd for Stderr {
-        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(2) } }
-    }
-    impl crate::os::fd::AsFd for StderrLock {
-        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(2) } }
-    }
-    impl crate::os::fd::AsRawFd for Stderr {
-        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 2 }
-    }
-    impl crate::os::fd::AsRawFd for StderrLock {
-        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 2 }
-    }
-    impl crate::fmt::Debug for Stderr {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("Stderr") }
-    }
-    impl crate::fmt::Debug for StderrLock {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("StderrLock") }
     }
 
     pub struct Stdin;
@@ -1702,109 +1816,72 @@ pub mod io {
             }
         }
     }
-    impl crate::os::fd::AsFd for Stdin {
-        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(0) } }
-    }
-    impl crate::os::fd::AsFd for StdinLock {
-        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(0) } }
-    }
-    impl crate::os::fd::AsRawFd for Stdin {
-        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 0 }
-    }
-    impl crate::os::fd::AsRawFd for StdinLock {
-        fn as_raw_fd(&self) -> crate::os::fd::RawFd { 0 }
-    }
-    impl crate::fmt::Debug for Stdin {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("Stdin") }
-    }
-    impl crate::fmt::Debug for StdinLock {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.write_str("StdinLock") }
-    }
 
     pub trait IsTerminal {
         fn is_terminal(&self) -> bool;
     }
-    #[cfg(windows)]
-    fn __win_handle_is_terminal(h: *mut crate::ffi::c_void) -> bool {
-        if (h as usize) == 0 || (h as isize) == -1 {
-            return false;
-        }
-        let mut mode: u32 = 0;
-        unsafe { GetConsoleMode(h, &mut mode as *mut u32) != 0 }
-    }
-    impl IsTerminal for Stdin {
-        fn is_terminal(&self) -> bool {
-            #[cfg(windows)]
-            { __win_handle_is_terminal(unsafe { GetStdHandle(0xFFFF_FFF6u32) }) }
-            #[cfg(not(windows))]
-            { unsafe { isatty(0) != 0 } }
-        }
-    }
-    impl IsTerminal for StdinLock {
-        fn is_terminal(&self) -> bool { stdin().is_terminal() }
-    }
-    impl IsTerminal for Stdout {
-        fn is_terminal(&self) -> bool {
-            #[cfg(windows)]
-            { __win_handle_is_terminal(unsafe { GetStdHandle(0xFFFF_FFF5u32) }) }
-            #[cfg(not(windows))]
-            { unsafe { isatty(1) != 0 } }
-        }
-    }
-    impl IsTerminal for StdoutLock {
-        fn is_terminal(&self) -> bool { stdout().is_terminal() }
-    }
-    impl IsTerminal for Stderr {
-        fn is_terminal(&self) -> bool {
-            #[cfg(windows)]
-            { __win_handle_is_terminal(unsafe { GetStdHandle(0xFFFF_FFF4u32) }) }
-            #[cfg(not(windows))]
-            { unsafe { isatty(2) != 0 } }
-        }
-    }
-    impl IsTerminal for StderrLock {
-        fn is_terminal(&self) -> bool { stderr().is_terminal() }
-    }
-    impl IsTerminal for crate::fs::File {
-        fn is_terminal(&self) -> bool {
-            #[cfg(windows)]
-            { __win_handle_is_terminal(self.__as_raw_handle() as *mut crate::ffi::c_void) }
-            #[cfg(not(windows))]
-            {
-                let fd = <crate::fs::File as crate::os::fd::AsFd>::as_fd(self).__raw();
-                if fd < 0 { false } else { unsafe { isatty(fd) != 0 } }
+    macro_rules! __is_terminal {
+        ($($stream:ty),*) => { $(
+            impl IsTerminal for $stream {
+                #[cfg(unix)]
+                fn is_terminal(&self) -> bool {
+                    unsafe { isatty(crate::os::fd::AsRawFd::as_raw_fd(self)) != 0 }
+                }
+                #[cfg(windows)]
+                fn is_terminal(&self) -> bool {
+                    let handle = crate::os::windows::io::AsRawHandle::as_raw_handle(self);
+                    let mut mode = 0;
+                    unsafe { GetConsoleMode(handle, &mut mode) != 0 }
+                }
             }
-        }
+        )* };
     }
+    __is_terminal!(crate::fs::File, Stdin, StdinLock, Stdout, StdoutLock, Stderr, StderrLock);
+    #[cfg(unix)]
+    __is_terminal!(crate::os::fd::BorrowedFd<'_>, crate::os::fd::OwnedFd);
     #[cfg(windows)]
-    impl<'a> IsTerminal for crate::os::windows::io::BorrowedHandle<'a> {
-        fn is_terminal(&self) -> bool {
-            __win_handle_is_terminal(
-                <crate::os::windows::io::BorrowedHandle<'a> as crate::os::windows::io::AsRawHandle>::as_raw_handle(self),
-            )
-        }
+    __is_terminal!(crate::os::windows::io::BorrowedHandle<'_>, crate::os::windows::io::OwnedHandle);
+
+    /// The descriptor of each standard stream, and its number for `GetStdHandle`.
+    macro_rules! __std_stream {
+        ($($stream:ident = $fd:literal, $handle:literal;)*) => { $(
+            #[cfg(unix)]
+            impl crate::os::fd::AsRawFd for $stream {
+                fn as_raw_fd(&self) -> crate::os::fd::RawFd { $fd }
+            }
+            #[cfg(unix)]
+            impl crate::os::fd::AsFd for $stream {
+                fn as_fd(&self) -> crate::os::fd::BorrowedFd<'_> {
+                    unsafe { crate::os::fd::BorrowedFd::borrow_raw($fd) }
+                }
+            }
+            #[cfg(windows)]
+            impl crate::os::windows::io::AsRawHandle for $stream {
+                fn as_raw_handle(&self) -> crate::os::windows::io::RawHandle {
+                    unsafe { GetStdHandle($handle as u32) }
+                }
+            }
+            #[cfg(windows)]
+            impl crate::os::windows::io::AsHandle for $stream {
+                fn as_handle(&self) -> crate::os::windows::io::BorrowedHandle<'_> {
+                    let handle = crate::os::windows::io::AsRawHandle::as_raw_handle(self);
+                    unsafe { crate::os::windows::io::BorrowedHandle::borrow_raw(handle) }
+                }
+            }
+            impl fmt::Debug for $stream {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.debug_struct(stringify!($stream)).finish_non_exhaustive()
+                }
+            }
+        )* };
     }
-    #[cfg(windows)]
-    impl IsTerminal for crate::os::windows::io::OwnedHandle {
-        fn is_terminal(&self) -> bool {
-            __win_handle_is_terminal(
-                <crate::os::windows::io::OwnedHandle as crate::os::windows::io::AsRawHandle>::as_raw_handle(self),
-            )
-        }
-    }
-    #[cfg(not(windows))]
-    impl<'a> IsTerminal for crate::os::fd::BorrowedFd<'a> {
-        fn is_terminal(&self) -> bool {
-            let fd = self.__raw();
-            if fd < 0 { false } else { unsafe { isatty(fd) != 0 } }
-        }
-    }
-    #[cfg(not(windows))]
-    impl IsTerminal for crate::os::fd::OwnedFd {
-        fn is_terminal(&self) -> bool {
-            let fd = <crate::os::fd::OwnedFd as crate::os::fd::AsFd>::as_fd(self).__raw();
-            if fd < 0 { false } else { unsafe { isatty(fd) != 0 } }
-        }
+    __std_stream! {
+        Stdin = 0, -10i32;
+        StdinLock = 0, -10i32;
+        Stdout = 1, -11i32;
+        StdoutLock = 1, -11i32;
+        Stderr = 2, -12i32;
+        StderrLock = 2, -12i32;
     }
 
     pub fn read_to_string<R: Read>(mut reader: R) -> Result<String> {
@@ -1839,7 +1916,7 @@ pub mod io {
     #[cfg(not(target_os = "windows"))]
     impl PipeReader {
         pub fn try_clone(&self) -> Result<PipeReader> {
-            extern "C" { fn dup(fd: i32) -> i32; }
+            unsafe extern "C" { fn dup(fd: i32) -> i32; }
             let n = unsafe { dup(self.fd) };
             if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(PipeReader { fd: n }) }
         }
@@ -1847,7 +1924,7 @@ pub mod io {
     #[cfg(not(target_os = "windows"))]
     impl PipeWriter {
         pub fn try_clone(&self) -> Result<PipeWriter> {
-            extern "C" { fn dup(fd: i32) -> i32; }
+            unsafe extern "C" { fn dup(fd: i32) -> i32; }
             let n = unsafe { dup(self.fd) };
             if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(PipeWriter { fd: n }) }
         }
@@ -1855,7 +1932,7 @@ pub mod io {
     #[cfg(not(target_os = "windows"))]
     impl Read for PipeReader {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-            extern "C" { fn read(fd: i32, buf: *mut u8, count: usize) -> isize; }
+            unsafe extern "C" { fn read(fd: i32, buf: *mut u8, count: usize) -> isize; }
             let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
             if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(n as usize) }
         }
@@ -1863,7 +1940,7 @@ pub mod io {
     #[cfg(not(target_os = "windows"))]
     impl Read for &PipeReader {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-            extern "C" { fn read(fd: i32, buf: *mut u8, count: usize) -> isize; }
+            unsafe extern "C" { fn read(fd: i32, buf: *mut u8, count: usize) -> isize; }
             let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
             if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(n as usize) }
         }
@@ -1871,7 +1948,7 @@ pub mod io {
     #[cfg(not(target_os = "windows"))]
     impl Write for PipeWriter {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
-            extern "C" { fn write(fd: i32, buf: *const u8, count: usize) -> isize; }
+            unsafe extern "C" { fn write(fd: i32, buf: *const u8, count: usize) -> isize; }
             let n = unsafe { write(self.fd, buf.as_ptr(), buf.len()) };
             if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(n as usize) }
         }
@@ -1880,7 +1957,7 @@ pub mod io {
     #[cfg(not(target_os = "windows"))]
     impl Write for &PipeWriter {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
-            extern "C" { fn write(fd: i32, buf: *const u8, count: usize) -> isize; }
+            unsafe extern "C" { fn write(fd: i32, buf: *const u8, count: usize) -> isize; }
             let n = unsafe { write(self.fd, buf.as_ptr(), buf.len()) };
             if n < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(n as usize) }
         }
@@ -1889,14 +1966,14 @@ pub mod io {
     #[cfg(not(target_os = "windows"))]
     impl crate::ops::Drop for PipeReader {
         fn drop(&mut self) {
-            extern "C" { fn close(fd: i32) -> i32; }
+            unsafe extern "C" { fn close(fd: i32) -> i32; }
             if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
         }
     }
     #[cfg(not(target_os = "windows"))]
     impl crate::ops::Drop for PipeWriter {
         fn drop(&mut self) {
-            extern "C" { fn close(fd: i32) -> i32; }
+            unsafe extern "C" { fn close(fd: i32) -> i32; }
             if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
         }
     }
@@ -1958,7 +2035,7 @@ pub mod io {
     }
     #[cfg(not(target_os = "windows"))]
     pub fn pipe() -> Result<(PipeReader, PipeWriter)> {
-        extern "C" { fn pipe(fds: *mut i32) -> i32; }
+        unsafe extern "C" { fn pipe(fds: *mut i32) -> i32; }
         let mut fds: [i32; 2] = [-1, -1];
         if unsafe { pipe(fds.as_mut_ptr()) } < 0 {
             return CoreResult::Err(Error::last_os_error());

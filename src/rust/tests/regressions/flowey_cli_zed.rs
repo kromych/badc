@@ -1,6 +1,6 @@
 //! Flowey, flagship CLI/TUI, and Zed editor bring-up regression suites.
 
-use super::super::run_rust_both;
+use super::*;
 
 #[test]
 fn flowey_sema_and_track_caller() {
@@ -61,7 +61,8 @@ fn tc_in_closure() -> u32 {
     f()
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let ps = pin_unsized_sum([10, 20, 12]);
     let joined = join_os_strings(&[OsString::from("a"), OsString::from("b")]);
     let df = dyn_fn_box_ref();
@@ -137,7 +138,8 @@ fn add_one(v: u32) -> u32 {
     v + 1
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let data: &[u8] = b"123 (my (prog)) R";
     let mut it1 = data.splitn(2, |&b| b == b' ');
     let p0 = it1.next().unwrap();
@@ -386,7 +388,8 @@ fn write_dyn(w: &mut dyn Write) -> usize {
     w.write(b"abc").unwrap()
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     use reexport_mod::*;
 
     let tagged = TaggedStr(String::from("hi"));
@@ -429,7 +432,7 @@ fn main() -> i32 {
 
     let mut cur = Cursor::new(Vec::<u8>::new());
     let wn = write_dyn(&mut cur);
-    let mut v = Vec::new();
+    let mut v: Vec<u8> = Vec::new();
     v.extend(b"xyz");
 
     let mut opt_sum = 0i32;
@@ -637,7 +640,8 @@ fn uppercase_first(s: &mut str) {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Over-aligned 128-byte heap allocations across Box, Box<dyn>, Vec, VecDeque, Arc, Rc.
     let bx = Box::new(CachePadded(11u64));
     let bx_aligned = ((&*bx as *const CachePadded<u64>) as usize) % 128 == 0;
@@ -693,7 +697,7 @@ fn main() -> i32 {
 
     // 7. Generic type alias trait impl specificity.
     let q: Quad<()> = Pair([Half([Lane(1), Lane(2)], PhantomData), Half([Lane(3), Lane(4)], PhantomData)], PhantomData);
-    let lanes = q.to_lanes();
+    let lanes: [Lane; 4] = q.to_lanes();
     let lane_sum = lanes[0].0 + lanes[1].0 + lanes[2].0 + lanes[3].0;
 
     // 8. match transmute(...) inferred from sibling arm.
@@ -807,27 +811,8 @@ pub fn win_checks(c: &std::process::Child) -> (usize, bool) {
 
 fn main() {}
 "#;
-    super::with_large_stack(move || {
-        use super::format_errors;
-        use crate::rust::{CompileOptions, compile_source_with_options};
-        use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
-
-        for (src, target) in [
-            (x86_src, Target::LinuxX64),
-            (win_src, Target::WindowsAarch64),
-        ] {
-            let opts = CompileOptions::default().with_target(target);
-            let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
-                panic!("compile failed for {target:?}:\n{}", format_errors(src, &e));
-            });
-            let mut nopts = NativeOptions::new().with_optimize();
-            nopts.output_kind = OutputKind::Relocatable;
-            nopts.verify_ssa = true;
-            let obj = emit_native_with_options(&prog, target, nopts)
-                .unwrap_or_else(|e| panic!("emit_native failed for {target:?}: {e}"));
-            assert!(!obj.is_empty());
-        }
-    });
+    compile_for(&[Target::LinuxX64], x86_src);
+    compile_for(&[Target::WindowsAarch64], win_src);
 }
 
 #[test]
@@ -995,7 +980,8 @@ fn convert_bstr(input: BStrOwned) -> usize {
     v.len()
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let f1 = |x: i32| -> Vec<u32> { vec![x as u32] };
     let f2 = |x: &u32| -> bool { *x > 0 };
     let f3 = |x: u32| -> Option<u64> { Some(x as u64) };
@@ -1050,25 +1036,7 @@ pub fn win_batch9b(bh: BorrowedHandle<'_>, oh: &OwnedHandle) -> bool {
 
 fn main() {}
 "#;
-    super::with_large_stack(move || {
-        use super::format_errors;
-        use crate::rust::{CompileOptions, compile_source_with_options};
-        use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
-
-        let opts = CompileOptions::default().with_target(Target::WindowsAarch64);
-        let prog = compile_source_with_options(win_src, &opts).unwrap_or_else(|e| {
-            panic!(
-                "compile failed for WindowsAarch64:\n{}",
-                format_errors(win_src, &e)
-            );
-        });
-        let mut nopts = NativeOptions::new().with_optimize();
-        nopts.output_kind = OutputKind::Relocatable;
-        nopts.verify_ssa = true;
-        let obj = emit_native_with_options(&prog, Target::WindowsAarch64, nopts)
-            .unwrap_or_else(|e| panic!("emit_native failed for WindowsAarch64: {e}"));
-        assert!(!obj.is_empty());
-    });
+    compile_for(&[Target::WindowsAarch64], win_src);
 }
 
 #[test]
@@ -1165,7 +1133,8 @@ unsafe fn wide_len(ptr: *const u16) -> usize {
     (0..).take_while(|&i| *ptr.offset(i) != 0).count()
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let f = |x: u32| -> u64 { x as u64 + 1 };
     assert!(check_consumer(MapC { base: Sink, op: &f }));
 
@@ -1464,7 +1433,8 @@ mod wl_sim {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     test_vecdeque_search();
     test_smallvec_collect();
     let r = Reply { fmt: 8, val: vec![3, 4, 5] };
@@ -1548,11 +1518,11 @@ fn main() {
     let _ = unsafe { fmaf(1.0, 2.0, 3.0) };
 }
 "#;
-    super::with_large_stack(move || {
-        use super::format_errors;
-        use crate::rust::{CompileOptions, compile_source_with_options};
-        use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
-
+    compile_for(&[Target::WindowsX64, Target::WindowsAarch64], win_src);
+    if reference::requested() {
+        return;
+    }
+    with_large_stack(move || {
         for target in [Target::WindowsX64, Target::WindowsAarch64] {
             let opts = CompileOptions::default().with_target(target);
             let prog = compile_source_with_options(win_src, &opts).unwrap_or_else(|e| {
@@ -1702,7 +1672,8 @@ async fn never_finishes() -> ! {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let m = Mutex::new(vec![1, 2, 3]);
     let drops = Arc::new(AtomicUsize::new(0));
     let res = block_on_simple(async_mutex_and_match_ref(&m, drops.clone()));
@@ -1876,7 +1847,8 @@ fn rpit_match_none(inp: Option<i32>) -> Result<Option<impl Fn() -> i32>, ()> {
     Ok(Some(move || val + 1))
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Default for core::slice::Iter and IterMut via mem::take.
     let arr = [10i32, 20];
     let mut it = arr.iter();
@@ -2078,7 +2050,8 @@ fn rpit_early_ok(flag: bool) -> Result<impl Iterator<Item = i32>, &'static str> 
     Err("nope")
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. transmute via fn item
     let mut n = 10u32;
     let w = ref_cast_mut(&mut n);

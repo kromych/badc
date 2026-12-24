@@ -10,6 +10,8 @@ mod const_eval;
 pub(crate) mod core_prelude;
 mod derive;
 mod drops;
+mod duplicates;
+mod entry;
 pub(crate) mod exhaustiveness;
 pub(crate) mod generics;
 pub(crate) mod infer_cx;
@@ -1324,6 +1326,17 @@ impl Sema {
             sf.ast.attrs = Vec::new();
             strip_informational_attrs(&mut sf.ast.items);
         }
+        let mut errors = Vec::new();
+        for sf in &self.files {
+            let first = errors.len();
+            duplicates::check(&sf.ast.items, &mut errors);
+            for e in &mut errors[first..] {
+                e.file = Some(sf.path.clone());
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
 
         // Create root module (id 0) for the primary crate.
         self.modules.push(ModuleScope {
@@ -1512,12 +1525,7 @@ impl Sema {
         // Re-run `use` imports so imported `static` items get their resolved types.
         self.resolve_uses();
         self.log_phase("statics");
-        if self.entry_fn.is_none()
-            && let Some(&fid) = self.modules[0].fns.get("main")
-            && self.fn_sigs[fid.0 as usize].params.is_empty()
-        {
-            self.entry_fn = Some(fid);
-        }
+        self.declare_entry();
 
         // Lower module-level `core::arch::global_asm!` items after consts/statics/fns resolve.
         self.lower_global_asms();
@@ -2512,25 +2520,6 @@ impl Sema {
 
     fn load_builtin_core(&mut self) {
         let library = self.config.library.clone();
-        let src = &*library.core;
-        let cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
-        let mut ast = match crate::rust::parser::parse_with_cfg(src, "<core>", &cfg) {
-            Ok(ast) => ast,
-            Err(e) => {
-                self.errors.extend(e);
-                return;
-            }
-        };
-        let core_file = FileId(self.files.len() as u32);
-        let mut items = core::mem::take(&mut ast.items);
-        ast.attrs = Vec::new();
-        strip_informational_attrs(&mut items);
-        self.files.push(SourceFile {
-            name: String::from("core"),
-            path: String::from("<core>"),
-            ast,
-            line_map: LineMap::new(src),
-        });
         let core_mod = self.modules.len();
         self.modules.push(ModuleScope {
             path_prefix: String::from("core"),
@@ -2539,25 +2528,27 @@ impl Sema {
             ..Default::default()
         });
         self.core_mod_id = Some(core_mod);
-        self.collect_module_items(core_mod, core_file, &items);
-        let std_src = &*library.std;
-        match crate::rust::parser::parse_with_cfg(std_src, "<std>", &cfg) {
-            Ok(mut std_ast) => {
-                let std_file = FileId(self.files.len() as u32);
-                let mut std_items = core::mem::take(&mut std_ast.items);
-                std_ast.attrs = Vec::new();
-                strip_informational_attrs(&mut std_items);
-                self.files.push(SourceFile {
-                    name: String::from("std"),
-                    path: String::from("<std>"),
-                    ast: std_ast,
-                    line_map: LineMap::new(std_src),
-                });
-                self.collect_module_items(core_mod, std_file, &std_items);
-            }
-            Err(e) => {
-                self.errors.extend(e);
-            }
+        let cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
+        for (name, src) in [("core", &*library.core), ("std", &*library.std)] {
+            let path = alloc::format!("<{name}>");
+            let mut ast = match crate::rust::parser::parse_with_cfg(src, &path, &cfg) {
+                Ok(ast) => ast,
+                Err(e) => {
+                    self.errors.extend(e);
+                    return;
+                }
+            };
+            let mut items = core::mem::take(&mut ast.items);
+            ast.attrs = Vec::new();
+            strip_informational_attrs(&mut items);
+            let file = FileId(self.files.len() as u32);
+            self.files.push(SourceFile {
+                name: String::from(name),
+                path,
+                ast,
+                line_map: LineMap::new(src),
+            });
+            self.collect_module_items(core_mod, file, &items);
         }
         self.prelude_mod_id = self.modules[core_mod].submodules.get("prelude").copied();
         if !self.extern_crates.contains_key("proc_macro")

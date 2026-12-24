@@ -390,9 +390,6 @@ pub mod char {
     }
     use crate::option::Option;
 
-    pub const MAX: char = '\u{10FFFF}';
-    pub const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
-
     pub const fn from_u32(i: u32) -> Option<char> {
         if i <= 0x10FFFF && !(i >= 0xD800 && i <= 0xDFFF) {
             Option::Some(unsafe { crate::mem::transmute::<u32, char>(i) })

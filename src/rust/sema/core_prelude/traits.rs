@@ -39,7 +39,7 @@ pub mod clone {
             }
         )* };
     }
-    __copy_clone!(() bool char i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
+    __copy_clone!(() ! bool char i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
     unsafe impl<T: ?Sized> TrivialClone for &T {}
     unsafe impl<T: ?Sized> TrivialClone for *const T {}
     unsafe impl<T: ?Sized> TrivialClone for *mut T {}
@@ -137,16 +137,22 @@ pub mod default {
 }
 
 pub mod convert {
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-    pub enum Infallible {}
+    pub type Infallible = !;
 
-    impl crate::fmt::Display for Infallible {
-        fn fmt(&self, _f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            match *self {}
-        }
+    impl<T: ?Sized> AsRef<T> for ! {
+        fn as_ref(&self) -> &T { *self }
     }
-
-    impl crate::error::Error for Infallible {}
+    impl<T: ?Sized> AsMut<T> for ! {
+        fn as_mut(&mut self) -> &mut T { *self }
+    }
+    impl crate::error::Error for ! {}
+    impl crate::hash::Hash for ! {
+        fn hash<H: crate::hash::Hasher>(&self, _: &mut H) { *self }
+    }
+    impl crate::ops::Not for ! {
+        type Output = !;
+        fn not(self) -> ! { self }
+    }
 
     pub trait From<T> {
         fn from(value: T) -> Self;

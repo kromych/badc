@@ -981,120 +981,18 @@ impl<'a> ModuleIrGen<'a> {
         b.set_ret_type_tag(Ty::Int as i64, self.target);
         self.emit_capture_argc_argv(&mut b);
 
-        let mut call_args = Vec::new();
-        let mut call_widths = ArgWidths::default();
-        let mut ret_slot: Option<i64> = None;
-        if abi.ret_abi.is_out_ptr() {
-            let sz = self.hir.types.size_of(entry_f.ret).max(1) as i64;
-            let al = self.hir.types.align_of(entry_f.ret).max(1) as i64;
-            let slot = b.alloc_synthetic_struct(sz, al);
-            call_args.push(b.local_addr(slot));
-            call_widths.set(0, 8);
-            ret_slot = Some(slot);
-        }
-        let fixed_count = call_args.len();
-        let call_v = b.call(
+        let exit_code = b.call(
             target_pc,
-            call_args,
-            fixed_count,
-            abi.ret_is_fp,
+            Vec::new(),
+            0,
+            false,
             abi.fp_mask,
             CallConv::Target,
         );
-        b.set_call_arg_widths(call_v, call_widths);
-        if let Some(desc) = abi.ret_abi.agg_desc() {
-            let sz = self.hir.types.size_of(entry_f.ret).max(1) as i64;
-            let al = self.hir.types.align_of(entry_f.ret).max(1) as i64;
-            let slot = b.alloc_synthetic_struct(sz, al);
-            let idx = b.intern_agg_desc(desc.clone());
-            b.set_call_ret_agg(call_v, idx, slot);
-            ret_slot = Some(slot);
-        }
-        let exit_code = if self.hir.types.is_int(entry_f.ret) {
-            call_v
-        } else if let TypeKind::Enum(et) = self.hir.types.get(entry_f.ret).clone()
-            && et.variants.len() == 2
-            && et.variants[0].name == "Ok"
-            && et.variants[1].name == "Err"
-        {
-            self.emit_result_is_err(&mut b, &et, ret_slot, call_v)
-        } else if let TypeKind::Struct(st) = self.hir.types.get(entry_f.ret).clone()
-            && st.name == "ExitCode"
-            && st.fields.len() == 1
-            && st.fields[0].ty == TY_U8
-        {
-            if let Some(slot) = ret_slot {
-                let addr = b.local_addr(slot);
-                b.load(addr, LoadKind::U8)
-            } else {
-                b.binop_imm(BinOp::And, call_v, 0xff)
-            }
-        } else {
-            b.imm(0)
-        };
         b.return_(exit_code);
         b.place_region_members();
         b.set_end_pc(wrapper_pc + 1);
         self.ssa_funcs.push(b.finish());
-    }
-
-    fn emit_result_is_err(
-        &self,
-        b: &mut SsaBuilder,
-        et: &EnumType,
-        ret_slot: Option<i64>,
-        call_v: ValueId,
-    ) -> ValueId {
-        if let Some(niche) = et.niche {
-            let is_none = if let Some(slot) = ret_slot {
-                let addr = b.local_addr(slot);
-                let naddr = if niche.niche_offset == 0 {
-                    addr
-                } else {
-                    b.binop_imm(BinOp::Add, addr, niche.niche_offset as i64)
-                };
-                if matches!(
-                    self.hir.types.int_kind(niche.niche_ty),
-                    Some(IntKind::I128 | IntKind::U128)
-                ) {
-                    let lo = b.load(naddr, LoadKind::I64);
-                    let hi_addr = b.binop_imm(BinOp::Add, naddr, 8);
-                    let hi = b.load(hi_addr, LoadKind::I64);
-                    let both = b.binop(BinOp::Or, lo, hi);
-                    b.binop_imm(BinOp::Eq, both, 0)
-                } else {
-                    let raw = b.load(naddr, load_kind_for(&self.hir.types, niche.niche_ty));
-                    b.binop_imm(BinOp::Eq, raw, niche.niche_val as i64)
-                }
-            } else {
-                let raw = match self.hir.types.int_kind(niche.niche_ty) {
-                    Some(IntKind::I8) => b.extend(call_v, LoadKind::I8),
-                    Some(IntKind::I16) => b.extend(call_v, LoadKind::I16),
-                    Some(IntKind::I32) => b.extend(call_v, LoadKind::I32),
-                    Some(IntKind::U8) => b.binop_imm(BinOp::And, call_v, 0xff),
-                    Some(IntKind::U16) => b.binop_imm(BinOp::And, call_v, 0xffff),
-                    Some(IntKind::U32) => b.binop_imm(BinOp::And, call_v, 0xffff_ffff),
-                    _ => call_v,
-                };
-                b.binop_imm(BinOp::Eq, raw, niche.niche_val as i64)
-            };
-            if niche.none_idx == 0 {
-                b.binop_imm(BinOp::Eq, is_none, 0)
-            } else {
-                is_none
-            }
-        } else {
-            let tag_val = if !et.has_payload {
-                call_v
-            } else if let Some(slot) = ret_slot {
-                let addr = b.local_addr(slot);
-                b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
-            } else {
-                call_v
-            };
-            let ok_disc = b.imm(et.variants[0].discriminant as i64);
-            b.binop(BinOp::Ne, tag_val, ok_disc)
-        }
     }
 
     fn emit_capture_argc_argv(&self, b: &mut SsaBuilder) {
@@ -1436,45 +1334,10 @@ impl<'a> ModuleIrGen<'a> {
                 .find(|f| f.id == fid)
                 .map(|f| f.ret)
                 .unwrap_or(TY_UNIT);
+            // A test that returns a value is called through `lang_start`.
             let emit_test_call = |b: &mut SsaBuilder| -> Option<ValueId> {
-                let mut call_args = Vec::new();
-                let mut call_widths = ArgWidths::default();
-                let mut ret_slot: Option<i64> = None;
-                if abi.ret_abi.is_out_ptr() {
-                    let sz = self.hir.types.size_of(ret_ty).max(1) as i64;
-                    let al = self.hir.types.align_of(ret_ty).max(1) as i64;
-                    let slot = b.alloc_synthetic_struct(sz, al);
-                    call_args.push(b.local_addr(slot));
-                    call_widths.set(0, 8);
-                    ret_slot = Some(slot);
-                }
-                let fixed_count = call_args.len();
-                let call_v = b.call(
-                    tpc,
-                    call_args,
-                    fixed_count,
-                    abi.ret_is_fp,
-                    abi.fp_mask,
-                    CallConv::Target,
-                );
-                b.set_call_arg_widths(call_v, call_widths);
-                if let Some(desc) = abi.ret_abi.agg_desc() {
-                    let sz = self.hir.types.size_of(ret_ty).max(1) as i64;
-                    let al = self.hir.types.align_of(ret_ty).max(1) as i64;
-                    let slot = b.alloc_synthetic_struct(sz, al);
-                    let idx = b.intern_agg_desc(desc.clone());
-                    b.set_call_ret_agg(call_v, idx, slot);
-                    ret_slot = Some(slot);
-                }
-                if let TypeKind::Enum(et) = self.hir.types.get(ret_ty).clone()
-                    && et.variants.len() == 2
-                    && et.variants[0].name == "Ok"
-                    && et.variants[1].name == "Err"
-                {
-                    Some(self.emit_result_is_err(b, &et, ret_slot, call_v))
-                } else {
-                    None
-                }
+                let status = b.call(tpc, Vec::new(), 0, false, abi.fp_mask, CallConv::Target);
+                (ret_ty != TY_UNIT).then_some(status)
             };
 
             if should_panic && let Some((fork_bind, waitpid_bind, exit_bind)) = fork_binds {

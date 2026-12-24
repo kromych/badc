@@ -57,7 +57,8 @@ fn early_return_test(early: bool) -> i32 {
     9
 }
 
-pub fn main() -> i32 {
+pub fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     assert!(mem::needs_drop::<Trace>());
     assert!(mem::needs_drop::<[Trace; 3]>());
     assert!(!mem::needs_drop::<[Trace; 0]>());
@@ -182,7 +183,7 @@ impl Sub for Track {
     fn sub_val(&self) -> i32 { self.0 * 10 }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Holder {
     o: Option<String>,
     nums: Vec<i32>,
@@ -194,7 +195,7 @@ enum Tree {
     Node(Box<Tree>, Box<Tree>),
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 enum Chain {
     End(usize),
     Next(Rc<Chain>),
@@ -213,7 +214,8 @@ fn static_tuple_ref() -> &'static u32 {
     &(42,).0
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Box<T>, DerefMove without double-drop, Box::into_raw/from_raw, Box eq.
     {
         let b = Box::new(Track(7));
@@ -402,7 +404,8 @@ struct EvalOrder {
     b: i32,
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Full #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default, Hash)] on generic & enum & local types.
     let r0: Record<i32> = Record::default();
     let r1 = Record { tag: 1, val: 10i32 };
@@ -449,13 +452,14 @@ fn main() -> i32 {
     assert_eq!(co.0, 19);
     let Ok(rpit_v) = make_result_rpit(41) else { panic!("bad") };
     assert_eq!(format!("{:?}", rpit_v), "42");
-    let lit_impl: impl std::fmt::Debug = 88i32;
-    assert_eq!(format!("{:?}", lit_impl), "88");
 
     // 4. async fn / async move block / .await.
-    let fut = async_add(15, 12);
-    let av = fut.await;
-    assert_eq!(av, 42);
+    let fut = async {
+        let fut = async_add(15, 12);
+        fut.await
+    };
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert_eq!(std::pin::pin!(fut).as_mut().poll(&mut cx), std::task::Poll::Ready(42));
 
     // 5. Float range patterns, fmod signum under -O, struct source-order eval.
     let bucket = match 2.5f64 {
@@ -475,7 +479,7 @@ fn main() -> i32 {
     assert_eq!(eo.b, 1);
     assert_eq!(eo.a, 2);
 
-    av
+    42
 }
 "#,
         42,
@@ -508,7 +512,8 @@ mod nested {
     }
 }
 
-pub fn main() -> i32 {
+pub fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. HashMap + Borrow<str> lookup + entry API + swap-remove bucket repair + Clone/Eq.
     let mut hm: HashMap<String, i32> = HashMap::new();
     for i in 0..24 {
@@ -590,10 +595,10 @@ pub fn main() -> i32 {
 
     // 5. Cow<str> + Borrow + Reverse + convert::identity.
     let mut cow: Cow<str> = Cow::Borrowed("hello");
-    assert!(cow.is_borrowed());
+    assert!(matches!(cow, Cow::Borrowed(_)));
     assert_eq!(format!("{}", cow), "hello");
     cow.to_mut().push_str(" world");
-    assert!(cow.is_owned());
+    assert!(matches!(cow, Cow::Owned(_)));
     assert_eq!(cow.into_owned().as_str(), "hello world");
     assert!(Reverse(1) > Reverse(5));
     assert_eq!(std::convert::identity(77), 77);

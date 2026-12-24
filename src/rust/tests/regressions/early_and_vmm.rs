@@ -1,11 +1,12 @@
 //! Phases 10-23 crates.io, self-hosting, async, and VMM regression suites.
 
-use super::super::run_rust_both;
+use super::*;
 
 #[test]
 fn phase10_crates25_regressions_and_int128_builtins() {
     run_rust_both(
         r#"
+#![feature(pointer_is_aligned_to)]
 use core::alloc::Layout;
 use core::borrow::Borrow;
 use core::ptr::NonNull;
@@ -111,7 +112,8 @@ fn folded_mul(x: u64, y: u64) -> u64 {
     (full as u64) ^ ((full >> 64) as u64)
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Module Result scoping.
     let r1: Result<i32> = Ok(10);
     assert_eq!(r1.unwrap(), 10);
@@ -148,7 +150,7 @@ fn main() -> i32 {
     // 4. `DeserializeSeed` vs `Deserialize`.
     let seed = Seed(12);
     assert_eq!(seed.deser(30), 42);
-    assert_eq!(Seed::deser(5).0, 5);
+    assert_eq!(<Seed as Deser>::deser(5).0, 5);
 
     // 5. Generic associated `const fn` on concrete struct.
     assert_eq!(Table::<(u64, u32)>::LAYOUT.size, 16);
@@ -285,7 +287,8 @@ const fn const_labeled_loop() -> u32 {
 
 const LOOP_RES: u32 = const_labeled_loop();
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. 128-bit <-> float exact & saturating casts.
     assert_eq!((1u128 << 70) as f64, 1180591620717411303424.0_f64);
     assert_eq!((-(1i128 << 70)) as f64, -1180591620717411303424.0_f64);
@@ -421,17 +424,20 @@ struct CachedEq {
     val: i32,
     cached: bool,
 }
+impl std::fmt::Debug for CachedEq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.val.fmt(f) }
+}
 impl PartialEq for CachedEq {
     fn eq(&self, other: &CachedEq) -> bool {
         self.val == other.val
     }
 }
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 struct OuterEq {
     inner: CachedEq,
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 struct MultiEq(i32);
 struct OtherEq(i32);
 impl PartialEq<OtherEq> for MultiEq {
@@ -452,7 +458,8 @@ macro_rules! at_muncher {
     }};
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Box<T> field DerefMove without double-drop.
     {
         let h = Holder { tag: 1, sub: Box::new(Track(11)) };
@@ -664,7 +671,8 @@ fn rmw_loop_sum(state: &mut u64, limit: u64) -> u64 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. ManuallyDrop inner `.value` field access.
     let mut md = ManuallyDrop::new(Guard { value: 77i32 });
     assert_eq!(md.value, 77);
@@ -729,7 +737,7 @@ fn main() -> i32 {
     // 6. Shadowing `let dir = dir.into();` with `OsString -> PathBuf`.
     let cfg = Cfg::with_dir(OsString::from("/tmp")).unwrap();
     assert_eq!(cfg.n, 1);
-    assert_eq!(cfg.out_dir.as_str(), "/tmp");
+    assert_eq!(cfg.out_dir.to_str(), Some("/tmp"));
 
     // 7. Shadowing `[None; N]` -> `.map(Option::unwrap)` + RPIT-in-Result match arm ordering.
     let got: [i32; 3] = collect_exact(&[7, 8, 9]);
@@ -865,7 +873,8 @@ fn parse_lit_into_mini_path(lit: MiniLit) -> ParseRes<Option<MiniPath>> {
     })
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Rvalue `*Box::from_raw(p)` deref-move does not drop moved-out `T`.
     BOX_DROPS.store(0, Ordering::SeqCst);
     {
@@ -895,7 +904,7 @@ fn main() -> i32 {
     assert_eq!(format!("{}", de), "disp:9");
     assert_eq!(format!("{:?}", de), "dbg:9");
     assert_eq!(format_args!("literal").as_str(), Some("literal"));
-    assert_eq!(format_args!("n={}", 1).as_str(), None);
+    assert_eq!(format_args!("n={}", std::hint::black_box(1)).as_str(), None);
 
     // 5. Formatter width/align/fill, Pointer, LowerExp, UpperExp.
     assert_eq!(format!("{:>5}", "ab"), "   ab");
@@ -1019,7 +1028,7 @@ const FPR_KEY: [u8; 4] = MiniOp::Fpr(3).key();
 const fn wide_mask(exp_bits: u32, sig_bits: u32) -> u64 {
     let inf = ((1 << exp_bits) - 1) << sig_bits;
     let sign = 1 << (exp_bits + sig_bits);
-    (inf | sign) as u64
+    inf | sign
 }
 const F64_SIGN_INF: u64 = wide_mask(11, 52);
 
@@ -1117,7 +1126,8 @@ fn ref_capture_iter<'a>(xs: &'a [i32], bias: &'a i32) -> impl Iterator<Item = i3
 enum Tag { X(u8), Y }
 static STATIC_TAGS: &[Tag] = &[Tag::X(4), Tag::Y];
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Compact enum size.
     assert!(core::mem::size_of::<CompactEnum>() <= 4);
 
@@ -1364,7 +1374,7 @@ fn test_forward_local_struct() -> usize {
         vals: Vec<String>,
         id: usize,
     }
-    assert!(core::mem::size_of::<Option<Lazy>>() > core::mem::size_of::<Lazy>());
+    assert!(core::mem::size_of::<Option<Lazy>>() >= core::mem::size_of::<Lazy>());
     let mut slot = Slot::Lazy {
         members: vec![
             Some(Lazy {
@@ -1394,7 +1404,8 @@ fn test_forward_local_struct() -> usize {
     pulled
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. FRU `..place` after moving an overridden Drop field must not double-drop.
     DROPS.store(0, Ordering::SeqCst);
     {
@@ -1543,7 +1554,8 @@ impl Drop for Tracked {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. O(N log N) stable merge sort: Copy, Drop, stability, cached key.
     let mut xs: Vec<(i32, usize)> = Vec::new();
     let mut i: usize = 0;
@@ -1803,7 +1815,8 @@ thread_local! {
     static TL_VEC: RefCell<Vec<i32>> = RefCell::new(Vec::new());
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 17A: jump-table, bit-test, binary-search switches + bool CFG.
     assert_eq!(eval_dense(&Op::A(15)), 30);
     assert_eq!(eval_dense(&Op::A(4)), 5);
@@ -2034,7 +2047,7 @@ impl Future for PendingWithSpy {
     }
 }
 
-fn poll_once<F: Future>(fut: Pin<&mut F>) -> Poll<F::Output> {
+fn poll_once<F: Future + ?Sized>(fut: Pin<&mut F>) -> Poll<F::Output> {
     let w = Waker::noop();
     let mut cx = Context::from_waker(w);
     fut.poll(&mut cx)
@@ -2163,7 +2176,8 @@ impl<F: Future<Output = i32>> Future for ReadyMacroFut<F> {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let log = Rc::new(RefCell::new(Vec::new()));
 
     // 1. Complex nested async with flattening, loops, short-circuit, borrows across await.
@@ -2320,7 +2334,8 @@ fn make_mut_ref_updater<'a>(slot: &'a mut i32) -> impl FnMut(i32) + 'a {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let mut key: Option<i32> = None;
     let mut optional = false;
     let mut sum = 0i32;
@@ -2345,6 +2360,7 @@ fn main() -> i32 {
     let _ = clobber_stack(0xcafe_babe);
     updater(7);
     updater(3);
+    drop(updater);
     assert_eq!(acc, 15);
     42
 }
@@ -2355,27 +2371,9 @@ fn main() -> i32 {
 
 #[test]
 fn mutability_checks_and_diagnostic_gutter_alignment() {
-    use crate::rust::compile_source;
-    use crate::rust::span::LineMap;
-
-    let compile = |src: &str| {
-        let owned = String::from(src);
-        std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(move || compile_source(&owned))
-            .unwrap()
-            .join()
-            .unwrap()
-    };
-
     // 1. Direct reassignment to initialized immutable local must fail.
     let bad_reassign = "fn main() {\n    println!(\"a\");\n    let a = 2;\n    a = 3;\n}\n";
-    let errs = compile(bad_reassign).expect_err("immutable reassignment must fail");
-    assert!(
-        errs.iter()
-            .any(|e| e.message.contains("immutable variable `a`")),
-        "unexpected error: {errs:?}"
-    );
+    expect_compile_err(bad_reassign, "immutable variable `a`");
 
     // 2. Compound assignment, field assignment, index assignment, mutable borrow,
     //    double deferred init, and closure mutation of immutable locals must all fail.
@@ -2409,7 +2407,8 @@ fn mutability_checks_and_diagnostic_gutter_alignment() {
         ),
         ("static_immut", "static X: i32 = 1; fn main() { X = 2; }"),
     ] {
-        assert!(compile(src).is_err(), "case `{label}` must be rejected");
+        eprintln!("{label}");
+        expect_compile_err(src, "");
     }
 
     // 3. Valid deferred init (linear and branched), `&mut` deref through immutable ref,
@@ -2421,7 +2420,8 @@ fn bump(r: &mut i32) { *r += 10; }
 fn set_pair(p: &mut Pair) { p.a = 7; }
 fn set_first(s: &mut [i32]) { s[0] = 9; }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let x;
     x = 5;
     let y;
@@ -2453,7 +2453,8 @@ fn main() -> i32 {
 
     // 4. Diagnostic gutter vertical bars must align cleanly for any line-number width.
     let bad_ty = "fn main() {\n    println!(\"a\");\n    let mut a = 2;\n    a = \"abc\";\n}\n";
-    let errs = compile(bad_ty).expect_err("type mismatch must fail");
+    expect_compile_err(bad_ty, "");
+    let errs = compile_source(bad_ty).expect_err("type mismatch must fail");
     let map = LineMap::new(bad_ty);
     let rendered = errs[0].render_rich("<test>", bad_ty, &map);
     let pipe_cols: Vec<usize> = rendered
@@ -2522,7 +2523,8 @@ extern "C" fn add_wrap(a: WrapF64, b: SingleVarTransparent) -> WrapF64 {
     WrapF64((), a.1 + (iv as f64), [])
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // Niche optimization sizes for guaranteed NPO types.
     assert_eq!(size_of::<Option<Box<i32>>>(), size_of::<*mut i32>());
     assert_eq!(size_of::<Option<NonNull<u8>>>(), size_of::<*mut u8>());
@@ -2637,7 +2639,8 @@ struct Holder {
 
 async fn yield_val(x: i32) -> i32 { x }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Disjoint field capture in async block must NOT capture unreferenced field `a`.
     let h = Holder { a: DropCount(100), b: 10 };
     let fut = async {
@@ -2766,7 +2769,8 @@ impl Future for ReadyVal {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Serialized::<NoRes> inferred via where bound (size_of::<NoRes>() == 0).
     let s = Serialized::from_msg(Msg(1));
     assert_eq!(s.data, 11);
@@ -2860,7 +2864,7 @@ trait MyBitsIndex<'a, T, O> {
     type Immut;
     fn index(self, bits: &'a MyBits<T, O>) -> Self::Immut;
 }
-impl<'a, T, O> MyBitsIndex<'a, T, O> for Range<usize> {
+impl<'a, T: 'a, O: 'a> MyBitsIndex<'a, T, O> for Range<usize> {
     type Immut = &'a MyBits<T, O>;
     fn index(self, bits: Self::Immut) -> Self::Immut {
         let _ = self;
@@ -2879,7 +2883,8 @@ fn take_repeat(opt: Option<&String>) -> u16 {
     u16::try_from(opt.map_or(0, String::len)).unwrap_or(0)
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     assert_eq!(<() as Pack<DefaultCfg>>::BITS, 7);
     assert_eq!(<Gen<DefaultCfg> as Pack<DefaultCfg>>::BITS, 11);
 
@@ -3010,7 +3015,8 @@ fn take_owned_box(v: Vec<u8>) -> usize {
     v.len()
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. vec![&Temp, ...] temporary lifetime promotion across nested vec! blocks.
     let mut out = Vec::new();
     Node {
@@ -3091,6 +3097,7 @@ fn main() -> i32 {
     assert_eq!(scaled.0 as i32, 2);
 
     // 8. core::arch::x86_64 pure-Rust SIMD semantics + const-generic/legacy-arg parity.
+    #[cfg(target_arch = "x86_64")]
     unsafe {
         use core::arch::x86_64::*;
         let v = _mm_set_epi32(40, 30, 20, 10);
@@ -3316,7 +3323,8 @@ fn write_msg(w: &mut dyn Write) -> io::Result<()> {
     w.write_all(b"ch-vmm")
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Box<T> deref-move + shallow-init re-initialization (*b = f(*b), *h.elem = f(*h.elem)).
     {
         let mut b = Box::new(Tracked {
@@ -3421,6 +3429,7 @@ fn main() -> i32 {
     assert_eq!(acc.total, 328);
 
     // 8. Extended core::arch::x86_64 SIMD and CRC32C intrinsics.
+    #[cfg(target_arch = "x86_64")]
     unsafe {
         use core::arch::x86_64::*;
         let a = _mm_set_epi16(0, 0, 0, 0, 0, 0, 3, 2);
@@ -3807,7 +3816,8 @@ impl<'a, W, F> RawCompound<'a, W, F> {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // UpperHex alternate prefix is lowercase `0x` with uppercase hex digits.
     assert_eq!(format!("{:#X}", 0xdead_beefu32), "0xDEADBEEF");
     assert_eq!(format!("{:#X}", 0x12ab_cdef_0001_0002u128), "0x12ABCDEF00010002");
@@ -3948,11 +3958,11 @@ fn collect_bus_devs() -> Vec<Arc<BusDevImpl>> {
 }
 
 // 5. Local-exported extern fn resolving directly to locally defined `#[no_mangle] extern "C" fn`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn __phase23_local_export_anchor(x: u32) -> u32 {
     x + 5
 }
-extern "C" {
+unsafe extern "C" {
     #[link_name = "__phase23_local_export_anchor"]
     fn call_local_anchor(x: u32) -> u32;
 }
@@ -4002,7 +4012,8 @@ impl DummyDyn for u8 {
     fn v(&self) -> u64 { *self as u64 }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     assert_eq!(make_typed_val!(u16, 0x1234), 0x1234u16);
 
     let regions = get_static_port_regions();

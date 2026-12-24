@@ -960,12 +960,12 @@ pub mod time {
         tv_nsec: i64,
     }
     #[cfg(not(target_os = "windows"))]
-    extern "C" {
+    unsafe extern "C" {
         fn clock_gettime(clk_id: i32, tp: *mut __Timespec) -> i32;
     }
     #[cfg(target_os = "windows")]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn QueryPerformanceCounter(lpPerformanceCount: *mut i64) -> i32;
         fn QueryPerformanceFrequency(lpFrequency: *mut i64) -> i32;
         fn GetSystemTimeAsFileTime(lpSystemTimeAsFileTime: *mut u64);

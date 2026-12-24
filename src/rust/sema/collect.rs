@@ -463,9 +463,6 @@ impl Sema {
                     } else {
                         let fid = self.reserve_fn(mod_id, file, None, f, &item.attrs);
                         self.modules[mod_id].fns.insert(f.name.clone(), fid);
-                        if mod_id == 0 && f.name == "main" {
-                            self.entry_fn = Some(fid);
-                        }
                         if has_attr(&item.attrs, "panic_handler") {
                             self.panic_handler = Some(fid);
                         }
@@ -746,7 +743,7 @@ impl Sema {
         }
     }
 
-    fn reserve_fn(
+    pub(super) fn reserve_fn(
         &mut self,
         mod_id: usize,
         file: FileId,

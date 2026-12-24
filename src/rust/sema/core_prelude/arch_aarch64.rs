@@ -1019,8 +1019,6 @@ pub mod arch {
         pub unsafe fn vzip2q_s16(a: int16x8_t, b: int16x8_t) -> int16x8_t {
             int16x8_t([a.0[4], b.0[4], a.0[5], b.0[5], a.0[6], b.0[6], a.0[7], b.0[7]])
         }
-        #[derive(Copy, Clone)]
-        pub struct int16x8x2_t(pub int16x8_t, pub int16x8_t);
         pub unsafe fn vld1q_s16_x2(ptr: *const i16) -> int16x8x2_t {
             int16x8x2_t(vld1q_s16(ptr), vld1q_s16(ptr.add(8)))
         }
@@ -1783,9 +1781,6 @@ pub mod arch {
         }
         pub unsafe fn vreinterpretq_u32_u64(a: uint64x2_t) -> uint32x4_t {
             crate::mem::transmute::<uint64x2_t, uint32x4_t>(a)
-        }
-        pub unsafe fn vreinterpretq_u64_u32(a: uint32x4_t) -> uint64x2_t {
-            crate::mem::transmute::<uint32x4_t, uint64x2_t>(a)
         }
         pub unsafe fn vreinterpretq_u8_s16(a: int16x8_t) -> uint8x16_t {
             crate::mem::transmute::<int16x8_t, uint8x16_t>(a)

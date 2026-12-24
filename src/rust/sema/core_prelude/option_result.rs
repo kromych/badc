@@ -711,15 +711,6 @@ pub mod result {
             }
         }
 
-        pub fn unwrap_or_default(self) -> T
-        where
-            T: crate::default::Default,
-        {
-            match self {
-                Result::Ok(v) => v,
-                Result::Err(_) => <T as crate::default::Default>::default(),
-            }
-        }
 
         pub fn or<E2>(self, res: Result<T, E2>) -> Result<T, E2> {
             match self {

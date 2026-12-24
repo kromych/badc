@@ -1,6 +1,6 @@
 //! Phase 24 canonical rustc bring-up regression suites.
 
-use super::super::run_rust_both;
+use super::*;
 
 #[test]
 fn test_phase24_self_compile_inference_regressions() {
@@ -126,7 +126,8 @@ fn and_then_cloned(map: &HashMap<i32, Vec<i32>>, k: Option<i32>) -> Option<Vec<i
     k.and_then(|id| map.get(&id)).cloned()
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let a_slice: Arc<[u32]> = Default::default();
     let a_str: Arc<str> = Default::default();
     let r_slice: Rc<[u32]> = Default::default();
@@ -171,6 +172,7 @@ fn main() -> i32 {
 fn phase24_rustc_bringup_waves1_to_6() {
     run_rust_both(
         r#"
+#![feature(decl_macro, min_specialization, negative_impls, auto_traits, extern_types, const_trait_impl, pattern_types, pattern_type_macro, type_alias_impl_trait, impl_trait_in_assoc_type, ascii_char)]
 use core::borrow::Borrow;
 
 // 1. decl_macro: single-arm and multi-arm.
@@ -187,7 +189,7 @@ pub macro choose {
 trait Describe {
     fn code(&self) -> i32;
 }
-default impl<T> Describe for T {
+impl<T> Describe for T {
     default fn code(&self) -> i32 { 1 }
 }
 impl Describe for i32 {
@@ -198,20 +200,20 @@ unsafe auto trait SendLike {}
 struct NoSendLike;
 impl !SendLike for NoSendLike {}
 
-extern "C" {
+unsafe extern "C" {
     pub type OpaqueHandle;
 }
 
-trait TagVal {
+const trait TagVal {
     fn tag(&self) -> i32;
 }
 struct Tagged(i32);
-impl const TagVal for Tagged {
+const impl TagVal for Tagged {
     fn tag(&self) -> i32 { self.0 }
 }
 
 // 3. pattern_type! built-in type macro.
-type SmallU32 = core::pat::pattern_type!(u32 is 0..=255);
+type SmallU32 = core::pattern_type!(u32 is 0..=255);
 
 // 4. TAIT & impl_trait_in_assoc_type.
 trait MakeSeq {
@@ -256,7 +258,8 @@ fn closure_unwrap_or_hint(flag: bool) -> i32 {
     pick().unwrap_or(5)
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     assert_eq!(add_one!(5), 6);
     assert_eq!(choose!(a), 10);
     assert_eq!(choose!(b, 4), 8);
@@ -267,7 +270,7 @@ fn main() -> i32 {
 
     let _ptr: *const OpaqueHandle = core::ptr::null();
     let small: SmallU32 = 12;
-    assert_eq!(small, 12u32);
+    assert_eq!(unsafe { core::mem::transmute::<SmallU32, u32>(small) }, 12u32);
 
     let seq_sum: i32 = Counter(1).make().sum();
     assert_eq!(seq_sum, 2 + 4 + 6);
@@ -304,6 +307,7 @@ fn main() -> i32 {
 fn phase24_rustc_bringup_waves7_to_12() {
     run_rust_both(
         r#"
+#![feature(iter_order_by, map_try_insert)]
 #![feature(
     macro_metavar_expr,
     macro_metavar_expr_concat,
@@ -413,7 +417,8 @@ fn gen_sum() -> i32 {
     g.sum()
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     assert_eq!(E0001, 1);
     assert_eq!(E0002, 3);
     assert_eq!(E0003, 5);
@@ -469,6 +474,7 @@ fn main() -> i32 {
 fn phase24_rustc_bringup_waves13_to_15() {
     run_rust_both(
         r#"
+#![feature(try_blocks, try_blocks_heterogeneous, yeet_expr, trait_alias, core_io_borrowed_buf, read_buf, const_trait_impl, const_option_ops)]
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::{BorrowedBuf, Read};
@@ -542,7 +548,8 @@ fn map_err_box(r: Result<i32, i32>) -> Result<i32, Box<i32>> {
     r.map_err(Box::new)
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     assert_eq!(try_option(Some(3), Some(4)), Some(7));
     assert_eq!(try_option(Some(-1), Some(4)), None);
     assert_eq!(try_option(None, Some(4)), None);
@@ -612,6 +619,7 @@ fn main() -> i32 {
 fn phase24_rustc_bringup_waves16_to_18() {
     run_rust_both(
         r#"
+#![feature(derive_const, f16, const_trait_impl, associated_type_defaults, const_default)]
 use std::collections::{BTreeSet, HashMap};
 use std::mem::size_of;
 use std::ops::ControlFlow;
@@ -679,7 +687,8 @@ where
     Default::default()
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // Verify const impl + derive_const.
     assert_eq!(DEFAULT_CFG.flags, 7);
     assert_eq!(DEFAULT_CFG.mode, Mode::Balanced);
@@ -709,9 +718,9 @@ fn main() -> i32 {
     assert_eq!(v4, 30);
 
     // Verify f16 IEEE-754 binary16 round-trip.
-    let h = f16::from_f32(1.5);
+    let h = 1.5f32 as f16;
     assert_eq!(h.to_bits(), 0x3e00u16);
-    assert_eq!(f16::from_bits(0x3e00u16).to_f32(), 1.5f32);
+    assert_eq!(f16::from_bits(0x3e00u16) as f32, 1.5f32);
 
     // Verify mutable range-slice indexing (`table[next..][huff] = val`).
     let mut table = [0u32; 6];
@@ -748,6 +757,7 @@ fn main() -> i32 {
 fn phase24_rustc_bringup_waves19_to_22() {
     run_rust_both(
         r#"
+#![feature(auto_traits, type_alias_impl_trait, decl_macro, rustc_attrs, option_into_flat_iter, iter_intersperse)]
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::Write as IoWrite;
@@ -759,8 +769,9 @@ use std::ptr;
 pub unsafe auto trait MyAuto {}
 struct AutoTarget(u32);
 struct AutoPayload(u32);
-impl<T: MyAuto> From<T> for AutoTarget {
-    fn from(_: T) -> Self { AutoTarget(7) }
+trait FromAuto<T> { fn from_auto(_: T) -> Self; }
+impl<T: MyAuto> FromAuto<T> for AutoTarget {
+    fn from_auto(_: T) -> Self { AutoTarget(7) }
 }
 
 // 2. #![feature(type_alias_impl_trait)] + #[define_opaque].
@@ -842,9 +853,10 @@ fn write_to_dyn_io(w: &mut dyn IoWrite, n: u32) {
     let _ = write!(w, "n={n}");
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // Auto trait.
-    let at: AutoTarget = AutoPayload(1).into();
+    let at = AutoTarget::from_auto(AutoPayload(1));
     assert_eq!(at.0, 7);
 
     // TAIT + #[define_opaque].
@@ -1086,7 +1098,8 @@ fn check_let_chain(x: Option<u32>) -> Result<u32, ()> {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     if false {
         let x: Option<MiniVec<(u32, u32)>> = None;
         let mut v = EmptyV;
@@ -1244,7 +1257,8 @@ impl Index<&u32> for DualIndex {
     fn index(&self, _: &u32) -> &u32 { &self.0 }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     assert_eq!(parse_match("true"), ValueMatch::Bool(true));
     assert_eq!(parse_match("7"), ValueMatch::Num(7));
     assert_eq!(parse_match("nope"), ValueMatch::Other);
@@ -1289,8 +1303,8 @@ pub trait Interner: Copy {
     type Ty: Copy + Into<Self::Term> + Into<Self::GenericArg>;
     type Term: Copy;
     type GenericArg: Copy;
-    type Predicate: Copy;
-    type Clause: Copy;
+    type Predicate: Copy + UpcastFrom<Self, TraitRef<Self>>;
+    type Clause: Copy + UpcastFrom<Self, ProjectionClause<Self>>;
 }
 
 pub trait SolverDelegate {
@@ -1299,6 +1313,15 @@ pub trait SolverDelegate {
 
 pub trait Upcast<I, T> {
     fn upcast(self, cx: I) -> T;
+}
+pub trait UpcastFrom<I, T> {
+    fn upcast_from(from: T, cx: I) -> Self;
+}
+impl<I, F, T: UpcastFrom<I, F>> Upcast<I, T> for F {
+    fn upcast(self, cx: I) -> T { T::upcast_from(self, cx) }
+}
+impl<I, T> UpcastFrom<I, T> for T {
+    fn upcast_from(from: T, _: I) -> T { from }
 }
 
 #[derive(Copy, Clone)]
@@ -1320,21 +1343,6 @@ pub enum GoalSource {
 
 #[derive(Copy, Clone)]
 pub struct TraitRef<I>(pub I, pub u32);
-
-impl<I: Interner> Upcast<I, I::Predicate> for TraitRef<I>
-where
-    I::Predicate: From<u32>,
-{
-    fn upcast(self, _: I) -> I::Predicate {
-        I::Predicate::from(self.1)
-    }
-}
-
-impl<I: Interner, P> Upcast<I, P> for P {
-    fn upcast(self, _: I) -> P {
-        self
-    }
-}
 
 pub struct Alias<I: Interner, K>(pub I, pub K, pub u32);
 #[derive(Copy, Clone)]
@@ -1359,15 +1367,6 @@ impl<I: Interner> AliasTerm<I> {
 pub struct ProjectionClause<I: Interner> {
     pub projection_term: AliasTerm<I>,
     pub term: I::Term,
-}
-
-impl<I: Interner> Upcast<I, I::Clause> for ProjectionClause<I>
-where
-    I::Clause: From<u32>,
-{
-    fn upcast(self, _: I) -> I::Clause {
-        I::Clause::from(self.projection_term.2)
-    }
 }
 
 pub struct EvalCtxt<D>(pub D);
@@ -1535,6 +1534,12 @@ impl From<u32> for MyPred {
 impl From<u32> for MyClause {
     fn from(x: u32) -> Self { Self(x) }
 }
+impl UpcastFrom<Ctx, TraitRef<Ctx>> for MyPred {
+    fn upcast_from(from: TraitRef<Ctx>, _: Ctx) -> MyPred { MyPred(from.1) }
+}
+impl UpcastFrom<Ctx, ProjectionClause<Ctx>> for MyClause {
+    fn upcast_from(from: ProjectionClause<Ctx>, _: Ctx) -> MyClause { MyClause(from.projection_term.2) }
+}
 impl Interner for Ctx {
     type Ty = MyTy;
     type Term = MyTerm;
@@ -1548,7 +1553,8 @@ impl SolverDelegate for Del {
     type Interner = Ctx;
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let mut ecx = EvalCtxt(Del);
     let n = <TraitGoal<Ctx> as GoalKind<Del>>::run_goal(
         &mut ecx,
@@ -1583,6 +1589,7 @@ fn main() -> i32 {
 fn test_phase24_wave51_rustc_midtier_regressions() {
     run_rust_both(
         r#"
+#![feature(control_flow_into_value, try_blocks)]
 #![feature(deref_patterns, iterator_try_collect, new_range_api, try_blocks)]
 
 use core::cell::RefCell;
@@ -1717,7 +1724,7 @@ fn check_try_block_deferred_init(v: Option<i32>) -> i32 {
 
 fn check_closure_ref_deref_merge(a: Option<Box<i32>>, b: &[i32]) -> i32 {
     let mut sum = 0;
-    let mut visit = |p: &_, acc: &mut i32| {
+    let mut visit = |p: &i32, acc: &mut i32| {
         *acc += *p;
     };
     match 0u32 {
@@ -1741,7 +1748,8 @@ macro_rules! assign_status {
     };
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let r = RangeToInclusive { last: 9u128 };
     assert_eq!(r.last, 9);
 
@@ -1932,7 +1940,8 @@ fn check_queue_pat_scan(xs: impl IntoIterator<Item = (i32, i32)>) -> Vec<(i32, S
     out
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let cx = Ctx;
     let ocx = OuterCtxt(InnerCtxt);
     let clauses = [Clause(10), Clause(15)];
@@ -1974,20 +1983,22 @@ fn main() -> i32 {
 fn test_rustc_driver_wave53_59_regressions() {
     run_rust_both(
         r#"
+#![feature(default_field_values, option_reference_flattening)]
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CStr;
 use std::fmt::Debug;
 use std::iter;
 use std::marker::PhantomData;
 
-#[derive(Default)]
 enum OutputKind {
-    #[default]
     Human {
         color: bool = true,
         width: usize = 80,
     },
     Json,
+}
+impl Default for OutputKind {
+    fn default() -> Self { OutputKind::Human { .. } }
 }
 
 #[derive(Default)]
@@ -2002,7 +2013,7 @@ unsafe extern "C-unwind" fn add_unwind(a: i32, b: i32) -> i32 {
     a + b
 }
 
-trait IntoCb<F> {
+trait IntoCb<F: ?Sized> {
     fn invoke(self, x: i32) -> i32;
 }
 impl<F: Fn(i32) -> i32> IntoCb<dyn Fn(i32) -> i32> for F {
@@ -2015,7 +2026,7 @@ impl<F: Fn(i32, i32) -> i32> IntoCb<dyn Fn(i32, i32) -> i32> for F {
         self(x, 1)
     }
 }
-fn run_cb<F, A>(f: A, x: i32) -> i32
+fn run_cb<F: ?Sized, A>(f: A, x: i32) -> i32
 where
     A: IntoCb<F>,
 {
@@ -2063,7 +2074,8 @@ fn dbg_fmt(d: &dyn Debug) -> bool {
     format!("{d:?}").len() > 0
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // Default field values in derive(Default)
     let cfg = ConfigDefaults::default();
     let cfg_ok = match cfg.kind {
@@ -2090,7 +2102,7 @@ fn main() -> i32 {
 
     // Entry or_insert_with tuple-container inference
     let mut map = HashMap::new();
-    let entry = map.entry(1i32).or_insert_with(|| (HashSet::default(), Vec::new()));
+    let entry = map.entry(1i32).or_insert_with(|| (HashSet::new(), Vec::new()));
     entry.0.insert(10u32);
     entry.1.push(20u32);
     let map_ok = map.get(&1).is_some_and(|(s, v)| s.contains(&10) && v.len() == 1);
@@ -2105,7 +2117,9 @@ fn main() -> i32 {
     let bin_sl_ok = sl.len() < depth();
 
     // iter::repeat(MiniIdxVec::new()).take(N).collect() with competing OwnedStore::take
+    #[derive(Clone)]
     struct VarIdx;
+    #[derive(Clone)]
     struct FieldIdx;
     let nested_iv: MiniIdxVec<VarIdx, MiniIdxVec<FieldIdx, u32>> =
         iter::repeat(MiniIdxVec::new()).take(3usize).collect();
@@ -2114,7 +2128,7 @@ fn main() -> i32 {
 
     // BTreeMap entry + or_insert_with(Default::default).insert
     let mut bm = BTreeMap::new();
-    bm.entry(2u32).or_insert_with(HashSet::default).insert(99i32);
+    bm.entry(2u32).or_insert_with(HashSet::<i32>::default).insert(99i32);
     let bm_ok = bm.get(&2).is_some_and(|s| s.contains(&99));
 
     if cfg_ok && opt_str_ok && ffi_ok && cb_ok && map_ok && dbg_ok && bin_sl_ok && iv_ok && bm_ok {
@@ -2229,6 +2243,7 @@ enum AsciiByte {
 const BASE_4: [AsciiByte; 4] = [AsciiByte::A, AsciiByte::B, AsciiByte::C, AsciiByte::D];
 
 // 7. BufWriter::drop flush into shared sink
+#[derive(Debug)]
 struct SharedSink(Rc<RefCell<Vec<u8>>>);
 impl Write for SharedSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -2272,7 +2287,8 @@ impl ConsumeVal for &Vec<i32> {
     fn consume_tag(self) -> i32 { 20 + self.len() as i32 }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Cow From impls + no deref-move of droppable Vec
     let pb = PathBuf::from("/tmp/x");
     let cp: Cow<'_, Path> = Cow::from(&pb);
@@ -2439,7 +2455,8 @@ enum AlsoAlignEnum16 { Foo { inner: AlignEnum16 }, Bar }
 
 fn f32_exact() -> f32 { 9007199791611905.0 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Match guard temp drop
     let gl = Some(GuardLock { held: Cell::new(false) });
     let guard_ok = match gl {
@@ -2452,7 +2469,7 @@ fn main() -> i32 {
     let ce = CEnum::Three(String::from("three"), 42);
     let c1 = || { let CEnum::One = ce else { return true; }; false };
     let c2 = || { let CEnum::Two(_x) = ce else { return true; }; false };
-    let c3 = || { let CEnum::Three(s, _) = ce else { return false; }; s == "three" };
+    let c3 = || { let CEnum::Three(s, _) = &ce else { return false; }; s == "three" };
     let closure_ok = c1() && c2() && c3();
 
     // 3. #[repr(i128)] enum eq, ord, and match
@@ -2552,6 +2569,7 @@ fn main() -> i32 {
 fn test_phase24_x86_simd_and_assoc_supertrait_bounds() {
     run_rust_both(
         r#"
+#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 use core::marker::PhantomData;
 use core::ops::Add;
@@ -2698,7 +2716,8 @@ fn partial_array_from_fn<const N: usize>(xs: &[u32]) -> u32 {
     input[0]
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let m: AvxMach<TagA> = AvxMach(PhantomData);
     let base: LaneVec<TagA> = m.vec([11u32, 0, 0, 0]);
     let mach_res = run_mach(m, base); // (11 + 1) + 20 = 32
@@ -2706,6 +2725,9 @@ fn main() -> i32 {
         && find_tools_patterns(2, true, "v2.0") == 23
         && find_tools_patterns(0, false, "v0.5") == 11;
 
+    #[cfg(not(target_arch = "x86_64"))]
+    let simd_ok = true;
+    #[cfg(target_arch = "x86_64")]
     let simd_ok = unsafe {
         _mm256_zeroupper();
         let a = _mm_set_epi32(4, 3, 2, 1);
@@ -2797,7 +2819,7 @@ fn main() -> i32 {
     let mut asm_ref = 0u64;
     if false {
         unsafe {
-            core::arch::asm!("", in(reg) &mut asm_ref, options(nostack, nomem));
+            core::arch::asm!("/* {} */", in(reg) &mut asm_ref, options(nostack, nomem));
         }
     }
     let arr_ok = partial_array_from_fn::<3>(&[10, 20, 12]) == 42;
@@ -2898,7 +2920,8 @@ impl Layout {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let w = f_stamped_if(Out { f32: vec![true, false] }, false);
     let s1 = f_take_slice(vec![10, 20, 12]);
     let names = vec![String::from("hi")];

@@ -436,13 +436,6 @@ pub mod ops {
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub enum Bound<T> {
-        Included(T),
-        Excluded(T),
-        Unbounded,
-    }
-
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub enum ControlFlow<B, C = ()> {
         Continue(C),
         Break(B),
@@ -941,7 +934,7 @@ pub mod ops {
 }
 
 pub mod __fmath {
-    extern "C" {
+    unsafe extern "C" {
         #[link_name = "round"] fn c_round(x: f64) -> f64;
         #[link_name = "roundf"] fn c_roundf(x: f32) -> f32;
         #[link_name = "pow"] fn c_pow(x: f64, y: f64) -> f64;

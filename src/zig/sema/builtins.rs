@@ -2319,6 +2319,16 @@ impl Sema {
 
     pub fn read_comptime_ptr(&self, val: &ComptimeVal, expected_ty: TypeId) -> Option<ComptimeVal> {
         match val {
+            ComptimeVal::Ptr(ComptimePtr::ExternFn(id))
+                if matches!(self.types.get(expected_ty), TypeKind::Fn(_)) =>
+            {
+                Some(ComptimeVal::ExternFn(*id))
+            }
+            ComptimeVal::Ptr(ComptimePtr::Fn(id))
+                if matches!(self.types.get(expected_ty), TypeKind::Fn(_)) =>
+            {
+                Some(ComptimeVal::FnConcrete(*id))
+            }
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
                 let mut p = path.clone();
                 // A pointer to an array within a larger array reads a range of

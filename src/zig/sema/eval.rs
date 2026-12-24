@@ -574,8 +574,17 @@ impl Sema {
         let inferred = self
             .infers_error_set(key.file, fdecl.proto.ret_ty)
             .then(|| {
+                // Inference may analyze a runtime body. An inline argument
+                // pointing into this frame must then be a runtime parameter.
                 let specs: Vec<_> = (args.iter())
-                    .map(|a| (a.ty, (!a.val.holds_runtime()).then(|| a.clone())))
+                    .enumerate()
+                    .map(|(i, a)| {
+                        let known = !a.val.holds_runtime()
+                            && (!a.val.refs_comptime_var(&self.heap)
+                                || fdecl.proto.params.get(i).is_some_and(|p| p.is_comptime)
+                                || self.comptime_only(a.ty));
+                        (a.ty, known.then(|| a.clone()))
+                    })
                     .collect();
                 let (_, _, memo) = self.instance_params(key, &fdecl.proto, &specs, site)?;
                 Some(self.inferred_error_set(&memo, &specs))
@@ -1810,6 +1819,31 @@ impl Sema {
         }
     }
 
+    /// Taking an address within the current initializer must not first
+    /// evaluate the base as a value.
+    fn initializing_root(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &EvalFrame,
+        mut expr: ExprId,
+    ) -> Option<super::InitAddress> {
+        if self.initializing.is_empty() {
+            return None;
+        }
+        loop {
+            match &self.files[file.0 as usize].ast.expr(expr).kind {
+                ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => expr = *base,
+                ExprKind::Ident(name) if frame.lookup(name).is_none() => {
+                    let name = name.clone();
+                    let owner = self.declaring_container(cid, &name)?;
+                    return self.initializing.get(&(owner, name)).copied();
+                }
+                _ => return None,
+            }
+        }
+    }
+
     fn eval_addr_of(
         &mut self,
         file: FileId,
@@ -1842,11 +1876,15 @@ impl Sema {
         if let Some(flow) = self.eval_addr_of_unwrap(file, cid, frame, operand) {
             return flow;
         }
-        if let Some(flow) = self.eval_addr_of_byte(file, cid, frame, operand) {
+        let pending = self.initializing_root(file, cid, frame, operand);
+        if pending.is_none()
+            && let Some(flow) = self.eval_addr_of_byte(file, cid, frame, operand)
+        {
             return flow;
         }
-        if let Some((slot, path, elem_ty, attrs)) =
-            self.resolve_place(file, cid, frame, operand, true)
+        if !matches!(pending, Some(super::InitAddress::Variable { .. }))
+            && let Some((slot, path, elem_ty, attrs)) =
+                self.resolve_place(file, cid, frame, operand, true)
         {
             let ptr_ty = self.types.place_ptr(elem_ty, attrs);
             return EvalFlow::Value(TypedComptime::new(
@@ -2062,8 +2100,9 @@ impl Sema {
                 if frame.lookup(&name).is_some() {
                     return None;
                 }
+                let owner = self.declaring_container(cid, &name)?;
                 if let Some(DeclBinding::Global { id, ty, is_const }) =
-                    self.lookup_lexical(cid, &name)
+                    self.global_place(owner, &name)
                 {
                     return Some((id, 0, ty, global(self, id, is_const)));
                 }
@@ -2089,7 +2128,7 @@ impl Sema {
                 {
                     self.ensure_container_fields(tcid);
                     if let Some(DeclBinding::Global { id, ty, is_const }) =
-                        self.resolve_container_decl(tcid, &name)
+                        self.global_place(tcid, &name)
                     {
                         return Some((id, 0, ty, global(self, id, is_const)));
                     }
@@ -2306,6 +2345,23 @@ impl Sema {
 
     /// The place of the container-level constant `name` of `owner`.
     fn decl_const_place(&mut self, owner: ContainerId, name: &str) -> Option<SlotPlace> {
+        if self.containers[owner.0 as usize].resolving.contains(name) {
+            let key = (owner, name.into());
+            match self.initializing.get(&key).copied() {
+                Some(super::InitAddress::Variable { .. }) => return None,
+                Some(super::InitAddress::Constant { ty, align }) => {
+                    let slot = *self
+                        .decl_const_slots
+                        .entry(key)
+                        .or_insert_with(|| self.heap.alloc_const(ty, ComptimeVal::RuntimeValue));
+                    if let Some(a) = align {
+                        self.heap.set_align(slot, a);
+                    }
+                    return Some((slot, Vec::new(), ty, self.slot_attrs(slot)));
+                }
+                None => {}
+            }
+        }
         match self.resolve_container_decl(owner, name)? {
             DeclBinding::Comptime(v) => {
                 let slot = self.decl_const_slot(owner, name, &v)?;
@@ -3744,7 +3800,7 @@ impl Sema {
         }))
     }
 
-    fn eval_comptime_index(
+    pub(super) fn eval_comptime_index(
         &mut self,
         file: FileId,
         span: Span,
@@ -3893,8 +3949,8 @@ impl Sema {
         };
         // `p[lo..]` of a many-item or C pointer is `p + lo`.
         let many = matches!(self.types.get(base.ty), TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C));
-        if many
-            && matches!(hi, SliceEnd::Len)
+        if (many && matches!(hi, SliceEnd::Len)
+            || to_array && matches!(base.val, ComptimeVal::Int(_)))
             && let Some(lo) = lo_known.filter(|_| !matches!(base.val, ComptimeVal::RuntimeValue))
         {
             return match self.offset_comptime_ptr(&base.val, elem_ty, lo as i128) {

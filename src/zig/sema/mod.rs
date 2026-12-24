@@ -162,6 +162,20 @@ pub(crate) struct EvalSite {
     pub span: Span,
 }
 
+/// The address of a typed declaration can be taken before its value is known.
+#[derive(Clone, Copy)]
+enum InitAddress {
+    Constant {
+        ty: TypeId,
+        align: Option<u64>,
+    },
+    Variable {
+        ty: TypeId,
+        align: Option<u64>,
+        id: Option<GlobalId>,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub enum DeclBinding {
     Comptime(TypedComptime),
@@ -316,6 +330,7 @@ pub struct Sema {
     pub const_slice_globals: BTreeMap<(TypeId, ComptimeKey), GlobalId>,
     /// The constant slot of each container-level constant whose address is taken.
     decl_const_slots: BTreeMap<(ContainerId, String), u32>,
+    initializing: BTreeMap<(ContainerId, String), InitAddress>,
     pub diagnostics: Vec<ZigError>,
     /// Errors raised, including those a failed analysis unit does not report.
     pub reports: usize,
@@ -468,6 +483,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         extern_globals: BTreeMap::new(),
         const_slice_globals: BTreeMap::new(),
         decl_const_slots: BTreeMap::new(),
+        initializing: BTreeMap::new(),
         diagnostics: Vec::new(),
         reports: 0,
         unit_failed: None,
@@ -570,6 +586,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
     }
 
     sema.fill_test_functions();
+    sema.select_weak_exports();
 
     // Zig fails a build that analyzed a `@compileLog`, at the first one,
     // with what each printed.
@@ -1949,7 +1966,20 @@ impl Sema {
                 // The use may be in another file: the report is at the
                 // declaration.
                 let file = self.containers[cid.0 as usize].file;
-                let span = self.files[file.0 as usize].ast.decl(decl_id).span;
+                let decl = self.files[file.0 as usize].ast.decl(decl_id);
+                // A container's identity precedes its tag type, which may name
+                // a declaration in the container being defined.
+                if let DeclKind::Var(v) = &decl.kind
+                    && v.is_const
+                    && let Some(expr) = v.init
+                    && let Some(&ty) = self.container_memo.get(&(file, cid, expr, Vec::new()))
+                {
+                    return Some(DeclBinding::Comptime(TypedComptime::new(
+                        TypeId::TYPE,
+                        ComptimeVal::Type(ty),
+                    )));
+                }
+                let span = decl.span;
                 self.err(
                     file,
                     span,
@@ -1968,6 +1998,9 @@ impl Sema {
                 b
             });
             self.containers[cid.0 as usize].resolving.remove(name);
+            if !self.initializing.is_empty() {
+                self.initializing.remove(&(cid, name.into()));
+            }
             match binding {
                 Some(ref b) => {
                     let resolved = &mut self.containers[cid.0 as usize].resolved;
@@ -2031,7 +2064,7 @@ impl Sema {
     pub fn declaring_container(&mut self, cid: ContainerId, name: &str) -> Option<ContainerId> {
         let mut cur = Some(cid);
         while let Some(c) = cur {
-            if self.resolve_container_decl(c, name).is_some() {
+            if self.container_has_decl(c, name) {
                 return Some(c);
             }
             if self.containers[c.0 as usize].captured.contains_key(name) {
@@ -2182,24 +2215,7 @@ impl Sema {
                         }
                         return None;
                     };
-                    let id = GlobalId(self.hir_globals.len() as u32);
-                    self.hir_globals.push(HirGlobal {
-                        id,
-                        name: vdecl.name.clone(),
-                        link_name: vdecl.name.clone(),
-                        ty,
-                        is_const: vdecl.is_const,
-                        is_threadlocal: vdecl.is_threadlocal,
-                        is_extern: true,
-                        extern_lib: vdecl.extern_lib.clone(),
-                        is_exported: false,
-                        sym: Default::default(),
-                        is_anon: false,
-                        align,
-                        init: HirGlobalInit::Zero,
-                        file,
-                        span: vdecl.span,
-                    });
+                    let id = self.new_variable(file, &vdecl, ty, align);
                     return Some(DeclBinding::Global {
                         id,
                         ty,
@@ -2207,7 +2223,22 @@ impl Sema {
                     });
                 }
 
-                if vdecl.is_const && vdecl.linkage != LinkageKind::Export && !vdecl.is_threadlocal {
+                let constant =
+                    vdecl.is_const && vdecl.linkage != LinkageKind::Export && !vdecl.is_threadlocal;
+                let key = (cid, vdecl.name.clone());
+                if let Some(ty) = explicit_ty {
+                    let place = if constant {
+                        InitAddress::Constant { ty, align }
+                    } else {
+                        InitAddress::Variable {
+                            ty,
+                            align,
+                            id: None,
+                        }
+                    };
+                    self.initializing.insert(key.clone(), place);
+                }
+                if constant {
                     // Container-level `const`: evaluate at comptime
                     if let Some(init_expr) = vdecl.init {
                         let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
@@ -2225,6 +2256,12 @@ impl Sema {
                         }
                         let final_ty = explicit_ty.unwrap_or(cv.ty);
                         let coerced = self.coerce_comptime(file, vdecl.span, cv, final_ty);
+                        if let Some(&slot) = self.decl_const_slots.get(&key) {
+                            self.heap.finish_const(slot, coerced.val.clone());
+                            if let Some(id) = self.heap.const_global(slot) {
+                                self.set_const_init(id, &coerced.val, file, vdecl.span);
+                            }
+                        }
                         // The stated alignment is that of the declaration's
                         // object, which its address points to.
                         if let Some(a) = align
@@ -2262,10 +2299,33 @@ impl Sema {
                             "unable to evaluate comptime expression",
                         );
                     }
-                    // No global stands for a failed initializer, so a later
-                    // resolution reports the failure again.
                     let cv = cv?;
                     let ty = explicit_ty.unwrap_or(cv.ty);
+                    if vdecl.is_const
+                        && vdecl.linkage == LinkageKind::Export
+                        && !vdecl.is_threadlocal
+                        && matches!(self.types.get(ty), TypeKind::Fn(_))
+                    {
+                        if !self.check_export_type(file, vdecl.span, ty) {
+                            return None;
+                        }
+                        let value = self.coerce_comptime(file, vdecl.span, cv, ty);
+                        let target = self.export_definition(file, vdecl.span, &value.val)?;
+                        let section = vdecl.linksection.and_then(|e| {
+                            self.link_section((file, cid), &BTreeMap::new(), e, true)
+                        });
+                        self.register_export(
+                            file,
+                            vdecl.span,
+                            target,
+                            vdecl.name,
+                            HirSymbolOptions {
+                                section,
+                                ..Default::default()
+                            },
+                        );
+                        return Some(DeclBinding::Comptime(value));
+                    }
                     if self.comptime_only(ty) {
                         if vdecl.is_const {
                             let name = self.types.type_name(ty);
@@ -2281,32 +2341,13 @@ impl Sema {
                 };
                 let section = (vdecl.linksection)
                     .and_then(|e| self.link_section((file, cid), &BTreeMap::new(), e, false));
-                let id = GlobalId(self.hir_globals.len() as u32);
-                let link_name = if vdecl.linkage == LinkageKind::Export {
-                    vdecl.name.clone()
-                } else {
-                    format!("__zig_g{}_{}", id.0, vdecl.name)
+                let id = match self.initializing.get(&key) {
+                    Some(InitAddress::Variable { id: Some(id), .. }) => *id,
+                    _ => self.new_variable(file, &vdecl, ty, align),
                 };
-                self.hir_globals.push(HirGlobal {
-                    id,
-                    name: vdecl.name.clone(),
-                    link_name,
-                    ty,
-                    is_const: vdecl.is_const,
-                    is_threadlocal: vdecl.is_threadlocal,
-                    is_extern: false,
-                    extern_lib: None,
-                    is_exported: vdecl.linkage == LinkageKind::Export,
-                    sym: HirSymbolOptions {
-                        section,
-                        ..Default::default()
-                    },
-                    is_anon: false,
-                    align,
-                    init,
-                    file,
-                    span: vdecl.span,
-                });
+                let global = &mut self.hir_globals[id.0 as usize];
+                global.init = init;
+                global.sym.section = section;
                 Some(DeclBinding::Global {
                     id,
                     ty,
@@ -2314,6 +2355,77 @@ impl Sema {
                 })
             }
         }
+    }
+
+    fn new_variable(
+        &mut self,
+        file: FileId,
+        vdecl: &VarDecl,
+        ty: TypeId,
+        align: Option<u64>,
+    ) -> GlobalId {
+        let id = GlobalId(self.hir_globals.len() as u32);
+        let is_extern = vdecl.linkage == LinkageKind::Extern;
+        let is_exported = vdecl.linkage == LinkageKind::Export;
+        let link_name = if is_extern || is_exported {
+            vdecl.name.clone()
+        } else {
+            format!("__zig_g{}_{}", id.0, vdecl.name)
+        };
+        self.hir_globals.push(HirGlobal {
+            id,
+            name: vdecl.name.clone(),
+            link_name,
+            ty,
+            is_const: vdecl.is_const,
+            is_threadlocal: vdecl.is_threadlocal,
+            is_extern,
+            extern_lib: vdecl.extern_lib.clone(),
+            is_exported,
+            sym: Default::default(),
+            is_anon: false,
+            align,
+            init: HirGlobalInit::Zero,
+            file,
+            span: vdecl.span,
+        });
+        id
+    }
+
+    fn global_place(&mut self, cid: ContainerId, name: &str) -> Option<DeclBinding> {
+        if self.containers[cid.0 as usize].resolving.contains(name) {
+            let key = (cid, name.into());
+            if let Some(InitAddress::Variable { ty, align, id }) =
+                self.initializing.get(&key).copied()
+            {
+                let id = match id {
+                    Some(id) => id,
+                    None => {
+                        let container = &self.containers[cid.0 as usize];
+                        let file = container.file;
+                        let (decl, _) = *container.decls_by_name.get(name)?;
+                        let DeclKind::Var(v) =
+                            self.files[file.0 as usize].ast.decl(decl).kind.clone()
+                        else {
+                            return None;
+                        };
+                        let id = self.new_variable(file, &v, ty, align);
+                        self.initializing.insert(
+                            key,
+                            InitAddress::Variable {
+                                ty,
+                                align,
+                                id: Some(id),
+                            },
+                        );
+                        id
+                    }
+                };
+                let is_const = self.hir_globals[id.0 as usize].is_const;
+                return Some(DeclBinding::Global { id, ty, is_const });
+            }
+        }
+        self.resolve_container_decl(cid, name)
     }
 
     fn analyze_container_exports(&mut self, cid: ContainerId) {
@@ -2493,6 +2605,19 @@ impl Sema {
         self.hir_tests.push(HirTest { name, fqn, fn_id });
     }
 
+    fn field_uses_open_decl(&self, cid: ContainerId) -> bool {
+        let owner = &self.containers[cid.0 as usize];
+        if owner.fields_resolved || owner.resolving.is_empty() {
+            return false;
+        }
+        let ast = &self.files[owner.file.0 as usize].ast;
+        let names: Vec<_> = owner.resolving.iter().map(String::as_str).collect();
+        owner.members.iter().any(|m| match m {
+            ContainerMember::Field(f) => f.ty.is_some_and(|e| ast.mentions(e, &names)),
+            _ => false,
+        })
+    }
+
     /// The type of a function with prototype `proto`. A parameter declared
     /// `anytype` or whose type names an earlier parameter, and a return type
     /// that names a parameter, are [`TypeId::GENERIC`], as Zig decides them
@@ -2521,7 +2646,14 @@ impl Sema {
                 ParamType::Expr(e) => self.eval_type_expr(file, cid, env, e)?,
                 ParamType::Anytype => TypeId::GENERIC,
             };
-            if i < 32 && (p.is_comptime || pt != TypeId::GENERIC && self.comptime_only(pt)) {
+            // A function type can be a field's type through a pointer and take
+            // its owner by value. Forming it does not require the owner's layout.
+            let owner = key.is_none()
+                && self.types.container_id_of(pt) == Some(cid)
+                && self.field_uses_open_decl(cid);
+            if i < 32
+                && (p.is_comptime || pt != TypeId::GENERIC && !owner && self.comptime_only(pt))
+            {
                 comptime_params |= 1 << i;
             }
             if i < 32 && p.is_noalias {
@@ -4716,7 +4848,6 @@ impl Sema {
             .read_slot(slot)
             .cloned()
             .unwrap_or(ComptimeVal::Undef);
-        let (bytes, relocs) = self.serialize_value(ty, &val, file, span);
         let gid = GlobalId(self.hir_globals.len() as u32);
         let name = format!("__zig_const_{}", gid.0);
         // A declaration is its own object; any other constant may share one.
@@ -4734,12 +4865,22 @@ impl Sema {
             sym: Default::default(),
             is_anon,
             align: self.heap.slot_align(slot),
-            init: HirGlobalInit::Bytes { bytes, relocs },
+            init: HirGlobalInit::Zero,
             file,
             span,
         });
+        // Relocations in the initializer may point back to this slot.
         self.heap.set_const_global(slot, gid);
+        if !matches!(val, ComptimeVal::RuntimeValue) {
+            self.set_const_init(gid, &val, file, span);
+        }
         gid
+    }
+
+    fn set_const_init(&mut self, id: GlobalId, val: &ComptimeVal, file: FileId, span: Span) {
+        let ty = self.hir_globals[id.0 as usize].ty;
+        let (bytes, relocs) = self.serialize_value(ty, val, file, span);
+        self.hir_globals[id.0 as usize].init = HirGlobalInit::Bytes { bytes, relocs };
     }
 
     /// `val` of type `ty` as bytes and relocations, each constant it points

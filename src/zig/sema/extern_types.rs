@@ -171,6 +171,21 @@ impl Sema {
         true
     }
 
+    pub(super) fn check_export_type(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
+        self.ensure_fields(ty);
+        let Some(notes) = self.not_extern(ty, ExternPos::Other) else {
+            return true;
+        };
+        let msg = format!("unable to export type `{}`", self.types.type_name(ty));
+        self.err_with_notes(
+            file,
+            span,
+            &msg,
+            notes.into_iter().map(|n| (span, n)).collect(),
+        );
+        false
+    }
+
     /// Why `ty` may not appear at `pos`: Zig's notes, none when it may.
     fn not_extern(&self, ty: TypeId, pos: ExternPos) -> Option<Vec<String>> {
         let t = &self.types;

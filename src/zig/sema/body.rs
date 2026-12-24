@@ -2150,10 +2150,9 @@ impl<'a> FnAnalyzer<'a> {
                     return;
                 }
                 self.comptime_field_read = None;
-                let lhs_hir = self.check_expr(*lhs, None);
-                let lhs_span = self.sema.files[self.file.0 as usize].ast.expr(*lhs).span;
-                if let Some((_, field)) =
-                    (self.comptime_field_read.take()).filter(|(fspan, _)| *fspan == lhs_span)
+                let lhs_hir = self.check_place_expr(*lhs, None);
+                if let Some((at, field)) = self.comptime_field_read.take()
+                    && let Some(field) = self.comptime_field_part(*lhs, at, field)
                 {
                     self.store_comptime_field(*op, *rhs, field, span);
                     return;
@@ -3170,30 +3169,13 @@ impl<'a> FnAnalyzer<'a> {
             // A container-level constant is one object, as Zig's `decl_ref`:
             // its places are in the global its comptime address lowers to.
             let decl_root = self.const_decl_place_root(operand);
-            let inner = match (
-                decl_root,
-                self.sema.files[self.file.0 as usize]
-                    .ast
-                    .expr(operand)
-                    .clone(),
-            ) {
-                (Some((root, slot)), _) if root == operand => self.decl_place_hir(slot, span),
-                (root, expr) => {
+            let inner = match decl_root {
+                Some((root, slot)) if root == operand => self.decl_place_hir(slot, span),
+                root => {
                     if let Some((root, slot)) = root {
                         self.decl_places.insert(root, slot);
                     }
-                    let inner = match expr {
-                        Expr {
-                            kind:
-                                ExprKind::Field {
-                                    base,
-                                    name,
-                                    name_at,
-                                },
-                            span: fspan,
-                        } => self.check_field_as(base, (&name, name_at), inner_target, fspan, true),
-                        _ => self.check_expr(operand, inner_target),
-                    };
+                    let inner = self.check_place_expr(operand, inner_target);
                     if let Some((root, _)) = root {
                         self.decl_places.remove(&root);
                     }
@@ -4624,11 +4606,16 @@ impl<'a> FnAnalyzer<'a> {
         // A comptime-known RHS that decides `and` or `or` makes the result
         // comptime-known, as Zig's `zirBoolBr` does.
         let decided = match hop {
-            HirBinOp::LogAnd => Some(false),
-            HirBinOp::LogOr => Some(true),
+            HirBinOp::LogAnd if known_bool(&r) == Some(false) => Some(false),
+            HirBinOp::LogOr if known_bool(&r) == Some(true) => Some(true),
+            HirBinOp::Eq | HirBinOp::Ne
+                if matches!(self.sema.types.get(pty), TypeKind::Enum(_))
+                    && one_possible_value(&self.sema.types, pty).is_some() =>
+            {
+                Some(matches!(hop, HirBinOp::Eq))
+            }
             _ => None,
-        }
-        .filter(|&b| known_bool(&r) == Some(b));
+        };
         let e = HirExpr {
             kind: HirExprKind::Binary {
                 op: hop,
@@ -5671,6 +5658,22 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         self.check_field_as(base_expr, name, target_ty, span, false)
+    }
+
+    /// A store and an address both need the field's place even when its
+    /// type has just one possible value.
+    fn check_place_expr(&mut self, expr: ExprId, target: Option<TypeId>) -> HirExpr {
+        let e = self.sema.files[self.file.0 as usize].ast.expr(expr);
+        if let ExprKind::Field {
+            base,
+            name,
+            name_at,
+        } = e.kind.clone()
+        {
+            self.check_field_as(base, (&name, name_at), target, e.span, true)
+        } else {
+            self.check_expr(expr, target)
+        }
     }
 
     /// `base.fname`; as a `place` (the operand of `&`) a field with run-time
@@ -12720,6 +12723,52 @@ impl<'a> FnAnalyzer<'a> {
             },
             ty: ret_ty,
             span,
+        }
+    }
+
+    /// The part of a comptime field a store selects, stopping at a pointer.
+    fn comptime_field_part(
+        &mut self,
+        lhs: ExprId,
+        at: Span,
+        field: TypedComptime,
+    ) -> Option<TypedComptime> {
+        let expr = self.sema.files[self.file.0 as usize].ast.expr(lhs).clone();
+        if expr.span == at {
+            return Some(field);
+        }
+        match expr.kind {
+            ExprKind::Index { base, index } => {
+                let value = self.comptime_field_part(base, at, field)?;
+                if !matches!(
+                    self.sema.types.get(value.ty),
+                    TypeKind::Array(_) | TypeKind::Vector(_)
+                ) {
+                    return None;
+                }
+                let i = self
+                    .eval_comptime_checked(index, Some(TypeId::USIZE), expr.span)?
+                    .as_usize()?;
+                match self
+                    .sema
+                    .eval_comptime_index(self.file, expr.span, value, i)
+                {
+                    super::eval::EvalFlow::Value(v) => Some(v),
+                    _ => None,
+                }
+            }
+            ExprKind::Field { base, name, .. } => {
+                let value = self.comptime_field_part(base, at, field)?;
+                if !matches!(
+                    self.sema.types.get(value.ty),
+                    TypeKind::Struct(_) | TypeKind::Union(_)
+                ) {
+                    return None;
+                }
+                self.sema
+                    .eval_comptime_field_access(self.file, self.cid, value, &name, expr.span)
+            }
+            _ => None,
         }
     }
 

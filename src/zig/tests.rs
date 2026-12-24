@@ -14963,6 +14963,237 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn typed_declarations_can_point_to_their_own_storage() {
+    run_zig_both(
+        r#"
+const Node = struct {
+    next: *const @This(),
+    value: u8,
+
+    const first: @This() = .{ .next = &second, .value = 20 };
+    const second: @This() = .{ .next = &first, .value = 22 };
+};
+const Ring = struct {
+    next: *@This(),
+    value: u8,
+
+    var root: @This() = .{ .next = &root, .value = 0 };
+};
+const Fixed = struct { data: [2]u8, at: *const u8 };
+const fixed: Fixed = .{ .data = .{ 3, 4 }, .at = &fixed.data[1] };
+const Mutable = struct { data: [2]u8, at: *u8 };
+var mutable: Mutable = .{ .data = .{ 3, 4 }, .at = &mutable.data[1] };
+comptime {
+    if (Node.first.next.next != &Node.first) @compileError("identity");
+    if (Node.second.next.value != 20) @compileError("value");
+}
+pub fn main() u8 {
+    if (Node.first.next != &Node.second) return 1;
+    if (Ring.root.next != &Ring.root) return 2;
+    if (fixed.at.* != 4) return 3;
+    mutable.at.* = 5;
+    if (mutable.data[1] != 5) return 4;
+    Ring.root.next.next.value = Node.first.value;
+    return Ring.root.value + Node.first.next.value;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_typed_declaration_cannot_read_its_own_initial_value() {
+    for (init, msg) in [
+        ("bad", "cyclic dependency"),
+        ("(&bad).*", "unable to resolve comptime value"),
+    ] {
+        let src = alloc::format!("const bad: u8 = {init};\npub fn main() u8 {{ return bad; }}");
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(msg)),
+            "{}",
+            format_errors(&src, &errs)
+        );
+    }
+}
+
+#[test]
+fn a_strong_constant_export_binds_the_extern_reference() {
+    run_zig_both(
+        r#"
+const Values = struct { const answer: u8 = 40; };
+const before: u8 = 1;
+const after: u8 = 2;
+comptime {
+    @export(&before, .{ .name = "choice", .linkage = .weak });
+    @export(&Values.answer, .{ .name = "choice" });
+    @export(&after, .{ .name = "choice", .linkage = .weak });
+    @export(&@as(u8, 2), .{ .name = "extra" });
+}
+pub fn main() u8 {
+    if (&before == &Values.answer or &after == &Values.answer) return 1;
+    return @extern(*const u8, .{ .name = "choice" }).* + @extern(*const u8, .{ .name = "extra" }).*;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn an_export_needs_an_extern_type_and_a_unique_strong_name() {
+    for (src, msg) in [
+        (
+            "fn f() u8 { return 1; } export const bad = f;",
+            "unable to export type `fn () u8`",
+        ),
+        (
+            r#"
+const a: u8 = 1;
+const b: u8 = 2;
+comptime {
+    @export(&a, .{ .name = "duplicate" });
+    @export(&b, .{ .name = "duplicate" });
+}
+"#,
+            "exported symbol collision: duplicate",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message == msg),
+            "{}",
+            format_errors(src, &errs)
+        );
+    }
+}
+
+#[test]
+fn an_exported_function_alias_can_be_passed_by_value() {
+    run_zig_both(
+        r#"
+fn implementation() callconv(.c) u8 { return 42; }
+export const alias = implementation;
+fn call(f: fn () callconv(.c) u8) u8 { return f(); }
+pub fn main() u8 {
+    return call(@extern(*const fn () callconv(.c) u8, .{ .name = "alias" }).*);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_bounded_slice_of_an_integer_address_preserves_its_qualifiers() {
+    run_zig_both(
+        r#"
+const ptr = @as([*]volatile u16, @ptrFromInt(4096))[3..9];
+pub fn main() u8 {
+    if (@TypeOf(ptr) != *volatile [6]u16) return 1;
+    if (@intFromPtr(ptr) != 4102) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_container_can_appear_in_its_tag_type_or_a_function_pointer_field() {
+    run_zig_both(
+        r#"
+const E = enum(E.Tag) {
+    const Tag = u16;
+    only = 42,
+};
+const S = struct {
+    const Callback = ?*const fn (@This()) void;
+    cb: Callback,
+};
+pub fn main() u8 {
+    const cb: S.Callback = null;
+    const s = S{ .cb = cb };
+    if (s.cb != null or @sizeOf(E) != 2) return 1;
+    var value: extern struct { tag: E } = undefined;
+    value.tag = .only;
+    const bits: *const u16 = @ptrCast(&value);
+    return @intCast(bits.*);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_singleton_enum_comparison_preserves_the_operands_effects() {
+    run_zig_both(
+        r#"
+const E = enum { only };
+fn make(p: *u8) E { p.* += 1; return .only; }
+pub fn main() u8 {
+    var n: u8 = 40;
+    if (make(&n) != make(&n)) @compileError("unreachable");
+    return n;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_store_to_a_part_of_a_comptime_field_checks_its_value() {
+    let src = r#"
+const Item = struct { n: u8 };
+const Fixed = struct {
+    comptime a: [2]u8 = .{1, 2},
+    comptime item: Item = .{ .n = 42 },
+};
+pub fn main() u8 {
+    var v: Fixed = .{};
+    v.a[0] = 1;
+    v.item.n = 42;
+    return v.item.n;
+}
+"#;
+    run_zig_both(src, 42);
+    for part in ["v.a[0] = 1", "v.item.n = 42"] {
+        let bad = src.replace(part, &part.replace('=', "= 1 +"));
+        let errs = compile_errors(&bad);
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("does not match the default value")),
+            "{}",
+            format_errors(&bad, &errs)
+        );
+    }
+}
+
+#[test]
+fn an_inline_error_union_call_can_compare_comptime_variable_addresses() {
+    run_zig_both(
+        r#"
+fn check(comptime T: type, x: T, y: T) !void {
+    if (x != y) return error.Different;
+}
+inline fn compare(x: anytype, y: anytype) !void {
+    return check(@TypeOf(x,y), x, y);
+}
+fn testPtr() !void {
+    const S = struct { pad: void = {}, x: u8 };
+    var item = S{ .x = 42 };
+    const ptr: *S = @fieldParentPtr("pad", &item.pad);
+    try compare(&item, ptr);
+}
+pub fn main() u8 {
+    comptime testPtr() catch @compileError("unexpected");
+    testPtr() catch return 1;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 /// A function or variable `@export` names is reached through an `extern`
 /// declaration of that name.
 #[test]

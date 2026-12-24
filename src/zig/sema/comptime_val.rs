@@ -37,6 +37,11 @@ pub enum ComptimePathStep {
     },
     /// The value as the only element of an array: where `*T` coerced to `*[1]T`.
     Single,
+    /// The same comptime-only elements, grouped in arrays of type `ty`.
+    Reshape {
+        start: usize,
+        ty: TypeId,
+    },
     /// The bytes of the value at `byte_offset`, read as a `ty`: where a
     /// pointer was cast to another element type.
     View {
@@ -541,6 +546,20 @@ impl ComptimeHeap {
         self.consts.insert(slot, Some(gid));
     }
 
+    /// A pointer's position in a slot, including an anonymous constant that
+    /// acquired a slot when a cast took a view of it.
+    pub(super) fn pointer_place(&self, types: &TypeTable, ptr: &ComptimePtr) -> Option<(u32, i64)> {
+        match ptr {
+            ComptimePtr::Slot { slot, path, offset } => {
+                Some((*slot, self.place_offset(types, *slot, path, *offset)?))
+            }
+            ComptimePtr::Const { val, ty } => {
+                Some((*self.const_slots.get(&(*ty, val.to_key()))?, 0))
+            }
+            _ => None,
+        }
+    }
+
     /// The byte offset from the start of `slot` of the place `path` and
     /// then `offset` elements reach, when the layout fixes one.
     pub fn place_offset(
@@ -551,6 +570,7 @@ impl ComptimeHeap {
         offset: usize,
     ) -> Option<i64> {
         let mut ty = self.slot_ty(slot)?;
+        let (path, _) = resolve_single(path)?;
         let mut at = 0u64;
         let elem_of = |ty| match types.get(ty) {
             TypeKind::Array(a) => Some(a.child),
@@ -559,37 +579,47 @@ impl ComptimeHeap {
             }
             _ => None,
         };
-        for step in path {
+        for step in &path {
             (ty, at) = match (step, types.get(ty)) {
+                (ComptimePathStep::View { byte_offset, ty }, _) => {
+                    (*ty, at.checked_add(*byte_offset as u64)?)
+                }
                 (ComptimePathStep::Field(i), TypeKind::Struct(st))
                     if st.layout != ContainerLayout::Packed =>
                 {
                     let f = st.fields.get(*i)?;
-                    (f.ty, at + f.offset)
+                    (f.ty, at.checked_add(f.offset)?)
                 }
                 (ComptimePathStep::Field(i), TypeKind::Union(u)) => {
-                    (u.fields.get(*i)?.ty, at + u.payload_offset)
+                    (u.fields.get(*i)?.ty, at.checked_add(u.payload_offset)?)
                 }
                 (ComptimePathStep::Index(i), _) => {
                     let e = elem_of(ty)?;
-                    (e, at + *i as u64 * types.size_of(e))
+                    (
+                        e,
+                        at.checked_add((*i as u64).checked_mul(types.size_of(e))?)?,
+                    )
                 }
                 // A range is last; `offset` counts its elements.
                 (ComptimePathStep::Range { start, .. }, _) => {
                     let e = elem_of(ty)?;
-                    let at = at + (*start + offset) as u64 * types.size_of(e);
+                    let i = start.checked_add(offset)? as u64;
+                    let at = at.checked_add(i.checked_mul(types.size_of(e))?)?;
                     return i64::try_from(at).ok();
                 }
                 (ComptimePathStep::Payload, TypeKind::Optional(c)) => (*c, at),
-                (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => {
-                    (*payload, at + types.error_union_payload_offset(*payload))
-                }
-                (ComptimePathStep::Single, _) => (ty, at),
+                (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => (
+                    *payload,
+                    at.checked_add(types.error_union_payload_offset(*payload))?,
+                ),
                 _ => return None,
             };
         }
-        let elem = elem_of(ty).map_or(0, |e| types.size_of(e));
-        i64::try_from(at + offset as u64 * elem).ok()
+        if offset != 0 {
+            let elem = types.size_of(elem_of(ty).unwrap_or(ty));
+            at = at.checked_add((offset as u64).checked_mul(elem)?)?;
+        }
+        i64::try_from(at).ok()
     }
 
     /// Begins a speculative evaluation, ended by [`Self::end_speculation`].
@@ -667,6 +697,10 @@ impl ComptimeHeap {
     ) -> Option<ComptimeVal> {
         let (mut cur, mut ty) = (root, ty);
         for (i, step) in path.iter().enumerate() {
+            if let ComptimePathStep::Reshape { start, ty: dest } = *step {
+                let view = reshape(types, ty, cur, start, dest, None)?;
+                return self.read_in(types, &view, dest, &path[i + 1..]);
+            }
             if let ComptimePathStep::View {
                 byte_offset,
                 ty: vty,
@@ -787,28 +821,39 @@ impl ComptimeHeap {
         path: &[ComptimePathStep],
         val: ComptimeVal,
     ) -> bool {
-        let Some(at) = (path.iter()).position(|s| matches!(s, ComptimePathStep::View { .. }))
-        else {
+        let Some(at) = path.iter().position(|s| {
+            matches!(
+                s,
+                ComptimePathStep::View { .. } | ComptimePathStep::Reshape { .. }
+            )
+        }) else {
             return write_path_rec(types, cur, ty, path, val);
-        };
-        let ComptimePathStep::View {
-            byte_offset,
-            ty: vty,
-        } = path[at]
-        else {
-            return false;
         };
         let (prefix, rest) = (&path[..at], &path[at + 1..]);
         let Some(region) = self.read_in(types, cur, ty, prefix) else {
             return false;
         };
         let region_ty = (prefix.iter()).fold(ty, |t, s| step_type(types, t, s).unwrap_or(t));
-        let Some(mut view) = self.view_of(types, &region, region_ty, byte_offset, vty) else {
+        let Some(vty) = step_type(types, region_ty, &path[at]) else {
+            return false;
+        };
+        let Some(mut view) = self.read_in(types, &region, region_ty, &path[at..=at]) else {
             return false;
         };
         if !self.write_in(types, &mut view, vty, rest, val) {
             return false;
         }
+        let byte_offset = match path[at] {
+            ComptimePathStep::Reshape { start, .. } => {
+                let Some(region) = reshape(types, region_ty, &region, start, vty, Some(&view))
+                else {
+                    return false;
+                };
+                return write_path_rec(types, cur, ty, prefix, region);
+            }
+            ComptimePathStep::View { byte_offset, .. } => byte_offset,
+            _ => return false,
+        };
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
         let mut patch = Vec::new();
         if serialize_comptime(types, self, region_ty, &region, &mut bytes, &mut relocs).is_none()
@@ -832,10 +877,85 @@ impl ComptimeHeap {
     }
 }
 
+/// The common element type under nested arrays and the number of those
+/// elements. A comptime-only element still occupies a position.
+pub(super) fn array_shape(types: &TypeTable, mut ty: TypeId) -> Option<(TypeId, usize)> {
+    let mut n = 1usize;
+    while let TypeKind::Array(a) = types.get(ty) {
+        n = n.checked_mul(usize::try_from(a.len).ok()?)?;
+        ty = a.child;
+    }
+    Some((ty, n))
+}
+
+fn collect_elements<'a>(
+    types: &TypeTable,
+    ty: TypeId,
+    v: &'a ComptimeVal,
+    values: &mut Vec<&'a ComptimeVal>,
+) -> Option<()> {
+    match (types.get(ty), v) {
+        (TypeKind::Array(a), ComptimeVal::Array(vs)) if vs.len() as u64 == a.len => {
+            for val in vs {
+                collect_elements(types, a.child, val, values)?;
+            }
+        }
+        (TypeKind::Array(_), _) => return None,
+        _ => values.push(v),
+    }
+    Some(())
+}
+
+fn shape_elements<'a>(
+    types: &TypeTable,
+    ty: TypeId,
+    values: &mut impl Iterator<Item = &'a ComptimeVal>,
+) -> Option<ComptimeVal> {
+    let TypeKind::Array(a) = types.get(ty) else {
+        return values.next().cloned();
+    };
+    let mut out = Vec::new();
+    for _ in 0..a.len {
+        out.push(shape_elements(types, a.child, values)?);
+    }
+    Some(ComptimeVal::Array(out))
+}
+
+/// An array of comptime-only elements has no byte image. Read and write it
+/// in element order when a pointer gives it different dimensions.
+fn reshape(
+    types: &TypeTable,
+    region_ty: TypeId,
+    region: &ComptimeVal,
+    start: usize,
+    view_ty: TypeId,
+    patch: Option<&ComptimeVal>,
+) -> Option<ComptimeVal> {
+    let mut values = Vec::new();
+    collect_elements(types, region_ty, region, &mut values)?;
+    let (base, _) = array_shape(types, region_ty)?;
+    let (other, n) = array_shape(types, view_ty)?;
+    if n == 0 || base != other {
+        return None;
+    }
+    let part = values.get_mut(start..start.checked_add(n)?)?;
+    if let Some(v) = patch {
+        let mut changed = Vec::new();
+        collect_elements(types, view_ty, v, &mut changed)?;
+        if changed.len() != part.len() {
+            return None;
+        }
+        part.copy_from_slice(&changed);
+        shape_elements(types, region_ty, &mut values.into_iter())
+    } else {
+        shape_elements(types, view_ty, &mut part.iter().copied())
+    }
+}
+
 /// The type of the part of a `ty` value that `step` selects.
 fn step_type(types: &TypeTable, ty: TypeId, step: &ComptimePathStep) -> Option<TypeId> {
     Some(match (types.get(ty), step) {
-        (_, ComptimePathStep::View { ty, .. }) => *ty,
+        (_, ComptimePathStep::View { ty, .. } | ComptimePathStep::Reshape { ty, .. }) => *ty,
         (TypeKind::Struct(s), ComptimePathStep::Field(i)) => s.fields.get(*i)?.ty,
         (TypeKind::Union(u), ComptimePathStep::Field(i)) => u.fields.get(*i)?.ty,
         (TypeKind::Pointer(p), ComptimePathStep::Field(1)) if p.size == PtrSize::Slice => {

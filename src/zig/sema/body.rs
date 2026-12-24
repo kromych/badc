@@ -1333,6 +1333,16 @@ impl<'a> FnAnalyzer<'a> {
         )
     }
 
+    fn points_to_comptime_data(&self, ty: TypeId) -> bool {
+        let t = &self.sema.types;
+        match t.get(ty) {
+            TypeKind::Pointer(p) if !matches!(t.get(p.child), TypeKind::Fn(_)) => {
+                t.is_comptime_only(p.child)
+            }
+            _ => false,
+        }
+    }
+
     fn local_has_comptime_field(&self, expr_id: ExprId) -> bool {
         let ExprKind::Ident(n) = &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind
         else {
@@ -2004,6 +2014,7 @@ impl<'a> FnAnalyzer<'a> {
                 // Comptime-only, or referring to a comptime variable: no run-time value.
                 if let Some(ref cv) = ct_val
                     && ((explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
+                        || self.points_to_comptime_data(cv.ty)
                         || cv.val.refs_comptime_var(&self.sema.heap))
                 {
                     let c = match explicit_ty {
@@ -4455,7 +4466,10 @@ impl<'a> FnAnalyzer<'a> {
     /// `analyzeArithmetic` resolves it to size them.
     fn ptr_offset(&mut self, op: HirBinOp, ptr: HirExpr, n: HirExpr, span: Span) -> HirExpr {
         self.sema.ensure_pointee_layout(ptr.ty);
-        let ty = ptr.ty;
+        let index = self
+            .const_value(&n)
+            .and_then(|v| u64::try_from(v.as_int()?).ok());
+        let ty = self.sema.types.offset_ptr(ptr.ty, index);
         let n = self.coerce_hir(n, TypeId::USIZE);
         HirExpr {
             kind: HirExprKind::Binary {
@@ -6129,8 +6143,7 @@ impl<'a> FnAnalyzer<'a> {
                     "sentinel-terminated slicing of many-item pointer must match existing sentinel";
                 self.sema.err(self.file, span, msg);
             }
-            let attrs = self.sema.types.elem_place(attrs, elem_ty, ct_start);
-            let ty = (self.sema.types).attrs_ptr(p.size, elem_ty, attrs, p.sentinel);
+            let ty = self.sema.types.offset_ptr(base_ty, ct_start);
             return self.advance_ptr(base_ptr, lo, elem_ty, ty, span);
         }
 
@@ -13445,6 +13458,21 @@ impl<'a> FnAnalyzer<'a> {
         if matches!(expr.kind, HirExprKind::Undef) && !self.sema.wraps_payload(expr.ty, dst_ty) {
             return HirExpr {
                 kind: HirExprKind::Undef,
+                ty: dst_ty,
+                span,
+            };
+        }
+
+        // Keep the operand's load width when an integer becomes a C pointer.
+        if self.sema.types.is_c_ptr(dst_ty)
+            && matches!(self.sema.types.get(expr.ty), TypeKind::Int { .. })
+        {
+            self.sema.ensure_pointee_layout(dst_ty);
+            return HirExpr {
+                kind: HirExprKind::Cast {
+                    kind: HirCastKind::PtrFromInt,
+                    operand: Box::new(expr),
+                },
                 ty: dst_ty,
                 span,
             };

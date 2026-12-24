@@ -7,23 +7,23 @@ pub mod borrow {
         fn borrow_mut(&mut self) -> &mut Borrowed;
     }
 
-    impl<T: ?Sized> Borrow<T> for T {
+    const impl<T: ?Sized> Borrow<T> for T {
         #[inline]
         fn borrow(&self) -> &T { self }
     }
-    impl<T: ?Sized> Borrow<T> for &T {
+    const impl<T: ?Sized> Borrow<T> for &T {
         #[inline]
         fn borrow(&self) -> &T { &**self }
     }
-    impl<T: ?Sized> Borrow<T> for &mut T {
+    const impl<T: ?Sized> Borrow<T> for &mut T {
         #[inline]
         fn borrow(&self) -> &T { &**self }
     }
-    impl<T: ?Sized> BorrowMut<T> for T {
+    const impl<T: ?Sized> BorrowMut<T> for T {
         #[inline]
         fn borrow_mut(&mut self) -> &mut T { self }
     }
-    impl<T: ?Sized> BorrowMut<T> for &mut T {
+    const impl<T: ?Sized> BorrowMut<T> for &mut T {
         #[inline]
         fn borrow_mut(&mut self) -> &mut T { &mut **self }
     }
@@ -38,6 +38,19 @@ pub mod borrow {
     impl<T: ?Sized> Borrow<T> for crate::boxed::Box<T> {
         #[inline]
         fn borrow(&self) -> &T { unsafe { &*self.__ptr } }
+    }
+
+    impl BorrowMut<str> for crate::string::String {
+        #[inline]
+        fn borrow_mut(&mut self) -> &mut str { self.as_mut_str() }
+    }
+    impl<T> BorrowMut<[T]> for crate::vec::Vec<T> {
+        #[inline]
+        fn borrow_mut(&mut self) -> &mut [T] { self.as_mut_slice() }
+    }
+    impl<T: ?Sized> BorrowMut<T> for crate::boxed::Box<T> {
+        #[inline]
+        fn borrow_mut(&mut self) -> &mut T { unsafe { &mut *self.__ptr } }
     }
 
     pub trait ToOwned {
@@ -594,7 +607,7 @@ pub mod string {
         }
     }
 
-    impl crate::default::Default for String {
+    const impl crate::default::Default for String {
         fn default() -> String {
             String::new()
         }
@@ -993,7 +1006,7 @@ pub mod rc {
         }
     }
 
-    __shared_pointer!(Rc, RcInner, __rc_ptr, __RcCount);
+    __shared_pointer!(Rc, RcInner, __rc_ptr, __RcCount, dyn crate::any::Any);
 }
 
 #[cfg(not(badc_next))]
@@ -1052,10 +1065,10 @@ impl char {
     pub const fn to_ascii_uppercase(&self) -> char {
         if self.is_ascii_lowercase() { ((*self as u8) - 32) as char } else { *self }
     }
-    pub fn make_ascii_lowercase(&mut self) {
+    pub const fn make_ascii_lowercase(&mut self) {
         *self = self.to_ascii_lowercase();
     }
-    pub fn make_ascii_uppercase(&mut self) {
+    pub const fn make_ascii_uppercase(&mut self) {
         *self = self.to_ascii_uppercase();
     }
     pub const fn eq_ignore_ascii_case(&self, other: &char) -> bool {
@@ -1138,7 +1151,7 @@ impl char {
     pub const fn len_utf16(self) -> usize {
         if (self as u32) < 0x10000 { 1 } else { 2 }
     }
-    pub fn encode_utf16(self, dst: &mut [u16]) -> &mut [u16] {
+    pub const fn encode_utf16(self, dst: &mut [u16]) -> &mut [u16] {
         let code = self as u32;
         if code < 0x10000 {
             dst[0] = code as u16;
@@ -1170,7 +1183,7 @@ impl char {
     pub const fn is_digit(self, radix: u32) -> bool {
         self.to_digit(radix).is_some()
     }
-    pub fn encode_utf8(self, dst: &mut [u8]) -> &mut str {
+    pub const fn encode_utf8(self, dst: &mut [u8]) -> &mut str {
         let c = self as u32;
         let n: usize = if c < 0x80 {
             dst[0] = c as u8;
@@ -1246,10 +1259,10 @@ impl u8 {
     pub const fn to_ascii_uppercase(&self) -> u8 {
         if self.is_ascii_lowercase() { *self - 32 } else { *self }
     }
-    pub fn make_ascii_lowercase(&mut self) {
+    pub const fn make_ascii_lowercase(&mut self) {
         *self = self.to_ascii_lowercase();
     }
-    pub fn make_ascii_uppercase(&mut self) {
+    pub const fn make_ascii_uppercase(&mut self) {
         *self = self.to_ascii_uppercase();
     }
     pub const fn eq_ignore_ascii_case(&self, other: &u8) -> bool {

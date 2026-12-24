@@ -15,7 +15,7 @@ mod files;
 mod format_args;
 mod item;
 mod locals;
-mod old_bounds;
+mod old_checker;
 mod pat;
 mod path;
 mod scan;
@@ -106,7 +106,6 @@ pub struct ParseEnv<'a> {
     macro_sites: RefCell<BTreeMap<MacroId, TextScope>>,
     /// The number of locals that have a name of their own in the syntax tree.
     aliases: Cell<u32>,
-    /// The names with which paths in the files of the crate begin.
     path_roots: RefCell<BTreeSet<String>>,
     errors: RefCell<Vec<RustError>>,
 }
@@ -145,8 +144,7 @@ impl<'a> ParseEnv<'a> {
         self.streams.get()
     }
 
-    /// The names with which paths in the parsed files begin. Other crates are among them, and so
-    /// are modules and types.
+    /// See `Crate::path_roots`.
     pub fn path_roots(&self) -> BTreeSet<String> {
         self.path_roots.borrow().clone()
     }
@@ -168,7 +166,13 @@ impl<'a> ParseEnv<'a> {
         let parsed = parser.parse_file();
         let mut errors = self.errors.take();
         match parsed {
-            Ok(krate) if errors.is_empty() => return Ok(krate),
+            Ok((attrs, items)) if errors.is_empty() => {
+                return Ok(Crate {
+                    attrs,
+                    items,
+                    path_roots: self.path_roots(),
+                });
+            }
             Ok(_) => {}
             Err(e) => errors.push(e),
         }
@@ -517,7 +521,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn expand_user_macro(
         &self,
         def: &MacroDef,
-        args: &[Token],
+        input: macros::Input<'_>,
         at: CallSite,
     ) -> Result<Vec<Token>, RustError> {
         self.check_depth(&def.name, at.span)?;
@@ -558,7 +562,7 @@ impl<'a> Parser<'a> {
             contexts: &self.env.contexts,
             probe: &prober,
         };
-        def.expand(args, &site)
+        def.expand(input, &site)
     }
 
     /// Checks that the macro `name` can be expanded inside those around it.

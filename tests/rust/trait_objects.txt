@@ -1,0 +1,61 @@
+== inherent impls for objects that differ in their auto traits
+trait Shape { fn area(&self) -> u32; } struct Sq(u32); impl Shape for Sq { fn area(&self) -> u32 { self.0 * self.0 } }
+impl dyn Shape { fn kind(&self) -> &'static str { "plain" } }
+impl dyn Shape + Send { fn kind(&self) -> &'static str { "send" } fn plain(&self) -> u32 { (self as &dyn Shape).area() + 1 } }
+impl dyn Shape + Send + Sync { fn kind(&self) -> &'static str { "both" } }
+trait Tag { fn tag(&self) -> u8; } impl Tag for Box<dyn Shape> { fn tag(&self) -> u8 { 1 } } impl Tag for Box<dyn Shape + Send> { fn tag(&self) -> u8 { 2 } }
+fn main() {
+    let (a, b, c): (Box<dyn Shape>, Box<dyn Shape + Send>, Box<dyn Sync + Shape + Send>) = (Box::new(Sq(1)), Box::new(Sq(2)), Box::new(Sq(3)));
+    println!("{} {} {} {} {} {}", a.kind(), b.kind(), c.kind(), a.tag(), b.tag(), b.plain());
+    let d: Box<dyn Shape> = c; let e: &dyn Shape = &*b; println!("{} {} {}", d.area(), d.kind(), e.kind());
+}
+-- prints
+plain send both 1 2 5
+9 plain plain
+== casts of Any with auto traits
+use std::any::Any; use std::rc::Rc; use std::sync::Arc;
+fn show(x: &(dyn Any + Send)) -> String { match x.downcast_ref::<String>() { Some(s) => s.clone(), None => format!("{x:?} {}", x.is::<u8>()) } }
+fn main() {
+    println!("{} {}", show(&String::from("s")), show(&3u8));
+    let b: Box<dyn Any + Send + Sync> = Box::new(5i32); let b = b.downcast::<u8>().unwrap_err(); println!("{:?}", b.downcast::<i32>().unwrap());
+    let mut m: Box<dyn Any + Send> = Box::new(vec![1]); m.downcast_mut::<Vec<i32>>().unwrap().push(2); println!("{:?}", m.downcast::<Vec<i32>>().unwrap());
+    let a: Arc<dyn Any + Send + Sync> = Arc::new(7u8); let r: Rc<dyn Any> = Rc::new("r"); println!("{:?} {:?}", a.downcast::<u8>(), r.downcast::<&str>());
+    let p = std::panic::catch_unwind(|| { std::panic::resume_unwind(Box::new(42u64)) }); println!("{:?}", p.unwrap_err().downcast_ref::<u64>());
+}
+-- prints
+s Any { .. } true
+5
+[1, 2]
+Ok(7) Ok("r")
+Some(42)
+== an object without the auto trait that is asked for
+trait T {} fn f(x: Box<dyn T>) -> Box<dyn T + Send> { x }
+fn main() {}
+-- error
+1:55 mismatched types
+== the auto traits of supertraits
+trait Base: Send {} trait Sub: Base { fn n(&self) -> u8 { 4 } } impl Base for u8 {} impl Sub for u8 {}
+fn need(x: Box<dyn Sub + Send>) -> u8 { x.n() } fn give(x: Box<dyn Sub>) -> u8 { need(x) }
+fn only(x: &(dyn Send + Sync)) -> usize { std::mem::size_of_val(x) }
+fn main() { println!("{} {}", give(Box::new(1u8)), only(&2u16)); }
+-- prints
+4 2
+== errors as objects with auto traits
+use std::error::Error; use std::fmt;
+#[derive(Debug)] struct E1(u8); impl fmt::Display for E1 { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "e{}", self.0) } } impl Error for E1 {}
+type R<T> = Result<T, Box<dyn Error + Send + Sync>>;
+fn f(n: u8) -> R<u8> { match n { 0 => Err("text")?, 1 => Err(E1(4))?, 2 => return Err(format!("n{n}").into()), 3 => Err(std::borrow::Cow::Borrowed("cow"))?, _ => {} } Ok(n) }
+fn g(n: u8) -> Result<u8, Box<dyn Error>> { let x: u8 = "300".parse::<u8>().or(Ok::<u8, E1>(n))?; if x == 1 { return Err(E1(9).into()); } if x == 2 { return Err("plain".into()); } Ok(f(9).map_err(|e| -> Box<dyn Error> { e })?) }
+fn main() {
+    for i in 0..5 { match f(i) { Ok(v) => println!("ok {v}"), Err(e) => println!("{e} {} {:?}", e.is::<E1>(), e.downcast_ref::<E1>().map(|e| e.0)) } }
+    println!("{:?} {} {:?}", g(1).unwrap_err().downcast::<E1>().map(|e| e.0).ok(), g(2).unwrap_err(), g(3).ok());
+    let e = std::io::Error::new(std::io::ErrorKind::Other, E1(6)); println!("{:?}", e.into_inner().unwrap().downcast::<E1>().unwrap());
+}
+-- prints
+text false None
+e4 true Some(4)
+n2 false None
+cow false None
+ok 4
+Some(9) plain Some(9)
+E1(6)

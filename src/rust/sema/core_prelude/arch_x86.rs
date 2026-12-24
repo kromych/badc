@@ -201,7 +201,8 @@ pub mod __arch_x86 {
     pub unsafe fn _mm_mfence() {
         crate::sync::atomic::fence(crate::sync::atomic::Ordering::SeqCst);
     }
-    pub unsafe fn _mm_prefetch(_p: *const i8, _strategy: i32) {}
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_prefetch<const STRATEGY: i32>(_p: *const i8) {}
 
     // 128-bit integer loads, stores, constructors, casts
     pub unsafe fn _mm_setzero_si128() -> __m128i {
@@ -510,9 +511,10 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_srli_epi64(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_srli_epi64<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 2 {
             let v = if sh >= 64 { 0 } else { __r_u64(&a.0, i) >> sh };
@@ -521,9 +523,10 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_slli_epi64(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_slli_epi64<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 2 {
             let v = if sh >= 64 { 0 } else { __r_u64(&a.0, i) << sh };
@@ -532,11 +535,12 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_blend_epi16(a: __m128i, b: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm_blend_epi16<const IMM8: i32>(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
-            let v = if ((imm8 >> (i as i32)) & 1) != 0 {
+            let v = if ((IMM8 >> (i as i32)) & 1) != 0 {
                 __r_u16(&b.0, i)
             } else {
                 __r_u16(&a.0, i)
@@ -655,8 +659,9 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 0, w19);
         __m128i(out)
     }
-    pub unsafe fn _mm_sha1rnds4_epu32(a: __m128i, b: __m128i, imm8: i32) -> __m128i {
-        let func = imm8 & 3;
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm_sha1rnds4_epu32<const FUNC: i32>(a: __m128i, b: __m128i) -> __m128i {
+        let func = FUNC & 3;
         let k: u32 = match func {
             0 => 0x5A82_7999u32,
             1 => 0x6ED9_EBA1u32,
@@ -750,14 +755,16 @@ pub mod __arch_x86 {
         unsafe { *p = (old ^ bit) as i64; }
         if (old & bit) != 0 { 1 } else { 0 }
     }
-    pub unsafe fn _mm_insert_epi32(a: __m128i, i: i32, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm_insert_epi32<const IMM8: i32>(a: __m128i, i: i32) -> __m128i {
         let mut out = a.0;
-        __w_u32(&mut out, (imm8 & 3) as usize, i as u32);
+        __w_u32(&mut out, (IMM8 & 3) as usize, i as u32);
         __m128i(out)
     }
-    pub unsafe fn _mm_insert_epi64(a: __m128i, i: i64, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm_insert_epi64<const INDEX: i32>(a: __m128i, i: i64) -> __m128i {
         let mut out = a.0;
-        __w_u64(&mut out, (imm8 & 1) as usize, i as u64);
+        __w_u64(&mut out, (INDEX & 1) as usize, i as u64);
         __m128i(out)
     }
     pub unsafe fn _mm_move_epi64(a: __m128i) -> __m128i {
@@ -943,37 +950,41 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_shuffle_epi32(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_shuffle_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
-            let idx = ((imm8 >> ((i * 2) as i32)) & 3) as usize;
+            let idx = ((IMM8 >> ((i * 2) as i32)) & 3) as usize;
             __w_u32(&mut out, i, __r_u32(&a.0, idx));
             i += 1;
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_shufflelo_epi16(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_shufflelo_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = a.0;
         let mut i = 0;
         while i < 4 {
-            let idx = ((imm8 >> ((i * 2) as i32)) & 3) as usize;
+            let idx = ((IMM8 >> ((i * 2) as i32)) & 3) as usize;
             __w_u16(&mut out, i, __r_u16(&a.0, idx));
             i += 1;
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_shufflehi_epi16(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_shufflehi_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = a.0;
         let mut i = 0;
         while i < 4 {
-            let idx = 4 + (((imm8 >> ((i * 2) as i32)) & 3) as usize);
+            let idx = 4 + (((IMM8 >> ((i * 2) as i32)) & 3) as usize);
             __w_u16(&mut out, 4 + i, __r_u16(&a.0, idx));
             i += 1;
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_alignr_epi8(a: __m128i, b: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm_alignr_epi8<const IMM8: i32>(a: __m128i, b: __m128i) -> __m128i {
         let mut buf = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -981,7 +992,7 @@ pub mod __arch_x86 {
             buf[16 + i] = a.0[i];
             i += 1;
         }
-        let sh = (imm8 as u32) as usize;
+        let sh = (IMM8 as u32) as usize;
         let mut out = [0u8; 16];
         let mut j = 0;
         while j < 16 {
@@ -990,8 +1001,9 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_srli_si128(a: __m128i, imm8: i32) -> __m128i {
-        let sh = (imm8 & 0xFF) as usize;
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_srli_si128<const IMM8: i32>(a: __m128i) -> __m128i {
+        let sh = (IMM8 & 0xFF) as usize;
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 {
@@ -1000,8 +1012,9 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_slli_si128(a: __m128i, imm8: i32) -> __m128i {
-        let sh = (imm8 & 0xFF) as usize;
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_slli_si128<const IMM8: i32>(a: __m128i) -> __m128i {
+        let sh = (IMM8 & 0xFF) as usize;
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 {
@@ -1010,9 +1023,10 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_srli_epi16(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_srli_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 8 {
             let v = if sh >= 16 { 0 } else { __r_u16(&a.0, i) >> sh };
@@ -1021,9 +1035,10 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_slli_epi16(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_slli_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 8 {
             let v = if sh >= 16 { 0 } else { __r_u16(&a.0, i) << sh };
@@ -1032,9 +1047,10 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_srli_epi32(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_srli_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 4 {
             let v = if sh >= 32 { 0 } else { __r_u32(&a.0, i) >> sh };
@@ -1043,9 +1059,10 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_slli_epi32(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_slli_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 4 {
             let v = if sh >= 32 { 0 } else { __r_u32(&a.0, i) << sh };
@@ -1054,9 +1071,10 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_rol_epi32(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_rol_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
-        let r = (imm8 as u32) & 31;
+        let r = (IMM8 as u32) & 31;
         let mut i = 0;
         while i < 4 {
             __w_u32(&mut out, i, __r_u32(&a.0, i).rotate_left(r));
@@ -1064,21 +1082,26 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_extract_epi8(a: __m128i, imm8: i32) -> i32 {
-        a.0[(imm8 & 15) as usize] as i32
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_extract_epi8<const IMM8: i32>(a: __m128i) -> i32 {
+        a.0[(IMM8 & 15) as usize] as i32
     }
-    pub unsafe fn _mm_extract_epi16(a: __m128i, imm8: i32) -> i32 {
-        __r_u16(&a.0, (imm8 & 7) as usize) as i32
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_extract_epi16<const IMM8: i32>(a: __m128i) -> i32 {
+        __r_u16(&a.0, (IMM8 & 7) as usize) as i32
     }
-    pub unsafe fn _mm_extract_epi32(a: __m128i, imm8: i32) -> i32 {
-        __r_u32(&a.0, (imm8 & 3) as usize) as i32
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_extract_epi32<const IMM8: i32>(a: __m128i) -> i32 {
+        __r_u32(&a.0, (IMM8 & 3) as usize) as i32
     }
-    pub unsafe fn _mm_extract_epi64(a: __m128i, imm8: i32) -> i64 {
-        __r_u64(&a.0, (imm8 & 1) as usize) as i64
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_extract_epi64<const IMM1: i32>(a: __m128i) -> i64 {
+        __r_u64(&a.0, (IMM1 & 1) as usize) as i64
     }
-    pub unsafe fn _mm_clmulepi64_si128(a: __m128i, b: __m128i, imm8: i32) -> __m128i {
-        let av = __r_u64(&a.0, (imm8 & 1) as usize);
-        let bv = __r_u64(&b.0, ((imm8 >> 4) & 1) as usize);
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm_clmulepi64_si128<const IMM8: i32>(a: __m128i, b: __m128i) -> __m128i {
+        let av = __r_u64(&a.0, (IMM8 & 1) as usize);
+        let bv = __r_u64(&b.0, ((IMM8 >> 4) & 1) as usize);
         let (lo, hi) = __clmul64(av, bv);
         let mut out = [0u8; 16];
         __w_u64(&mut out, 0, lo);
@@ -1281,12 +1304,13 @@ pub mod __arch_x86 {
     pub unsafe fn _mm_movehl_ps(a: __m128, b: __m128) -> __m128 {
         __m128([b.0[2], b.0[3], a.0[2], a.0[3]])
     }
-    pub unsafe fn _mm_shuffle_ps(a: __m128, b: __m128, imm8: i32) -> __m128 {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm_shuffle_ps<const MASK: i32>(a: __m128, b: __m128) -> __m128 {
         __m128([
-            a.0[(imm8 & 3) as usize],
-            a.0[((imm8 >> 2) & 3) as usize],
-            b.0[((imm8 >> 4) & 3) as usize],
-            b.0[((imm8 >> 6) & 3) as usize],
+            a.0[(MASK & 3) as usize],
+            a.0[((MASK >> 2) & 3) as usize],
+            b.0[((MASK >> 4) & 3) as usize],
+            b.0[((MASK >> 6) & 3) as usize],
         ])
     }
 
@@ -1475,25 +1499,29 @@ pub mod __arch_x86 {
         while i < 16 { out[i] = a.0[i]; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm256_extracti128_si256(a: __m256i, imm8: i32) -> __m128i {
-        let off = if (imm8 & 1) != 0 { 16 } else { 0 };
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_extracti128_si256<const IMM1: i32>(a: __m256i) -> __m128i {
+        let off = if (IMM1 & 1) != 0 { 16 } else { 0 };
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[off + i]; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm256_extractf128_si256(a: __m256i, imm8: i32) -> __m128i {
-        _mm256_extracti128_si256(a, imm8)
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_extractf128_si256<const IMM1: i32>(a: __m256i) -> __m128i {
+        _mm256_extracti128_si256(a, IMM1)
     }
-    pub unsafe fn _mm256_inserti128_si256(a: __m256i, b: __m128i, imm8: i32) -> __m256i {
-        let off = if (imm8 & 1) != 0 { 16 } else { 0 };
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm256_inserti128_si256<const IMM1: i32>(a: __m256i, b: __m128i) -> __m256i {
+        let off = if (IMM1 & 1) != 0 { 16 } else { 0 };
         let mut out = a.0;
         let mut i = 0;
         while i < 16 { out[off + i] = b.0[i]; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_insertf128_si256(a: __m256i, b: __m128i, imm8: i32) -> __m256i {
-        _mm256_inserti128_si256(a, b, imm8)
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm256_insertf128_si256<const IMM1: i32>(a: __m256i, b: __m128i) -> __m256i {
+        _mm256_inserti128_si256(a, b, IMM1)
     }
     pub unsafe fn _mm256_set_m128i(hi: __m128i, lo: __m128i) -> __m256i {
         let mut out = [0u8; 32];
@@ -1508,14 +1536,17 @@ pub mod __arch_x86 {
     pub unsafe fn _mm256_setr_m128i(lo: __m128i, hi: __m128i) -> __m256i {
         _mm256_set_m128i(hi, lo)
     }
-    pub unsafe fn _mm256_extract_epi8(a: __m256i, imm8: i32) -> i32 {
-        a.0[(imm8 & 31) as usize] as i32
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_extract_epi8<const INDEX: i32>(a: __m256i) -> i32 {
+        a.0[(INDEX & 31) as usize] as i32
     }
-    pub unsafe fn _mm256_extract_epi32(a: __m256i, imm8: i32) -> i32 {
-        __r_u32(&a.0, (imm8 & 7) as usize) as i32
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_extract_epi32<const INDEX: i32>(a: __m256i) -> i32 {
+        __r_u32(&a.0, (INDEX & 7) as usize) as i32
     }
-    pub unsafe fn _mm256_extract_epi64(a: __m256i, imm8: i32) -> i64 {
-        __r_u64(&a.0, (imm8 & 3) as usize) as i64
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_extract_epi64<const INDEX: i32>(a: __m256i) -> i64 {
+        __r_u64(&a.0, (INDEX & 3) as usize) as i64
     }
     pub unsafe fn _mm256_and_si256(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
@@ -1663,14 +1694,15 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_shuffle_epi32(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_shuffle_epi32<const MASK: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
             let base = lane * 4;
             let mut i = 0;
             while i < 4 {
-                let idx = ((imm8 >> ((i * 2) as i32)) & 3) as usize;
+                let idx = ((MASK >> ((i * 2) as i32)) & 3) as usize;
                 __w_u32(&mut out, base + i, __r_u32(&a.0, base + idx));
                 i += 1;
             }
@@ -1678,8 +1710,9 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_alignr_epi8(a: __m256i, b: __m256i, imm8: i32) -> __m256i {
-        let sh = (imm8 as u32) as usize;
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm256_alignr_epi8<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
+        let sh = (IMM8 as u32) as usize;
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -1700,9 +1733,10 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_srli_epi16(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_srli_epi16<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 16 {
             let v = if sh >= 16 { 0 } else { __r_u16(&a.0, i) >> sh };
@@ -1711,9 +1745,10 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_srli_epi32(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_srli_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 8 {
             let v = if sh >= 32 { 0 } else { __r_u32(&a.0, i) >> sh };
@@ -1722,9 +1757,10 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_slli_epi32(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_slli_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 8 {
             let v = if sh >= 32 { 0 } else { __r_u32(&a.0, i) << sh };
@@ -1733,9 +1769,10 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_srli_epi64(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_srli_epi64<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 4 {
             let v = if sh >= 64 { 0 } else { __r_u64(&a.0, i) >> sh };
@@ -1744,9 +1781,10 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_slli_epi64(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_slli_epi64<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 4 {
             let v = if sh >= 64 { 0 } else { __r_u64(&a.0, i) << sh };
@@ -1755,9 +1793,10 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_rol_epi32(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_rol_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
-        let r = (imm8 as u32) & 31;
+        let r = (IMM8 as u32) & 31;
         let mut i = 0;
         while i < 8 {
             __w_u32(&mut out, i, __r_u32(&a.0, i).rotate_left(r));
@@ -1837,11 +1876,12 @@ pub mod __arch_x86 {
         __w_u64(&mut out, 3, __r_u64(&b.0, 3));
         __m256i(out)
     }
-    pub unsafe fn _mm256_permute2x128_si256(a: __m256i, b: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm256_permute2x128_si256<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
-            let sel = (imm8 >> ((lane * 4) as i32)) & 0x0F;
+            let sel = (IMM8 >> ((lane * 4) as i32)) & 0x0F;
             let dst = lane * 16;
             if (sel & 8) == 0 {
                 let src = match sel & 3 {
@@ -1857,11 +1897,12 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_permute4x64_epi64(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_permute4x64_epi64<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 4 {
-            let idx = ((imm8 >> ((i * 2) as i32)) & 3) as usize;
+            let idx = ((IMM8 >> ((i * 2) as i32)) & 3) as usize;
             __w_u64(&mut out, i, __r_u64(&a.0, idx));
             i += 1;
         }
@@ -1888,13 +1929,14 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_clmulepi64_epi128(a: __m256i, b: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm256_clmulepi64_epi128<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
             let base = lane * 2;
-            let av = __r_u64(&a.0, base + ((imm8 & 1) as usize));
-            let bv = __r_u64(&b.0, base + (((imm8 >> 4) & 1) as usize));
+            let av = __r_u64(&a.0, base + ((IMM8 & 1) as usize));
+            let bv = __r_u64(&b.0, base + (((IMM8 >> 4) & 1) as usize));
             let (lo, hi) = __clmul64(av, bv);
             __w_u64(&mut out, base, lo);
             __w_u64(&mut out, base + 1, hi);
@@ -1997,8 +2039,9 @@ pub mod __arch_x86 {
         }
         1
     }
-    pub unsafe fn _mm_shuffle_pd(a: __m128d, b: __m128d, imm8: i32) -> __m128d {
-        __m128d([a.0[(imm8 & 1) as usize], b.0[((imm8 >> 1) & 1) as usize]])
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm_shuffle_pd<const MASK: i32>(a: __m128d, b: __m128d) -> __m128d {
+        __m128d([a.0[(MASK & 1) as usize], b.0[((MASK >> 1) & 1) as usize]])
     }
     pub unsafe fn _mm_set_sd(a: f64) -> __m128d {
         __m128d([a, 0.0])
@@ -2026,7 +2069,8 @@ pub mod __arch_x86 {
             __f16_to_f32(__r_u16(&a.0, 3)),
         ])
     }
-    pub unsafe fn _mm_cvtps_ph(a: __m128, _imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_cvtps_ph<const IMM_ROUNDING: i32>(a: __m128) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -2047,7 +2091,8 @@ pub mod __arch_x86 {
             __f16_to_f32(__r_u16(&a.0, 7)),
         ])
     }
-    pub unsafe fn _mm256_cvtps_ph(a: __m256, _imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_cvtps_ph<const IMM_ROUNDING: i32>(a: __m256) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -2091,9 +2136,10 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_slli_epi16(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_slli_epi16<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
-        let sh = imm8 as u32;
+        let sh = IMM8 as u32;
         let mut i = 0;
         while i < 16 {
             let v = if sh > 15 { 0u16 } else { __r_u16(&a.0, i) << sh };
@@ -2102,9 +2148,10 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_srai_epi16(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_srai_epi16<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
-        let sh = if (imm8 as u32) > 15 { 15u32 } else { imm8 as u32 };
+        let sh = if (IMM8 as u32) > 15 { 15u32 } else { IMM8 as u32 };
         let mut i = 0;
         while i < 16 {
             let v = ((__r_u16(&a.0, i) as i16) >> sh) as u16;
@@ -2204,15 +2251,17 @@ pub mod __arch_x86 {
         while i < 32 { out[i] = a.0[i]; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm512_extracti64x4_epi64(a: __m512i, imm8: i32) -> __m256i {
-        let off = if (imm8 & 1) != 0 { 32 } else { 0 };
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm512_extracti64x4_epi64<const IMM1: i32>(a: __m512i) -> __m256i {
+        let off = if (IMM1 & 1) != 0 { 32 } else { 0 };
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = a.0[off + i]; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm512_inserti32x4(a: __m512i, b: __m128i, imm8: i32) -> __m512i {
-        let off = ((imm8 & 3) as usize) * 16;
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm512_inserti32x4<const IMM8: i32>(a: __m512i, b: __m128i) -> __m512i {
+        let off = ((IMM8 & 3) as usize) * 16;
         let mut out = a.0;
         let mut i = 0;
         while i < 16 { out[off + i] = b.0[i]; i += 1; }
@@ -2228,7 +2277,8 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_ternarylogic_epi32(a: __m512i, b: __m512i, c: __m512i, imm8: i32) -> __m512i {
+    #[rustc_legacy_const_generics(3)]
+    pub unsafe fn _mm512_ternarylogic_epi32<const IMM8: i32>(a: __m512i, b: __m512i, c: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 64 {
@@ -2236,14 +2286,14 @@ pub mod __arch_x86 {
             let bv = b.0[i];
             let cv = c.0[i];
             let mut r: u8 = 0;
-            if (imm8 & 0x01) != 0 { r |= !av & !bv & !cv; }
-            if (imm8 & 0x02) != 0 { r |= !av & !bv &  cv; }
-            if (imm8 & 0x04) != 0 { r |= !av &  bv & !cv; }
-            if (imm8 & 0x08) != 0 { r |= !av &  bv &  cv; }
-            if (imm8 & 0x10) != 0 { r |=  av & !bv & !cv; }
-            if (imm8 & 0x20) != 0 { r |=  av & !bv &  cv; }
-            if (imm8 & 0x40) != 0 { r |=  av &  bv & !cv; }
-            if (imm8 & 0x80) != 0 { r |=  av &  bv &  cv; }
+            if (IMM8 & 0x01) != 0 { r |= !av & !bv & !cv; }
+            if (IMM8 & 0x02) != 0 { r |= !av & !bv &  cv; }
+            if (IMM8 & 0x04) != 0 { r |= !av &  bv & !cv; }
+            if (IMM8 & 0x08) != 0 { r |= !av &  bv &  cv; }
+            if (IMM8 & 0x10) != 0 { r |=  av & !bv & !cv; }
+            if (IMM8 & 0x20) != 0 { r |=  av & !bv &  cv; }
+            if (IMM8 & 0x40) != 0 { r |=  av &  bv & !cv; }
+            if (IMM8 & 0x80) != 0 { r |=  av &  bv &  cv; }
             out[i] = r;
             i += 1;
         }
@@ -2289,8 +2339,9 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_extracti32x4_epi32(a: __m512i, imm8: i32) -> __m128i {
-        let off = ((imm8 & 3) as usize) * 16;
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm512_extracti32x4_epi32<const IMM2: i32>(a: __m512i) -> __m128i {
+        let off = ((IMM2 & 3) as usize) * 16;
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[off + i]; i += 1; }
@@ -2326,21 +2377,24 @@ pub mod __arch_x86 {
         while i < 8 { __w_u64(&mut out, i, __r_u64(&a.0, i).wrapping_add(__r_u64(&b.0, i))); i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_rol_epi32(a: __m512i, imm8: i32) -> __m512i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm512_rol_epi32<const IMM8: i32>(a: __m512i) -> __m512i {
         let mut out = [0u8; 64];
-        let r = (imm8 as u32) & 31;
+        let r = (IMM8 as u32) & 31;
         let mut i = 0;
         while i < 16 { __w_u32(&mut out, i, __r_u32(&a.0, i).rotate_left(r)); i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_shuffle_epi32(a: __m512i, imm8: i32) -> __m512i {
+    pub type _MM_PERM_ENUM = i32;
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm512_shuffle_epi32<const MASK: _MM_PERM_ENUM>(a: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut lane = 0;
         while lane < 4 {
             let base = lane * 4;
             let mut i = 0;
             while i < 4 {
-                let idx = ((imm8 >> ((i * 2) as i32)) & 3) as usize;
+                let idx = ((MASK >> ((i * 2) as i32)) & 3) as usize;
                 __w_u32(&mut out, base + i, __r_u32(&a.0, base + idx));
                 i += 1;
             }
@@ -2348,11 +2402,12 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_shuffle_i32x4(a: __m512i, b: __m512i, imm8: i32) -> __m512i {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm512_shuffle_i32x4<const MASK: i32>(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut lane = 0;
         while lane < 4 {
-            let idx = ((imm8 >> ((lane * 2) as i32)) & 3) as usize;
+            let idx = ((MASK >> ((lane * 2) as i32)) & 3) as usize;
             let src = if lane < 2 { &a.0 } else { &b.0 };
             let mut i = 0;
             while i < 16 { out[lane * 16 + i] = src[idx * 16 + i]; i += 1; }
@@ -2371,13 +2426,14 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_clmulepi64_epi128(a: __m512i, b: __m512i, imm8: i32) -> __m512i {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm512_clmulepi64_epi128<const IMM8: i32>(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut lane = 0;
         while lane < 4 {
             let base = lane * 2;
-            let av = __r_u64(&a.0, base + ((imm8 & 1) as usize));
-            let bv = __r_u64(&b.0, base + (((imm8 >> 4) & 1) as usize));
+            let av = __r_u64(&a.0, base + ((IMM8 & 1) as usize));
+            let bv = __r_u64(&b.0, base + (((IMM8 >> 4) & 1) as usize));
             let (lo, hi) = __clmul64(av, bv);
             __w_u64(&mut out, base, lo);
             __w_u64(&mut out, base + 1, hi);
@@ -2412,9 +2468,10 @@ pub mod __arch_x86 {
             e56 as u8, e57 as u8, e58 as u8, e59 as u8, e60 as u8, e61 as u8, e62 as u8, e63 as u8,
         ])
     }
-    pub unsafe fn _mm512_slli_epi32(a: __m512i, imm8: i32) -> __m512i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm512_slli_epi32<const IMM8: u32>(a: __m512i) -> __m512i {
         let mut out = [0u8; 64];
-        let sh = imm8 as u32;
+        let sh = IMM8;
         let mut i = 0;
         while i < 16 {
             let v = if sh >= 32 { 0 } else { __r_u32(&a.0, i) << sh };
@@ -2491,8 +2548,9 @@ pub mod __arch_x86 {
         let v = *f;
         __m128([v, v, v, v])
     }
-    pub unsafe fn _mm_extract_ps(a: __m128, imm8: i32) -> i32 {
-        a.0[(imm8 as usize) & 3].to_bits() as i32
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_extract_ps<const IMM8: i32>(a: __m128) -> i32 {
+        a.0[(IMM8 as usize) & 3].to_bits() as i32
     }
     pub unsafe fn _mm_loadu_si64(mem_addr: *const u8) -> __m128i {
         let mut out = [0u8; 16];
@@ -2567,9 +2625,10 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_srai_epi32(a: __m128i, imm8: i32) -> __m128i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm_srai_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
-        let sh = if imm8 < 0 || imm8 > 31 { 31u32 } else { imm8 as u32 };
+        let sh = if IMM8 < 0 || IMM8 > 31 { 31u32 } else { IMM8 as u32 };
         let mut i = 0;
         while i < 4 {
             __w_u32(&mut out, i, ((__r_u32(&a.0, i) as i32) >> sh) as u32);
@@ -2666,16 +2725,18 @@ pub mod __arch_x86 {
     pub unsafe fn _mm256_castps256_ps128(a: __m256) -> __m128 {
         __m128([a.0[0], a.0[1], a.0[2], a.0[3]])
     }
-    pub unsafe fn _mm256_extractf128_ps(a: __m256, imm8: i32) -> __m128 {
-        if (imm8 & 1) == 0 {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_extractf128_ps<const IMM1: i32>(a: __m256) -> __m128 {
+        if (IMM1 & 1) == 0 {
             __m128([a.0[0], a.0[1], a.0[2], a.0[3]])
         } else {
             __m128([a.0[4], a.0[5], a.0[6], a.0[7]])
         }
     }
-    pub unsafe fn _mm256_insertf128_ps(a: __m256, b: __m128, imm8: i32) -> __m256 {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm256_insertf128_ps<const IMM1: i32>(a: __m256, b: __m128) -> __m256 {
         let mut out = a.0;
-        let off = if (imm8 & 1) == 0 { 0 } else { 4 };
+        let off = if (IMM1 & 1) == 0 { 0 } else { 4 };
         out[off] = b.0[0];
         out[off + 1] = b.0[1];
         out[off + 2] = b.0[2];
@@ -2793,9 +2854,10 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_srai_epi32(a: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(1)]
+    pub unsafe fn _mm256_srai_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
-        let sh = if imm8 < 0 || imm8 > 31 { 31u32 } else { imm8 as u32 };
+        let sh = if IMM8 < 0 || IMM8 > 31 { 31u32 } else { IMM8 as u32 };
         let mut i = 0;
         while i < 8 {
             __w_u32(&mut out, i, ((__r_u32(&a.0, i) as i32) >> sh) as u32);
@@ -2803,11 +2865,12 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_blend_epi32(a: __m256i, b: __m256i, imm8: i32) -> __m256i {
+    #[rustc_legacy_const_generics(2)]
+    pub unsafe fn _mm256_blend_epi32<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
-            let v = if ((imm8 >> i) & 1) != 0 { __r_u32(&b.0, i) } else { __r_u32(&a.0, i) };
+            let v = if ((IMM8 >> i) & 1) != 0 { __r_u32(&b.0, i) } else { __r_u32(&a.0, i) };
             __w_u32(&mut out, i, v);
             i += 1;
         }

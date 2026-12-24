@@ -72,6 +72,8 @@ pub(crate) enum Principal {
 pub(crate) struct DynTy {
     pub principal: Principal,
     pub assocs: Vec<(Symbol, Ty)>,
+    /// The auto traits, in the order of their ids.
+    pub autos: Vec<TraitId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -212,6 +214,11 @@ impl TyTable {
         self.names.push(Rc::clone(&name));
         self.name_ids.insert(name, s);
         s
+    }
+
+    /// The symbol of a name that something has used.
+    pub fn find_symbol(&self, name: &str) -> Option<Symbol> {
+        self.name_ids.get(name).copied()
     }
 
     pub fn name(&self, s: Symbol) -> &str {
@@ -381,7 +388,12 @@ impl TyTable {
                 };
                 let assocs = d.assocs.iter();
                 let assocs = assocs.map(|(n, t)| (*n, self.fold(*t, f))).collect();
-                TyKind::Dyn(Rc::new(DynTy { principal, assocs }))
+                let autos = d.autos.clone();
+                TyKind::Dyn(Rc::new(DynTy {
+                    principal,
+                    assocs,
+                    autos,
+                }))
             }
             _ => return ty,
         };
@@ -477,6 +489,17 @@ impl Pred {
         }
     }
 
+    pub fn has(&self, table: &TyTable, flag: u8) -> bool {
+        match self {
+            Pred::Trait(t) => table.args_have(&t.args, flag),
+            Pred::Proj(p, t) => table.has(*p, flag) || table.has(*t, flag),
+            Pred::Fn(f) => {
+                let mut types = f.params.iter().chain([&f.callee, &f.ret]);
+                types.any(|t| table.has(*t, flag))
+            }
+        }
+    }
+
     pub fn subst(&self, table: &mut TyTable, args: &[Arg]) -> Pred {
         let memo = HashMap::new();
         self.fold(table, &mut Subst { args, memo })
@@ -527,16 +550,25 @@ impl TyTable {
             TyKind::Closure(i, _) => alloc::format!("{{closure#{i}}}"),
             TyKind::Coroutine(i, _) => alloc::format!("{{async block#{i}}}"),
             TyKind::Opaque(d, i, _) => alloc::format!("impl#{i} of {}", names(Name::Def(*d))),
-            TyKind::Dyn(d) => match &d.principal {
-                Principal::Trait(t, a) => {
-                    alloc::format!("dyn {}{}", names(Name::Trait(*t)), self.show_args(a, names))
-                }
-                Principal::Fn(k, params, ret) => {
-                    let ret = self.show(*ret, names);
-                    alloc::format!("dyn {}({}) -> {ret}", k.trait_name(), list(params))
-                }
-                Principal::None => String::from("dyn"),
-            },
+            TyKind::Dyn(d) => {
+                let principal = match &d.principal {
+                    Principal::Trait(t, a) => {
+                        Some(names(Name::Trait(*t)) + &self.show_args(a, names))
+                    }
+                    Principal::Fn(k, params, ret) => {
+                        let ret = self.show(*ret, names);
+                        Some(alloc::format!(
+                            "{}({}) -> {ret}",
+                            k.trait_name(),
+                            list(params)
+                        ))
+                    }
+                    Principal::None => None,
+                };
+                let autos = d.autos.iter().map(|t| names(Name::Trait(*t)));
+                let all: Vec<String> = principal.into_iter().chain(autos).collect();
+                alloc::format!("dyn {}", all.join(" + "))
+            }
             TyKind::Var(i) => names(Name::Var(*i)),
             TyKind::Error => String::from("{error}"),
         }

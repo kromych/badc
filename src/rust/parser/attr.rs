@@ -181,27 +181,13 @@ impl Parser<'_> {
                 }
             }
         } else if self.at(&TokenKind::LParen) {
-            let needs_structured = (path.len() == 1
-                && matches!(
-                    path[0].as_str(),
-                    "cfg"
-                        | "cfg_attr"
-                        | "repr"
-                        | "derive"
-                        | "derive_const"
-                        | "link"
-                        | "inline"
-                        | "macro_export"
-                        | "macro_use"
-                        | "proc_macro_derive"
-                        | "rustc_layout_scalar_valid_range_start"
-                        | "rustc_layout_scalar_valid_range_end"
-                ))
-                || matches!(
-                    path.last().map(String::as_str),
-                    Some("derive" | "derive_const")
-                );
-            if needs_structured {
+            let is_list = match &path[..] {
+                [name] => has_meta_list(name),
+                path => path
+                    .last()
+                    .is_some_and(|name| is_derive(name) || name == "on_unimplemented"),
+            };
+            if is_list {
                 self.bump();
                 let mut items = Vec::new();
                 while !self.at(&TokenKind::RParen) && !self.at_eof() {
@@ -372,25 +358,8 @@ impl Parser<'_> {
             });
         }
         if self.at(&TokenKind::LParen) {
-            let meta_leaf = full_name.rsplit("::").next().unwrap_or(full_name.as_str());
-            if matches!(
-                meta_leaf,
-                "all"
-                    | "any"
-                    | "not"
-                    | "cfg"
-                    | "cfg_attr"
-                    | "repr"
-                    | "derive"
-                    | "derive_const"
-                    | "proc_macro_derive"
-                    | "attributes"
-                    | "link"
-                    | "inline"
-                    | "packed"
-                    | "align"
-                    | "unsafe"
-            ) {
+            let leaf = full_name.rsplit("::").next().unwrap_or(&full_name);
+            if has_meta_list(leaf) || is_part_with_list(leaf) {
                 self.bump();
                 let mut items = Vec::new();
                 while !self.at(&TokenKind::RParen) && !self.at_eof() {
@@ -449,4 +418,40 @@ impl Parser<'_> {
             Ok(Vis::Pub)
         }
     }
+}
+
+fn is_derive(name: &str) -> bool {
+    matches!(name, "derive" | "derive_const")
+}
+
+/// Whether the arguments of the attribute `name` are a list of names, numbers, and such lists.
+/// Those of the others are kept as text.
+// TODO: keep the tokens of all arguments and take them apart where they are used.
+fn has_meta_list(name: &str) -> bool {
+    is_derive(name)
+        || matches!(
+            name,
+            "cfg"
+                | "cfg_attr"
+                | "repr"
+                | "link"
+                | "inline"
+                | "macro_export"
+                | "macro_use"
+                | "proc_macro_derive"
+                | "rustc_layout_scalar_valid_range_start"
+                | "rustc_layout_scalar_valid_range_end"
+                | "rustc_legacy_const_generics"
+                | "rustc_on_unimplemented"
+                | "feature"
+                | "define_opaque"
+        )
+}
+
+/// The same for the parts of attributes.
+fn is_part_with_list(name: &str) -> bool {
+    matches!(
+        name,
+        "all" | "any" | "not" | "attributes" | "packed" | "align" | "unsafe"
+    )
 }

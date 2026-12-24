@@ -23,7 +23,9 @@ use super::rust::rust_debug_assertions_enabled;
 const BUILDS: usize = 4;
 
 /// The number of builds inside one another: a macro can be made with macros of its own.
-const MAX_DEPTH: u32 = 16;
+const MAX_DEPTH: usize = 16;
+/// The programs for macros that are being built around a process, with a `/` before each.
+const BUILDING: &str = "BADC_PM_BUILDING";
 
 /// An FNV-1a hash of byte strings and their lengths.
 #[derive(Clone, Copy)]
@@ -118,7 +120,7 @@ impl<'a> ProcMacros<'a> {
         let job = Job::new(self, name, macros);
         let program = if job.program.is_file() {
             Program::Done(Ok(job.program))
-        } else if depth() > 0 {
+        } else if std::env::var_os(BUILDING).is_some() {
             Program::Unbuilt(job)
         } else {
             let builds = Arc::clone(&self.builds);
@@ -294,8 +296,18 @@ impl Job {
 
     fn build(self) -> Built {
         let failed = |what: &str, e: std::io::Error| format!("cannot {what}: {e}");
-        let depth = depth() + 1;
-        if depth > MAX_DEPTH {
+        let own = self
+            .program
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let building = std::env::var(BUILDING).unwrap_or_default();
+        // The build would wait for itself.
+        if building.split('/').any(|program| program == own) {
+            return Err(String::from("the crate that defines the macro uses it"));
+        }
+        let building = format!("{building}/{own}");
+        if building.split('/').count() > MAX_DEPTH + 1 {
             return Err(String::from("procedural macros are nested too deeply"));
         }
         if let Some(dir) = self.program.parent() {
@@ -322,7 +334,7 @@ impl Job {
         let compiler = std::env::current_exe().map_err(|e| failed("find the compiler", e))?;
         let mut command = Command::new(compiler);
         command.arg(format!("@{}", response.display()));
-        command.env("BADC_PM_DEPTH", depth.to_string());
+        command.env(BUILDING, building);
         command.env("BADC_THREADS", "1");
         if self.debug_assertions {
             command.env_remove("BADC_PM_NO_DEBUG_ASSERTIONS");
@@ -346,12 +358,6 @@ impl Job {
             _ => Ok(self.program),
         }
     }
-}
-
-/// The number of programs for macros that are being built around this process.
-fn depth() -> u32 {
-    let depth = std::env::var("BADC_PM_DEPTH").ok();
-    depth.and_then(|depth| depth.parse().ok()).unwrap_or(0)
 }
 
 fn static_libraries(dir: &Path) -> Vec<PathBuf> {

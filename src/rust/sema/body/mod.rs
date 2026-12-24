@@ -996,6 +996,7 @@ impl Sema {
             && let Some(box_gid) = self.core_box_gid()
         {
             let dyn_iter = self.types.intern_dyn_trait(DynTraitType {
+                autos: Vec::new(),
                 trait_id: iter_tid.0 as usize,
                 name: String::from("Iterator"),
                 type_args: Vec::new(),

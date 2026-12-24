@@ -614,7 +614,7 @@ impl Uses<'_, '_> {
                 self.consume(&f.iter)?;
                 self.block(&f.body)
             }
-            ExprKind::Break { value, .. } | ExprKind::Return { value } => {
+            ExprKind::Break { value, .. } | ExprKind::Return { value } | ExprKind::Yeet(value) => {
                 value.iter().try_for_each(|e| self.consume(e))
             }
             ExprKind::Unary { op, expr } => match op {
@@ -641,7 +641,8 @@ impl Uses<'_, '_> {
             ExprKind::Cast { expr, .. } | ExprKind::Try(expr) => self.consume(expr),
             ExprKind::Call { callee, args } => {
                 self.callee(callee)?;
-                self.all(args)
+                let values = self.out.values_of(callee, args);
+                values.into_iter().try_for_each(|e| self.consume(e))
             }
             ExprKind::MethodCall(m) => {
                 self.receiver(key, &m.receiver)?;

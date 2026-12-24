@@ -890,6 +890,10 @@ pub mod iter {
 
     pub trait FusedIterator: Iterator {}
 
+    /// An iterator whose `size_hint` is exact. The upper bound is `None` only if there are more
+    /// elements than `usize` can count.
+    pub unsafe trait TrustedLen: Iterator {}
+
     impl<I: FusedIterator + ?Sized> FusedIterator for &mut I {}
 
     pub trait IntoIterator {
@@ -898,7 +902,7 @@ pub mod iter {
         fn into_iter(self) -> Self::IntoIter;
     }
 
-    impl<I: Iterator> IntoIterator for I {
+    const impl<I: Iterator> IntoIterator for I {
         type Item = I::Item;
         type IntoIter = I;
         #[inline]
@@ -1244,7 +1248,7 @@ pub mod iter {
     }
     nonzero_steps! { u8 u16 u32 u64 u128 usize }
 
-    impl Step for char {
+    const impl Step for char {
         fn steps_between(start: &char, end: &char) -> (usize, Option<usize>) {
             let (first, last) = (*start as u32, *end as u32);
             // The surrogates are not characters.
@@ -1544,7 +1548,7 @@ mod __iter_adapters {
     }
 
     impl<I, St, F> Scan<I, St, F> {
-        pub(crate) fn new(iter: I, state: St, f: F) -> Self {
+        pub(crate) const fn new(iter: I, state: St, f: F) -> Self {
             Scan { iter, f, state }
         }
     }
@@ -1572,7 +1576,7 @@ mod __iter_adapters {
     }
 
     impl<I> Cloned<I> {
-        pub(crate) fn new(iter: I) -> Self {
+        pub(crate) const fn new(iter: I) -> Self {
             Cloned { iter }
         }
     }
@@ -1610,7 +1614,7 @@ mod __iter_adapters {
     }
 
     impl<I> Copied<I> {
-        pub(crate) fn new(iter: I) -> Self {
+        pub(crate) const fn new(iter: I) -> Self {
             Copied { iter }
         }
     }
@@ -1663,7 +1667,7 @@ mod __iter_adapters {
     }
 
     impl<I> Rev<I> {
-        pub(crate) fn new(iter: I) -> Self {
+        pub(crate) const fn new(iter: I) -> Self {
             Rev { iter }
         }
         pub fn into_inner(self) -> I {
@@ -1720,7 +1724,7 @@ mod __iter_adapters {
     }
 
     impl<I> Enumerate<I> {
-        pub(crate) fn new(iter: I) -> Self {
+        pub(crate) const fn new(iter: I) -> Self {
             Enumerate { iter, count: 0 }
         }
         pub fn next_index(&self) -> usize {
@@ -1800,7 +1804,7 @@ mod __iter_adapters {
     }
 
     impl<I> Fuse<I> {
-        pub(crate) fn new(iter: I) -> Self {
+        pub(crate) const fn new(iter: I) -> Self {
             Fuse { iter: Some(iter) }
         }
         #[inline]
@@ -1879,7 +1883,7 @@ mod __iter_adapters {
     }
 
     impl<A, B> Chain<A, B> {
-        pub(crate) fn new(a: A, b: B) -> Self {
+        pub(crate) const fn new(a: A, b: B) -> Self {
             Chain { a: Some(a), b: Some(b) }
         }
     }
@@ -2035,7 +2039,7 @@ mod __iter_adapters {
     }
 
     impl<I: Iterator> Peekable<I> {
-        pub(crate) fn new(iter: I) -> Self {
+        pub(crate) const fn new(iter: I) -> Self {
             Peekable { iter, peeked: None }
         }
         pub fn peek(&mut self) -> Option<&I::Item> {
@@ -2136,7 +2140,7 @@ mod __iter_adapters {
     }
 
     impl<I> Skip<I> {
-        pub(crate) fn new(iter: I, n: usize) -> Self {
+        pub(crate) const fn new(iter: I, n: usize) -> Self {
             Skip { iter, n }
         }
     }
@@ -2234,7 +2238,7 @@ mod __iter_adapters {
     }
 
     impl<I> Take<I> {
-        pub(crate) fn new(iter: I, n: usize) -> Self {
+        pub(crate) const fn new(iter: I, n: usize) -> Self {
             Take { iter, n }
         }
     }
@@ -2511,7 +2515,7 @@ mod __iter_adapters {
     }
 
     impl<I: Iterator<Item: Clone>> Intersperse<I> {
-        pub(crate) fn new(iter: I, separator: I::Item) -> Self {
+        pub(crate) const fn new(iter: I, separator: I::Item) -> Self {
             Intersperse { separator, gaps: Gaps::new(iter) }
         }
     }
@@ -2549,7 +2553,7 @@ mod __iter_adapters {
     }
 
     impl<I: Iterator, G> IntersperseWith<I, G> {
-        pub(crate) fn new(iter: I, separator: G) -> Self {
+        pub(crate) const fn new(iter: I, separator: G) -> Self {
             IntersperseWith { separator, gaps: Gaps::new(iter) }
         }
     }
@@ -2833,7 +2837,7 @@ mod __iter_adapters {
     }
 
     impl<I: Iterator, F, const N: usize> MapWindows<I, F, N> {
-        pub(crate) fn new(iter: I, f: F) -> Self {
+        pub(crate) const fn new(iter: I, f: F) -> Self {
             assert!(N != 0, "array in `Iterator::map_windows` must contain more than 0 elements");
             MapWindows { f, iter, window: None }
         }
@@ -2887,7 +2891,7 @@ mod __iter_adapters {
 
     impl<I: Iterator, const N: usize> ArrayChunks<I, N> {
         #[track_caller]
-        pub(crate) fn new(iter: I) -> Self {
+        pub(crate) const fn new(iter: I) -> Self {
             assert!(N != 0, "chunk size must be non-zero");
             ArrayChunks { iter, remainder: None }
         }
@@ -2972,7 +2976,7 @@ mod __iter_sources {
         }
     }
 
-    impl<T> Default for Empty<T> {
+    const impl<T> Default for Empty<T> {
         fn default() -> Self {
             empty()
         }
@@ -3266,4 +3270,58 @@ mod __iter_sources {
     }
 
     impl<T, F: FnMut(&T) -> Option<T>> FusedIterator for Successors<T, F> {}
+}
+
+/// The iterators whose `size_hint` is exact, or has no upper bound if there are more elements
+/// than `usize` can count.
+#[cfg(badc_next)]
+mod __trusted_len {
+    use crate::iter::*;
+    use crate::ops::{Range, RangeFrom, RangeInclusive};
+    use crate::{array, option, result, slice, vec};
+
+    macro_rules! ranges {
+        ($($t:ty)*) => { $(
+            unsafe impl TrustedLen for Range<$t> {}
+            unsafe impl TrustedLen for RangeInclusive<$t> {}
+            unsafe impl TrustedLen for RangeFrom<$t> {}
+        )* };
+    }
+
+    ranges! { u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize char }
+
+    unsafe impl<I: TrustedLen + ?Sized> TrustedLen for &mut I {}
+    unsafe impl<A: TrustedLen, B: TrustedLen<Item = A::Item>> TrustedLen for Chain<A, B> {}
+    unsafe impl<'a, T: 'a + Clone, I: TrustedLen<Item = &'a T>> TrustedLen for Cloned<I> {}
+    unsafe impl<'a, T: 'a + Copy, I: TrustedLen<Item = &'a T>> TrustedLen for Copied<I> {}
+    unsafe impl<I: TrustedLen> TrustedLen for Enumerate<I> {}
+    unsafe impl<I: TrustedLen> TrustedLen for Fuse<I> {}
+    unsafe impl<B, I: TrustedLen, F: FnMut(I::Item) -> B> TrustedLen for Map<I, F> {}
+    unsafe impl<I: TrustedLen> TrustedLen for Peekable<I> {}
+    unsafe impl<I: TrustedLen + DoubleEndedIterator> TrustedLen for Rev<I> {}
+    unsafe impl<I: TrustedLen> TrustedLen for Take<I> {}
+    unsafe impl<A: TrustedLen, B: TrustedLen> TrustedLen for Zip<A, B> {}
+    unsafe impl<T> TrustedLen for Empty<T> {}
+    unsafe impl<T> TrustedLen for Once<T> {}
+    unsafe impl<A, F: FnOnce() -> A> TrustedLen for OnceWith<F> {}
+    unsafe impl<A: Clone> TrustedLen for Repeat<A> {}
+    unsafe impl<A: Clone> TrustedLen for RepeatN<A> {}
+    unsafe impl<A, F: FnMut() -> A> TrustedLen for RepeatWith<F> {}
+    unsafe impl<T, const N: usize> TrustedLen for array::IntoIter<T, N> {}
+    unsafe impl<T> TrustedLen for option::Iter<'_, T> {}
+    unsafe impl<T> TrustedLen for option::IterMut<'_, T> {}
+    unsafe impl<T> TrustedLen for option::IntoIter<T> {}
+    unsafe impl<T> TrustedLen for result::Iter<'_, T> {}
+    unsafe impl<T> TrustedLen for result::IterMut<'_, T> {}
+    unsafe impl<T> TrustedLen for result::IntoIter<T> {}
+    unsafe impl<T> TrustedLen for slice::Iter<'_, T> {}
+    unsafe impl<T> TrustedLen for slice::IterMut<'_, T> {}
+    unsafe impl<T> TrustedLen for slice::Windows<'_, T> {}
+    unsafe impl<T> TrustedLen for slice::Chunks<'_, T> {}
+    unsafe impl<T> TrustedLen for slice::ChunksMut<'_, T> {}
+    unsafe impl<T> TrustedLen for slice::ChunksExact<'_, T> {}
+    unsafe impl<T> TrustedLen for slice::ChunksExactMut<'_, T> {}
+    unsafe impl<T> TrustedLen for slice::RChunks<'_, T> {}
+    unsafe impl<T> TrustedLen for slice::RChunksMut<'_, T> {}
+    unsafe impl<T> TrustedLen for vec::IntoIter<T> {}
 }

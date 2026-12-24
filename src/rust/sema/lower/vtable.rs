@@ -57,6 +57,7 @@ impl Sema {
                 let object = self.tys.mk(TyKind::Dyn(Rc::new(DynTy {
                     principal: Principal::Trait(t.trait_id, t.args[1..].into()),
                     assocs: Vec::new(),
+                    autos: Vec::new(),
                 })));
                 let id = self.type_id_of(object)?;
                 if !self.object_layout(id)?.slots.is_empty() {

@@ -193,16 +193,16 @@ pub mod ffi {
         fn eq(&self, other: &&CStr) -> bool { *self == **other }
     }
     impl Eq for CStr {}
-    impl PartialOrd for CStr {
+    const impl PartialOrd for CStr {
         fn partial_cmp(&self, other: &CStr) -> Option<Ordering> { Some(self.cmp(other)) }
     }
-    impl Ord for CStr {
+    const impl Ord for CStr {
         fn cmp(&self, other: &CStr) -> Ordering { self.to_bytes().cmp(other.to_bytes()) }
     }
     impl Hash for CStr {
         fn hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
     }
-    impl Default for &CStr {
+    const impl Default for &CStr {
         fn default() -> Self { c"" }
     }
     impl fmt::Debug for CStr {
@@ -225,7 +225,7 @@ pub mod ffi {
         type Owned = CString;
         fn to_owned(&self) -> CString { CString { inner: Box::from(self.to_bytes_with_nul()) } }
     }
-    impl AsRef<CStr> for CStr {
+    const impl AsRef<CStr> for CStr {
         fn as_ref(&self) -> &CStr { self }
     }
     impl Index<RangeFrom<usize>> for CStr {
@@ -475,7 +475,7 @@ pub mod ffi {
         type Owned = OsString;
         fn to_owned(&self) -> OsString { self.to_os_string() }
     }
-    impl AsRef<OsStr> for OsStr {
+    const impl AsRef<OsStr> for OsStr {
         fn as_ref(&self) -> &OsStr { self }
     }
     impl AsRef<OsStr> for str {
@@ -1960,7 +1960,7 @@ pub mod os {
                 _marker: crate::marker::PhantomData<&'handle ()>,
             }
             impl<'handle> BorrowedHandle<'handle> {
-                pub unsafe fn borrow_raw(handle: RawHandle) -> BorrowedHandle<'handle> {
+                pub const unsafe fn borrow_raw(handle: RawHandle) -> BorrowedHandle<'handle> {
                     BorrowedHandle {
                         handle,
                         _marker: crate::marker::PhantomData,
@@ -2012,7 +2012,7 @@ pub mod os {
                 _marker: crate::marker::PhantomData<&'socket ()>,
             }
             impl<'socket> BorrowedSocket<'socket> {
-                pub unsafe fn borrow_raw(socket: RawSocket) -> BorrowedSocket<'socket> {
+                pub const unsafe fn borrow_raw(socket: RawSocket) -> BorrowedSocket<'socket> {
                     BorrowedSocket {
                         socket,
                         _marker: crate::marker::PhantomData,

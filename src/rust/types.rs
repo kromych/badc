@@ -288,6 +288,8 @@ pub struct DynTraitType {
     pub type_args: Vec<TypeId>,
     pub assoc_bindings: Vec<(String, TypeId)>,
     pub fn_sig: Option<(Vec<TypeId>, TypeId)>,
+    /// The auto traits, with their names.
+    pub autos: Vec<(usize, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -771,7 +773,12 @@ impl TypeTable {
                 s.push_str(&self.type_name(fp.ret));
                 s
             }
-            TypeKind::DynTrait(dt) => format!("dyn {}", dt.name),
+            TypeKind::DynTrait(dt) => {
+                let autos = dt.autos.iter().map(|(_, name)| name.as_str());
+                let principal = Some(dt.name.as_str()).filter(|name| !name.is_empty());
+                let all: Vec<&str> = principal.into_iter().chain(autos).collect();
+                format!("dyn {}", all.join(" + "))
+            }
         }
     }
 }

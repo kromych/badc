@@ -1,0 +1,42 @@
+== an impl of a crate that is not used does not make a type ambiguous
+-- crate other
+pub struct Le(u16); impl PartialEq<Le> for u16 { fn eq(&self, o: &Le) -> bool { *self == o.0 } } impl From<u8> for Le { fn from(n: u8) -> Le { Le(n.into()) } }
+-- program
+fn main() { let n: u16 = 5; println!("{}", n == 5u8.into()); }
+-- prints
+true
+== a generic function uses the impls of its caller
+-- crate tools
+pub trait Name { fn name(&self) -> String; } pub fn show<T: Name>(x: T) -> String { format!("<{}>", x.name()) }
+-- crate more
+impl tools::Name for Own { fn name(&self) -> String { String::from("own") } } pub struct Own;
+-- program
+struct Mine; impl tools::Name for Mine { fn name(&self) -> String { String::from("mine") } }
+fn main() { println!("{} {}", tools::show(Mine), tools::show(more::Own)); }
+-- prints
+<mine> <own>
+== $crate in a macro that a macro of another crate declares
+-- crate base
+pub mod part { pub fn value() -> i32 { 3 } } #[macro_export] macro_rules! define { ($n:ident) => { macro_rules! $n { () => { $crate::part::value() }; } }; }
+-- crate middle
+pub mod part { pub fn value() -> i32 { 4 } } pub use base::define; #[macro_export] macro_rules! both { () => { $crate::part::value() * 10 + { $crate::define!(inner); inner!() } }; }
+-- program
+mod part { pub fn value() -> i32 { 5 } } base::define!(three); fn main() { println!("{} {} {}", three!(), middle::both!(), part::value()); }
+-- prints
+3 43 5
+== an item that is not public in its crate
+-- crate tools
+mod hidden { pub fn f() {} } pub mod open { pub(crate) fn g() {} pub fn h() {} }
+-- program
+fn main() { tools::open::h(); tools::open::g(); }
+-- error
+1:44 function `g` is private
+== an impl of a crate that a dependency uses makes a type ambiguous
+-- crate other
+pub struct Le(u16); impl PartialEq<Le> for u16 { fn eq(&self, o: &Le) -> bool { *self == o.0 } } impl From<u8> for Le { fn from(n: u8) -> Le { Le(n.into()) } }
+-- crate tools
+pub fn make() -> Option<other::Le> { None }
+-- program
+fn main() { let n: u16 = 5; println!("{} {}", tools::make().is_none(), n == 5u8.into()); }
+-- error
+1:81 type annotations needed

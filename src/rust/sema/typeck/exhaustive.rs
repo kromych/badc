@@ -175,7 +175,9 @@ fn domain(kind: IntKind) -> (u128, u128) {
 
 /// Reports the first `match` or binding of `decl` that leaves out a value.
 pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Res<()> {
+    let features = cx.krate.as_ref().map(|k| &k.features);
     let mut c = Check {
+        omits_empty: features.is_some_and(|f| f.contains("exhaustive_patterns")),
         cx,
         out,
         mod_id: decl.scope.mod_id,
@@ -198,6 +200,8 @@ struct Check<'a, 's> {
     cx: &'a mut Cx<'s>,
     out: &'a BodyTypes,
     mod_id: usize,
+    /// `#![feature(exhaustive_patterns)]`: patterns for empty types can always be left out.
+    omits_empty: bool,
     steps: usize,
     found: Res<()>,
 }
@@ -559,7 +563,8 @@ impl Check<'_, '_> {
             .partition(|s| tested.iter().any(|p| covers(s, p, int)));
         let mut missing = Vec::with_capacity(others.len());
         for s in others {
-            let may_omit = col.is_valid || col.is_root && matches!(s, Split::Never);
+            let may_omit =
+                self.omits_empty || col.is_valid || col.is_root && matches!(s, Split::Never);
             if !may_omit || !self.is_empty_split(ty, &s)? {
                 missing.push(s);
             }

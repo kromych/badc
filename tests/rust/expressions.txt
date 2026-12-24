@@ -1,0 +1,30 @@
+== do yeet leaves a function or a try block
+#![feature(yeet_expr, try_blocks)]
+#[derive(Debug)] struct E(String); impl From<&str> for E { fn from(s: &str) -> E { E(s.to_string()) } }
+fn f(n: i32) -> Result<i32, E> { if n > 2 { do yeet "big"; } Ok(n) }
+fn g(n: i32) -> Option<i32> { let half = if n % 2 == 0 { n / 2 } else { do yeet }; Some(half) }
+fn h(n: Option<i32>) -> i32 { let r = try { let n = n?; if n == 0 { do yeet (); } n + 1 }; r.unwrap_or(-1) }
+fn main() { println!("{:?} {:?} {:?} {:?} {} {} {}", f(1), f(3), g(4), g(5), h(Some(1)), h(Some(0)), h(None)); }
+-- prints
+Ok(1) Err(E("big")) Some(2) None 2 -1 -1
+== do yeet needs a result that a failure can make
+#![feature(yeet_expr)]
+fn f() -> u32 { do yeet "x"; }
+fn main() { f(); }
+-- error
+2:25 the trait bound `u32: FromResidual<Yeet<&str>>` is not satisfied
+== const arguments among the others of a call
+#[cfg(target_arch = "aarch64")] fn run() { use std::arch::aarch64::*; const N: i32 = 2;
+  unsafe { let v = vdupq_n_u8(0x80); let mut out = [0u8; 16]; vst1q_u8(out.as_mut_ptr(), vshrq_n_u8(v, 3)); print!("{} ", out[5]); vst1q_u8(out.as_mut_ptr(), vshrq_n_u8::<4>(v)); print!("{} ", out[5]); vst1q_u8(out.as_mut_ptr(), vshrq_n_u8(v, N + 3)); println!("{}", out[5]); } }
+#[cfg(target_arch = "x86_64")] fn run() { use std::arch::x86_64::*; const N: i32 = 2;
+  unsafe { let v = _mm_set1_epi64x(0x80); print!("{} ", _mm_cvtsi128_si64(_mm_srli_epi64(v, 3))); print!("{} ", _mm_cvtsi128_si64(_mm_srli_epi64::<4>(v))); println!("{}", _mm_cvtsi128_si64(_mm_srli_epi64(v, N + 3))); } }
+fn main() { run(); }
+-- prints
+16 8 4
+== bounds of const traits
+#![feature(const_trait_impl)]
+const trait Twice { fn twice(self) -> Self; } const impl Twice for u8 { fn twice(self) -> u8 { self * 2 } }
+const fn four<T: [const] Twice>(x: T) -> T { x.twice().twice() } fn dynamic<T: const Twice>(x: T) -> T { x.twice() }
+const A: u8 = four(3); fn main() { println!("{A} {}", dynamic(4u8)); }
+-- prints
+12 8

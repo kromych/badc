@@ -1,8 +1,9 @@
 //! Expressions and statements.
 
+use super::super::generics::MonoArg;
 use super::super::typeck::body::Value;
 use super::super::typeck::expr::{is_rest, takes_apart};
-use super::super::typeck::ty::{Arg, Const, TyKind};
+use super::super::typeck::ty::{AdtId, Arg, Const, TyKind};
 use super::pat::sequence;
 use super::*;
 
@@ -184,6 +185,7 @@ impl Lowerer<'_> {
                 return self.aggregate(ty, 0, fields, span);
             }
             ExprKind::Try(x) => return self.try_expr(x, span),
+            ExprKind::Yeet(value) => return self.yeet(value.as_deref(), span),
             ExprKind::TryBlock(t) => {
                 let id = self.sema.fresh_label_id();
                 let output = self.projected(("ops", "Try"), "Output", ty)?;
@@ -788,18 +790,7 @@ impl Lowerer<'_> {
     fn try_expr(&mut self, x: &Expr, span: Span) -> Res<HirExpr> {
         let v = self.expr(x)?;
         let from = v.ty;
-        let frame = self.frame();
-        let (exit, to) = match frame.tries.last() {
-            Some(&(id, ty)) => (Some(id), ty),
-            None => (None, frame.ret),
-        };
-        let leave = |value: HirExpr| match exit {
-            Some(id) => break_to(id, Some(value), span),
-            None => {
-                let value = Some(Box::new(value));
-                hir(HirExprKind::Return { value }, TY_NEVER, span)
-            }
-        };
+        let (exit, to) = self.failure_target();
         let is = |s: &Self, module, name| {
             s.is_core_enum(from, module, name) && s.is_core_enum(to, module, name)
         };
@@ -841,10 +832,39 @@ impl Lowerer<'_> {
         };
         let kind = HirExprKind::Match(Box::new(HirMatch {
             scrutinee: Box::new(v),
-            arms: alloc::vec![of(good, local(id, ty, span)), of(bad, leave(value))],
+            arms: alloc::vec![of(good, local(id, ty, span)), of(bad, fail(exit, value))],
             drop_before_else: false,
         }));
         Ok(hir(kind, ty, span))
+    }
+
+    /// The label of the innermost `try` block, if there is one, and the type of its value or that
+    /// of the function.
+    fn failure_target(&mut self) -> (Option<u32>, TypeId) {
+        let frame = self.frame();
+        match frame.tries.last() {
+            Some(&(id, ty)) => (Some(id), ty),
+            None => (None, frame.ret),
+        }
+    }
+
+    /// `do yeet value`: `FromResidual::from_residual(Yeet(value))` leaves the function or the
+    /// `try` block.
+    fn yeet(&mut self, value: Option<&Expr>, span: Span) -> Res<HirExpr> {
+        let value = match value {
+            Some(v) => self.expr(v)?,
+            None => hir(HirExprKind::Unit, TY_UNIT, span),
+        };
+        let Some(AdtId::Generic(yeet)) = self.sema.core_adt("ops", "Yeet") else {
+            return self.err(span, "cannot find `core::ops::Yeet`");
+        };
+        let args = alloc::vec![MonoArg::Type(value.ty)];
+        let ty = self.sema.adt_instance(yeet, args)?;
+        let residual = self.aggregate(ty, 0, alloc::vec![(0, value)], span)?;
+        let (exit, to) = self.failure_target();
+        let path = ("ops", "FromResidual", "from_residual");
+        let value = self.call_trait(path, &[to, ty], alloc::vec![residual])?;
+        Ok(fail(exit, value))
     }
 
     /// The type of the only field of the variant `name` of `ty`.
@@ -889,6 +909,18 @@ fn after(stmts: Vec<HirStmt>, value: HirExpr) -> HirExpr {
     match stmts.is_empty() {
         true => value,
         false => block(stmts, value),
+    }
+}
+
+/// Leaves the `try` block with the label `exit`, or the function.
+fn fail(exit: Option<u32>, value: HirExpr) -> HirExpr {
+    let span = value.span;
+    match exit {
+        Some(id) => break_to(id, Some(value), span),
+        None => {
+            let value = Some(Box::new(value));
+            hir(HirExprKind::Return { value }, TY_NEVER, span)
+        }
     }
 }
 

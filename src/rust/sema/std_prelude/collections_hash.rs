@@ -925,7 +925,7 @@ pub mod collections {
             }
         }
 
-        impl<K, V, S: crate::default::Default> crate::default::Default for HashMap<K, V, S> {
+        const impl<K, V, S: crate::default::Default> crate::default::Default for HashMap<K, V, S> {
             fn default() -> HashMap<K, V, S> {
                 HashMap::with_hasher(S::default())
             }
@@ -1344,7 +1344,7 @@ pub mod collections {
             type IntoIter = super::hash_map::Keys<T, ()>;
             fn into_iter(self) -> super::hash_map::Keys<T, ()> { self.iter() }
         }
-        impl<T, S: crate::default::Default> crate::default::Default for HashSet<T, S> {
+        const impl<T, S: crate::default::Default> crate::default::Default for HashSet<T, S> {
             fn default() -> HashSet<T, S> { HashSet::with_hasher(S::default()) }
         }
         impl<T: crate::clone::Clone, S: crate::clone::Clone> crate::clone::Clone for HashSet<T, S> {

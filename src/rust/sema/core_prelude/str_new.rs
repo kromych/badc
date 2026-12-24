@@ -130,6 +130,17 @@ pub mod str {
         None
     }
 
+    impl str {
+        pub const fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error> { from_utf8(v) }
+        pub const fn from_utf8_mut(v: &mut [u8]) -> Result<&mut str, Utf8Error> { from_utf8_mut(v) }
+        pub const unsafe fn from_utf8_unchecked(v: &[u8]) -> &str {
+            unsafe { from_utf8_unchecked(v) }
+        }
+        pub const unsafe fn from_utf8_unchecked_mut(v: &mut [u8]) -> &mut str {
+            unsafe { from_utf8_unchecked_mut(v) }
+        }
+    }
+
     pub const fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error> {
         let mut i = skip_ascii(v, 0);
         while i < v.len() {

@@ -2,6 +2,7 @@
 pub mod iter {
     use crate::option::Option;
 
+    #[diagnostic::on_unimplemented(message = "`{Self}` is not an iterator")]
     pub trait Iterator {
         type Item;
         fn next(&mut self) -> Option<Self::Item>;
@@ -854,13 +855,14 @@ pub mod iter {
         }
     }
 
+    #[diagnostic::on_unimplemented(message = "`{Self}` is not an iterator")]
     pub trait IntoIterator {
         type Item;
         type IntoIter: Iterator<Item = Self::Item>;
         fn into_iter(self) -> Self::IntoIter;
     }
 
-    impl<I: Iterator> IntoIterator for I {
+    const impl<I: Iterator> IntoIterator for I {
         type Item = I::Item;
         type IntoIter = I;
         #[inline]
@@ -989,10 +991,12 @@ pub mod iter {
         }
     }
 
+    #[diagnostic::on_unimplemented(message = "a value of type `{Self}` cannot be made by summing an iterator over elements of type `{A}`")]
     pub trait Sum<A = Self> {
         fn sum<I: Iterator<Item = A>>(iter: I) -> Self;
     }
 
+    #[diagnostic::on_unimplemented(message = "a value of type `{Self}` cannot be made by multiplying all elements of type `{A}` from an iterator")]
     pub trait Product<A = Self> {
         fn product<I: Iterator<Item = A>>(iter: I) -> Self;
     }
@@ -2278,6 +2282,7 @@ pub mod iter {
         }
     }
 
+    #[diagnostic::on_unimplemented(message = "`std::ops::Range<{Self}>` is not an iterator")]
     pub trait Step: crate::clone::Clone + crate::cmp::PartialOrd + crate::marker::Sized {
         fn steps_between(start: &Self, end: &Self) -> (usize, Option<usize>);
         fn forward_checked(start: Self, count: usize) -> Option<Self>;
@@ -2426,7 +2431,7 @@ pub mod iter {
     __impl_step_unsigned!(u8, u16, u32, u64, u128, usize);
     __impl_step_signed!(i8, i16, i32, i64, i128, isize);
 
-    impl Step for char {
+    const impl Step for char {
         #[inline]
         fn steps_between(start: &char, end: &char) -> (usize, Option<usize>) {
             let (start, end) = (*start as u32, *end as u32);

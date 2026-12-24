@@ -469,6 +469,7 @@ impl<'a> BodyChecker<'a> {
                 let fut_hint = shared_out.and_then(|out_ty| {
                     let ft = fut_tid?;
                     Some(self.sema.types.intern_dyn_trait(DynTraitType {
+                        autos: Vec::new(),
                         trait_id: ft.0 as usize,
                         name: String::from("Future"),
                         type_args: Vec::new(),

@@ -387,7 +387,7 @@ fn macros_of_other_crates() {
     check(&[("main.rs", text), ("tools/lib.rs", TOOLS)], &expected);
     for name in ["helper", "tools::private"] {
         let text = format!("const A: &str = {name}!();");
-        let error = format!("main.rs:1:17: unknown macro `{name}!`");
+        let error = format!("main.rs:1:17: cannot find macro `{name}` in this scope");
         check_errors(&[("main.rs", &text), ("tools/lib.rs", TOOLS)], &[&error]);
     }
 }
@@ -420,7 +420,7 @@ fn macro_use_of_a_crate() {
     let main = "#[macro_use(inner)] extern crate tools; const A: &str = helper!();";
     check_errors(
         &[("main.rs", main), tools],
-        &["main.rs:1:57: unknown macro `helper!`"],
+        &["main.rs:1:57: cannot find macro `helper` in this scope"],
     );
 }
 
@@ -455,7 +455,10 @@ fn textual_scope() {
     check(&[("main.rs", text), ("file.rs", file)], &expected);
     // One module does not see the macros of another.
     let text = "mod a { macro_rules! m { () => { 1 } } } mod b { const A: u8 = m!(); }";
-    check_errors(&[("main.rs", text)], &["main.rs:1:64: unknown macro `m!`"]);
+    check_errors(
+        &[("main.rs", text)],
+        &["main.rs:1:64: cannot find macro `m` in this scope"],
+    );
 }
 
 #[test]
@@ -483,7 +486,10 @@ fn names_that_macros_of_the_standard_library_have() {
         ("main.rs", "const A: u8 = ready!(1);"),
         ("ready.rs", "macro_rules! ready {}"),
     ];
-    check_errors(&files, &["main.rs:1:15: unknown macro `ready!`"]);
+    check_errors(
+        &files,
+        &["main.rs:1:15: cannot find macro `ready` in this scope"],
+    );
 }
 
 #[test]
@@ -507,7 +513,7 @@ fn items_that_macros_make() {
             macro_rules! made_late { () => { \"late\" } }
         } }";
     // Only modules, blocks, and exported macros have names that precede their definition.
-    let error = "main.rs:2:9: unknown macro `late!`";
+    let error = "main.rs:2:9: cannot find macro `late` in this scope";
     check_errors(&[("main.rs", text)], &[error]);
     let text = text.replace("late!(SECOND);", "early!(FIRST);");
     let expected = [
@@ -531,7 +537,10 @@ fn imports_and_modules_in_blocks() {
         }
         fn g() { const D: &str = helper!(); }";
     let files = [("main.rs", text), ("tools/lib.rs", TOOLS)];
-    check_errors(&files, &["main.rs:9:34: unknown macro `helper!`"]);
+    check_errors(
+        &files,
+        &["main.rs:9:34: cannot find macro `helper` in this scope"],
+    );
     let text = text.replace("const D: &str = helper!();", "");
     let expected = [
         "{}::A = \"tools\"",

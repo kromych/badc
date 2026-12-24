@@ -22,6 +22,8 @@ use crate::rust::types::*;
 
 use super::const_eval::ConstVal;
 use super::resolve::fn_head;
+use super::scope::TypeName;
+use super::typeck::ty::AdtId;
 use super::{FnSig, GidNameRef, PendingFn, Sema, TypeNameRef};
 
 pub(crate) type VtableSlot = (Option<TraitId>, String, Option<(FnDecl, usize)>);
@@ -154,6 +156,12 @@ impl Sema {
         segs: &[String],
         mod_id: usize,
     ) -> Option<GenericTypeId> {
+        if crate::rust::next() {
+            return match self.name_if_usable(segs, mod_id)? {
+                TypeName::Adt(AdtId::Generic(gid)) | TypeName::Alias(gid) => Some(gid),
+                _ => None,
+            };
+        }
         if segs.is_empty() {
             return None;
         }
@@ -260,6 +268,12 @@ impl Sema {
     }
 
     pub(crate) fn resolve_trait_path(&self, segs: &[String], mod_id: usize) -> Option<TraitId> {
+        if crate::rust::next() {
+            return match self.name_if_usable(segs, mod_id)? {
+                TypeName::Trait(id) => Some(id),
+                _ => None,
+            };
+        }
         if segs.is_empty() {
             return None;
         }

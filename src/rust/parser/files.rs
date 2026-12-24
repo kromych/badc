@@ -200,7 +200,7 @@ impl ParseEnv<'_> {
 
 /// Adds the names with which the paths in `tokens` begin: before `::`, after a leading `::`,
 /// and alone in `use` and `extern crate`.
-fn note_path_roots(tokens: &[Token], roots: &mut BTreeSet<String>) {
+pub(super) fn note_path_roots(tokens: &[Token], roots: &mut BTreeSet<String>) {
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
     let is_segment = |i: Option<usize>| match i.and_then(kind) {
         Some(TokenKind::Ident(_) | TokenKind::Gt | TokenKind::Shr) => true,

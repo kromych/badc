@@ -249,7 +249,7 @@ mod __range {
         }
     }
 
-    impl<T: ?Sized> RangeBounds<T> for RangeFull {
+    const impl<T: ?Sized> RangeBounds<T> for RangeFull {
         fn start_bound(&self) -> Bound<&T> {
             Unbounded
         }
@@ -258,7 +258,7 @@ mod __range {
         }
     }
 
-    impl<T> IntoBounds<T> for RangeFull {
+    const impl<T> IntoBounds<T> for RangeFull {
         fn into_bounds(self) -> (Bound<T>, Bound<T>) {
             (Unbounded, Unbounded)
         }
@@ -325,7 +325,7 @@ mod __range {
         }
     }
 
-    impl<T> RangeBounds<T> for RangeInclusive<T> {
+    const impl<T> RangeBounds<T> for RangeInclusive<T> {
         fn start_bound(&self) -> Bound<&T> {
             Included(&self.start)
         }
@@ -338,7 +338,7 @@ mod __range {
         }
     }
 
-    impl<T> RangeBounds<T> for RangeInclusive<&T> {
+    const impl<T> RangeBounds<T> for RangeInclusive<&T> {
         fn start_bound(&self) -> Bound<&T> {
             Included(self.start)
         }
@@ -347,7 +347,7 @@ mod __range {
         }
     }
 
-    impl<T> IntoBounds<T> for RangeInclusive<T> {
+    const impl<T> IntoBounds<T> for RangeInclusive<T> {
         fn into_bounds(self) -> (Bound<T>, Bound<T>) {
             assert!(
                 !self.exhausted,
@@ -357,7 +357,7 @@ mod __range {
         }
     }
 
-    impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
+    const impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
         fn start_bound(&self) -> Bound<&T> {
             self.0.as_ref()
         }
@@ -366,13 +366,13 @@ mod __range {
         }
     }
 
-    impl<T> IntoBounds<T> for (Bound<T>, Bound<T>) {
+    const impl<T> IntoBounds<T> for (Bound<T>, Bound<T>) {
         fn into_bounds(self) -> (Bound<T>, Bound<T>) {
             self
         }
     }
 
-    impl<'a, T: ?Sized + 'a> RangeBounds<T> for (Bound<&'a T>, Bound<&'a T>) {
+    const impl<'a, T: ?Sized + 'a> RangeBounds<T> for (Bound<&'a T>, Bound<&'a T>) {
         fn start_bound(&self) -> Bound<&T> {
             self.0
         }
@@ -381,7 +381,7 @@ mod __range {
         }
     }
 
-    impl<T> OneSidedRange<T> for RangeTo<T>
+    const impl<T> OneSidedRange<T> for RangeTo<T>
     where
         Self: RangeBounds<T>,
     {
@@ -390,7 +390,7 @@ mod __range {
         }
     }
 
-    impl<T> OneSidedRange<T> for RangeFrom<T>
+    const impl<T> OneSidedRange<T> for RangeFrom<T>
     where
         Self: RangeBounds<T>,
     {
@@ -399,7 +399,7 @@ mod __range {
         }
     }
 
-    impl<T> OneSidedRange<T> for RangeToInclusive<T>
+    const impl<T> OneSidedRange<T> for RangeToInclusive<T>
     where
         Self: RangeBounds<T>,
     {
@@ -781,7 +781,7 @@ pub mod range {
         RangeToInclusive { last: end };
     }
 
-    impl<T> From<legacy::RangeInclusive<T>> for RangeInclusive<T> {
+    const impl<T> From<legacy::RangeInclusive<T>> for RangeInclusive<T> {
         #[inline]
         fn from(r: legacy::RangeInclusive<T>) -> Self {
             assert!(
@@ -793,7 +793,7 @@ pub mod range {
         }
     }
 
-    impl<T> From<RangeInclusive<T>> for legacy::RangeInclusive<T> {
+    const impl<T> From<RangeInclusive<T>> for legacy::RangeInclusive<T> {
         #[inline]
         fn from(r: RangeInclusive<T>) -> Self {
             Self::new(r.start, r.last)
@@ -814,7 +814,7 @@ pub mod range {
         }
     }
 
-    impl<T> OneSidedRange<T> for RangeFrom<T>
+    const impl<T> OneSidedRange<T> for RangeFrom<T>
     where
         Self: RangeBounds<T>,
     {
@@ -823,7 +823,7 @@ pub mod range {
         }
     }
 
-    impl<T> OneSidedRange<T> for RangeToInclusive<T>
+    const impl<T> OneSidedRange<T> for RangeToInclusive<T>
     where
         Self: RangeBounds<T>,
     {

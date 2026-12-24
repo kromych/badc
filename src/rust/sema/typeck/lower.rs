@@ -69,6 +69,7 @@ impl Sema {
                 Def::Builtin(c, _) => alloc::format!("{c:?}"),
                 Def::Ctor(..) => String::from("constructor"),
             },
+            Name::Var(_) => String::from("_"),
         }
     }
 }
@@ -156,7 +157,18 @@ impl<'a> Lower<'a> {
                 let self_ty = self.ty(&q.self_ty)?;
                 let trait_id = self.trait_id(path, te.span)?;
                 let args = self.trait_args(trait_id, self_ty, &q.trait_args)?;
-                return self.projection(&TraitRef { trait_id, args }, &q.assoc, &q.args);
+                let tr = TraitRef { trait_id, args };
+                let declares = self.sema.declares_assoc_type(trait_id, &q.assoc);
+                let declaring = match declares || !q.is_implied {
+                    true => declares.then_some(tr),
+                    false => self.declaring_trait(tr, &q.assoc)?,
+                };
+                let Some(tr) = declaring else {
+                    let msg = "cannot find associated type";
+                    let (name, path) = (&q.assoc, path.join("::"));
+                    return self.err(te.span, alloc::format!("{msg} `{name}` in trait `{path}`"));
+                };
+                return self.projection(&tr, &q.assoc, &q.args);
             }
             TypeExprKind::Path { segs, args } => return self.path(segs, args, te.span),
         };

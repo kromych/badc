@@ -158,26 +158,10 @@ impl ModuleScope {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PendingStruct {
+pub(super) struct PendingType {
     mod_id: usize,
     ty_id: TypeId,
-    decl: StructDecl,
-    repr: Repr,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingUnion {
-    mod_id: usize,
-    ty_id: TypeId,
-    decl: UnionDecl,
-    repr: Repr,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingEnum {
-    mod_id: usize,
-    ty_id: TypeId,
-    decl: EnumDecl,
+    decl: alloc::rc::Rc<GenericTypeTemplate>,
     repr: Repr,
 }
 
@@ -539,8 +523,8 @@ pub(crate) struct Sema {
     pub(crate) tys: typeck::ty::TyTable,
     pub(crate) defs: typeck::defs::DefTable,
     pub(crate) bodies: typeck::owner::Bodies,
-    /// The module and the visibility of the fields of the structs and unions without generics.
-    pub(crate) field_vis: HashMap<TypeId, (usize, Vec<Vis>)>,
+    /// The declarations of the structs, unions, and enums without generics.
+    pub(crate) plain_types: HashMap<TypeId, alloc::rc::Rc<GenericTypeTemplate>>,
     /// The types with the attribute `non_exhaustive`.
     pub(crate) non_exhaustive: HashSet<typeck::ty::AdtId>,
     /// The heads of the functions without generics whose return type has an `impl Trait`.
@@ -567,9 +551,9 @@ pub(crate) struct Sema {
     pub(crate) unit_struct_tys: HashSet<TypeId>,
     pub(crate) layouts_resolved: bool,
 
-    pending_structs: Vec<PendingStruct>,
-    pending_unions: Vec<PendingUnion>,
-    pending_enums: Vec<PendingEnum>,
+    pending_structs: Vec<PendingType>,
+    pending_unions: Vec<PendingType>,
+    pending_enums: Vec<PendingType>,
     pending_aliases: Vec<PendingTypeAlias>,
     pub(super) pending_alias_names: BTreeSet<(usize, String)>,
     pub(super) pending_use_names: BTreeSet<(usize, String)>,
@@ -721,7 +705,7 @@ impl Sema {
             tys: typeck::ty::TyTable::new(),
             defs: typeck::defs::DefTable::default(),
             bodies: typeck::owner::Bodies::default(),
-            field_vis: HashMap::new(),
+            plain_types: HashMap::new(),
             non_exhaustive: HashSet::new(),
             rpit_decls: HashMap::new(),
             next_closure_id: 0,
@@ -2070,51 +2054,12 @@ impl Sema {
             }
 
             fn visit_pat(&mut self, pat: &HirPat) {
-                self.visit_type(pat.ty);
-                match &pat.kind {
-                    HirPatKind::Binding { subpat, .. } => {
-                        if let Some(sp) = subpat {
-                            self.visit_pat(sp);
-                        }
+                pat.walk(&mut |p| {
+                    self.visit_type(p.ty);
+                    if let HirPatKind::Overloaded { deref, .. } = p.kind {
+                        self.enqueue_fn(deref);
                     }
-                    HirPatKind::EnumVariant(ev) => {
-                        for (_, p) in &ev.fields {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Struct { fields } => {
-                        for (_, p) in fields {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
-                        for (_, p) in elems {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Slice(sp) => {
-                        for p in &sp.prefix {
-                            self.visit_pat(p);
-                        }
-                        for p in &sp.suffix {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Deref(p) => self.visit_pat(p),
-                    HirPatKind::Or(ps) => {
-                        for p in ps {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Wildcard
-                    | HirPatKind::IntLit(_)
-                    | HirPatKind::FloatLit(_)
-                    | HirPatKind::BoolLit(_)
-                    | HirPatKind::StrLit(_)
-                    | HirPatKind::ByteStrLit(_)
-                    | HirPatKind::IntRange(_)
-                    | HirPatKind::FloatRange { .. } => {}
-                }
+                });
             }
 
             fn visit_stmt(&mut self, stmt: &HirStmt) {

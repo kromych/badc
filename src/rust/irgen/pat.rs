@@ -4,12 +4,14 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::c5::codegen::CallConv;
 use crate::c5::ir::{BinOp, BlockId, FpCastKind, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
+use super::call::CallTarget;
 use super::expr::{AggDst, FnIrGen, IrVal, collect_pat_local_ids};
 use super::int128::*;
 use super::load_kind_for;
@@ -772,6 +774,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.emit_pat_with_addr(loaded, Some(ptr), pointee_ty, inner, fail_bb);
                 }
             }
+            HirPatKind::Overloaded { deref, pat: inner } => {
+                let place = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+                let abi = self.m.fn_abis[deref].clone();
+                let target = CallTarget::Direct(self.m.fn_ent_pcs[deref]);
+                let conv = CallConv::Target;
+                let pointer = self.emit_call_with_first_ptr(
+                    target,
+                    &abi,
+                    &[ty],
+                    Some(place),
+                    &[],
+                    inner.ty,
+                    false,
+                    conv,
+                    None,
+                );
+                self.emit_pat_with_addr(pointer, None, inner.ty, inner, fail_bb);
+            }
             HirPatKind::Or(alts) => {
                 if alts.len() >= 4
                     && let Some(signed) = match self.types().get(ty) {
@@ -1381,7 +1401,9 @@ fn is_irrefutable_pat(pat: &HirPat) -> bool {
     match &pat.kind {
         HirPatKind::Wildcard => true,
         HirPatKind::Binding { subpat, .. } => subpat.as_deref().is_none_or(is_irrefutable_pat),
-        HirPatKind::Deref(inner) => is_irrefutable_pat(inner),
+        HirPatKind::Deref(inner) | HirPatKind::Overloaded { pat: inner, .. } => {
+            is_irrefutable_pat(inner)
+        }
         HirPatKind::Struct { fields } => fields.iter().all(|(_, p)| is_irrefutable_pat(p)),
         HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
             elems.iter().all(|(_, p)| is_irrefutable_pat(p))
@@ -1675,20 +1697,7 @@ fn merge_scalar_or_ranges(alts: &[HirPat], signed: bool) -> Option<Vec<(i64, i64
 }
 
 fn pat_has_or(pat: &HirPat) -> bool {
-    match &pat.kind {
-        HirPatKind::Or(_) => true,
-        HirPatKind::Binding { subpat, .. } => subpat.as_deref().is_some_and(pat_has_or),
-        HirPatKind::Deref(inner) => pat_has_or(inner),
-        HirPatKind::EnumVariant(ev) => ev.fields.iter().any(|(_, p)| pat_has_or(p)),
-        HirPatKind::Struct { fields } => fields.iter().any(|(_, p)| pat_has_or(p)),
-        HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
-            elems.iter().any(|(_, p)| pat_has_or(p))
-        }
-        HirPatKind::Slice(sp) => {
-            sp.prefix.iter().any(pat_has_or) || sp.suffix.iter().any(pat_has_or)
-        }
-        _ => false,
-    }
+    pat.any(&mut |p| matches!(p.kind, HirPatKind::Or(_)))
 }
 
 fn expand_or_pats(pat: &HirPat) -> Vec<HirPat> {
@@ -1717,6 +1726,17 @@ fn expand_or_pats(pat: &HirPat) -> Vec<HirPat> {
             .into_iter()
             .map(|p| HirPat {
                 kind: HirPatKind::Deref(Box::new(p)),
+                ty: pat.ty,
+                span: pat.span,
+            })
+            .collect(),
+        HirPatKind::Overloaded { deref, pat: inner } => expand_or_pats(inner)
+            .into_iter()
+            .map(|p| HirPat {
+                kind: HirPatKind::Overloaded {
+                    deref: *deref,
+                    pat: Box::new(p),
+                },
                 ty: pat.ty,
                 span: pat.span,
             })

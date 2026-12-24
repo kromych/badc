@@ -1628,47 +1628,15 @@ pub(super) fn invert_cmp_op(op: BinOpKind) -> Option<BinOpKind> {
 }
 
 pub(crate) fn collect_pat_local_ids(pat: &HirPat, out: &mut Vec<LocalId>) {
-    match &pat.kind {
-        HirPatKind::Binding { local, subpat, .. } => {
-            out.push(*local);
-            if let Some(sub) = subpat {
-                collect_pat_local_ids(sub, out);
-            }
-        }
-        HirPatKind::Deref(inner) => collect_pat_local_ids(inner, out),
-        HirPatKind::EnumVariant(ev) => {
-            for (_, p) in &ev.fields {
-                collect_pat_local_ids(p, out);
-            }
-        }
-        HirPatKind::Struct { fields } => {
-            for (_, p) in fields {
-                collect_pat_local_ids(p, out);
-            }
-        }
-        HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
-            for (_, p) in elems {
-                collect_pat_local_ids(p, out);
-            }
-        }
-        HirPatKind::Slice(sp) => {
-            for p in &sp.prefix {
-                collect_pat_local_ids(p, out);
-            }
-            if let Some(rl) = sp.rest_binding {
-                out.push(rl);
-            }
-            for p in &sp.suffix {
-                collect_pat_local_ids(p, out);
-            }
-        }
-        HirPatKind::Or(alts) => {
-            if let Some(first) = alts.first() {
-                collect_pat_local_ids(first, out);
-            }
-        }
-        _ => {}
-    }
+    pat.walk(&mut |p| {
+        let local = match &p.kind {
+            HirPatKind::Binding { local, .. } => Some(*local),
+            HirPatKind::Slice(s) => s.rest_binding,
+            _ => None,
+        };
+        // The alternatives of a pattern bind the same variables.
+        out.extend(local.filter(|l| !out.contains(l)));
+    });
 }
 
 pub(super) fn expr_assigns_addr_of(expr: &HirExpr) -> bool {

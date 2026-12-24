@@ -311,6 +311,8 @@ pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
     pub is_raw: bool,
+    /// Nothing separates the token from the next one.
+    pub is_joint: bool,
     /// The text of a literal that is not the one which `kind` alone gives.
     pub spelling: Option<Rc<String>>,
 }
@@ -321,6 +323,7 @@ impl Token {
             kind,
             span,
             is_raw: false,
+            is_joint: false,
             spelling: None,
         }
     }

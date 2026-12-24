@@ -8,6 +8,7 @@ mod coherence;
 pub(crate) mod defs;
 mod exhaustive;
 pub(crate) mod expr;
+mod fields;
 pub(crate) mod infer;
 pub(crate) mod instance;
 pub(crate) mod lower;

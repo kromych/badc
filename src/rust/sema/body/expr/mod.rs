@@ -1428,6 +1428,7 @@ impl<'a> BodyChecker<'a> {
                     ty_args,
                     fields,
                     base,
+                    ..
                 } = __sl.as_ref();
                 self.check_struct_lit(path, ty_args, fields, base.as_deref(), expected, span)
             }
@@ -1436,6 +1437,7 @@ impl<'a> BodyChecker<'a> {
                 params,
                 ret,
                 body,
+                ..
             } => self.check_closure_expr(*is_move, params, ret.as_deref(), body, expected, span),
             ExprKind::Async(__ae) => {
                 let AsyncExpr {

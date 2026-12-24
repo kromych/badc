@@ -96,6 +96,11 @@ pub mod borrow {
         }
     }
 
+    // Only for types whose `Owned` implements `Borrow` in this library.
+    unsafe impl<T: Clone> crate::ops::DerefPure for Cow<'_, T> {}
+    unsafe impl crate::ops::DerefPure for Cow<'_, str> {}
+    unsafe impl<T: Clone> crate::ops::DerefPure for Cow<'_, [T]> {}
+
     impl<B: ToOwned + ?Sized> crate::ops::Deref for Cow<'_, B> {
         type Target = B;
         #[inline]
@@ -614,6 +619,7 @@ pub mod string {
         }
     }
 
+    unsafe impl crate::ops::DerefPure for String {}
     impl crate::ops::Deref for String {
         type Target = str;
         fn deref(&self) -> &str {

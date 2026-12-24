@@ -227,6 +227,15 @@ impl Infer {
     }
 
     /// The kind of the open variable that `ty` is.
+    /// How messages write the open variable `i`.
+    pub fn kind_name(&self, i: u32) -> &'static str {
+        match self.vars[i as usize] {
+            Slot::Free(VarKind::Int) => "{integer}",
+            Slot::Free(VarKind::Float) => "{float}",
+            _ => "_",
+        }
+    }
+
     pub fn var_kind(&self, tys: &TyTable, ty: Ty) -> Option<VarKind> {
         match *tys.kind(self.shallow(tys, ty)) {
             TyKind::Var(i) => match self.vars[i as usize] {

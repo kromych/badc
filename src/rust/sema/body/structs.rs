@@ -1820,6 +1820,7 @@ impl<'a> BodyChecker<'a> {
                             ty_args: fta,
                             fields: ffields,
                             base: fbase,
+                            ..
                         } = __sl.as_ref()
                         && fta.is_empty()
                         && let TypeExprKind::Path {
@@ -2159,6 +2160,7 @@ impl<'a> BodyChecker<'a> {
                             ty_args: fta,
                             fields: ffields,
                             base: fbase,
+                            ..
                         } = __sl.as_ref()
                         && fta.is_empty()
                         && let TypeExprKind::Path {

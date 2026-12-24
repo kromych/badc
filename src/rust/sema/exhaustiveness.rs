@@ -185,7 +185,7 @@ fn deconstruct_all(pat: &HirPat, types: &TypeTable) -> Vec<DeconPat> {
                 ty,
             }]
         }
-        HirPatKind::FloatRange { .. } => vec![DeconPat {
+        HirPatKind::FloatRange { .. } | HirPatKind::Overloaded { .. } => vec![DeconPat {
             ctor: Ctor::Opaque,
             fields: Vec::new(),
             ty,

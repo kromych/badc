@@ -786,6 +786,7 @@ impl<'a> Parser<'a> {
                         ty_args: Vec::new(),
                         fields: vec![(String::from("pointer"), mut_ref)],
                         base: None,
+                        has_rest: false,
                     })),
                     span,
                 }))
@@ -844,6 +845,7 @@ impl<'a> Parser<'a> {
                 sub.gen_buf_name = Some(buf_name.clone());
                 let cl = sub.parse_expr()?;
                 if let ExprKind::Closure {
+                    attrs,
                     is_move,
                     params,
                     ret,
@@ -863,6 +865,7 @@ impl<'a> Parser<'a> {
                     let wrapped = self.wrap_gen_body(blk, bspan, buf_name);
                     return Ok(Some(Expr {
                         kind: ExprKind::Closure {
+                            attrs,
                             is_move,
                             params,
                             ret,
@@ -1002,6 +1005,7 @@ impl<'a> Parser<'a> {
                             ),
                         ],
                         base: None,
+                        has_rest: false,
                     })),
                     span,
                 };

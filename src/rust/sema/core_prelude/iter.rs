@@ -1,3 +1,4 @@
+#[cfg(not(badc_next))]
 pub mod iter {
     use crate::option::Option;
 

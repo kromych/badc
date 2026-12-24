@@ -388,6 +388,16 @@ impl Check<'_, '_> {
     }
 
     fn decon(&mut self, p: &Pat) -> Res<Decon> {
+        let pointers = self.out.pointers.get(&pat_key(p)).map_or(0, |ps| ps.len());
+        let mut decon = self.target_decon(p)?;
+        for _ in 0..pointers {
+            decon = Decon::new(Ctor::Deref, vec![(At::Start(0), decon)]);
+        }
+        Ok(decon)
+    }
+
+    /// The pattern `p` without the pointers that it looks through.
+    fn target_decon(&mut self, p: &Pat) -> Res<Decon> {
         let key = pat_key(p);
         Ok(match &p.kind {
             PatKind::Wildcard => Decon::new(Ctor::Wild, Vec::new()),
@@ -438,7 +448,8 @@ impl Check<'_, '_> {
                 LitPat::Byte(b) => Decon::value(i128::from(*b)),
                 LitPat::ByteStr(b) => {
                     let bytes = b.iter().map(|b| Decon::value(i128::from(*b))).collect();
-                    Decon::new(Ctor::Slice { is_open: false }, positions(bytes, None))
+                    let bytes = Decon::new(Ctor::Slice { is_open: false }, positions(bytes, None));
+                    Decon::new(Ctor::Deref, vec![(At::Start(0), bytes)])
                 }
                 LitPat::Float { .. } | LitPat::Str(_) => Decon::new(Ctor::Value, Vec::new()),
             },
@@ -583,12 +594,7 @@ impl Check<'_, '_> {
             let n = own.len();
             let cols: Vec<Column> = own.into_iter().chain(rest.iter().copied()).collect();
             let rows = rows.iter().filter(|r| covers(&s, r[0], int)).map(|r| {
-                let looks_through = matches!(s, Split::Deref);
-                let mut row = match r[0].ctor {
-                    Ctor::Deref | Ctor::Wild => r[0].spread(n),
-                    _ if looks_through => vec![r[0]],
-                    _ => r[0].spread(n),
-                };
+                let mut row = r[0].spread(n);
                 row.extend_from_slice(&r[1..]);
                 row
             });
@@ -654,6 +660,9 @@ impl Check<'_, '_> {
             TyKind::Slice(_) => split_lengths(None, tested),
             TyKind::Array(_, Const::Value(n)) => split_lengths(Some(n as usize), tested),
             TyKind::Array(..) => split_lengths(None, tested),
+            TyKind::Adt(..) if tested.iter().any(|p| matches!(p.ctor, Ctor::Deref)) => {
+                vec![Split::Deref]
+            }
             TyKind::Adt(id, _) => {
                 let info = self.cx.sema.adt_info(id)?;
                 if !matches!(info.kind, AdtKind::Enum) {
@@ -686,7 +695,7 @@ impl Check<'_, '_> {
     /// The types of the fields that the values of `s` have.
     fn fields(&mut self, ty: Ty, s: &Split) -> Res<Vec<Ty>> {
         Ok(match (self.cx.kind(ty), s) {
-            (TyKind::Ref(_, t), Split::Deref) => vec![t],
+            (_, Split::Deref) => self.cx.deref(ty).into_iter().collect(),
             (TyKind::Tuple(ts), Split::Single) => ts.to_vec(),
             (TyKind::Slice(t) | TyKind::Array(t, _), Split::Slice { len, .. }) => vec![t; *len],
             (TyKind::Adt(id, args), Split::Single) => self.field_types(id, 0, &args)?,
@@ -795,6 +804,7 @@ impl Check<'_, '_> {
                 }
                 format!("[{}]", parts.join(", "))
             }
+            (_, Split::Deref) => format!("deref!({})", fields.join("")),
             (kind, Split::Range(lo, hi)) => show_range(&kind, *lo, *hi),
             (TyKind::Adt(id, _), Split::Single) => self.show_fields(id, 0, fields)?,
             (TyKind::Adt(id, _), Split::Variant(v)) => self.show_fields(id, *v, fields)?,
@@ -877,7 +887,7 @@ fn covers(s: &Split, p: &Decon, kind: IntKind) -> bool {
     match (s, &p.ctor) {
         (_, Ctor::Wild) => true,
         (Split::Single, Ctor::Single) => true,
-        (Split::Deref, _) => true,
+        (Split::Deref, Ctor::Deref) => true,
         (Split::Variant(a), Ctor::Variant(b)) => a == b,
         (Split::Range(lo, hi), Ctor::Range { .. }) => {
             ends(p, kind).is_some_and(|(a, b)| a <= *lo && *hi <= b)
@@ -1017,7 +1027,9 @@ fn hir_decon(p: &HirPat) -> Decon {
                 ps,
             )
         }
-        HirPatKind::Deref(p) => Decon::new(Ctor::Deref, vec![(At::Start(0), hir_decon(p))]),
+        HirPatKind::Deref(p) | HirPatKind::Overloaded { pat: p, .. } => {
+            Decon::new(Ctor::Deref, vec![(At::Start(0), hir_decon(p))])
+        }
         HirPatKind::Or(ps) => Decon::new(Ctor::Or, list(ps)),
         HirPatKind::FloatLit(_)
         | HirPatKind::FloatRange { .. }

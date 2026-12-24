@@ -274,6 +274,7 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                     ty_args,
                     fields,
                     base,
+                    has_rest,
                 } = __sl.as_ref();
                 let mut s = path.join("::");
                 if !ty_args.is_empty() {
@@ -293,11 +294,14 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                     }
                     s.push_str(&format!("{fnm}: {}", fmt_expr(fe)));
                 }
-                if let Some(b) = base {
+                if base.is_some() || *has_rest {
                     if !fields.is_empty() {
                         s.push_str(", ");
                     }
-                    s.push_str(&format!("..{}", fmt_expr(b)));
+                    s.push_str("..");
+                }
+                if let Some(b) = base {
+                    s.push_str(&fmt_expr(b));
                 }
                 s.push_str(" }");
                 s
@@ -339,6 +343,7 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                     trait_args,
                     assoc,
                     args,
+                    ..
                 } = __qt.as_ref();
                 let mut s = format!("<{}", fmt_ty(self_ty));
                 if let Some(tp) = trait_path {

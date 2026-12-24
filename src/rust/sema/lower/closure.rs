@@ -3,6 +3,7 @@
 use super::super::FnSig;
 use super::super::async_lower::AsyncFutureInfo;
 use super::super::generics::MonoArg;
+use super::super::resolve::{has_attr, parse_inline_attrs};
 use super::super::typeck::capture::Mode;
 use super::super::typeck::defs::{ClosureDef, Def};
 use super::super::typeck::ty::TyKind;
@@ -238,6 +239,7 @@ impl Lowerer<'_> {
     pub(super) fn closure(
         &mut self,
         e: &Expr,
+        attrs: &[Attr],
         params: &[ClosureParam],
         body: &Expr,
         env_ty: TypeId,
@@ -248,7 +250,12 @@ impl Lowerer<'_> {
         let f = self.sema.closure_fn(ty)?;
         let args = Rc::clone(&self.args);
         let (tys, ret) = self.sema.closure_types(id, &args)?;
-        let first = self.sema.fn_sigs[f.0 as usize].params[0];
+        let sig = &mut self.sema.fn_sigs[f.0 as usize];
+        (sig.is_inline, sig.is_always_inline, sig.is_noinline) = parse_inline_attrs(attrs);
+        let first = sig.params[0];
+        if has_attr(attrs, "rustc_inherit_overflow_checks") {
+            self.sema.inherit_overflow_fns.insert(f);
+        }
 
         self.frames.push(Frame::new(ret));
         let env = self.frame().locals.param("__env", first, true, span);

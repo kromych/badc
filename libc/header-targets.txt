@@ -21,7 +21,14 @@
 # name	macos-aarch64	linux-aarch64	linux-x64	windows-x64	windows-arm64
 arm_acle.h	y	y	-	-	y
 arm_neon.h	y	y	-	-	y
+__badc_neon_shifts.h	-	-	-	-	-
+__badc_neon_crypto.h	-	-	-	-	-
+__badc_neon_float.h	-	-	-	-	-
+__badc_neon_struct.h	-	-	-	-	-
+__badc_neon_lane.h	-	-	-	-	-
 arm_sve.h	y	y	-	-	y
+__badc_sve_compare.h	-	-	-	-	-
+__badc_sve_reinterpret.h	-	-	-	-	-
 arm64_neon.h	-	-	-	-	-
 x86intrin.h	f	-	y	y	f
 immintrin.h	f	-	y	y	f
@@ -264,6 +271,10 @@ __badc_ucrt_stdio.h	-	-	-	-	-
 __badc_wio.h	-	-	-	-	-
 __badc_wdirect.h	-	-	-	-	-
 __badc_windows.h	-	-	-	-	-
+__badc_wingdi_metafile.h	-	-	-	-	-
+__badc_winbase.h	-	-	-	-	-
+__badc_winnt_image.h	-	-	-	-	-
+__badc_winuser.h	-	-	-	-	-
 __badc_wprocess.h	-	-	-	-	-
 __badc_wtime.h	-	-	-	-	-
 __badc_wconio.h	-	-	-	-	-

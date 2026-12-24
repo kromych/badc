@@ -12,10 +12,13 @@ use super::super::builtin_methods::BuiltinClass;
 use super::super::generics::{GenericFnId, GenericTypeId, GenericTypeKind, MonoArg};
 use super::super::{ExternFnId, FnId, Sema, TraitId};
 use super::capture::Capture;
+use super::instance::Instances;
 use super::lower::Lower;
+use super::select::Lang;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::RustError;
+use crate::rust::span::Span;
 use crate::rust::types::{TypeId, TypeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -166,6 +169,8 @@ pub(crate) struct ClosureDef {
     pub ret: Ty,
     pub kind: FnKind,
     pub captures: Rc<[Capture]>,
+    /// The function whose body contains the closure.
+    pub owner: Option<DefId>,
 }
 
 /// The outermost constructor of a type, by which impls are found.
@@ -200,12 +205,16 @@ pub(crate) struct DefTable {
     /// The inherent impls with a function or constant of this name.
     by_item: HashMap<String, Vec<(usize, u32)>>,
     by_item_len: usize,
-    from_ids: HashMap<TypeId, Ty>,
-    to_ids: HashMap<Ty, TypeId>,
+    pub(crate) from_ids: HashMap<TypeId, Ty>,
+    pub(crate) to_ids: HashMap<Ty, TypeId>,
     /// The closures and coroutines, by their ids.
     pub(crate) closures: HashMap<u32, Rc<ClosureDef>>,
     /// The next id of a closure or a coroutine.
     pub(super) next_local: u32,
+    /// The types that the `impl Trait` types of signatures stand for.
+    pub(super) hidden: HashMap<DefId, Rc<[Ty]>>,
+    pub(super) lang: Option<Rc<Lang>>,
+    pub(crate) instances: Instances,
 }
 
 pub(crate) type Res<T> = Result<T, RustError>;
@@ -287,7 +296,7 @@ impl Sema {
         ty
     }
 
-    fn args_of(&mut self, args: &[MonoArg]) -> Vec<Arg> {
+    pub(crate) fn args_of(&mut self, args: &[MonoArg]) -> Vec<Arg> {
         args.iter()
             .map(|a| match a {
                 MonoArg::Type(t) => Arg::Ty(self.ty_of(*t)),
@@ -344,7 +353,17 @@ impl Sema {
             TyKind::Adt(AdtId::Plain(id), _) => id,
             TyKind::Adt(AdtId::Generic(gid), args) => {
                 let args = self.mono_args_of(&args)?;
-                self.instantiate_generic_type_mono(gid, args, crate::rust::span::Span::DUMMY)?
+                match crate::rust::next() {
+                    true => self.adt_instance(gid, args)?,
+                    false => self.instantiate_generic_type_mono(gid, args, Span::DUMMY)?,
+                }
+            }
+            TyKind::FnDef(..) | TyKind::Closure(..) | TyKind::Coroutine(..)
+                if !self
+                    .tys
+                    .has(ty, HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_OPAQUE) =>
+            {
+                self.unnamed_type(ty)?
             }
             TyKind::Dyn(d) => {
                 let (trait_id, name, type_args, fn_sig) = match &d.principal {
@@ -452,7 +471,7 @@ impl Sema {
             Def::Fn(fid) => {
                 let sig = self.fn_sigs[fid.0 as usize].clone();
                 let vis = self.inherent_method_vis.get(&fid).copied();
-                if let Some((mod_id, self_ty, decl)) = self.rpit_decls.get(&fid).cloned() {
+                if let Some((mod_id, _, self_ty, decl)) = self.rpit_decls.get(&fid).cloned() {
                     let scope = Scope {
                         mod_id,
                         self_ty: self_ty.map(|t| self.ty_of(t)),

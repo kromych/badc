@@ -109,6 +109,7 @@ pub(crate) const HAS_OPAQUE: u8 = 32;
 struct Entry {
     kind: TyKind,
     flags: u8,
+    nesting: u32,
 }
 
 pub(crate) struct TyTable {
@@ -234,10 +235,15 @@ impl TyTable {
             return t;
         }
         let flags = self.flags_of(&kind);
+        let mut nesting = 0;
+        super::infer::parts(&kind, &mut |t| {
+            nesting = nesting.max(self.nesting(t) + 1);
+        });
         let ty = Ty(self.entries.len() as u32);
         self.entries.push(Entry {
             kind: kind.clone(),
             flags,
+            nesting,
         });
         self.ids.insert(kind, ty);
         ty
@@ -282,6 +288,11 @@ impl TyTable {
             TyKind::Var(_) => HAS_VAR,
             TyKind::Error => HAS_ERROR,
         }
+    }
+
+    /// How deep types are nested in `ty`.
+    pub fn nesting(&self, ty: Ty) -> u32 {
+        self.entries[ty.0 as usize].nesting
     }
 
     pub fn int(&mut self, k: IntKind) -> Ty {

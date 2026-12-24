@@ -442,7 +442,7 @@ impl<'a> BodyChecker<'a> {
                     let (cv, cty) =
                         self.sema
                             .eval_const_expr(&cexpr, expected, self.mod_id, self.self_ty)?;
-                    let he = self.const_val_to_hir(&cv, cty, span);
+                    let he = self.sema.const_val_to_hir(&cv, cty, span);
                     return if let Some(exp) = expected {
                         self.coerce_expr(he, exp)
                     } else {
@@ -904,7 +904,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 // Rvalue static promotion for immutable borrows of pure constant rvalues.
                 let raw = if !mutable
-                    && let Some(promoted) = self.try_promote_hir_rvalue_ref(&hi, ref_ty, span)
+                    && let Some(promoted) = self.sema.promote_ref(&hi, ref_ty, self.file, span)
                 {
                     promoted
                 } else {

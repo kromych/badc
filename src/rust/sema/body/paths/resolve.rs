@@ -535,6 +535,7 @@ impl<'a> BodyChecker<'a> {
                         },
                         subst: None,
                         enclosing_generics: Vec::new(),
+                        instance: None,
                     });
                 let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                     params: ps,
@@ -1269,7 +1270,7 @@ impl<'a> BodyChecker<'a> {
             item,
             None,
         ) {
-            return Ok(self.const_val_to_hir(&cv, cty, span));
+            return Ok(self.sema.const_val_to_hir(&cv, cty, span));
         }
         if req_trait.is_none()
             && let TypeKind::Enum(e) = self.sema.types.get(concrete).clone()
@@ -1769,74 +1770,5 @@ impl<'a> BodyChecker<'a> {
                 self.sema.types.type_name(concrete)
             ),
         ))
-    }
-
-    pub(crate) fn const_val_to_hir(&self, cv: &ConstVal, ty: TypeId, span: Span) -> HirExpr {
-        match cv {
-            ConstVal::Unit | ConstVal::UntypedNone | ConstVal::LocalRef { .. } => HirExpr {
-                kind: HirExprKind::Unit,
-                ty,
-                span,
-            },
-            ConstVal::Int(v) => HirExpr {
-                kind: HirExprKind::IntLit(*v),
-                ty,
-                span,
-            },
-            ConstVal::Float(f) => HirExpr {
-                kind: HirExprKind::FloatLit(*f),
-                ty,
-                span,
-            },
-            ConstVal::Bool(b) => HirExpr {
-                kind: HirExprKind::BoolLit(*b),
-                ty,
-                span,
-            },
-            ConstVal::Char(c) => HirExpr {
-                kind: HirExprKind::CharLit(*c),
-                ty,
-                span,
-            },
-            ConstVal::Str(s) => HirExpr {
-                kind: HirExprKind::StrLit(s.clone()),
-                ty,
-                span,
-            },
-            ConstVal::Bytes(b) => HirExpr {
-                kind: HirExprKind::ByteStrLit(b.clone()),
-                ty,
-                span,
-            },
-            ConstVal::FnRef(fid) => HirExpr {
-                kind: HirExprKind::FnRef(*fid),
-                ty,
-                span,
-            },
-            ConstVal::ExternFnRef(eid) => HirExpr {
-                kind: HirExprKind::ExternFnRef(*eid),
-                ty,
-                span,
-            },
-            ConstVal::DeferredGlobal(gid) => HirExpr {
-                kind: HirExprKind::Global(*gid),
-                ty,
-                span,
-            },
-            ConstVal::GlobalRef(gid) => HirExpr {
-                kind: HirExprKind::Global(*gid),
-                ty,
-                span,
-            },
-            ConstVal::Aggregate { bytes, relocs, .. } => HirExpr {
-                kind: HirExprKind::ConstBytes(Box::new(HirConstBytes {
-                    bytes: bytes.clone(),
-                    align: self.sema.types.align_of(ty).max(1) as usize,
-                    relocs: relocs.clone(),
-                })),
-                ty,
-                span,
-            },
-        }
     }
 }

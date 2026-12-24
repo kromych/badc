@@ -241,10 +241,6 @@ impl Infer {
         matches!(self.vars.get(var as usize), Some(Slot::Bound(_)))
     }
 
-    pub fn is_const_bound(&self, var: u32) -> bool {
-        matches!(self.consts.get(var as usize), Some(Some(_)))
-    }
-
     /// `ty` with every variable replaced that has a type.
     pub fn resolve(&self, tys: &mut TyTable, ty: Ty) -> Ty {
         let memo = HashMap::new();

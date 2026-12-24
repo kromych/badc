@@ -762,12 +762,8 @@ impl Sema {
                 .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(f.clone())));
         }
         if f.ret.as_ref().is_some_and(type_expr_has_impl_trait) {
-            let head = FnDecl {
-                body: None,
-                ..f.clone()
-            };
             self.rpit_decls
-                .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(head)));
+                .insert(fid, (mod_id, file, self_ty, alloc::rc::Rc::new(f.clone())));
         }
         self.pending_fns.push(PendingFn {
             mod_id,
@@ -779,6 +775,7 @@ impl Sema {
             decl: f.clone(),
             subst: None,
             enclosing_generics: Vec::new(),
+            instance: None,
         });
         fid
     }
@@ -1483,6 +1480,25 @@ impl Sema {
         }
     }
 
+    /// Records the default values that the fields of a struct or a variant declare.
+    pub(super) fn record_field_defaults(
+        &mut self,
+        ty: TypeId,
+        variant: usize,
+        kind: &StructKind,
+        mod_id: usize,
+    ) {
+        let StructKind::Named(fields) = kind else {
+            return;
+        };
+        for f in fields {
+            if let Some(e) = &f.default {
+                let key = (ty, variant, f.name.clone());
+                self.field_defaults.insert(key, (e.clone(), mod_id));
+            }
+        }
+    }
+
     pub(super) fn resolve_type_layouts(&mut self) {
         self.sync_generic_impl_index();
         // Compute struct/union/enum fields and layouts iteratively so structs/enums
@@ -1518,12 +1534,6 @@ impl Sema {
                         for nf in nfs {
                             if let Ok(ft) = self.resolve_type(&nf.ty, ps.mod_id, Some(ps.ty_id)) {
                                 flist.push((nf.name.clone(), ft));
-                                if let Some(def) = &nf.default {
-                                    self.struct_field_defaults.insert(
-                                        (ps.ty_id, nf.name.clone()),
-                                        (def.clone(), ps.mod_id),
-                                    );
-                                }
                             } else {
                                 ok = false;
                                 break;
@@ -1532,6 +1542,7 @@ impl Sema {
                     }
                 }
                 if ok {
+                    self.record_field_defaults(ps.ty_id, 0, &ps.decl.kind, ps.mod_id);
                     let (fields, size, align) = self.types.layout_fields(&flist, ps.repr);
                     if let TypeKind::Struct(st) = self.types.get_mut(ps.ty_id) {
                         let st = alloc::rc::Rc::make_mut(st);
@@ -1591,7 +1602,8 @@ impl Sema {
                     et.tag_ty = disc_ty;
                     et.variants.clear();
                 }
-                for v in &pe.decl.variants {
+                for (i, v) in pe.decl.variants.iter().enumerate() {
+                    self.record_field_defaults(pe.ty_id, i, &v.kind, pe.mod_id);
                     let disc = if let Some(dexpr) = &v.discriminant {
                         if let Ok((cv, _)) =
                             self.eval_const_expr(dexpr, Some(disc_ty), pe.mod_id, Some(pe.ty_id))
@@ -2113,8 +2125,8 @@ impl Sema {
             sig.ret = ret_ty;
             sig.rpit_sig = rpit_sig;
             sig.is_rpit = is_rpit;
-            sig.needs_rpit_body = is_rpit;
-            if is_rpit {
+            sig.needs_rpit_body = is_rpit && !crate::rust::next();
+            if sig.needs_rpit_body {
                 rpit_ids.push(fid);
             }
         }

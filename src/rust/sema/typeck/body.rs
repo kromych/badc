@@ -132,8 +132,26 @@ pub(crate) struct BodyTypes {
     pub nested: HashMap<Key, u32>,
     /// The `&mut` expressions that a coercion reborrows, by `&mut` or `&`.
     pub reborrows: HashMap<Key, bool>,
+    /// The types that `offset_of!` expressions name.
+    pub offsets: HashMap<Key, Ty>,
     /// The types that the `impl Trait` types in the return type of the function stand for.
     pub opaques: Vec<Ty>,
+}
+
+impl BodyTypes {
+    /// Whether `e` is a place and not a value.
+    pub fn is_place(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Path { .. } | ExprKind::QualifiedPath(_) => matches!(
+                self.values.get(&expr_key(e)),
+                Some(Value::Local(_) | Value::Static(_))
+            ),
+            ExprKind::Field { field, .. } => !matches!(field, FieldName::Named(n) if n == "await"),
+            ExprKind::Index { .. } => true,
+            ExprKind::Unary { op, .. } => *op == UnaryOp::Deref,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -230,10 +248,18 @@ impl Sema {
     }
 }
 
-struct RevealOpaque {
+/// Replaces the `impl Trait` types in the signature of `def` by variables.
+pub(super) struct RevealOpaque {
     def: DefId,
     vars: Vec<Ty>,
     memo: HashMap<Ty, Ty>,
+}
+
+impl RevealOpaque {
+    pub fn new(def: DefId, vars: Vec<Ty>) -> Self {
+        let memo = HashMap::new();
+        Self { def, vars, memo }
+    }
 }
 
 impl Folder for RevealOpaque {
@@ -290,12 +316,7 @@ impl Checker<'_> {
         if let Some(def) = decl.def
             && !vars.is_empty()
         {
-            let memo = HashMap::new();
-            let mut f = RevealOpaque {
-                def,
-                vars: vars.clone(),
-                memo,
-            };
+            let mut f = RevealOpaque::new(def, vars.clone());
             ret = self.cx.sema.tys.fold(ret, &mut f);
             for preds in &decl.opaques {
                 for p in preds.iter() {
@@ -326,7 +347,7 @@ impl Checker<'_> {
         });
         let ty = self.block(decl.body, Expect::Has(ret))?;
         self.returns(ty)?;
-        self.finish(vars, decl.body)
+        self.finish(decl.def, vars, decl.body)
     }
 
     /// Joins the type of the value of a body or of `return` with the result type.
@@ -338,7 +359,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn finish(mut self, opaques: Vec<Ty>, body: &Block) -> Res<BodyTypes> {
+    fn finish(mut self, def: Option<DefId>, opaques: Vec<Ty>, body: &Block) -> Res<BodyTypes> {
         self.solve()?;
         let never = self.sema.tys.never;
         self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
@@ -363,6 +384,9 @@ impl Checker<'_> {
             resolve(t, *k);
         }
         for (k, t) in &mut out.pats {
+            resolve(t, *k);
+        }
+        for (k, t) in &mut out.offsets {
             resolve(t, *k);
         }
         for l in &mut out.locals {
@@ -397,7 +421,12 @@ impl Checker<'_> {
         if open_args {
             return self.err("type annotations needed for the arguments of a function");
         }
-        super::capture::analyze(&mut self.cx, &out, body)?;
+        let kinds = super::capture::analyze(&mut self.cx, &out, def, body)?;
+        for (callee, kind) in kinds {
+            if let Some(c) = out.calls.get_mut(&callee) {
+                c.1 = kind;
+            }
+        }
         Ok(out)
     }
 

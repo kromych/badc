@@ -580,7 +580,7 @@ impl<'a> BodyChecker<'a> {
                         span,
                     });
                 }
-                Ok(self.const_val_to_hir(&cv, cty, span))
+                Ok(self.sema.const_val_to_hir(&cv, cty, span))
             }
             ExprKind::Block {
                 label,

@@ -2478,8 +2478,8 @@ impl<'a> BodyChecker<'a> {
                         BaseSource::None => {
                             if let Some((def_expr, def_mod)) = self
                                 .sema
-                                .struct_field_defaults
-                                .get(&(ty, fi.name.clone()))
+                                .field_defaults
+                                .get(&(ty, 0, fi.name.clone()))
                                 .cloned()
                             {
                                 let prev_mod = self.mod_id;

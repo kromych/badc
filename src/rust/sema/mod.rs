@@ -15,6 +15,8 @@ mod entry;
 pub(crate) mod exhaustiveness;
 pub(crate) mod generics;
 pub(crate) mod infer_cx;
+mod lower;
+mod promote;
 mod resolve;
 pub(crate) mod std_prelude;
 mod track_caller;
@@ -213,6 +215,8 @@ pub(crate) struct PendingFn {
     pub(super) decl: FnDecl,
     pub(super) subst: Option<SubstEnv>,
     pub(super) enclosing_generics: Vec<GenericParam>,
+    /// The item and the concrete arguments that the function is an instance of.
+    pub(super) instance: Option<(typeck::defs::DefId, typeck::ty::Args)>,
 }
 
 pub(crate) fn extract_origin_file_attr(attrs: &[Attr]) -> Option<String> {
@@ -433,6 +437,8 @@ pub(crate) struct Sema {
     pub(crate) track_caller_fns: BTreeSet<FnId>,
     /// Library functions with `#[rustc_inherit_overflow_checks]`.
     inherit_overflow_fns: BTreeSet<FnId>,
+    /// The functions that the compiler expands at the call.
+    intrinsic_fns: BTreeSet<FnId>,
     pub(crate) extern_fns: Vec<ExternFnSig>,
     pub(crate) globals: Vec<HirGlobal>,
     pub(crate) inherent_methods: HashMap<(TypeId, String), FnId>,
@@ -504,7 +510,8 @@ pub(crate) struct Sema {
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
     pub(crate) derived_clone_impls: BTreeSet<usize>,
     pub(crate) tait_types: HashSet<TypeId>,
-    pub(crate) struct_field_defaults: HashMap<(TypeId, String), (Expr, usize)>,
+    /// The default values of fields by the variant that declares them, and their modules.
+    pub(crate) field_defaults: HashMap<(TypeId, usize, String), (Expr, usize)>,
     pub(crate) allow_tait: bool,
     pub(crate) pending_derives: Vec<PendingDerive>,
 
@@ -536,7 +543,7 @@ pub(crate) struct Sema {
     /// The module and the visibility of the fields of the structs and unions without generics.
     pub(crate) field_vis: HashMap<TypeId, (usize, Vec<Vis>)>,
     /// The heads of the functions without generics whose return type has an `impl Trait`.
-    pub(crate) rpit_decls: HashMap<FnId, (usize, Option<TypeId>, alloc::rc::Rc<FnDecl>)>,
+    pub(crate) rpit_decls: HashMap<FnId, (usize, FileId, Option<TypeId>, alloc::rc::Rc<FnDecl>)>,
     pub(crate) next_closure_id: usize,
     pub(crate) async_futures: BTreeMap<TypeId, async_lower::AsyncFutureInfo>,
     pub(crate) async_cancel_drops:
@@ -613,6 +620,7 @@ impl Sema {
             fn_sigs: Vec::new(),
             track_caller_fns: BTreeSet::new(),
             inherit_overflow_fns: BTreeSet::new(),
+            intrinsic_fns: BTreeSet::new(),
             extern_fns: Vec::new(),
             globals: Vec::new(),
             inherent_methods: HashMap::new(),
@@ -683,7 +691,7 @@ impl Sema {
             derived_partial_eq: BTreeSet::new(),
             derived_clone_impls: BTreeSet::new(),
             tait_types: HashSet::new(),
-            struct_field_defaults: HashMap::new(),
+            field_defaults: HashMap::new(),
             allow_tait: false,
             pending_derives: Vec::new(),
             generic_types: Vec::new(),
@@ -1524,6 +1532,9 @@ impl Sema {
         }
         if has_attr(attrs, "rustc_inherit_overflow_checks") {
             self.inherit_overflow_fns.insert(id);
+        }
+        if has_attr(attrs, "rustc_intrinsic") {
+            self.intrinsic_fns.insert(id);
         }
     }
 
@@ -2457,13 +2468,18 @@ impl Sema {
     pub(crate) fn check_fn_instance(&mut self, pf: PendingFn) -> Result<HirFn, RustError> {
         let (origin, file) = (pf.origin_file.clone(), pf.file);
         let instance = pf.subst.clone().map(|s| (pf.decl.name.clone(), s));
-        if let Some((_, s)) = &instance {
-            self.push_subst(s.clone());
-        }
-        let checked = self.check_fn_body(pf);
-        if instance.is_some() {
-            self.pop_subst();
-        }
+        let checked = if crate::rust::next() {
+            self.lower_fn(pf)
+        } else {
+            if let Some((_, s)) = &instance {
+                self.push_subst(s.clone());
+            }
+            let checked = self.check_fn_body(pf);
+            if instance.is_some() {
+                self.pop_subst();
+            }
+            checked
+        };
         checked.map_err(|mut e| {
             e.file.get_or_insert_with(|| {
                 origin.unwrap_or_else(|| self.files[file.0 as usize].path.clone())
@@ -2646,7 +2662,7 @@ impl Sema {
         self.async_cancel_drops = BTreeMap::new();
         self.const_fns = BTreeMap::new();
         self.const_fn_substs = BTreeMap::new();
-        self.struct_field_defaults = HashMap::new();
+        self.field_defaults = HashMap::new();
         self.vtable_cache = HashMap::new();
         self.local_trait_impl_methods = HashMap::new();
         self.needs_drop_cache = HashMap::new();

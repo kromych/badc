@@ -22,6 +22,7 @@ fn call(target_pc: usize) -> Inst {
             pack: false,
             extra_arg_widths: alloc::vec::Vec::new(),
             ret_type_tag: None,
+            must_tail: false,
         }
         .into(),
     }
@@ -95,6 +96,24 @@ fn a_returned_call_to_a_noreturn_function_ends_its_block() {
     let mut funcs = vec![returns_call_plus_one(10, 20)];
     seal_all(&mut funcs, known(&[20], &[], &[]), false);
     assert!(sealed(&funcs[0]), "{:?}", funcs[0].blocks);
+    assert!(super::super::super::ssa::verify::check(&funcs[0]).is_ok());
+}
+
+/// `return g();` with `g` required as a tail call keeps its return when
+/// `g` does not return: the jump needs it.
+#[test]
+fn a_required_tail_call_to_a_noreturn_function_keeps_its_return() {
+    let mut tail = call(20);
+    if let Inst::Call { call, .. } = &mut tail {
+        call.must_tail = true;
+    }
+    let mut funcs = vec![func(
+        10,
+        vec![tail],
+        vec![block(0..1, Terminator::Return(Some(0)))],
+    )];
+    seal_all(&mut funcs, known(&[20], &[], &[]), false);
+    assert_eq!(funcs[0].blocks[0].terminator, Terminator::Return(Some(0)));
     assert!(super::super::super::ssa::verify::check(&funcs[0]).is_ok());
 }
 

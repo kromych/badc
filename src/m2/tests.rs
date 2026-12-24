@@ -98,6 +98,8 @@ fn lex_case_sensitivity_and_underscores() {
 
 #[test]
 fn lex_numbers_chars_and_subrange() {
+    use crate::badc_codegen::softfloat::{F128, Format};
+    let real = |s| TokenKind::RealLit(F128::from_decimal(s, Format::F128).unwrap());
     let src = "0 42 18446744073709551615 0B 10B 377B 0H 0FFH 0BH 0CH 10BH 10CH 0C 12C 377C \
                0.0 1. 1.E5 1.E+5 1.E-5 2.5 1..10";
     let kinds = lex_kinds(src, Dialect::Iso);
@@ -155,12 +157,12 @@ fn lex_numbers_chars_and_subrange() {
             TokenKind::CharLit(0),
             TokenKind::CharLit(10),
             TokenKind::CharLit(255),
-            TokenKind::RealLit(0.0),
-            TokenKind::RealLit(1.0),
-            TokenKind::RealLit(1e5),
-            TokenKind::RealLit(1e5),
-            TokenKind::RealLit(1e-5),
-            TokenKind::RealLit(2.5),
+            real("0.0"),
+            real("1.0"),
+            real("1e5"),
+            real("1e5"),
+            real("1e-5"),
+            real("2.5"),
             TokenKind::IntLit {
                 value: 1,
                 radix: IntRadix::Decimal

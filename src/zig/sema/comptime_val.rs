@@ -20,6 +20,8 @@ pub struct FnTemplateKey {
     pub file: FileId,
     pub container: ContainerId,
     pub decl: DeclId,
+    /// A coerced generic function instantiates with the signature at the call.
+    pub signature: Option<TypeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -35,6 +37,11 @@ pub enum ComptimePathStep {
     },
     /// The value as the only element of an array: where `*T` coerced to `*[1]T`.
     Single,
+    /// The same comptime-only elements, grouped in arrays of type `ty`.
+    Reshape {
+        start: usize,
+        ty: TypeId,
+    },
     /// The bytes of the value at `byte_offset`, read as a `ty`: where a
     /// pointer was cast to another element type.
     View {
@@ -74,6 +81,8 @@ pub struct BytesWithin {
 
 #[derive(Debug, Clone)]
 pub enum ComptimePtr {
+    /// An integer address when held in the pointer field of a slice.
+    Address(i128),
     Slot {
         slot: u32,
         path: Vec<ComptimePathStep>,
@@ -154,6 +163,7 @@ pub enum ComptimeKey {
     EnumLiteral(String),
     Error(u16),
     Bytes(Vec<u8>),
+    BytePtr(Vec<u8>, usize),
     Array(Vec<ComptimeKey>),
     Vector(Vec<ComptimeKey>),
     Struct(Vec<ComptimeKey>),
@@ -171,6 +181,13 @@ pub enum ComptimeKey {
 }
 
 impl ComptimePtr {
+    pub fn into_val(self) -> ComptimeVal {
+        match self {
+            Self::Address(value) => ComptimeVal::Int(value),
+            ptr => ComptimeVal::Ptr(ptr),
+        }
+    }
+
     /// The run-time object of the byte pointer `self`, its sentinel
     /// included, and the pointer's offset in it.
     pub fn byte_object(&self) -> Option<(Vec<u8>, usize)> {
@@ -199,8 +216,10 @@ impl ComptimePtr {
                 ComptimeKey::Slot(*slot, path.clone(), *offset)
             }
             ComptimePtr::Const { val, ty } => ComptimeKey::ConstPtr(*ty, Box::new(val.to_key())),
-            ComptimePtr::Bytes { bytes, offset, .. } => {
-                ComptimeKey::Bytes(bytes.get(*offset..).unwrap_or(&[]).to_vec())
+            ComptimePtr::Address(i) => ComptimeKey::Int(*i),
+            ComptimePtr::Bytes { .. } => {
+                let (bytes, at) = self.byte_object().unwrap();
+                ComptimeKey::BytePtr(bytes, at)
             }
             ComptimePtr::Global { id, offset } => ComptimeKey::Global(*id, *offset),
             ComptimePtr::Fn(id) => ComptimeKey::FnConcrete(*id),
@@ -428,6 +447,26 @@ pub struct TypedComptime {
 }
 
 impl TypedComptime {
+    /// A generic function has no code address until its arguments are known.
+    /// Its address therefore carries the template, just as a bare function does.
+    pub fn fn_template(&self, types: &TypeTable) -> Option<&FnTemplateKey> {
+        match &self.val {
+            ComptimeVal::FnTemplate(key) => Some(key),
+            ComptimeVal::Ptr(ComptimePtr::Const { val, ty })
+                if matches!(types.get(self.ty), TypeKind::Pointer(p) if p.size == PtrSize::One && p.child == *ty)
+                    && let ComptimeVal::FnTemplate(key) = val.as_ref() =>
+            {
+                Some(key)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn as_usize(&self) -> Option<usize> {
+        debug_assert!(self.ty == TypeId::USIZE || self.val.holds_runtime());
+        usize::try_from(self.val.as_int()?).ok()
+    }
+
     pub fn new(ty: TypeId, val: ComptimeVal) -> Self {
         Self { ty, val }
     }
@@ -503,6 +542,13 @@ impl ComptimeHeap {
         slot
     }
 
+    pub fn finish_const(&mut self, slot: u32, value: ComptimeVal) {
+        debug_assert!(
+            self.is_const(slot) && matches!(self.read_slot(slot), Some(ComptimeVal::RuntimeValue))
+        );
+        self.slots[slot as usize].1 = value;
+    }
+
     pub fn is_const(&self, slot: u32) -> bool {
         self.consts.contains_key(&slot)
     }
@@ -515,6 +561,20 @@ impl ComptimeHeap {
         self.consts.insert(slot, Some(gid));
     }
 
+    /// A pointer's position in a slot, including an anonymous constant that
+    /// acquired a slot when a cast took a view of it.
+    pub(super) fn pointer_place(&self, types: &TypeTable, ptr: &ComptimePtr) -> Option<(u32, i64)> {
+        match ptr {
+            ComptimePtr::Slot { slot, path, offset } => {
+                Some((*slot, self.place_offset(types, *slot, path, *offset)?))
+            }
+            ComptimePtr::Const { val, ty } => {
+                Some((*self.const_slots.get(&(*ty, val.to_key()))?, 0))
+            }
+            _ => None,
+        }
+    }
+
     /// The byte offset from the start of `slot` of the place `path` and
     /// then `offset` elements reach, when the layout fixes one.
     pub fn place_offset(
@@ -525,6 +585,7 @@ impl ComptimeHeap {
         offset: usize,
     ) -> Option<i64> {
         let mut ty = self.slot_ty(slot)?;
+        let (path, _) = resolve_single(path)?;
         let mut at = 0u64;
         let elem_of = |ty| match types.get(ty) {
             TypeKind::Array(a) => Some(a.child),
@@ -533,37 +594,47 @@ impl ComptimeHeap {
             }
             _ => None,
         };
-        for step in path {
+        for step in &path {
             (ty, at) = match (step, types.get(ty)) {
+                (ComptimePathStep::View { byte_offset, ty }, _) => {
+                    (*ty, at.checked_add(*byte_offset as u64)?)
+                }
                 (ComptimePathStep::Field(i), TypeKind::Struct(st))
                     if st.layout != ContainerLayout::Packed =>
                 {
                     let f = st.fields.get(*i)?;
-                    (f.ty, at + f.offset)
+                    (f.ty, at.checked_add(f.offset)?)
                 }
                 (ComptimePathStep::Field(i), TypeKind::Union(u)) => {
-                    (u.fields.get(*i)?.ty, at + u.payload_offset)
+                    (u.fields.get(*i)?.ty, at.checked_add(u.payload_offset)?)
                 }
                 (ComptimePathStep::Index(i), _) => {
                     let e = elem_of(ty)?;
-                    (e, at + *i as u64 * types.size_of(e))
+                    (
+                        e,
+                        at.checked_add((*i as u64).checked_mul(types.size_of(e))?)?,
+                    )
                 }
                 // A range is last; `offset` counts its elements.
                 (ComptimePathStep::Range { start, .. }, _) => {
                     let e = elem_of(ty)?;
-                    let at = at + (*start + offset) as u64 * types.size_of(e);
+                    let i = start.checked_add(offset)? as u64;
+                    let at = at.checked_add(i.checked_mul(types.size_of(e))?)?;
                     return i64::try_from(at).ok();
                 }
                 (ComptimePathStep::Payload, TypeKind::Optional(c)) => (*c, at),
-                (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => {
-                    (*payload, at + types.error_union_payload_offset(*payload))
-                }
-                (ComptimePathStep::Single, _) => (ty, at),
+                (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => (
+                    *payload,
+                    at.checked_add(types.error_union_payload_offset(*payload))?,
+                ),
                 _ => return None,
             };
         }
-        let elem = elem_of(ty).map_or(0, |e| types.size_of(e));
-        i64::try_from(at + offset as u64 * elem).ok()
+        if offset != 0 {
+            let elem = types.size_of(elem_of(ty).unwrap_or(ty));
+            at = at.checked_add((offset as u64).checked_mul(elem)?)?;
+        }
+        i64::try_from(at).ok()
     }
 
     /// Begins a speculative evaluation, ended by [`Self::end_speculation`].
@@ -641,6 +712,10 @@ impl ComptimeHeap {
     ) -> Option<ComptimeVal> {
         let (mut cur, mut ty) = (root, ty);
         for (i, step) in path.iter().enumerate() {
+            if let ComptimePathStep::Reshape { start, ty: dest } = *step {
+                let view = reshape(types, ty, cur, start, dest, None)?;
+                return self.read_in(types, &view, dest, &path[i + 1..]);
+            }
             if let ComptimePathStep::View {
                 byte_offset,
                 ty: vty,
@@ -743,7 +818,7 @@ impl ComptimeHeap {
         vty: TypeId,
     ) -> Option<ComptimeVal> {
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-        serialize_comptime(types, self, ty, val, &mut bytes, &mut relocs);
+        serialize_comptime(types, self, ty, val, &mut bytes, &mut relocs)?;
         let end = byte_offset + types.size_of(vty) as usize;
         if !relocs.is_empty() || end > bytes.len() {
             return None;
@@ -761,32 +836,47 @@ impl ComptimeHeap {
         path: &[ComptimePathStep],
         val: ComptimeVal,
     ) -> bool {
-        let Some(at) = (path.iter()).position(|s| matches!(s, ComptimePathStep::View { .. }))
-        else {
+        let Some(at) = path.iter().position(|s| {
+            matches!(
+                s,
+                ComptimePathStep::View { .. } | ComptimePathStep::Reshape { .. }
+            )
+        }) else {
             return write_path_rec(types, cur, ty, path, val);
-        };
-        let ComptimePathStep::View {
-            byte_offset,
-            ty: vty,
-        } = path[at]
-        else {
-            return false;
         };
         let (prefix, rest) = (&path[..at], &path[at + 1..]);
         let Some(region) = self.read_in(types, cur, ty, prefix) else {
             return false;
         };
         let region_ty = (prefix.iter()).fold(ty, |t, s| step_type(types, t, s).unwrap_or(t));
-        let Some(mut view) = self.view_of(types, &region, region_ty, byte_offset, vty) else {
+        let Some(vty) = step_type(types, region_ty, &path[at]) else {
+            return false;
+        };
+        let Some(mut view) = self.read_in(types, &region, region_ty, &path[at..=at]) else {
             return false;
         };
         if !self.write_in(types, &mut view, vty, rest, val) {
             return false;
         }
+        let byte_offset = match path[at] {
+            ComptimePathStep::Reshape { start, .. } => {
+                let Some(region) = reshape(types, region_ty, &region, start, vty, Some(&view))
+                else {
+                    return false;
+                };
+                return write_path_rec(types, cur, ty, prefix, region);
+            }
+            ComptimePathStep::View { byte_offset, .. } => byte_offset,
+            _ => return false,
+        };
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-        serialize_comptime(types, self, region_ty, &region, &mut bytes, &mut relocs);
         let mut patch = Vec::new();
-        serialize_comptime(types, self, vty, &view, &mut patch, &mut relocs);
+        if serialize_comptime(types, self, region_ty, &region, &mut bytes, &mut relocs).is_none()
+            || serialize_comptime(types, self, vty, &view, &mut patch, &mut relocs).is_none()
+            || !relocs.is_empty()
+        {
+            return false;
+        }
         let Some(dst) = bytes.get_mut(byte_offset..byte_offset + patch.len()) else {
             return false;
         };
@@ -802,10 +892,85 @@ impl ComptimeHeap {
     }
 }
 
+/// The common element type under nested arrays and the number of those
+/// elements. A comptime-only element still occupies a position.
+pub(super) fn array_shape(types: &TypeTable, mut ty: TypeId) -> Option<(TypeId, usize)> {
+    let mut n = 1usize;
+    while let TypeKind::Array(a) = types.get(ty) {
+        n = n.checked_mul(usize::try_from(a.len).ok()?)?;
+        ty = a.child;
+    }
+    Some((ty, n))
+}
+
+fn collect_elements<'a>(
+    types: &TypeTable,
+    ty: TypeId,
+    v: &'a ComptimeVal,
+    values: &mut Vec<&'a ComptimeVal>,
+) -> Option<()> {
+    match (types.get(ty), v) {
+        (TypeKind::Array(a), ComptimeVal::Array(vs)) if vs.len() as u64 == a.len => {
+            for val in vs {
+                collect_elements(types, a.child, val, values)?;
+            }
+        }
+        (TypeKind::Array(_), _) => return None,
+        _ => values.push(v),
+    }
+    Some(())
+}
+
+fn shape_elements<'a>(
+    types: &TypeTable,
+    ty: TypeId,
+    values: &mut impl Iterator<Item = &'a ComptimeVal>,
+) -> Option<ComptimeVal> {
+    let TypeKind::Array(a) = types.get(ty) else {
+        return values.next().cloned();
+    };
+    let mut out = Vec::new();
+    for _ in 0..a.len {
+        out.push(shape_elements(types, a.child, values)?);
+    }
+    Some(ComptimeVal::Array(out))
+}
+
+/// An array of comptime-only elements has no byte image. Read and write it
+/// in element order when a pointer gives it different dimensions.
+fn reshape(
+    types: &TypeTable,
+    region_ty: TypeId,
+    region: &ComptimeVal,
+    start: usize,
+    view_ty: TypeId,
+    patch: Option<&ComptimeVal>,
+) -> Option<ComptimeVal> {
+    let mut values = Vec::new();
+    collect_elements(types, region_ty, region, &mut values)?;
+    let (base, _) = array_shape(types, region_ty)?;
+    let (other, n) = array_shape(types, view_ty)?;
+    if n == 0 || base != other {
+        return None;
+    }
+    let part = values.get_mut(start..start.checked_add(n)?)?;
+    if let Some(v) = patch {
+        let mut changed = Vec::new();
+        collect_elements(types, view_ty, v, &mut changed)?;
+        if changed.len() != part.len() {
+            return None;
+        }
+        part.copy_from_slice(&changed);
+        shape_elements(types, region_ty, &mut values.into_iter())
+    } else {
+        shape_elements(types, view_ty, &mut part.iter().copied())
+    }
+}
+
 /// The type of the part of a `ty` value that `step` selects.
 fn step_type(types: &TypeTable, ty: TypeId, step: &ComptimePathStep) -> Option<TypeId> {
     Some(match (types.get(ty), step) {
-        (_, ComptimePathStep::View { ty, .. }) => *ty,
+        (_, ComptimePathStep::View { ty, .. } | ComptimePathStep::Reshape { ty, .. }) => *ty,
         (TypeKind::Struct(s), ComptimePathStep::Field(i)) => s.fields.get(*i)?.ty,
         (TypeKind::Union(u), ComptimePathStep::Field(i)) => u.fields.get(*i)?.ty,
         (TypeKind::Pointer(p), ComptimePathStep::Field(1)) if p.size == PtrSize::Slice => {
@@ -965,6 +1130,7 @@ pub fn one_possible_value(types: &TypeTable, ty: TypeId) -> Option<ComptimeVal> 
             };
             Some(ComptimeVal::Array(alloc::vec![elem; a.len as usize]))
         }
+        TypeKind::Vector(v) if v.len == 0 => Some(ComptimeVal::Vector(Vec::new())),
         TypeKind::Vector(v) => {
             let elem = one_possible_value(types, v.child)?;
             Some(ComptimeVal::Vector(alloc::vec![elem; v.len as usize]))
@@ -984,6 +1150,8 @@ pub fn one_possible_value(types: &TypeTable, ty: TypeId) -> Option<ComptimeVal> 
 pub fn no_possible_value(types: &TypeTable, ty: TypeId) -> bool {
     match types.get(ty) {
         TypeKind::NoReturn | TypeKind::AnyOpaque | TypeKind::Opaque { .. } => true,
+        TypeKind::Enum(e) => e.fields.is_empty() && !e.non_exhaustive && !types.is_unresolved(ty),
+        TypeKind::ErrorSet(names) => names.is_empty() && !types.is_inferred_error_set(ty),
         TypeKind::Array(a) => a.len > 0 && no_possible_value(types, a.child),
         TypeKind::Vector(v) => v.len > 0 && no_possible_value(types, v.child),
         TypeKind::Struct(s) if !types.is_packed(ty) => {
@@ -1160,6 +1328,41 @@ pub fn unnamed_enum_ranges(types: &TypeTable, ty: TypeId) -> Option<Vec<(BigInt,
     Some(ranges)
 }
 
+/// A comparison fixed by one number and the other operand's type.
+pub(super) fn known_number_comparison(
+    types: &TypeTable,
+    c: &TypedComptime,
+    c_left: bool,
+    other: TypeId,
+    unequal: bool,
+    holds: impl Fn(Ordering) -> bool,
+) -> Option<bool> {
+    if let ComptimeVal::Float(f) = c.val {
+        if f.is_nan() && (types.is_float(other) || types.is_int(other)) {
+            return Some(unequal);
+        }
+        let (signed, bits) = types.int_info(other)?;
+        if f.is_infinite() {
+            let less = f.is_sign_negative() == c_left;
+            return Some(holds(if less {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }));
+        }
+        if !f.is_integral() {
+            return (holds(Ordering::Less) == holds(Ordering::Greater)).then_some(unequal);
+        }
+        return cmp_known_over_type(&f.to_big()?, c_left, signed, bits, holds);
+    }
+    if !types.is_int(c.ty) {
+        return None;
+    }
+    let (signed, bits) = types.int_info(other)?;
+    let n = int_value(types, &c.val, c.ty)?;
+    cmp_known_over_type(&n, c_left, signed, bits, holds)
+}
+
 /// The result of comparing the integer `c` with a value of the integer
 /// type (`signed`, `bits`), when every value of the type gives the same one,
 /// as Zig's `compareIntsOnlyPossibleResult` decides it. `holds` maps the
@@ -1240,6 +1443,7 @@ pub fn int_of_type(types: &TypeTable, v: &BigInt, ty: TypeId, wrap: bool) -> Opt
 }
 
 /// Serialize a concrete `ComptimeVal` of runtime type `ty` into little-endian bytes and relocations.
+/// Returns `None` if a symbolic address would need a relocation between bytes.
 pub fn serialize_comptime(
     types: &TypeTable,
     heap: &ComptimeHeap,
@@ -1247,6 +1451,69 @@ pub fn serialize_comptime(
     val: &ComptimeVal,
     out: &mut Vec<u8>,
     relocs: &mut Vec<HirReloc>,
+) -> Option<()> {
+    let mut unaligned = false;
+    let (start, count) = (out.len(), relocs.len());
+    let mut dst = Relocations {
+        entries: relocs,
+        base_bits: 0,
+        unaligned: &mut unaligned,
+    };
+    serialize_image(types, heap, ty, val, out, &mut dst);
+    if unaligned {
+        out.truncate(start);
+        relocs.truncate(count);
+        return None;
+    }
+    Some(())
+}
+
+/// A packed field may start within a byte. Only the final address of a
+/// pointer in the enclosing object needs to be byte-aligned.
+struct Relocations<'a> {
+    entries: &'a mut Vec<HirReloc>,
+    base_bits: usize,
+    unaligned: &'a mut bool,
+}
+
+impl Relocations<'_> {
+    fn at_bit(&mut self, offset: usize) -> Relocations<'_> {
+        Relocations {
+            entries: self.entries,
+            base_bits: self.base_bits + offset,
+            unaligned: self.unaligned,
+        }
+    }
+
+    fn nested<'a>(&'a mut self, entries: &'a mut Vec<HirReloc>) -> Relocations<'a> {
+        Relocations {
+            entries,
+            base_bits: 0,
+            unaligned: self.unaligned,
+        }
+    }
+
+    fn push(&mut self, mut r: HirReloc) {
+        if !self.base_bits.is_multiple_of(8) {
+            *self.unaligned = true;
+            return;
+        }
+        let (HirReloc::Bytes { offset, .. }
+        | HirReloc::Global { offset, .. }
+        | HirReloc::Fn { offset, .. }
+        | HirReloc::ExternFn { offset, .. }) = &mut r;
+        *offset += self.base_bits / 8;
+        self.entries.push(r);
+    }
+}
+
+fn serialize_image(
+    types: &TypeTable,
+    heap: &ComptimeHeap,
+    ty: TypeId,
+    val: &ComptimeVal,
+    out: &mut Vec<u8>,
+    relocs: &mut Relocations<'_>,
 ) {
     let base = out.len();
     let sz = types.size_of(ty) as usize;
@@ -1264,7 +1531,7 @@ fn write_comptime_at(
     val: &ComptimeVal,
     off: usize,
     out: &mut [u8],
-    relocs: &mut Vec<HirReloc>,
+    relocs: &mut Relocations<'_>,
 ) {
     let sz = types.size_of(ty) as usize;
     if sz == 0 || matches!(val, ComptimeVal::Undef | ComptimeVal::Void) {
@@ -1439,7 +1706,8 @@ fn write_comptime_at(
                         continue;
                     };
                     let mut lane = alloc::vec![0u8; elem_sz];
-                    write_comptime_at(types, heap, v.child, e, 0, &mut lane, relocs);
+                    let mut field = relocs.at_bit(off * 8 + i * w as usize);
+                    write_comptime_at(types, heap, v.child, e, 0, &mut lane, &mut field);
                     for b in 0..w as usize {
                         let bit = (lane[b / 8] >> (b % 8)) & 1;
                         let at = off * 8 + i * w as usize + b;
@@ -1498,10 +1766,25 @@ fn write_comptime_at(
         TypeKind::Struct(s) => {
             if let ComptimeVal::Struct(vals) = val {
                 if s.layout == ContainerLayout::Packed {
-                    let acc = pack_field_bits(types, ty, val);
-                    let le = acc.to_le_bytes();
-                    let n = sz.min(16);
-                    out[off..off + n].copy_from_slice(&le[..n]);
+                    let mut buf = Vec::new();
+                    for (f, v) in s.fields.iter().zip(vals) {
+                        if f.is_comptime || f.bit_width == 0 {
+                            continue;
+                        }
+                        let start = f.bit_offset as usize;
+                        let width = f.bit_width as usize;
+                        if start + width > sz * 8 || width > types.size_of(f.ty) as usize * 8 {
+                            continue;
+                        }
+                        if start.is_multiple_of(8) && width == types.size_of(f.ty) as usize * 8 {
+                            write_comptime_at(types, heap, f.ty, v, off + start / 8, out, relocs);
+                        } else {
+                            buf.clear();
+                            let mut field = relocs.at_bit(off * 8 + start);
+                            serialize_image(types, heap, f.ty, v, &mut buf, &mut field);
+                            copy_field_bits(&buf, 0, &mut out[off..off + sz], start, width);
+                        }
+                    }
                 } else {
                     for (f, fv) in s.fields.iter().zip(vals.iter()) {
                         if f.is_comptime {
@@ -1575,7 +1858,7 @@ fn write_slot_slice_at(
     len: usize,
     off: usize,
     out: &mut [u8],
-    relocs: &mut Vec<HirReloc>,
+    relocs: &mut Relocations<'_>,
 ) {
     if let Some((target, addend)) = const_place_global(types, heap, slot, path, elem_offset) {
         relocs.push(HirReloc::Global {
@@ -1592,6 +1875,7 @@ fn write_slot_slice_at(
     let total_elems = len + usize::from(sentinel.is_some());
     let mut sub_bytes = vec![0u8; total_elems * elem_sz];
     let mut sub_relocs = Vec::new();
+    let mut nested = relocs.nested(&mut sub_relocs);
     if let Some(base) = heap.read_path(types, slot, path) {
         match base {
             ComptimeVal::Bytes(b) => {
@@ -1607,7 +1891,7 @@ fn write_slot_slice_at(
                             &ComptimeVal::Int(i128::from(byte)),
                             i * elem_sz,
                             &mut sub_bytes,
-                            &mut sub_relocs,
+                            &mut nested,
                         );
                     }
                 }
@@ -1627,7 +1911,7 @@ fn write_slot_slice_at(
                         e,
                         i * elem_sz,
                         &mut sub_bytes,
-                        &mut sub_relocs,
+                        &mut nested,
                     );
                 }
             }
@@ -1642,7 +1926,7 @@ fn write_slot_slice_at(
             types.sentinel_val(sent),
             len * elem_sz,
             &mut sub_bytes,
-            &mut sub_relocs,
+            &mut nested,
         );
     }
     relocs.push(HirReloc::Bytes {
@@ -1664,7 +1948,7 @@ fn write_ptr_at(
     val: &ComptimeVal,
     off: usize,
     out: &mut [u8],
-    relocs: &mut Vec<HirReloc>,
+    relocs: &mut Relocations<'_>,
 ) {
     match val {
         ComptimeVal::Ptr(ComptimePtr::Global { id, offset }) => {
@@ -1710,7 +1994,14 @@ fn write_ptr_at(
         ComptimeVal::Ptr(ComptimePtr::Const { val: inner, ty }) => {
             let mut sub_bytes = Vec::new();
             let mut sub_relocs = Vec::new();
-            serialize_comptime(types, heap, *ty, inner, &mut sub_bytes, &mut sub_relocs);
+            serialize_image(
+                types,
+                heap,
+                *ty,
+                inner,
+                &mut sub_bytes,
+                &mut relocs.nested(&mut sub_relocs),
+            );
             relocs.push(HirReloc::Bytes {
                 offset: off,
                 bytes: sub_bytes,
@@ -1740,7 +2031,14 @@ fn write_ptr_at(
                 };
                 let mut sub_bytes = Vec::new();
                 let mut sub_relocs = Vec::new();
-                serialize_comptime(types, heap, ser_ty, &inner, &mut sub_bytes, &mut sub_relocs);
+                serialize_image(
+                    types,
+                    heap,
+                    ser_ty,
+                    &inner,
+                    &mut sub_bytes,
+                    &mut relocs.nested(&mut sub_relocs),
+                );
                 relocs.push(HirReloc::Bytes {
                     offset: off,
                     bytes: sub_bytes,
@@ -1750,7 +2048,7 @@ fn write_ptr_at(
                 });
             }
         }
-        ComptimeVal::Int(addr) => {
+        ComptimeVal::Int(addr) | ComptimeVal::Ptr(ComptimePtr::Address(addr)) => {
             let psz = types.target.ptr_width_bytes();
             let ab = (*addr as u64).to_le_bytes();
             out[off..off + psz].copy_from_slice(&ab[..psz]);
@@ -1759,88 +2057,26 @@ fn write_ptr_at(
     }
 }
 
-fn pack_field_bits(types: &TypeTable, ty: TypeId, val: &ComptimeVal) -> u128 {
-    match types.get(ty) {
-        TypeKind::Bool => u128::from(val.as_bool().unwrap_or(false)),
-        TypeKind::Int { .. } | TypeKind::Enum(_) => val.as_int().unwrap_or(0) as u128,
-        TypeKind::Float { bits } => float_image(val, *bits),
-        TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
-            if let ComptimeVal::Struct(vals) = val {
-                let mut acc: u128 = 0;
-                for (f, fv) in s.fields.iter().zip(vals.iter()) {
-                    if f.is_comptime || f.bit_width == 0 {
-                        continue;
-                    }
-                    let bits_val = pack_field_bits(types, f.ty, fv);
-                    let mask = if f.bit_width >= 128 {
-                        u128::MAX
-                    } else {
-                        (1u128 << f.bit_width) - 1
-                    };
-                    acc |= (bits_val & mask) << f.bit_offset;
-                }
-                acc
-            } else {
-                0
-            }
-        }
-        // A packed union's bits are its active field's, from bit 0.
-        TypeKind::Union(u) if u.layout == ContainerLayout::Packed => match val {
-            ComptimeVal::Union {
-                field_idx, payload, ..
-            } => u.fields.get(*field_idx).map_or(0, |f| {
-                let mask = match types.bit_size_of(f.ty) {
-                    128.. => u128::MAX,
-                    w => (1u128 << w) - 1,
-                };
-                pack_field_bits(types, f.ty, payload) & mask
-            }),
-            _ => 0,
-        },
-        _ => val.as_int().unwrap_or(0) as u128,
+/// Copy a packed field into zeroed bits without the padding of its ABI type.
+fn copy_field_bits(src: &[u8], mut from: usize, dst: &mut [u8], mut to: usize, mut n: usize) {
+    while n > 0 {
+        let width = n.min(8 - from % 8).min(8 - to % 8);
+        let bits = src[from / 8] >> (from % 8);
+        dst[to / 8] |= (bits & (u8::MAX >> (8 - width))) << (to % 8);
+        from += width;
+        to += width;
+        n -= width;
     }
 }
 
-/// The value of type `ty` packed in the low bits of `bits`, the inverse of
-/// [`pack_field_bits`].
 fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<ComptimeVal> {
     Some(match types.get(ty) {
         TypeKind::Void => ComptimeVal::Void,
         TypeKind::Bool => ComptimeVal::Bool(bits & 1 != 0),
         TypeKind::Int { signed, bits: w } => ComptimeVal::Int(wrap_int(bits as i128, *signed, *w)),
-        TypeKind::Enum(e) => return unpack_field_bits(types, e.backing_ty, bits),
         TypeKind::Float { bits: w } => ComptimeVal::Float(float_from_image(bits, *w)),
         // A pointer read from bytes is the address they hold, as `@ptrFromInt`.
         TypeKind::Pointer(p) if p.size != PtrSize::Slice => ComptimeVal::Int(bits as i128),
-        TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
-            let mut vals = Vec::with_capacity(s.fields.len());
-            for f in &s.fields {
-                if f.is_comptime {
-                    return None;
-                }
-                let mask = match f.bit_width {
-                    128.. => u128::MAX,
-                    w => (1u128 << w) - 1,
-                };
-                let at = bits.checked_shr(f.bit_offset).unwrap_or(0);
-                vals.push(unpack_field_bits(types, f.ty, at & mask)?);
-            }
-            ComptimeVal::Struct(vals)
-        }
-        // A packed union's bits decode as a field that holds them all, an
-        // integer one first; another field reads them back as Zig reads an
-        // inactive field of a packed union.
-        TypeKind::Union(u) if u.layout == ContainerLayout::Packed => {
-            let width = types.bit_size_of(ty);
-            let full = |f: &UnionFieldInfo| types.bit_size_of(f.ty) == width;
-            let idx = (u.fields.iter().position(|f| full(f) && types.is_int(f.ty)))
-                .or_else(|| u.fields.iter().position(full))?;
-            let payload = Box::new(unpack_field_bits(types, u.fields[idx].ty, bits)?);
-            ComptimeVal::Union {
-                field_idx: idx,
-                payload,
-            }
-        }
         _ => return None,
     })
 }
@@ -1874,6 +2110,43 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
         TypeKind::AnyError | TypeKind::ErrorSet(_) => {
             Some(ComptimeVal::Error(u16::from_le_bytes([b[0], b[1]])))
         }
+        TypeKind::Enum(e) => deserialize_comptime(types, e.backing_ty, b),
+        TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
+            let mut vals = Vec::with_capacity(s.fields.len());
+            for f in &s.fields {
+                if f.is_comptime {
+                    return None;
+                }
+                let mut field = alloc::vec![0; types.size_of(f.ty) as usize];
+                if f.bit_offset as usize + f.bit_width as usize > b.len() * 8
+                    || f.bit_width as usize > field.len() * 8
+                {
+                    return None;
+                }
+                copy_field_bits(
+                    b,
+                    f.bit_offset as usize,
+                    &mut field,
+                    0,
+                    f.bit_width as usize,
+                );
+                vals.push(deserialize_comptime(types, f.ty, &field)?);
+            }
+            Some(ComptimeVal::Struct(vals))
+        }
+        TypeKind::Union(u)
+            if matches!(u.layout, ContainerLayout::Packed | ContainerLayout::Extern) =>
+        {
+            let width = types.bit_size_of(ty);
+            let full = |f: &UnionFieldInfo| types.bit_size_of(f.ty) == width;
+            let idx = (u.fields.iter().position(|f| full(f) && types.is_int(f.ty)))
+                .or_else(|| u.fields.iter().position(full))?;
+            let payload = Box::new(deserialize_comptime(types, u.fields[idx].ty, b)?);
+            Some(ComptimeVal::Union {
+                field_idx: idx,
+                payload,
+            })
+        }
         TypeKind::Struct(s) if s.layout != ContainerLayout::Packed => (s.fields.iter())
             .map(|f| match f.is_comptime {
                 true => None,
@@ -1887,6 +2160,10 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
         }
         TypeKind::Optional(c) => {
             let some = match types.optional_null_is_zero(*c) {
+                true if types.is_slice(*c) => b
+                    .get(..types.target.ptr_width_bytes())?
+                    .iter()
+                    .any(|&x| x != 0),
                 true => b.iter().any(|&x| x != 0),
                 false => *b.get(types.optional_flag_offset(*c) as usize)? != 0,
             };

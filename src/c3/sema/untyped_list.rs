@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::Analyzer;
-use crate::c3::ast::{Expr, FnBody, InitElem, MacroDecl};
+use crate::c3::ast::{Expr, InitElem};
 use crate::c3::hir::{TypedExpr, TypedExprKind};
 use crate::c3::span::Span;
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
@@ -37,6 +37,11 @@ impl Analyzer {
     /// A brace list checked with no expected type. Its elements are
     /// constants; one read as bytes keeps the list on the typed path.
     pub(crate) fn check_untyped_list(&mut self, elems: &[InitElem], span: Span) -> TypedExpr {
+        if elems.iter().any(|e| e.is_splat)
+            && let Some(items) = self.const_list_items(elems)
+        {
+            return untyped_list(items, span);
+        }
         if elems.iter().any(|e| e.designator.is_some() || e.is_splat) {
             return self.check_init_list(elems, TypeId::INT, span);
         }
@@ -59,6 +64,33 @@ impl Analyzer {
         untyped_list(items, span)
     }
 
+    /// Resolve a compile-time subscript for a read or assignment.
+    pub(super) fn ct_index(
+        &mut self,
+        raw: i128,
+        from_end: bool,
+        len: usize,
+        span: Span,
+    ) -> Option<usize> {
+        if raw < 0 {
+            self.err(span, "The index may not be negative.");
+            return None;
+        }
+        let len = len as i128;
+        let i = if from_end { len - raw } else { raw };
+        if !(0..len).contains(&i) {
+            self.err(
+                span,
+                format!(
+                    "An index of '{raw}' is out of range, a value between 0 and {} was expected.",
+                    (len - 1).max(0)
+                ),
+            );
+            return None;
+        }
+        Some(i as usize)
+    }
+
     /// `list[index]`: the index is a compile-time integer within the list.
     pub(crate) fn index_untyped_list(
         &mut self,
@@ -74,19 +106,10 @@ impl Analyzer {
             );
             return untyped_list(Vec::new(), span);
         };
-        let len = items.len() as i128;
-        let i = if from_end { len - raw } else { raw };
-        if !(0..len).contains(&i) {
-            self.err(
-                index.span,
-                format!(
-                    "An index of '{raw}' is out of range, a value between 0 and {} was expected.",
-                    (len - 1).max(0)
-                ),
-            );
+        let Some(i) = self.ct_index(raw, from_end, items.len(), index.span) else {
             return untyped_list(Vec::new(), span);
-        }
-        match items.swap_remove(i as usize) {
+        };
+        match items.swap_remove(i) {
             ConstVal::List(sub) => untyped_list(sub, span),
             v => self.materialize_const_val(v, None, None, span),
         }
@@ -192,15 +215,13 @@ impl Analyzer {
     /// A macro expansion of type `untypedlist` folds to its constant value.
     pub(crate) fn fold_untyped_list_macro(
         &mut self,
-        mdecl: &MacroDecl,
         expansion: TypedExpr,
         span: Span,
     ) -> TypedExpr {
         if expansion.ty != TypeId::CT_UNTYPED_LIST || untyped_list_items(&expansion).is_some() {
             return expansion;
         }
-        if let FnBody::Block(stmts, _) = &mdecl.body
-            && let Some(ConstVal::List(items)) = self.eval_ct_stmts(stmts)
+        if let Some(ConstVal::List(items)) = self.fold_const(&expansion)
             && items.iter().all(self_typed)
         {
             return untyped_list(items, span);

@@ -166,7 +166,8 @@ impl PtrTypeInfo {
         PlaceAttrs {
             is_const: self.is_const,
             is_volatile: self.is_volatile,
-            is_allowzero: self.is_allowzero,
+            // A C pointer admits zero, but accessing its pointee requires a nonzero address.
+            is_allowzero: self.is_allowzero && self.size != PtrSize::C,
             align: self.align.map(u64::from),
             packed: self.packed,
         }
@@ -194,18 +195,21 @@ pub struct FnTypeInfo {
     pub callconv: CallConvKind,
     /// The `incoming_stack_alignment` of the convention's options.
     pub stack_align: Option<u64>,
-    /// Bit `i` is set when parameter `i` is comptime, for the first 32.
+    /// Bit `i` is set when parameter `i` is declared `comptime`, for the first 32.
     pub comptime_params: u32,
     /// Bit `i` is set when parameter `i` is `noalias`, for the first 32.
     pub noalias_params: u32,
 }
 
 impl FnTypeInfo {
-    /// A function with comptime or `anytype` parameters, which only a call instantiates.
-    pub fn is_generic(&self) -> bool {
+    /// A function without runtime bits, as in Zig's `fnHasRuntimeBits`.
+    pub fn is_generic(&self, types: &TypeTable) -> bool {
         self.comptime_params != 0
-            || self.ret == TypeId::GENERIC
-            || self.params.contains(&TypeId::GENERIC)
+            || types.is_comptime_only(self.ret)
+            || self
+                .params
+                .iter()
+                .any(|&t| t == TypeId::NORETURN || types.is_comptime_only(t))
     }
 }
 
@@ -681,6 +685,7 @@ impl TypeTable {
     }
 
     pub fn intern_ptr(&mut self, mut info: PtrTypeInfo) -> TypeId {
+        info.is_allowzero |= info.size == PtrSize::C;
         // A host as wide as the child is no host; a bit pointer states its alignment.
         if info.size != PtrSize::One {
             info.packed = None;
@@ -692,11 +697,6 @@ impl TypeTable {
                 info.align = info.align.or(Some(self.align_of(info.child).max(1) as u32));
             }
         }
-        // The child's own alignment is no alignment, as Zig's `ptrType` has it.
-        let natural = info.packed.is_none() && info.align.is_some();
-        if natural && info.align.map(u64::from) == self.settled_align(info.child) {
-            info.align = None;
-        }
         if let Some(&id) = self.ptr_cache.get(&info) {
             return id;
         }
@@ -704,22 +704,6 @@ impl TypeTable {
         self.types.push(TypeKind::Pointer(info.clone()));
         self.ptr_cache.insert(info, id);
         id
-    }
-
-    /// The alignment of `id` once no container layout it depends on is pending.
-    fn settled_align(&self, id: TypeId) -> Option<u64> {
-        match self.get(id) {
-            TypeKind::Struct(s) if s.align == 0 => None,
-            TypeKind::Union(u) if u.align == 0 => None,
-            TypeKind::Array(a) => self.settled_align(a.child),
-            TypeKind::Int { .. }
-            | TypeKind::Float { .. }
-            | TypeKind::Bool
-            | TypeKind::Pointer(_)
-            | TypeKind::Struct(_)
-            | TypeKind::Union(_) => Some(self.align_of(id)),
-            _ => None,
-        }
     }
 
     pub fn intern_slice(
@@ -769,6 +753,29 @@ impl TypeTable {
             child,
             packed: None,
         })
+    }
+
+    /// A slice of known length points to the whole array, with its
+    /// sentinel on the array type and its qualifiers on the pointer.
+    pub fn slice_array_ptr(&mut self, slice: TypeId, len: usize) -> Option<TypeId> {
+        let TypeKind::Pointer(p) = self.get(slice).clone() else {
+            return None;
+        };
+        if p.size != PtrSize::Slice {
+            return None;
+        }
+        let child = self.intern_array(len as u64, p.child, p.sentinel);
+        Some(self.intern_ptr(PtrTypeInfo {
+            size: PtrSize::One,
+            child,
+            sentinel: None,
+            ..p
+        }))
+    }
+
+    pub fn is_array_ptr(&self, ty: TypeId) -> bool {
+        matches!(self.get(ty), TypeKind::Pointer(p)
+            if p.size == PtrSize::One && matches!(self.get(p.child), TypeKind::Array(_)))
     }
 
     pub fn intern_array(&mut self, len: u64, child: TypeId, sentinel: Option<Sentinel>) -> TypeId {
@@ -885,10 +892,27 @@ impl TypeTable {
         let align = match base.align {
             Some(a) if self.size_of(elem) == 0 => Some(a),
             Some(a) if self.is_comptime_only(elem) => Some(a.min(self.align_of(elem))),
-            Some(a) => Some(offset_align(a, index.unwrap_or(1) * self.size_of(elem))),
+            // Only the low bits of the byte offset affect alignment.
+            Some(a) => Some(offset_align(
+                a,
+                index.unwrap_or(1).wrapping_mul(self.size_of(elem)),
+            )),
             None => None,
         };
         PlaceAttrs { align, ..base }
+    }
+
+    /// Pointer addition and subtraction preserve the qualifiers and narrow
+    /// an explicit alignment to what the byte offset guarantees.
+    pub fn offset_ptr(&mut self, ty: TypeId, index: Option<u64>) -> TypeId {
+        let TypeKind::Pointer(p) = self.get(ty) else {
+            return ty;
+        };
+        if p.align.is_none() {
+            return ty;
+        }
+        let attrs = self.elem_place(p.pointee(), p.child, index);
+        self.attrs_ptr(p.size, p.child, attrs, p.sentinel)
     }
 
     /// The alignment of the peer type of pointers `a` and `b`: none when
@@ -1446,14 +1470,11 @@ impl TypeTable {
         }
     }
 
-    /// Whether `?child` is a `child` whose zero value, which no value of
-    /// `child` takes, is null: a pointer that is not `allowzero`, and an
-    /// error set, whose codes start at 1.
+    /// Whether `?child` has no presence flag: a null pointer (the first
+    /// word for slices) or a zero error code denotes null.
     pub fn optional_null_is_zero(&self, child: TypeId) -> bool {
         match self.get(child) {
-            TypeKind::Pointer(p) => {
-                !p.is_allowzero && matches!(p.size, PtrSize::One | PtrSize::Many)
-            }
+            TypeKind::Pointer(p) => !p.is_allowzero && p.size != PtrSize::C,
             TypeKind::ErrorSet(_) | TypeKind::AnyError => true,
             _ => false,
         }
@@ -1468,6 +1489,48 @@ impl TypeTable {
     pub fn error_union_payload_offset(&self, payload: TypeId) -> u64 {
         let palign = self.align_of(payload).max(1);
         align_up(2, palign)
+    }
+
+    /// Arrays store consecutive elements at their ABI stride. A bit cast
+    /// concatenates the value bits, omitting each element's padding.
+    fn bitcast_stride(&self, mut ty: TypeId) -> (u64, u64) {
+        loop {
+            match self.get(ty) {
+                TypeKind::Array(a) => ty = a.child,
+                TypeKind::Vector(v) if self.soft_float(v.child) => ty = v.child,
+                _ => return (self.bit_size_of(ty), 8 * self.size_of(ty)),
+            }
+        }
+    }
+
+    /// Source bit, destination bit, and width of each part contained in
+    /// one byte on either side. Contiguous layouts use a byte copy.
+    pub(crate) fn bitcast_chunks(
+        &self,
+        src: TypeId,
+        dst: TypeId,
+    ) -> Option<impl Iterator<Item = (u64, u64, u32)> + use<>> {
+        let (s, d) = (self.bitcast_stride(src), self.bitcast_stride(dst));
+        let len = self.bit_size_of(src);
+        let contiguous = |(width, stride)| width == stride || width == len;
+        if s == d || contiguous(s) && contiguous(d) || len == 0 || len != self.bit_size_of(dst) {
+            return None;
+        }
+        let mut pos = 0;
+        Some(core::iter::from_fn(move || {
+            if pos == len {
+                return None;
+            }
+            let part = |(width, stride): (u64, u64)| {
+                let bit = pos / width * stride + pos % width;
+                (bit, (width - pos % width).min(8 - bit % 8))
+            };
+            let (from, a) = part(s);
+            let (to, b) = part(d);
+            let n = a.min(b);
+            pos += n;
+            Some((from, to, n as u32))
+        }))
     }
 
     pub fn bit_size_of(&self, id: TypeId) -> u64 {
@@ -1508,12 +1571,7 @@ impl TypeTable {
             TypeKind::Vector(v) => u64::from(v.len) * self.bit_size_of(v.child),
             TypeKind::Array(a) => {
                 let len = a.len + u64::from(a.sentinel.is_some());
-                let elem = self.size_of(a.child);
-                match len {
-                    0 => 0,
-                    _ if elem == 0 => 0,
-                    _ => (len - 1) * 8 * elem + self.bit_size_of(a.child),
-                }
+                len.saturating_mul(self.bit_size_of(a.child))
             }
             _ => self.size_of(id) * 8,
         }
@@ -1683,7 +1741,9 @@ impl TypeTable {
             TypeKind::Array(_) => self.size_of(id) > 0,
             TypeKind::Vector(_) => self.size_of(id) > 0,
             TypeKind::Pointer(p) => p.size == PtrSize::Slice,
-            TypeKind::Optional(child) => !self.optional_null_is_zero(*child),
+            TypeKind::Optional(child) => {
+                self.is_slice(*child) || !self.optional_null_is_zero(*child)
+            }
             TypeKind::ErrorUnion { payload, .. } => self.size_of(*payload) > 0,
             TypeKind::Int { bits, .. } if *bits > 64 => true,
             TypeKind::Float { bits } if *bits > 64 => true,
@@ -2010,7 +2070,7 @@ impl TypeTable {
                 if let Some(bt) = s.backing_ty {
                     Some(bt)
                 } else {
-                    let bits = self.bit_size_of(id).min(128) as u16;
+                    let bits = self.bit_size_of(id).min(65535) as u16;
                     Some(self.intern_int(false, bits))
                 }
             }

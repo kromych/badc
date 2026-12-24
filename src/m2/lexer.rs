@@ -516,20 +516,29 @@ impl<'a> Lexer<'a> {
                         Span::new(start as u32, self.pos as u32),
                         "expected exponent digits in real literal",
                     );
-                    self.push(TokenKind::RealLit(0.0), start);
+                    self.push(
+                        TokenKind::RealLit(crate::badc_codegen::softfloat::F128::ZERO),
+                        start,
+                    );
                     return;
                 }
             }
             let raw = self.text(start, self.pos);
-            match raw.parse::<f64>() {
-                Ok(v) if v.is_finite() => self.push(TokenKind::RealLit(v), start),
+            // Keep all digits the widest target can represent until the
+            // expression receives its real type.
+            use crate::badc_codegen::softfloat::{F128, Format};
+            match F128::from_decimal(raw, Format::F128) {
+                Some(v) if v.is_finite() => self.push(TokenKind::RealLit(v), start),
                 _ => {
                     self.push_error(
                         ErrorKind::Lex,
                         Span::new(start as u32, self.pos as u32),
                         "real literal out of range",
                     );
-                    self.push(TokenKind::RealLit(0.0), start);
+                    self.push(
+                        TokenKind::RealLit(crate::badc_codegen::softfloat::F128::ZERO),
+                        start,
+                    );
                 }
             }
             return;

@@ -132,7 +132,8 @@ impl Analyzer {
                 self.check_expr_recording_fn_params(expr)
             }
             _ => {
-                if let Some(ConstVal::Typeid(raw)) = self.eval_const_expr(expr)
+                if let Some(ConstVal::Typeid(raw)) =
+                    self.with_unevaluated_expr(|this| this.eval_const_expr(expr))
                     && let Some(tid) = self.find_type_by_stable_id(raw)
                 {
                     return tid;
@@ -292,35 +293,49 @@ impl Analyzer {
         match self.eval_const_expr(expr)? {
             ConstVal::Int(n) => Some(n),
             ConstVal::Uint(n) => Some(n as i128),
-            ConstVal::Bool(b) => Some(i128::from(b)),
             _ => None,
         }
     }
 
+    /// Casts and typed initializers are checked before folding.
+    /// An aggregate with addresses retains its backing object when a scalar fold is impossible.
+    fn checked_init_value(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
+        let te = self.check_const_input(expr, None)?;
+        let v = self.fold_const(&te).or_else(|| {
+            let init = match &expr.kind {
+                ExprKind::Cast { expr: sub, .. } if matches!(sub.kind, ExprKind::InitList(_)) => {
+                    sub
+                }
+                ExprKind::TypedInit { .. } => expr,
+                ExprKind::Cast { expr: sub, .. }
+                    if self.types.is_ptr(te.ty) || self.types.is_aggregate(te.ty) =>
+                {
+                    let (source, value) = self.eval_const_typed(sub)?;
+                    return self.cast_const_val_from(Some(source), value, te.ty);
+                }
+                _ => return None,
+            };
+            self.eval_const_for_type(init, te.ty)
+        })?;
+        Some((te.ty, v))
+    }
+
     pub(crate) fn eval_const_expr(&mut self, expr: &Expr) -> Option<ConstVal> {
         match &expr.kind {
-            ExprKind::IntLit(v, suf) => {
-                let is_unsigned = matches!(
-                    suf,
-                    crate::c3::token::IntSuffix::U8
-                        | crate::c3::token::IntSuffix::U16
-                        | crate::c3::token::IntSuffix::U32
-                        | crate::c3::token::IntSuffix::U64
-                        | crate::c3::token::IntSuffix::U128
-                        | crate::c3::token::IntSuffix::Unsigned
-                        | crate::c3::token::IntSuffix::UnsignedLong
-                ) || *v > i128::MAX as u128;
-                if is_unsigned {
-                    Some(ConstVal::Uint(*v))
-                } else {
-                    Some(ConstVal::Int(*v as i128))
-                }
-            }
-            ExprKind::FloatLit(v, _) => Some(ConstVal::Float(*v)),
-            ExprKind::BoolLit(b) => Some(ConstVal::Bool(*b)),
-            ExprKind::CharLit(v, _) => Some(ConstVal::Int(i128::from(*v))),
+            ExprKind::IntLit(..)
+            | ExprKind::FloatLit(..)
+            | ExprKind::BoolLit(_)
+            | ExprKind::CharLit(..)
+            | ExprKind::Binary { .. }
+            | ExprKind::Ternary { .. }
+            | ExprKind::CtTernary { .. }
+            | ExprKind::Cast { .. } => self.eval_const_typed(expr).map(|(_, value)| value),
             ExprKind::StringLit(b) | ExprKind::BytesLit(b) => Some(ConstVal::String(b.clone())),
             ExprKind::Null => Some(ConstVal::Null),
+            ExprKind::AttrConst { module, name } => {
+                let id = *self.modules.get(module)?.consts.get(name)?;
+                self.resolve_const(id).map(|(_, value)| value)
+            }
             ExprKind::Ident(name) => {
                 if name.starts_with('#')
                     && let Some(binding) = self
@@ -379,10 +394,7 @@ impl Analyzer {
                 segments,
                 generic_args,
             } => self.eval_const_path_expr(segments, generic_args, expr.span),
-            ExprKind::TypedInit { ty, elems } => {
-                let target = self.resolve_typed_init_target(ty, elems);
-                self.eval_const_for_type(expr, target)
-            }
+            ExprKind::TypedInit { .. } => self.checked_init_value(expr).map(|(_, v)| v),
             ExprKind::Assign { .. } => self.eval_const_assign_expr(expr),
             ExprKind::TypeProp { ty, prop } if TYPE_PROPERTIES.contains(&prop.as_str()) => {
                 let tid = self.resolve_type(ty);
@@ -471,135 +483,9 @@ impl Analyzer {
                     }
                     return None;
                 }
-                if matches!(
-                    op,
-                    UnaryOp::PreInc | UnaryOp::PostInc | UnaryOp::PreDec | UnaryOp::PostDec
-                ) && let ExprKind::Ident(ref name) = sub.kind
-                    && name.starts_with('$')
-                    && let Some(old_v) = self.ct_var_env.get(name).cloned()
-                {
-                    let delta: i128 = if matches!(op, UnaryOp::PreInc | UnaryOp::PostInc) {
-                        1
-                    } else {
-                        -1
-                    };
-                    let new_v = match old_v {
-                        ConstVal::Int(n) => ConstVal::Int(n.wrapping_add(delta)),
-                        ConstVal::Uint(n) => ConstVal::Uint(n.wrapping_add(delta as u128)),
-                        _ => return None,
-                    };
-                    self.ct_var_env.insert(name.clone(), new_v.clone());
-                    return Some(if matches!(op, UnaryOp::PostInc | UnaryOp::PostDec) {
-                        old_v
-                    } else {
-                        new_v
-                    });
-                }
-                let v = self.eval_const_expr(sub)?;
-                match (op, v) {
-                    (UnaryOp::Neg, ConstVal::Int(n)) => Some(ConstVal::Int(n.wrapping_neg())),
-                    (UnaryOp::Neg, ConstVal::Uint(n)) => {
-                        Some(ConstVal::Int((n as i128).wrapping_neg()))
-                    }
-                    (UnaryOp::Neg, ConstVal::Float(f)) => Some(ConstVal::Float(-f)),
-                    (UnaryOp::Pos, v) => Some(v),
-                    (UnaryOp::BitNot, ConstVal::Int(n)) => Some(ConstVal::Int(!n)),
-                    (UnaryOp::BitNot, ConstVal::Uint(n)) => Some(ConstVal::Uint(!n)),
-                    (UnaryOp::BitNot, ConstVal::Bytes(b)) => {
-                        Some(ConstVal::Bytes(b.into_iter().map(|x| !x).collect()))
-                    }
-                    (UnaryOp::LogNot, v) => Some(ConstVal::Bool(!super::const_is_truthy(&v))),
-                    _ => None,
-                }
+                self.checked_const(expr, None).map(|(_, cv)| cv)
             }
-            ExprKind::Binary { op, lhs, rhs } => {
-                // Short-circuit compile-time `&&&` and `|||` without evaluating `rhs`.
-                if matches!(op, BinaryOp::CtAnd | BinaryOp::CtOr) {
-                    let lv = self.eval_const_expr(lhs)?;
-                    let lt = super::const_is_truthy(&lv);
-                    if *op == BinaryOp::CtAnd && !lt {
-                        return Some(ConstVal::Bool(false));
-                    }
-                    if *op == BinaryOp::CtOr && lt {
-                        return Some(ConstVal::Bool(true));
-                    }
-                    let rv = self.eval_const_expr(rhs)?;
-                    return Some(ConstVal::Bool(super::const_is_truthy(&rv)));
-                }
-                if *op == BinaryOp::CtConcat {
-                    return self.eval_const_ct_concat(lhs, rhs).map(|(_, v)| v);
-                }
-                let (lty, lv) = self.eval_const_typed(lhs)?;
-                let rv = if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && matches!(rhs.kind, ExprKind::InitList(_))
-                {
-                    self.eval_const_for_type(rhs, lty)?
-                } else {
-                    self.eval_const_operand_of(lty, rhs)?
-                };
-                if let Some((_, ptr_cv)) = self.eval_const_ptr_offset(*op, lty, &lv, rhs, &rv) {
-                    return Some(ptr_cv);
-                }
-                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(eq) = self.eval_const_global_val_eq(&lv, &rv)
-                {
-                    let res = if *op == BinaryOp::Eq { eq } else { !eq };
-                    return Some(ConstVal::Bool(res));
-                }
-                eval_const_binop(*op, lv, rv)
-            }
-            ExprKind::Ternary {
-                cond,
-                then_expr,
-                else_expr,
-            }
-            | ExprKind::CtTernary {
-                cond,
-                then_expr,
-                else_expr,
-            } => {
-                let cv = self.eval_const_expr(cond)?;
-                if super::const_is_truthy(&cv) {
-                    self.eval_const_expr(then_expr)
-                } else {
-                    self.eval_const_expr(else_expr)
-                }
-            }
-            ExprKind::Cast { ty, expr: sub } => {
-                let target = if let crate::c3::ast::TypeExprKind::InferredArray(ref ete) = ty.kind {
-                    let ety = self.resolve_type(ete);
-                    let mut len = self.infer_init_array_len(sub);
-                    if len == 0
-                        && !matches!(sub.kind, ExprKind::InitList(_))
-                        && let Some((sty, _)) = self.eval_const_typed(sub)
-                        && let Some((_, n)) = self.types.array_info(sty)
-                    {
-                        len = n;
-                    }
-                    let checked = self.check_inferred_seq_len(len, false, ty.span);
-                    self.types.make_array(ety, checked)
-                } else {
-                    self.resolve_type(ty)
-                };
-                if matches!(sub.kind, ExprKind::InitList(_)) {
-                    return self.eval_const_for_type(sub, target);
-                }
-                let (src_ty, v) = self.eval_const_typed(sub)?;
-                if let ConstVal::List(ref items) = v {
-                    self.validate_ct_list_cast(items, target, expr.span);
-                }
-                self.cast_const_val_from(Some(src_ty), v, target)
-            }
-            ExprKind::InitList(elems) => {
-                if elems.iter().any(|el| el.designator.is_some()) {
-                    return None;
-                }
-                let mut vals = Vec::with_capacity(elems.len());
-                for el in elems {
-                    vals.push(self.eval_const_expr(&el.value)?);
-                }
-                Some(ConstVal::List(vals))
-            }
+            ExprKind::InitList(elems) => self.const_list_items(elems).map(ConstVal::List),
             ExprKind::Index {
                 base,
                 index,
@@ -743,9 +629,7 @@ impl Analyzer {
                 }
             }
             ExprKind::BuiltinCall { name, args } => self.eval_builtin_const(name, args, expr.span),
-            ExprKind::Call { callee, args, .. } => {
-                self.eval_const_call_expr(callee, args, expr.span)
-            }
+            ExprKind::Call { callee, args, .. } => self.eval_const_call_expr(callee, args, expr),
             ExprKind::Lengthof(sub) => {
                 if let ExprKind::InitList(elems) = &sub.kind
                     && elems.iter().all(|e| e.designator.is_none() && !e.is_splat)
@@ -963,8 +847,9 @@ impl Analyzer {
         &mut self,
         callee: &Expr,
         args: &[crate::c3::ast::CallArg],
-        span: crate::c3::span::Span,
+        expr: &Expr,
     ) -> Option<ConstVal> {
+        let span = expr.span;
         if let ExprKind::Field { base, name } = &callee.kind
             && matches!(name.as_str(), "has_tag" | "get_tag")
             && args.len() == 1
@@ -1072,805 +957,14 @@ impl Analyzer {
             return None;
         }
         if self.macro_depth < 32
-            && let ExprKind::Field { base, name } = &callee.kind
-            && let Some(cv) = self.eval_const_method_macro_call(base, name, args)
+            && (matches!(callee.kind, ExprKind::Field { .. })
+                || self.resolve_macro_callee(callee, span).is_some())
         {
-            return Some(cv);
-        }
-        if self.macro_depth < 32
-            && let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, span)
-        {
-            return self.eval_ct_macro_call(&mmod, &mdecl, args);
+            let (ty, value) = self.checked_const(expr, None)?;
+            self.last_ct_ret_ty = Some(ty);
+            return Some(value);
         }
         None
-    }
-
-    fn eval_const_method_macro_call(
-        &mut self,
-        receiver: &Expr,
-        method: &str,
-        args: &[crate::c3::ast::CallArg],
-    ) -> Option<ConstVal> {
-        if self.macro_depth >= 32 {
-            return None;
-        }
-        let rty = if let Some(tid) = self.try_resolve_expr_as_type_id(receiver) {
-            tid
-        } else if let Some((t, _)) = self.eval_const_typed(receiver) {
-            t
-        } else {
-            return None;
-        };
-        let mut cands = alloc::vec![rty];
-        let unw = self.types.unwrap_distinct(rty);
-        if unw != rty {
-            cands.push(unw);
-        }
-        for (_, anc) in self.types.inline_ancestors(rty) {
-            if !cands.contains(&anc) {
-                cands.push(anc);
-            }
-        }
-        if unw != rty {
-            for (_, anc) in self.types.inline_ancestors(unw) {
-                if !cands.contains(&anc) {
-                    cands.push(anc);
-                }
-            }
-        }
-        if let TypeKind::Ptr(elem) = self.types.get(rty).kind
-            && !cands.contains(&elem)
-        {
-            cands.push(elem);
-        }
-        let mut found: Option<(String, crate::c3::ast::MacroDecl)> = None;
-        for cand in cands {
-            if let Some((mmod, _, mdecl)) = self
-                .macro_methods
-                .get(&(cand, String::from(method)))
-                .cloned()
-            {
-                found = Some((mmod, mdecl));
-                break;
-            }
-        }
-        let (mmod, mdecl) = found?;
-        let mut full_args = Vec::with_capacity(args.len() + 1);
-        full_args.push(crate::c3::ast::CallArg {
-            name: None,
-            name_expr: None,
-            value: receiver.clone(),
-            is_splat: false,
-            span: receiver.span,
-            text: String::new(),
-        });
-        full_args.extend_from_slice(args);
-        self.eval_ct_macro_call(&mmod, &mdecl, &full_args)
-    }
-
-    fn eval_ct_macro_call(
-        &mut self,
-        mmod: &str,
-        mdecl: &crate::c3::ast::MacroDecl,
-        args: &[crate::c3::ast::CallArg],
-    ) -> Option<ConstVal> {
-        let err_mark = self.errors.len();
-        let res = self.eval_ct_macro_call_inner(mmod, mdecl, args);
-        if res.is_none() {
-            self.errors.truncate(err_mark);
-        }
-        res
-    }
-
-    fn eval_ct_macro_call_inner(
-        &mut self,
-        mmod: &str,
-        mdecl: &crate::c3::ast::MacroDecl,
-        args: &[crate::c3::ast::CallArg],
-    ) -> Option<ConstVal> {
-        use crate::c3::ast::{FnBody, MacroParamKind};
-        let eff_mmod_owned: String;
-        let mmod = if mmod == "__prelude__" {
-            eff_mmod_owned = self
-                .prelude_macro_origin
-                .get(&mdecl.name)
-                .cloned()
-                .unwrap_or_else(|| String::from(mmod));
-            eff_mmod_owned.as_str()
-        } else {
-            mmod
-        };
-        let mut new_vars: Vec<(String, Option<TypeId>, ConstVal)> = Vec::new();
-        let mut new_types = Vec::new();
-        let mut expr_frame: alloc::collections::BTreeMap<String, Option<super::MacroExprBinding>> =
-            alloc::collections::BTreeMap::new();
-        let caller_scope_depth = self.scopes.len();
-        let caller_ret_depth = self.macro_ret_stack.len();
-        let caller_owner_depth = self.macro_owner_stack.len();
-        let caller_mod = self.cur_mod.clone();
-        let is_splat_arg_defined = |this: &Self, a: &crate::c3::ast::CallArg| -> bool {
-            if !a.is_splat {
-                return true;
-            }
-            let ExprKind::Ident(ref name) = a.value.kind else {
-                return true;
-            };
-            !this.macro_unbound_ellipsis_params.contains(name)
-                && (this.lookup_scope(name).is_some()
-                    || this.lookup_global_in_scope(name).is_some()
-                    || this.find_const_in_scope(name).is_some()
-                    || this.ct_var_env.contains_key(name)
-                    || this
-                        .macro_expr_frames
-                        .iter()
-                        .rev()
-                        .find_map(|f| f.get(name))
-                        .is_some_and(|o| o.is_some())
-                    || this.lookup_fn_in_scope(name).is_some())
-        };
-        let mut param_args: Vec<Option<&crate::c3::ast::CallArg>> =
-            alloc::vec![None; mdecl.params.len()];
-        let mut vararg_typed_args: Vec<&crate::c3::ast::CallArg> = Vec::new();
-        let mut extra_va_args: Vec<&crate::c3::ast::CallArg> = Vec::new();
-        let mut pos_pi = 0usize;
-        let mut ai = 0usize;
-        while ai < args.len() {
-            while pos_pi < mdecl.params.len() && param_args[pos_pi].is_some() {
-                pos_pi += 1;
-            }
-            let a = &args[ai];
-            if let Some(ref aname) = a.name {
-                if let Some((pi, _)) = mdecl.params.iter().enumerate().find(|(_, p)| {
-                    p.name == *aname || p.name.strip_prefix(['#', '$', '&']) == Some(aname.as_str())
-                }) && is_splat_arg_defined(self, a)
-                {
-                    param_args[pi] = Some(a);
-                }
-                ai += 1;
-                continue;
-            }
-            if pos_pi < mdecl.params.len() && mdecl.params[pos_pi].is_vararg_typed {
-                while ai < args.len() && args[ai].name.is_none() {
-                    if is_splat_arg_defined(self, &args[ai]) {
-                        vararg_typed_args.push(&args[ai]);
-                    }
-                    ai += 1;
-                }
-                pos_pi += 1;
-                continue;
-            }
-            ai += 1;
-            if !is_splat_arg_defined(self, a) {
-                continue;
-            }
-            while pos_pi < mdecl.params.len()
-                && (param_args[pos_pi].is_some() || mdecl.params[pos_pi].is_kw_only)
-            {
-                pos_pi += 1;
-            }
-            if pos_pi < mdecl.params.len() && !mdecl.params[pos_pi].is_vararg_typed {
-                param_args[pos_pi] = Some(a);
-                pos_pi += 1;
-            } else {
-                extra_va_args.push(a);
-            }
-        }
-
-        let mut new_unbound_ellipsis: alloc::collections::BTreeSet<String> =
-            alloc::collections::BTreeSet::new();
-        for (pi, mp) in mdecl.params.iter().enumerate() {
-            if mp.is_vararg_typed {
-                let saved_m = core::mem::replace(&mut self.cur_mod, String::from(mmod));
-                let elem_ty = mp
-                    .ty
-                    .as_ref()
-                    .map(|t| self.resolve_type(t))
-                    .unwrap_or(TypeId::INT);
-                self.cur_mod = saved_m;
-                let slice_ty = self.types.make_slice(elem_ty);
-                let mut items = Vec::new();
-                for va in &vararg_typed_args {
-                    if va.is_splat {
-                        if let Some(ConstVal::List(sub)) = self.eval_const_expr(&va.value) {
-                            items.extend(sub);
-                        } else {
-                            return None;
-                        }
-                    } else {
-                        items.push(self.eval_const_expr(&va.value)?);
-                    }
-                }
-                new_vars.push((mp.name.clone(), Some(slice_ty), ConstVal::List(items)));
-                continue;
-            }
-            let bound_arg = param_args[pi];
-            match mp.kind {
-                MacroParamKind::CtType => {
-                    let tid = if let Some(a) = bound_arg {
-                        self.resolve_type_or_expr_type(&a.value)
-                    } else {
-                        let def = mp.default.as_ref()?;
-                        let saved_m = core::mem::replace(&mut self.cur_mod, String::from(mmod));
-                        let t = self.resolve_type_or_expr_type(def);
-                        self.cur_mod = saved_m;
-                        t
-                    };
-                    new_types.push((mp.name.clone(), tid));
-                }
-                MacroParamKind::Expr => {
-                    if let Some(a) = bound_arg {
-                        expr_frame.insert(
-                            mp.name.clone(),
-                            Some(super::MacroExprBinding {
-                                expr: a.value.clone(),
-                                text: a.text.clone(),
-                                caller_scope_depth,
-                                caller_ret_depth,
-                                caller_owner_depth,
-                                eval_mod: caller_mod.clone(),
-                                snapshot: None,
-                            }),
-                        );
-                    } else if let Some(ref def) = mp.default {
-                        expr_frame.insert(
-                            mp.name.clone(),
-                            Some(super::MacroExprBinding {
-                                expr: def.clone(),
-                                text: mp.default_text.clone(),
-                                caller_scope_depth: 0,
-                                caller_ret_depth,
-                                caller_owner_depth,
-                                eval_mod: String::from(mmod),
-                                snapshot: None,
-                            }),
-                        );
-                    } else {
-                        expr_frame.insert(mp.name.clone(), None);
-                    }
-                }
-                MacroParamKind::CtValue | MacroParamKind::Normal => {
-                    if bound_arg.is_none() && mp.default.is_none() && mp.is_optional_ellipsis {
-                        new_unbound_ellipsis.insert(mp.name.clone());
-                        continue;
-                    }
-                    let saved_m = core::mem::replace(&mut self.cur_mod, String::from(mmod));
-                    let pty = mp.ty.as_ref().map(|t| self.resolve_type(t));
-                    self.cur_mod = saved_m;
-                    let (vty, val) = if let Some(a) = bound_arg {
-                        if let (Some(pt), ExprKind::Ident(vn)) = (pty, &a.value.kind)
-                            && let Some(ev) = self.lookup_enum_variant_const(pt, vn)
-                        {
-                            (Some(pt), ev)
-                        } else if let Some((ety, cv)) = self.eval_const_typed(&a.value) {
-                            (pty.or(Some(ety)), cv)
-                        } else {
-                            (pty, self.eval_const_expr(&a.value)?)
-                        }
-                    } else {
-                        let def = mp.default.as_ref()?;
-                        let saved_m = core::mem::replace(&mut self.cur_mod, String::from(mmod));
-                        let v = if let (Some(pt), ExprKind::Ident(vn)) = (pty, &def.kind)
-                            && let Some(ev) = self.lookup_enum_variant_const(pt, vn)
-                        {
-                            Some((Some(pt), ev))
-                        } else if let Some((ety, cv)) = self.eval_const_typed(def) {
-                            Some((pty.or(Some(ety)), cv))
-                        } else {
-                            self.eval_const_expr(def).map(|cv| (pty, cv))
-                        };
-                        self.cur_mod = saved_m;
-                        v?
-                    };
-                    new_vars.push((mp.name.clone(), vty, val));
-                }
-                MacroParamKind::Ref => return None,
-            }
-        }
-        let va_exprs: Vec<Expr> = if mdecl.is_variadic || !extra_va_args.is_empty() {
-            let mut out = Vec::new();
-            for a in &extra_va_args {
-                if a.is_splat {
-                    let items = self.eval_ct_iterable(&a.value);
-                    for item in items {
-                        if let Some(e) = const_val_to_ast_expr(&item, a.span) {
-                            out.push(e);
-                        }
-                    }
-                } else {
-                    out.push(a.value.clone());
-                }
-            }
-            out
-        } else {
-            Vec::new()
-        };
-        if self.macro_depth >= 64 {
-            let msg = "Failure evaluating macro, max call depth reached.";
-            if self.in_defined_probe {
-                self.err(mdecl.span, msg);
-            } else {
-                self.fatal_err(mdecl.span, msg);
-            }
-            return None;
-        }
-        let saved_mod = core::mem::replace(&mut self.cur_mod, String::from(mmod));
-        let saved_vars = self.ct_var_env.clone();
-        let saved_types = self.ct_type_env.clone();
-        let saved_uninit_vars = self.ct_uninit_vars.clone();
-        let saved_uninit_types = self.ct_uninit_types.clone();
-        let saved_unbound_ellipsis = core::mem::replace(
-            &mut self.macro_unbound_ellipsis_params,
-            new_unbound_ellipsis,
-        );
-        let pushed_exprs = !expr_frame.is_empty();
-        if pushed_exprs {
-            self.macro_expr_frames.push(expr_frame);
-        }
-        self.macro_depth += 1;
-        let saved_var_tys = self.ct_var_types.clone();
-        let saved_untyped = self.ct_untyped_vars.clone();
-        for (k, vty, v) in new_vars {
-            self.ct_uninit_vars.remove(&k);
-            if let Some(ty) = vty {
-                self.ct_untyped_vars.remove(&k);
-                self.ct_var_types.insert(k.clone(), ty);
-            } else if matches!(v, ConstVal::List(_)) {
-                self.ct_untyped_vars.insert(k.clone());
-                self.ct_var_types.remove(&k);
-            }
-            self.ct_var_env.insert(k, v);
-        }
-        for (k, t) in new_types {
-            self.ct_uninit_types.remove(&k);
-            self.ct_type_env.insert(k, t);
-        }
-        let has_untyped_va = mdecl.is_variadic && !mdecl.params.iter().any(|p| p.is_vararg_typed);
-        let pushed_va = if has_untyped_va || !extra_va_args.is_empty() {
-            self.macro_va_frames.push(super::MacroVaFrame {
-                args: va_exprs,
-                caller_scope_depth,
-                caller_ret_depth,
-                caller_owner_depth,
-                caller_mod: saved_mod.clone(),
-            });
-            true
-        } else {
-            false
-        };
-        let err_before_body = self.errors.len();
-        let res = match &mdecl.body {
-            FnBody::Expr(e) => self.eval_const_expr(e),
-            FnBody::Block(stmts, _) => {
-                let (r, aborted) = self.eval_ct_stmts_ext(stmts);
-                if r.is_none()
-                    && !aborted
-                    && self.errors.len() == err_before_body
-                    && mdecl.ret.as_ref().is_some_and(|rt| {
-                        !(matches!(
-                            rt.kind,
-                            crate::c3::ast::TypeExprKind::Prim(crate::c3::ast::PrimType::Void)
-                        ) || matches!(
-                            &rt.kind,
-                            crate::c3::ast::TypeExprKind::Optional(sub)
-                                if matches!(
-                                    sub.kind,
-                                    crate::c3::ast::TypeExprKind::Prim(
-                                        crate::c3::ast::PrimType::Void
-                                    )
-                                )
-                        ))
-                    })
-                    && stmts_are_pure_ct(stmts)
-                {
-                    if self.in_defined_probe {
-                        self.err(mdecl.span, "Missing return in macro.");
-                    } else {
-                        self.fatal_err(mdecl.span, "Missing return in macro.");
-                    }
-                }
-                r
-            }
-        };
-        if pushed_va {
-            self.macro_va_frames.pop();
-        }
-        if pushed_exprs {
-            self.macro_expr_frames.pop();
-        }
-        self.macro_depth -= 1;
-        self.ct_var_env = saved_vars;
-        self.ct_var_types = saved_var_tys;
-        self.ct_untyped_vars = saved_untyped;
-        self.ct_type_env = saved_types;
-        self.ct_uninit_vars = saved_uninit_vars;
-        self.ct_uninit_types = saved_uninit_types;
-        self.macro_unbound_ellipsis_params = saved_unbound_ellipsis;
-        self.cur_mod = saved_mod;
-        res
-    }
-
-    pub(crate) fn eval_ct_stmts(&mut self, stmts: &[crate::c3::ast::Stmt]) -> Option<ConstVal> {
-        self.eval_ct_stmts_ext(stmts).0
-    }
-
-    pub(crate) fn eval_ct_stmts_ext(
-        &mut self,
-        stmts: &[crate::c3::ast::Stmt],
-    ) -> (Option<ConstVal>, bool) {
-        use crate::c3::ast::StmtKind;
-        for s in stmts {
-            match &s.kind {
-                StmtKind::Return(Some(e)) => {
-                    if let Some((rty, cv)) = self.eval_const_typed(e) {
-                        self.last_ct_ret_ty = Some(rty);
-                        return (Some(cv), false);
-                    }
-                    return match self.eval_const_expr(e) {
-                        Some(cv) => (Some(cv), false),
-                        None => (None, true),
-                    };
-                }
-                StmtKind::Return(None) => return (None, false),
-                StmtKind::Block(inner) => {
-                    let (v, ab) = self.eval_ct_stmts_ext(inner);
-                    if v.is_some() || ab {
-                        return (v, ab);
-                    }
-                }
-                StmtKind::VarDecl(vd) => {
-                    if !self.eval_ct_var_decl(vd) {
-                        return (None, true);
-                    }
-                }
-                StmtKind::MultiVarDecl(vds) => {
-                    for vd in vds {
-                        if !self.eval_ct_var_decl(vd) {
-                            return (None, true);
-                        }
-                    }
-                }
-                StmtKind::Expr(e) => {
-                    if !expr_is_ct_assign_or_step(e) {
-                        return (None, true);
-                    }
-                    self.exec_ct_step(e);
-                }
-                StmtKind::CtIf {
-                    cond,
-                    then_stmts,
-                    else_stmts,
-                } => {
-                    let Some(cond_cv) = self.eval_const_expr(cond) else {
-                        return (None, true);
-                    };
-                    let branch = if super::const_is_truthy(&cond_cv) {
-                        then_stmts.as_slice()
-                    } else {
-                        else_stmts.as_slice()
-                    };
-                    let (v, ab) = self.eval_ct_stmts_ext(branch);
-                    if v.is_some() || ab {
-                        return (v, ab);
-                    }
-                }
-                StmtKind::CtSwitch {
-                    expr,
-                    cases,
-                    default,
-                } => {
-                    self.validate_ct_switch(expr.as_ref(), cases, s.span);
-                    let mut chosen: Option<&[crate::c3::ast::Stmt]> = None;
-                    if let Some(scrut) = expr {
-                        let Some((sty, sv)) = self.eval_const_typed(scrut) else {
-                            return (None, true);
-                        };
-                        for (pats, body) in cases {
-                            if pats.iter().any(|p| self.ct_case_matches(p, &sv, Some(sty))) {
-                                chosen = Some(body);
-                                break;
-                            }
-                        }
-                    } else {
-                        for (pats, body) in cases {
-                            if pats.iter().any(|p| self.ct_case_is_truthy(p)) {
-                                chosen = Some(body);
-                                break;
-                            }
-                        }
-                    }
-                    let (v, ab) = self.eval_ct_stmts_ext(chosen.unwrap_or(default.as_slice()));
-                    if v.is_some() || ab {
-                        return (v, ab);
-                    }
-                }
-                StmtKind::CtFor {
-                    init,
-                    cond,
-                    step,
-                    body,
-                } => {
-                    if let Some(init_s) = init {
-                        let init_list: Vec<&crate::c3::ast::Stmt> = match &init_s.kind {
-                            StmtKind::Block(stmts) => stmts.iter().collect(),
-                            _ => alloc::vec![init_s.as_ref()],
-                        };
-                        for s_init in init_list {
-                            match &s_init.kind {
-                                StmtKind::VarDecl(vd) => {
-                                    if !self.eval_ct_var_decl(vd) {
-                                        return (None, true);
-                                    }
-                                }
-                                StmtKind::Expr(e) => self.exec_ct_step(e),
-                                _ => {}
-                            }
-                        }
-                    }
-                    for _ in 0..65536 {
-                        if let Some(c) = cond {
-                            let Some(cv) = self.eval_const_expr(c) else {
-                                return (None, true);
-                            };
-                            if !super::const_is_truthy(&cv) {
-                                break;
-                            }
-                        }
-                        let (v, ab) = self.eval_ct_stmts_ext(body);
-                        if v.is_some() || ab {
-                            return (v, ab);
-                        }
-                        if let Some(st) = step {
-                            self.exec_ct_step(st);
-                        }
-                    }
-                }
-                StmtKind::CtForeach {
-                    idx_var,
-                    val_var,
-                    iterable,
-                    body,
-                } => {
-                    let enum_item_ty = self.ct_foreach_enum_item_ty(iterable);
-                    let items = self.eval_ct_iterable(iterable);
-                    for (i, item) in items.into_iter().enumerate() {
-                        if let Some(iv) = idx_var {
-                            self.ct_var_env.insert(iv.clone(), ConstVal::Int(i as i128));
-                            self.ct_var_types.remove(iv);
-                        }
-                        self.ct_var_env.insert(val_var.clone(), item);
-                        if let Some(etid) = enum_item_ty {
-                            self.ct_var_types.insert(val_var.clone(), etid);
-                        } else {
-                            self.ct_var_types.remove(val_var);
-                        }
-                        let (v, ab) = self.eval_ct_stmts_ext(body);
-                        if v.is_some() || ab {
-                            return (v, ab);
-                        }
-                    }
-                }
-                StmtKind::If {
-                    cond,
-                    then_br,
-                    else_br,
-                    ..
-                } => {
-                    if let crate::c3::ast::IfCond::Expr(ce) = cond
-                        && let Some(cv) = self.eval_const_expr(ce)
-                    {
-                        if super::const_is_truthy(&cv) {
-                            let (v, ab) = self.eval_ct_stmts_ext(core::slice::from_ref(then_br));
-                            if v.is_some() || ab {
-                                return (v, ab);
-                            }
-                        } else if let Some(eb) = else_br {
-                            let (v, ab) = self.eval_ct_stmts_ext(core::slice::from_ref(eb));
-                            if v.is_some() || ab {
-                                return (v, ab);
-                            }
-                        }
-                    } else {
-                        return (None, true);
-                    }
-                }
-                StmtKind::CtAssert { cond, .. } => {
-                    if !self
-                        .eval_const_expr(cond)
-                        .is_some_and(|v| super::const_is_truthy(&v))
-                    {
-                        return (None, true);
-                    }
-                }
-                StmtKind::Empty | StmtKind::CtEcho(_) => {}
-                _ => return (None, true),
-            }
-        }
-        (None, false)
-    }
-
-    fn eval_ct_var_decl(&mut self, vd: &crate::c3::ast::VarDecl) -> bool {
-        if (!vd.name.starts_with('$') && !vd.is_const) || vd.is_static || vd.is_tlocal {
-            return false;
-        }
-        if vd.name.starts_with('$')
-            && vd
-                .name
-                .as_bytes()
-                .get(1)
-                .is_some_and(u8::is_ascii_uppercase)
-        {
-            if let Some(ref init) = vd.init {
-                let tid = self.resolve_type_or_expr_type(init);
-                self.ct_uninit_types.remove(&vd.name);
-                self.ct_type_env.insert(vd.name.clone(), tid);
-            } else {
-                self.ct_uninit_types.insert(vd.name.clone());
-                self.ct_type_env.remove(&vd.name);
-            }
-            return true;
-        }
-        let declared_ty = vd.ty.as_ref().map(|t| self.resolve_type(t));
-        if let Some(ref init) = vd.init {
-            if let Some(dt) = declared_ty
-                && let Some(elem_ty) = self.types.slice_elem(self.types.unwrap_distinct(dt))
-                && let ExprKind::InitList(elems) = &init.kind
-                && elems
-                    .iter()
-                    .all(|el| el.designator.is_none() && !el.is_splat)
-            {
-                if elems.is_empty() {
-                    let cv = if elem_ty == TypeId::CHAR {
-                        ConstVal::String(Vec::new())
-                    } else {
-                        ConstVal::List(Vec::new())
-                    };
-                    self.ct_var_env.insert(vd.name.clone(), cv);
-                    self.ct_var_types.insert(vd.name.clone(), dt);
-                    self.ct_untyped_vars.remove(&vd.name);
-                    return true;
-                }
-                let mut items = Vec::with_capacity(elems.len());
-                let mut ok = true;
-                for el in elems {
-                    if let Some(cv) = self.eval_const_expr(&el.value) {
-                        items.push(self.cast_const_val(cv.clone(), elem_ty).unwrap_or(cv));
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    self.ct_var_env
-                        .insert(vd.name.clone(), ConstVal::List(items));
-                    self.ct_var_types.insert(vd.name.clone(), dt);
-                    self.ct_untyped_vars.remove(&vd.name);
-                    return true;
-                }
-            }
-            if let Some(dt) = declared_ty
-                && let Some((elem_ty, arr_len)) = self
-                    .types
-                    .array_info(dt)
-                    .or_else(|| self.types.vector_info(dt))
-                && let ExprKind::InitList(elems) = &init.kind
-                && elems
-                    .iter()
-                    .all(|el| el.designator.is_none() && !el.is_splat)
-                && arr_len <= 65_536
-            {
-                let mut items = Vec::with_capacity(arr_len as usize);
-                let mut ok = true;
-                for el in elems {
-                    if let Some(cv) = self.eval_const_expr(&el.value) {
-                        items.push(cv);
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok && (items.len() as u64) <= arr_len {
-                    let u = self.types.underlying_repr(elem_ty);
-                    let zero = if self.types.is_slice(u) {
-                        ConstVal::String(Vec::new())
-                    } else {
-                        match self.types.get(u).kind {
-                            TypeKind::Bool => ConstVal::Bool(false),
-                            TypeKind::Float { .. } => ConstVal::Float(0.0),
-                            TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
-                            _ => ConstVal::Int(0),
-                        }
-                    };
-                    items.resize(arr_len as usize, zero);
-                    self.ct_var_env
-                        .insert(vd.name.clone(), ConstVal::List(items));
-                    self.ct_var_types.insert(vd.name.clone(), dt);
-                    self.ct_untyped_vars.remove(&vd.name);
-                    return true;
-                }
-            }
-            if let Some(dt) = declared_ty
-                && let Some(cv) = self.eval_const_for_type(init, dt)
-            {
-                self.ct_var_env.insert(vd.name.clone(), cv);
-                self.ct_var_types.insert(vd.name.clone(), dt);
-                self.ct_untyped_vars.remove(&vd.name);
-                return true;
-            }
-            if let Some((eval_ty, cv)) = self.eval_const_typed(init) {
-                let final_ty = declared_ty.unwrap_or(eval_ty);
-                self.ct_var_env.insert(vd.name.clone(), cv);
-                self.ct_var_types.insert(vd.name.clone(), final_ty);
-                if declared_ty.is_none() {
-                    self.ct_untyped_vars.insert(vd.name.clone());
-                } else {
-                    self.ct_untyped_vars.remove(&vd.name);
-                }
-                return true;
-            }
-            return false;
-        }
-        let zero = if let Some(tid) = declared_ty {
-            let u = self.types.underlying_repr(tid);
-            if let Some((elem_ty, arr_len)) = self
-                .types
-                .array_info(u)
-                .or_else(|| self.types.vector_info(u))
-            {
-                if arr_len > 65_536 {
-                    self.err(
-                        vd.span,
-                        "Compile-time array exceeds maximum compile-time element limit.",
-                    );
-                    ConstVal::List(Vec::new())
-                } else {
-                    let eu = self.types.underlying_repr(elem_ty);
-                    let ezero = match self.types.get(eu).kind {
-                        TypeKind::Bool => ConstVal::Bool(false),
-                        TypeKind::Float { .. } => ConstVal::Float(0.0),
-                        TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
-                        TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
-                        _ => ConstVal::Int(0),
-                    };
-                    ConstVal::List(alloc::vec![ezero; arr_len as usize])
-                }
-            } else if let Some(se) = self.types.slice_elem(u) {
-                if se == TypeId::CHAR {
-                    ConstVal::String(Vec::new())
-                } else {
-                    ConstVal::List(Vec::new())
-                }
-            } else if self.types.is_aggregate(u) && !self.types.is_int128(u) {
-                let sz = self.types.size_of(u);
-                if sz > 1_048_576 {
-                    self.err(
-                        vd.span,
-                        "Compile-time aggregate exceeds maximum compile-time byte size.",
-                    );
-                    ConstVal::Bytes(Vec::new())
-                } else {
-                    ConstVal::Bytes(alloc::vec![0u8; sz as usize])
-                }
-            } else {
-                match self.types.get(u).kind {
-                    TypeKind::Bool => ConstVal::Bool(false),
-                    TypeKind::Float { .. } => ConstVal::Float(0.0),
-                    TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
-                    TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
-                    _ => ConstVal::Int(0),
-                }
-            }
-        } else {
-            ConstVal::Int(0)
-        };
-        self.ct_var_env.insert(vd.name.clone(), zero);
-        if let Some(dt) = declared_ty {
-            self.ct_var_types.insert(vd.name.clone(), dt);
-            self.ct_untyped_vars.remove(&vd.name);
-        } else {
-            self.ct_var_types.remove(&vd.name);
-            self.ct_untyped_vars.insert(vd.name.clone());
-        }
-        true
     }
 
     fn eval_const_bitcast(
@@ -1994,47 +1088,6 @@ impl Analyzer {
         }
     }
 
-    /// The right operand of a binary operator whose left one has type `ty`: a
-    /// bare name is one of `ty`'s enum constants when it names one, also when
-    /// it arrives as a macro's `$vaarg[i]` or `#` argument.
-    fn eval_const_operand_of(&mut self, ty: TypeId, rhs: &Expr) -> Option<ConstVal> {
-        match &rhs.kind {
-            ExprKind::Ident(name) => {
-                if let Some(ev) = self.lookup_enum_variant_const(ty, name) {
-                    return Some(ev);
-                }
-                if name.starts_with('#')
-                    && let Some(binding) = self
-                        .macro_expr_frames
-                        .iter()
-                        .rev()
-                        .find_map(|f| f.get(name))
-                        .and_then(|o| o.as_ref())
-                        .cloned()
-                {
-                    return self.with_macro_binding_context(&binding, |this| {
-                        this.eval_const_operand_of(ty, &binding.expr)
-                    });
-                }
-            }
-            ExprKind::CtVaarg(idx_e) => {
-                let idx = usize::try_from(self.eval_const_int(idx_e)?).ok()?;
-                let frame = self.macro_va_frames.pop()?;
-                let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
-                let res = frame
-                    .args
-                    .get(idx)
-                    .cloned()
-                    .and_then(|arg| self.eval_const_operand_of(ty, &arg));
-                self.cur_mod = saved_mod;
-                self.macro_va_frames.push(frame);
-                return res;
-            }
-            _ => {}
-        }
-        self.eval_const_expr(rhs)
-    }
-
     pub(crate) fn lookup_enum_variant_const(&self, ty: TypeId, name: &str) -> Option<ConstVal> {
         let unw = self.types.unwrap_distinct(ty);
         if let TypeKind::Enum(ref el) = self.types.get(unw).kind {
@@ -2116,6 +1169,11 @@ impl Analyzer {
             return self.eval_reflect_prop(&args[0].value, name);
         }
         if let Some((bty, bv)) = self.eval_const_typed(base) {
+            if name == "ordinal"
+                && matches!(&self.types.get(bty).kind, TypeKind::Enum(el) if !el.is_constset)
+            {
+                return Some(bv);
+            }
             if name == "ordinal"
                 && let Some((_, ords)) = self.const_vector_ordinals(bty, &bv)
             {
@@ -2219,51 +1277,57 @@ impl Analyzer {
             }
             TypeKind::Bitstruct(bl) => {
                 let (_, fty, lo, width) = bl.fields.iter().find(|(n, ..)| n == fname)?;
-                let fty = *fty;
-                let lo = *lo;
-                let width = *width;
-                let (raw_bits, bit_sh): (u128, u32) = match bv {
-                    ConstVal::Int(n) => (*n as u128, lo),
-                    ConstVal::Uint(n) => (*n, lo),
-                    ConstVal::Bytes(b) => {
-                        let byte_off = (lo / 8) as usize;
-                        let mut acc = 0u128;
-                        if byte_off < b.len() {
-                            for (i, &byte) in b[byte_off..].iter().take(16).enumerate() {
-                                acc |= u128::from(byte) << (i * 8);
-                            }
-                        }
-                        (acc, lo % 8)
-                    }
-                    _ => return None,
-                };
-                let mask = if width >= 128 {
-                    u128::MAX
-                } else if width == 0 {
-                    0
-                } else {
-                    (1u128 << width) - 1
-                };
-                let shifted = if bit_sh >= 128 { 0 } else { raw_bits >> bit_sh };
-                let field_u = shifted & mask;
-                let uf = self.types.underlying_repr(fty);
-                let cv = if uf == TypeId::BOOL {
-                    ConstVal::Bool(field_u != 0)
-                } else if self.types.int_info(uf).is_some_and(|(_, signed)| signed) {
-                    let signed_v =
-                        if width > 0 && width < 128 && (field_u & (1u128 << (width - 1))) != 0 {
-                            (field_u | !mask) as i128
-                        } else {
-                            field_u as i128
-                        };
-                    ConstVal::Int(signed_v)
-                } else {
-                    ConstVal::Uint(field_u)
-                };
-                Some((fty, cv))
+                Some((*fty, self.read_bitfield(bv, *fty, *lo, *width)?))
             }
             _ => None,
         }
+    }
+
+    pub(super) fn read_bitfield(
+        &self,
+        bv: &ConstVal,
+        fty: TypeId,
+        lo: u32,
+        width: u32,
+    ) -> Option<ConstVal> {
+        let (raw_bits, bit_sh): (u128, u32) = match bv {
+            ConstVal::Int(n) => (*n as u128, lo),
+            ConstVal::Uint(n) => (*n, lo),
+            ConstVal::Bytes(b) => {
+                let byte_off = (lo / 8) as usize;
+                let mut acc = 0u128;
+                if byte_off < b.len() {
+                    for (i, &byte) in b[byte_off..].iter().take(16).enumerate() {
+                        acc |= u128::from(byte) << (i * 8);
+                    }
+                }
+                (acc, lo % 8)
+            }
+            _ => return None,
+        };
+        let mask = if width >= 128 {
+            u128::MAX
+        } else if width == 0 {
+            0
+        } else {
+            (1u128 << width) - 1
+        };
+        let shifted = if bit_sh >= 128 { 0 } else { raw_bits >> bit_sh };
+        let field_u = shifted & mask;
+        let uf = self.types.underlying_repr(fty);
+        let cv = if uf == TypeId::BOOL {
+            ConstVal::Bool(field_u != 0)
+        } else if self.types.int_info(uf).is_some_and(|(_, signed)| signed) {
+            let signed_v = if width > 0 && width < 128 && (field_u & (1u128 << (width - 1))) != 0 {
+                (field_u | !mask) as i128
+            } else {
+                field_u as i128
+            };
+            ConstVal::Int(signed_v)
+        } else {
+            ConstVal::Uint(field_u)
+        };
+        Some(cv)
     }
 
     /// Direct member paths such as `Foo.a.b` take only nested members.
@@ -2297,6 +1361,9 @@ impl Analyzer {
         field_idx: u32,
         prop: &str,
     ) -> Option<ConstVal> {
+        if !self.require_layout(owner_ty) {
+            return None;
+        }
         let unw = self.types.unwrap_distinct(owner_ty);
         if prop == "default_value" {
             let fid = *self.fn_type_origin.get(&owner_ty)?;
@@ -2411,23 +1478,28 @@ impl Analyzer {
             && let Some(gargs) = self.generic_inst_args.get(mod_part)
         {
             let mut arg_strs = Vec::with_capacity(gargs.len());
-            for (_, ga) in gargs {
-                match ga {
-                    ConstVal::Typeid(raw) => {
-                        let s = self
-                            .find_type_by_stable_id(*raw)
-                            .map(|gt| self.canonical_type_short_name(gt))
-                            .unwrap_or_else(|| String::from("void"));
-                        arg_strs.push(s);
+            for &(ty, ref arg) in gargs {
+                let flat = self.types.unwrap_distinct(ty);
+                let value = match arg {
+                    ConstVal::Typeid(_) => self.canonical_type_short_name(ty),
+                    _ if flat != ty => format!(
+                        "({}){}",
+                        self.canonical_type_short_name(ty),
+                        self.ct_text(ty, arg)
+                    ),
+                    _ if matches!(&self.types.get(flat).kind, TypeKind::Enum(e) if !e.is_constset) =>
+                    {
+                        format!(
+                            "{}.{}",
+                            self.canonical_type_short_name(ty),
+                            self.ct_text(ty, arg)
+                        )
                     }
-                    ConstVal::Int(n) => arg_strs.push(format!("{n}")),
-                    ConstVal::Uint(n) => arg_strs.push(format!("{n}")),
-                    ConstVal::Bool(b) => arg_strs.push(format!("{b}")),
-                    ConstVal::String(b) => {
-                        arg_strs.push(String::from_utf8_lossy(b).into_owned());
-                    }
-                    _ => arg_strs.push(String::from("?")),
-                }
+                    ConstVal::Int(n) => format!("{n}"),
+                    ConstVal::Uint(n) => format!("{n}"),
+                    _ => self.ct_text(ty, arg),
+                };
+                arg_strs.push(value);
             }
             let (head, tail) = match short.find('.') {
                 Some(pos) => (&short[..pos], &short[pos..]),
@@ -2461,6 +1533,9 @@ impl Analyzer {
                 "name" | "qname" => Some(ConstVal::String(b"untypedlist".to_vec())),
                 _ => None,
             };
+        }
+        if matches!(prop, "size" | "alignment" | "members") && !self.require_layout(tid) {
+            return None;
         }
         let unw = self.types.unwrap_distinct(tid);
         match prop {
@@ -2842,7 +1917,7 @@ impl Analyzer {
         }
     }
 
-    fn is_stable_typeid_subtype_of(&self, sub_raw: u64, base_raw: u64) -> bool {
+    pub(super) fn is_stable_typeid_subtype_of(&self, sub_raw: u64, base_raw: u64) -> bool {
         if sub_raw == base_raw {
             return true;
         }
@@ -2894,9 +1969,11 @@ impl Analyzer {
                 else {
                     return false;
                 };
-                let ge = eval_const_binop(BinaryOp::Ge, sv.clone(), lo)
+                let ge = self
+                    .fold_binary(BinaryOp::Ge, sv.clone(), lo, TypeId::BOOL)
                     .is_some_and(|v| super::const_is_truthy(&v));
-                let le = eval_const_binop(BinaryOp::Le, sv.clone(), hi)
+                let le = self
+                    .fold_binary(BinaryOp::Le, sv.clone(), hi, TypeId::BOOL)
                     .is_some_and(|v| super::const_is_truthy(&v));
                 ge && le
             }
@@ -3017,35 +2094,89 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_ct_iterable(&mut self, expr: &Expr) -> Vec<ConstVal> {
+        let mark = self.errors.len();
+        if let Some(items) = self.ct_iterable_items(expr) {
+            return items;
+        }
+        if self.errors.len() == mark {
+            self.err(
+                expr.span,
+                "Expected a constant list, array, vector, slice or string.",
+            );
+        }
+        Vec::new()
+    }
+
+    pub(super) fn const_splat(&mut self, expr: &Expr) -> Option<(Option<TypeId>, Vec<ConstVal>)> {
+        let (ty, cv) = self.eval_const_typed(expr)?;
+        if self.types.unwrap_distinct(ty) == TypeId::STRING
+            && let ConstVal::String(bytes) = &cv
+        {
+            return Some((
+                Some(TypeId::CHAR),
+                bytes
+                    .iter()
+                    .map(|&c| ConstVal::Uint(u128::from(c)))
+                    .collect(),
+            ));
+        }
+        self.unpack_ct_seq(ty, &cv)
+    }
+
+    pub(super) fn const_list_items(
+        &mut self,
+        elems: &[crate::c3::ast::InitElem],
+    ) -> Option<Vec<ConstVal>> {
+        let mut items = Vec::with_capacity(elems.len());
+        for el in elems {
+            if el.designator.is_some() {
+                return None;
+            }
+            if el.is_splat {
+                let Some((_, values)) = self.const_splat(&el.value) else {
+                    self.err(
+                        el.span,
+                        "Expected a constant sequence to expand in this list.",
+                    );
+                    return None;
+                };
+                items.extend(values);
+            } else {
+                items.push(self.eval_const_expr(&el.value)?);
+            }
+        }
+        Some(items)
+    }
+
+    fn ct_iterable_items(&mut self, expr: &Expr) -> Option<Vec<ConstVal>> {
         match &expr.kind {
+            ExprKind::InitList(elems) if elems.iter().any(|el| el.is_splat) => {
+                self.const_list_items(elems)
+            }
             ExprKind::InitList(elems) => elems
                 .iter()
-                .filter_map(|e| self.eval_const_expr(&e.value))
+                .map(|e| self.checked_const(&e.value, None).map(|(_, v)| v))
                 .collect(),
             ExprKind::VectorLit(elems) => elems
                 .iter()
-                .filter_map(|e| self.eval_const_expr(e))
-                .collect(),
-            ExprKind::StringLit(bytes) | ExprKind::BytesLit(bytes) => bytes
-                .iter()
-                .map(|&b| ConstVal::Int(i128::from(b)))
+                .map(|e| self.checked_const(e, None).map(|(_, v)| v))
                 .collect(),
             ExprKind::TypeProp { ty, prop } => {
                 let tid = self.resolve_type(ty);
                 let unw = self.types.unwrap_distinct(tid);
                 if prop == "params" {
-                    return match &self.types.get(unw).kind {
+                    return Some(match &self.types.get(unw).kind {
                         TypeKind::FnPtr { params, .. } => (0..params.len())
                             .map(|i| ConstVal::Member {
                                 owner_ty: tid,
                                 field_idx: i as u32,
                             })
                             .collect(),
-                        _ => Vec::new(),
-                    };
+                        _ => return None,
+                    });
                 }
                 if prop == "members" {
-                    return match &self.types.get(unw).kind {
+                    return Some(match &self.types.get(unw).kind {
                         TypeKind::Struct(sl) => {
                             let count = self
                                 .struct_direct_members
@@ -3070,25 +2201,26 @@ impl Analyzer {
                                 field_idx: i as u32,
                             })
                             .collect(),
-                        _ => Vec::new(),
-                    };
+                        _ => return None,
+                    });
                 }
                 if let TypeKind::Enum(el) = self.types.get(unw).kind.clone() {
                     if prop == "values" {
-                        return el.variants.iter().map(|v| ConstVal::Int(v.value)).collect();
+                        return Some(el.variants.iter().map(|v| ConstVal::Int(v.value)).collect());
                     }
                     if prop == "names" {
-                        return el
-                            .variants
-                            .iter()
-                            .map(|v| ConstVal::String(v.name.as_bytes().to_vec()))
-                            .collect();
+                        return Some(
+                            el.variants
+                                .iter()
+                                .map(|v| ConstVal::String(v.name.as_bytes().to_vec()))
+                                .collect(),
+                        );
                     }
                 }
-                Vec::new()
+                None
             }
             _ => match self.eval_const_typed(expr) {
-                Some((_, ConstVal::List(items))) => items,
+                Some((_, ConstVal::List(items))) => Some(items),
                 Some((ty, ConstVal::Bytes(bytes))) => {
                     let elem_ty = self
                         .types
@@ -3100,28 +2232,124 @@ impl Analyzer {
                     let esz = self.types.size_of(elem_ty).max(1) as usize;
                     let count = bytes.len() / esz;
                     (0..count)
-                        .filter_map(|i| self.decode_const_elem(&bytes, i, elem_ty))
+                        .map(|i| self.decode_const_elem(&bytes, i, elem_ty))
                         .collect()
                 }
-                Some((ty, ConstVal::GlobalSlice { gid, len })) => {
-                    let elem_ty = self.types.slice_elem(ty).unwrap_or(TypeId::CHAR);
-                    if let Some(Some(crate::c3::hir::GlobalInit::Bytes(bytes))) =
-                        self.global_inits.get(gid as usize).cloned()
-                    {
-                        (0..len as usize)
-                            .filter_map(|i| self.decode_const_elem(&bytes, i, elem_ty))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    }
+                Some((ty, cv @ ConstVal::GlobalSlice { .. })) => {
+                    self.const_elems(&cv, self.types.slice_elem(ty)?)
                 }
-                Some((_, ConstVal::String(bytes))) => bytes
-                    .into_iter()
-                    .map(|b| ConstVal::Int(i128::from(b)))
-                    .collect(),
-                _ => Vec::new(),
+                Some((_, ConstVal::String(bytes))) => Some(
+                    bytes
+                        .into_iter()
+                        .map(|b| ConstVal::Int(i128::from(b)))
+                        .collect(),
+                ),
+                _ => None,
             },
         }
+    }
+
+    /// Check the declared type before materializing an editable aggregate.
+    pub(super) fn checked_ct_initializer(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
+        let converted = self.check_const_input(expr, Some(ty))?;
+        let value = self.fold_const(&converted).or_else(|| {
+            if let crate::c3::hir::TypedExprKind::CStringLit(bytes) = &converted.kind {
+                return Some(ConstVal::String(bytes.clone()));
+            }
+            if matches!(
+                expr.kind,
+                ExprKind::InitList(_) | ExprKind::TypedInit { .. } | ExprKind::BytesLit(_)
+            ) {
+                self.eval_const_for_type(expr, ty)
+            } else {
+                None
+            }
+        })?;
+        Some(self.editable_const(ty, value))
+    }
+
+    /// A compile-time variable can edit a slice returned by a macro.
+    /// Its changes must not affect the constant backing store.
+    pub(super) fn editable_const(&self, ty: TypeId, cv: ConstVal) -> ConstVal {
+        if matches!(cv, ConstVal::GlobalSlice { .. })
+            && let Some(elem) = self.types.slice_elem(ty)
+            && let Some(items) = self.const_elems(&cv, elem)
+        {
+            return ConstVal::List(items);
+        }
+        cv
+    }
+
+    pub(super) fn update_ct_subscript(
+        &mut self,
+        lhs: &Expr,
+        at: crate::c3::span::Span,
+        value: impl FnOnce(&mut Self, Option<TypeId>) -> Option<ConstVal>,
+    ) {
+        let ExprKind::Index {
+            base,
+            index,
+            from_end,
+        } = &lhs.kind
+        else {
+            return;
+        };
+        let ExprKind::Ident(name) = &base.kind else {
+            return;
+        };
+        let Some(idx_raw) = self.eval_const_int(index) else {
+            self.err(index.span, "The argument must be a constant value.");
+            return;
+        };
+        let elem_ty_opt = self.ct_var_types.get(name).copied().and_then(|t| {
+            let u = self.types.unwrap_distinct(t);
+            self.types
+                .array_info(u)
+                .map(|(e, _)| e)
+                .or_else(|| self.types.vector_info(u).map(|(e, _)| e))
+                .or_else(|| self.types.slice_elem(u))
+        });
+        let Some(mut cur) = self.ct_var_env.get(name).cloned() else {
+            self.err(base.span, "Expected a compile time variable.");
+            return;
+        };
+        let elem_ty = elem_ty_opt.unwrap_or(TypeId::CHAR);
+        let esz = self.types.size_of(elem_ty).max(1) as usize;
+        let len = match &cur {
+            ConstVal::List(items) => items.len(),
+            ConstVal::String(bytes) | ConstVal::Bytes(bytes) => bytes.len() / esz,
+            _ => {
+                self.err(base.span, "Expected an indexable compile time value.");
+                return;
+            }
+        };
+        let Some(slot) = self.ct_index(idx_raw, *from_end, len, index.span) else {
+            return;
+        };
+        let mark = self.errors.len();
+        let value = value(self, elem_ty_opt);
+        let Some(value) = value else {
+            if self.errors.len() == mark {
+                self.err(at, "The argument must be a constant value.");
+            }
+            return;
+        };
+        match &mut cur {
+            ConstVal::List(items) => items[slot] = value,
+            ConstVal::String(bytes) | ConstVal::Bytes(bytes) => {
+                let Some(enc) = self
+                    .cast_const_val(value, elem_ty)
+                    .and_then(|v| self.serialize_const_bytes(&v, elem_ty))
+                    .filter(|enc| enc.len() == esz)
+                else {
+                    self.err(at, "Expected a constant value of the element type.");
+                    return;
+                };
+                bytes[slot * esz..(slot + 1) * esz].copy_from_slice(&enc);
+            }
+            _ => unreachable!(),
+        }
+        self.ct_var_env.insert(name.clone(), cur);
     }
 
     pub(crate) fn exec_ct_step(&mut self, expr: &Expr) {
@@ -3133,35 +2361,27 @@ impl Analyzer {
                 }
             }
             ExprKind::Unary { op, expr: sub } => {
-                if let ExprKind::Ident(name) = &sub.kind {
-                    if matches!(
-                        op,
-                        UnaryOp::PreInc | UnaryOp::PostInc | UnaryOp::PreDec | UnaryOp::PostDec
-                    ) && self.ct_uninit_vars.contains(name)
-                    {
-                        self.err(
-                            expr.span,
-                            format!(
-                                "The compile time variable '{name}' must be assigned a starting value before it can be modified."
-                            ),
-                        );
-                        return;
-                    }
-                    if let Some(cur) = self.ct_var_env.get(name).cloned() {
-                        let delta: i128 = match op {
-                            UnaryOp::PreInc | UnaryOp::PostInc => 1,
-                            UnaryOp::PreDec | UnaryOp::PostDec => -1,
-                            _ => return,
-                        };
-                        let next = match cur {
-                            ConstVal::Int(n) => ConstVal::Int(n.wrapping_add(delta)),
-                            ConstVal::Uint(n) => {
-                                ConstVal::Uint((n as i128).wrapping_add(delta) as u128)
-                            }
-                            _ => return,
-                        };
-                        self.ct_var_env.insert(name.clone(), next);
-                    }
+                let delta = match op {
+                    UnaryOp::PreInc | UnaryOp::PostInc => 1,
+                    UnaryOp::PreDec | UnaryOp::PostDec => -1,
+                    _ => return,
+                };
+                if let ExprKind::Ident(name) = &sub.kind
+                    && self.ct_uninit_vars.contains(name)
+                {
+                    self.err(
+                        expr.span,
+                        format!(
+                            "The compile time variable '{name}' must be assigned a starting value before it can be modified."
+                        ),
+                    );
+                    return;
+                }
+                if self
+                    .try_check_ct_inc_dec(sub, delta, false, None, expr.span)
+                    .is_none()
+                {
+                    self.err(expr.span, "Expected a compile time integer or enum.");
                 }
             }
             ExprKind::Assign { op, lhs, rhs } => {
@@ -3188,97 +2408,26 @@ impl Analyzer {
                     self.ct_type_env.insert(name.clone(), tid);
                     return;
                 }
-                if let ExprKind::Index {
-                    base,
-                    index,
-                    from_end,
-                } = &lhs.kind
-                    && let ExprKind::Ident(name) = &base.kind
-                    && name.starts_with('$')
+                if let ExprKind::Index { base, .. } = &lhs.kind
+                    && matches!(&base.kind, ExprKind::Ident(name) if name.starts_with('$'))
                 {
-                    let Some(idx_raw) = self.eval_const_int(index) else {
-                        self.err(index.span, "The argument must be a constant value.");
-                        return;
-                    };
-                    let elem_ty_opt = self.ct_var_types.get(name).copied().and_then(|t| {
-                        let u = self.types.unwrap_distinct(t);
-                        self.types
-                            .array_info(u)
-                            .map(|(e, _)| e)
-                            .or_else(|| self.types.vector_info(u).map(|(e, _)| e))
-                            .or_else(|| self.types.slice_elem(u))
+                    self.update_ct_subscript(lhs, rhs.span, |this, elem_ty_opt| {
+                        if *op != AssignOp::Assign {
+                            this.ct_binary_value(
+                                assign_op_to_bin(*op),
+                                lhs,
+                                rhs,
+                                rhs.span,
+                                elem_ty_opt,
+                            )
+                            .map(|(_, cv)| cv)
+                        } else if let Some(ty) = elem_ty_opt {
+                            this.checked_const(rhs, Some(ty)).map(|(_, cv)| cv)
+                        } else {
+                            this.eval_const_expr(rhs)
+                        }
                     });
-                    let rv_opt = if let (Some(ety), ExprKind::Ident(vn)) = (elem_ty_opt, &rhs.kind)
-                        && let Some(ev) = self.lookup_enum_variant_const(ety, vn)
-                    {
-                        Some(ev)
-                    } else if let Some(ety) = elem_ty_opt
-                        && matches!(rhs.kind, ExprKind::InitList(_))
-                    {
-                        self.eval_const_for_type(rhs, ety)
-                    } else {
-                        self.eval_const_expr(rhs)
-                    };
-                    let Some(rv) = rv_opt else {
-                        self.err(rhs.span, "The argument must be a constant value.");
-                        return;
-                    };
-                    if let Some(ConstVal::List(mut items)) = self.ct_var_env.get(name).cloned() {
-                        let len = items.len() as i128;
-                        let idx = if *from_end { len - idx_raw } else { idx_raw };
-                        if idx >= 0 && (idx as usize) < items.len() {
-                            let slot = idx as usize;
-                            if *op == AssignOp::Assign {
-                                items[slot] = rv;
-                            } else {
-                                let bin = assign_op_to_bin(*op);
-                                if let Some(nv) = eval_const_binop(bin, items[slot].clone(), rv) {
-                                    items[slot] = nv;
-                                }
-                            }
-                            self.ct_var_env.insert(name.clone(), ConstVal::List(items));
-                        }
-                        return;
-                    }
-                    if let Some(cur) = self.ct_var_env.get(name).cloned()
-                        && matches!(cur, ConstVal::String(_) | ConstVal::Bytes(_))
-                    {
-                        let is_str = matches!(cur, ConstVal::String(_));
-                        let mut bytes = match cur {
-                            ConstVal::String(b) | ConstVal::Bytes(b) => b,
-                            _ => unreachable!(),
-                        };
-                        let elem_ty = elem_ty_opt.unwrap_or(TypeId::CHAR);
-                        let esz = self.types.size_of(elem_ty).max(1) as usize;
-                        let len = (bytes.len() / esz) as i128;
-                        let idx = if *from_end { len - idx_raw } else { idx_raw };
-                        if idx >= 0 && (idx as usize) < (len as usize) {
-                            let slot = idx as usize;
-                            let next_val = if *op == AssignOp::Assign {
-                                Some(rv)
-                            } else if let Some(old_v) =
-                                self.decode_const_elem(&bytes, slot, elem_ty)
-                            {
-                                eval_const_binop(assign_op_to_bin(*op), old_v, rv)
-                            } else {
-                                None
-                            };
-                            if let Some(nv) = next_val
-                                && let Some(casted) = self.cast_const_val(nv, elem_ty)
-                                && let Some(enc) = self.serialize_const_bytes(&casted, elem_ty)
-                                && enc.len() == esz
-                            {
-                                bytes[slot * esz..(slot + 1) * esz].copy_from_slice(&enc);
-                                let wrapped = if is_str {
-                                    ConstVal::String(bytes)
-                                } else {
-                                    ConstVal::Bytes(bytes)
-                                };
-                                self.ct_var_env.insert(name.clone(), wrapped);
-                            }
-                        }
-                        return;
-                    }
+                    return;
                 }
                 if let ExprKind::Ident(name) = &lhs.kind
                     && name.starts_with('$')
@@ -3290,16 +2439,37 @@ impl Analyzer {
                         );
                         return;
                     }
+                    if !matches!(op, AssignOp::Assign | AssignOp::CtConcatEq) {
+                        if self.ct_var_env.contains_key(name) {
+                            self.ct_update(name, assign_op_to_bin(*op), lhs, rhs, rhs.span);
+                        }
+                        return;
+                    }
                     let err_before = self.errors.len();
                     let typed_rhs = if *op == AssignOp::Assign
                         && !self.ct_untyped_vars.contains(name)
                         && let Some(&old_ty) = self.ct_var_types.get(name)
                         && matches!(rhs.kind, ExprKind::InitList(_))
-                        && let Some(cv) = self.eval_const_for_type(rhs, old_ty)
+                        && let Some(cv) = self.checked_ct_initializer(rhs, old_ty)
                     {
                         Some((old_ty, cv))
-                    } else {
+                    } else if matches!(
+                        rhs.kind,
+                        ExprKind::TypedInit { .. }
+                            | ExprKind::Slice { .. }
+                            | ExprKind::Ident(_)
+                            | ExprKind::Field { .. }
+                            | ExprKind::Index { .. }
+                            | ExprKind::TypeProp { .. }
+                            | ExprKind::InitList(_)
+                            | ExprKind::Binary {
+                                op: BinaryOp::CtConcat,
+                                ..
+                            }
+                    ) {
                         self.eval_const_typed(rhs)
+                    } else {
+                        self.checked_const(rhs, None)
                     };
                     let Some((rty, rv)) = typed_rhs else {
                         if self.errors.len() == err_before {
@@ -3310,6 +2480,7 @@ impl Analyzer {
                         }
                         return;
                     };
+                    let rv = self.editable_const(rty, rv);
                     if *op == AssignOp::Assign {
                         self.ct_uninit_vars.remove(name);
                         if let ConstVal::List(ref items) = rv
@@ -3339,16 +2510,9 @@ impl Analyzer {
                             .get(name)
                             .copied()
                             .unwrap_or_else(|| self.const_default_type(&lv));
-                        let nv_opt = if *op == AssignOp::CtConcatEq {
-                            self.eval_const_ct_concat_vals(lty, lv, rty, rv)
-                        } else {
-                            eval_const_binop(assign_op_to_bin(*op), lv, rv).map(|v| (lty, v))
-                        };
-                        if let Some((new_ty, nv)) = nv_opt {
-                            if *op == AssignOp::CtConcatEq
-                                && (self.ct_untyped_vars.contains(name)
-                                    || !self.types.is_slice(lty))
-                            {
+                        if let Some((new_ty, nv)) = self.eval_const_ct_concat_vals(lty, lv, rty, rv)
+                        {
+                            if self.ct_untyped_vars.contains(name) || !self.types.is_slice(lty) {
                                 self.ct_var_types.insert(name.clone(), new_ty);
                             }
                             self.ct_var_env.insert(name.clone(), nv);
@@ -3360,6 +2524,60 @@ impl Analyzer {
         }
     }
 
+    /// A compile-time compound assignment keeps the binary result's type.
+    fn ct_update(
+        &mut self,
+        name: &str,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: crate::c3::span::Span,
+    ) {
+        if let Some(&ty) = self.ct_var_types.get(name)
+            && let TypeKind::Distinct { inner, .. } = self.types.get(ty).kind
+            && self.types.is_int(inner)
+            && let Some(left) = self.ct_var_env.get(name).cloned()
+            && let Some((_, right)) = self.checked_const(rhs, None)
+            && let Some(value) = self.fold_binary(op, left, right, inner)
+        {
+            self.ct_var_env.insert(String::from(name), value);
+            return;
+        }
+        let mark = self.errors.len();
+        match self.ct_binary_value(op, lhs, rhs, span, None) {
+            Some((ty, v)) => {
+                self.ct_var_types.insert(String::from(name), ty);
+                self.ct_var_env.insert(String::from(name), v);
+            }
+            None if self.errors.len() == mark => {
+                self.err(
+                    span,
+                    "You can only assign constants to a compile time variable.",
+                );
+            }
+            None => {}
+        }
+    }
+
+    fn ct_binary_value(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: crate::c3::span::Span,
+        expected: Option<TypeId>,
+    ) -> Option<(TypeId, ConstVal)> {
+        let bin = Expr {
+            kind: ExprKind::Binary {
+                op,
+                lhs: alloc::boxed::Box::new(lhs.clone()),
+                rhs: alloc::boxed::Box::new(rhs.clone()),
+            },
+            span,
+        };
+        self.checked_const(&bin, expected)
+    }
+
     pub(crate) fn eval_const_typed(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
         let (ty, v) = self.eval_const_typed_inner(expr)?;
         Some((ty, self.bytes_as_scalar(v, ty)))
@@ -3367,92 +2585,13 @@ impl Analyzer {
 
     fn eval_const_typed_inner(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
         match &expr.kind {
-            ExprKind::IntLit(v, suf) => {
-                use crate::c3::token::IntSuffix;
-                let ty = match suf {
-                    IntSuffix::I8 => TypeId::ICHAR,
-                    IntSuffix::U8 => TypeId::CHAR,
-                    IntSuffix::I16 => TypeId::SHORT,
-                    IntSuffix::U16 => TypeId::USHORT,
-                    IntSuffix::I32 => TypeId::INT,
-                    IntSuffix::U32 => TypeId::UINT,
-                    IntSuffix::Unsigned => {
-                        if *v <= u32::MAX as u128 {
-                            TypeId::UINT
-                        } else if *v <= u64::MAX as u128 {
-                            TypeId::ULONG
-                        } else {
-                            TypeId::UINT128
-                        }
-                    }
-                    IntSuffix::I64 => TypeId::LONG,
-                    IntSuffix::SignedLong => {
-                        if *v <= i64::MAX as u128 {
-                            TypeId::LONG
-                        } else {
-                            TypeId::INT128
-                        }
-                    }
-                    IntSuffix::U64 => TypeId::ULONG,
-                    IntSuffix::UnsignedLong => {
-                        if *v <= u64::MAX as u128 {
-                            TypeId::ULONG
-                        } else {
-                            TypeId::UINT128
-                        }
-                    }
-                    IntSuffix::I128 => TypeId::INT128,
-                    IntSuffix::U128 => TypeId::UINT128,
-                    IntSuffix::None => {
-                        if *v <= i32::MAX as u128 {
-                            TypeId::INT
-                        } else if *v <= i64::MAX as u128 {
-                            TypeId::LONG
-                        } else if *v <= i128::MAX as u128 {
-                            TypeId::INT128
-                        } else {
-                            TypeId::UINT128
-                        }
-                    }
-                    IntSuffix::NonDecimal => {
-                        if *v <= i32::MAX as u128 {
-                            TypeId::INT
-                        } else if *v <= u32::MAX as u128 {
-                            TypeId::UINT
-                        } else if *v <= i64::MAX as u128 {
-                            TypeId::LONG
-                        } else if *v <= u64::MAX as u128 {
-                            TypeId::ULONG
-                        } else if *v <= i128::MAX as u128 {
-                            TypeId::INT128
-                        } else {
-                            TypeId::UINT128
-                        }
-                    }
-                };
-                let cv = if self.types.int_info(ty).is_some_and(|(_, s)| !s) {
-                    ConstVal::Uint(*v)
-                } else {
-                    ConstVal::Int(*v as i128)
-                };
-                Some((ty, cv))
-            }
-            ExprKind::FloatLit(v, suf) => {
-                let ty = match suf {
-                    crate::c3::token::FloatSuffix::F32 => TypeId::FLOAT,
-                    _ => TypeId::DOUBLE,
-                };
-                Some((ty, ConstVal::Float(*v)))
-            }
-            ExprKind::BoolLit(b) => Some((TypeId::BOOL, ConstVal::Bool(*b))),
-            ExprKind::CharLit(v, w) => {
-                let ty = match w {
-                    0 | 1 => TypeId::CHAR,
-                    2 => TypeId::USHORT,
-                    3 | 4 => TypeId::UINT,
-                    _ => TypeId::ULONG,
-                };
-                Some((ty, ConstVal::Uint(u128::from(*v))))
+            ExprKind::IntLit(..)
+            | ExprKind::FloatLit(..)
+            | ExprKind::BoolLit(_)
+            | ExprKind::CharLit(..) => self.checked_const(expr, None),
+            ExprKind::AttrConst { module, name } => {
+                let id = *self.modules.get(module)?.consts.get(name)?;
+                self.resolve_const(id)
             }
             ExprKind::Ident(name) => {
                 if let Some(cv) = self.ct_var_env.get(name).cloned() {
@@ -3488,68 +2627,13 @@ impl Analyzer {
                 lhs,
                 rhs,
             } => self.eval_const_ct_concat(lhs, rhs),
-            ExprKind::Binary {
-                op: op @ (BinaryOp::Add | BinaryOp::Sub),
-                lhs,
-                rhs,
-            } => {
-                if let Some((lty, lv)) = self.eval_const_typed(lhs)
-                    && let Some(rv) = self.eval_const_expr(rhs)
-                    && let Some(res) = self.eval_const_ptr_offset(*op, lty, &lv, rhs, &rv)
-                {
-                    return Some(res);
-                }
-                let v = self.eval_const_expr(expr)?;
-                Some((self.const_default_type(&v), v))
+            ExprKind::Binary { .. } | ExprKind::Ternary { .. } | ExprKind::CtTernary { .. } => {
+                self.checked_const(expr, None)
             }
             ExprKind::Unary {
-                op: op @ (UnaryOp::Pos | UnaryOp::Neg | UnaryOp::BitNot | UnaryOp::LogNot),
-                expr: sub,
-            } => {
-                if *op == UnaryOp::Neg
-                    && let ExprKind::IntLit(
-                        v,
-                        crate::c3::token::IntSuffix::None | crate::c3::token::IntSuffix::NonDecimal,
-                    ) = &sub.kind
-                    && *v <= (1u128 << 127)
-                {
-                    let ty = if *v <= 0x8000_0000 {
-                        TypeId::INT
-                    } else if *v <= 0x8000_0000_0000_0000 {
-                        TypeId::LONG
-                    } else {
-                        TypeId::INT128
-                    };
-                    let neg = (*v).wrapping_neg() as i128;
-                    return Some((ty, ConstVal::Int(neg)));
-                }
-                let (sub_ty, sv) = self.eval_const_typed(sub)?;
-                if *op == UnaryOp::LogNot {
-                    return Some((TypeId::BOOL, ConstVal::Bool(!super::const_is_truthy(&sv))));
-                }
-                let u = self.types.underlying_repr(sub_ty);
-                if let Some((bits, _)) = self.types.int_info(u) {
-                    let res_ty = if bits < 32 { TypeId::INT } else { sub_ty };
-                    let raw = match op {
-                        UnaryOp::Pos => Some(sv),
-                        UnaryOp::Neg => match sv {
-                            ConstVal::Int(n) => Some(ConstVal::Int(n.wrapping_neg())),
-                            ConstVal::Uint(n) => Some(ConstVal::Uint(n.wrapping_neg())),
-                            _ => None,
-                        },
-                        UnaryOp::BitNot => match sv {
-                            ConstVal::Int(n) => Some(ConstVal::Int(!n)),
-                            ConstVal::Uint(n) => Some(ConstVal::Uint(!n)),
-                            _ => None,
-                        },
-                        _ => None,
-                    }?;
-                    let masked = self.cast_const_val(raw.clone(), res_ty).unwrap_or(raw);
-                    return Some((res_ty, masked));
-                }
-                let v = self.eval_const_expr(expr)?;
-                Some((self.const_default_type(&v), v))
-            }
+                op: UnaryOp::Pos | UnaryOp::Neg | UnaryOp::BitNot | UnaryOp::LogNot,
+                ..
+            } => self.checked_const(expr, None),
             ExprKind::Unary {
                 op: UnaryOp::AddrOf,
                 expr: sub,
@@ -3593,30 +2677,7 @@ impl Analyzer {
                 let v = self.eval_const_expr(expr)?;
                 Some((self.const_default_type(&v), v))
             }
-            ExprKind::Cast { ty, expr: sub } => {
-                let target = if let crate::c3::ast::TypeExprKind::InferredArray(ref ete) = ty.kind {
-                    let ety = self.resolve_type(ete);
-                    let len = self.infer_init_array_len(sub);
-                    self.types.make_array(ety, len)
-                } else {
-                    self.resolve_type(ty)
-                };
-                if matches!(sub.kind, ExprKind::InitList(_)) {
-                    let cv = self.eval_const_for_type(sub, target)?;
-                    return Some((target, cv));
-                }
-                let (src_ty, v) = self.eval_const_typed(sub)?;
-                if let ConstVal::List(ref items) = v {
-                    self.validate_ct_list_cast(items, target, expr.span);
-                }
-                let cv = self.cast_const_val_from(Some(src_ty), v, target)?;
-                Some((target, cv))
-            }
-            ExprKind::TypedInit { ty, elems } => {
-                let target = self.resolve_typed_init_target(ty, elems);
-                let cv = self.eval_const_for_type(expr, target)?;
-                Some((target, cv))
-            }
+            ExprKind::TypedInit { .. } | ExprKind::Cast { .. } => self.checked_init_value(expr),
             ExprKind::TypeAccess { ty, name } => {
                 let tid = self.resolve_type(ty);
                 let cv = self.eval_type_access_const(tid, name)?;
@@ -4214,6 +3275,11 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_reflect_prop(&mut self, arg: &Expr, prop: &str) -> Option<ConstVal> {
+        // Reflection measures the storage of a value or a member. A type
+        // expression has none; its layout is queried with Type::size.
+        if matches!(prop, "size" | "alignment") && self.try_resolve_expr_as_type_id(arg).is_some() {
+            return None;
+        }
         if let ExprKind::CtEval(inner) = &arg.kind
             && let Some(s) = self.eval_const_str_name(inner)
         {
@@ -4274,6 +3340,9 @@ impl Analyzer {
         };
         if let Some((base_ty, name)) = field_lookup {
             let owner = self.types.ptr_elem(base_ty).unwrap_or(base_ty);
+            if !self.require_layout(owner) {
+                return None;
+            }
             if let Some((offset, fty, _)) = self.types.lookup_field(owner, name) {
                 match prop {
                     "offset" => return Some(ConstVal::Uint(u128::from(offset))),
@@ -4680,53 +3749,25 @@ impl Analyzer {
                 }
                 self.eval_const_expr(expr)
             }
-            ExprKind::Binary { op, lhs, rhs }
+            ExprKind::Binary { .. } | ExprKind::Unary { .. }
                 if matches!(self.types.get(ut).kind, TypeKind::Enum(_)) =>
             {
-                let l = self.eval_const_for_type_inner(lhs, ty)?;
-                let r = self.eval_const_for_type_inner(rhs, ty)?;
-                eval_const_binop(*op, l, r)
+                self.checked_const(expr, Some(ty)).map(|(_, cv)| cv)
             }
-            ExprKind::Unary { op, expr: sub }
-                if matches!(self.types.get(ut).kind, TypeKind::Enum(_)) =>
-            {
-                let v = self.eval_const_for_type_inner(sub, ty)?;
-                match op {
-                    UnaryOp::Pos => Some(v),
-                    UnaryOp::Neg => match v {
-                        ConstVal::Int(n) => Some(ConstVal::Int(n.wrapping_neg())),
-                        ConstVal::Uint(n) => Some(ConstVal::Int((n as i128).wrapping_neg())),
-                        _ => None,
-                    },
-                    UnaryOp::BitNot => match v {
-                        ConstVal::Int(n) => Some(ConstVal::Int(!n)),
-                        ConstVal::Uint(n) => Some(ConstVal::Uint(!n)),
-                        _ => None,
-                    },
-                    UnaryOp::LogNot => Some(ConstVal::Bool(!super::const_is_truthy(&v))),
-                    _ => None,
-                }
-            }
-            ExprKind::Ternary {
-                cond,
-                then_expr,
-                else_expr,
-            } => {
-                let cv = self.eval_const_expr(cond)?;
-                if super::const_is_truthy(&cv) {
-                    self.eval_const_for_type_inner(then_expr, ty)
-                } else {
-                    self.eval_const_for_type_inner(else_expr, ty)
-                }
+            ExprKind::Ternary { .. } | ExprKind::CtTernary { .. } => {
+                self.checked_const(expr, Some(ty)).map(|(_, cv)| cv)
             }
             ExprKind::TypedInit { elems, .. } | ExprKind::InitList(elems) => {
                 if let TypeKind::Slice(elem_ty) = self.types.get(ut).kind {
-                    let len_u64 = self.infer_init_elems_len(elems);
+                    if elems.iter().any(|el| el.is_splat) {
+                        return self.checked_const(expr, Some(ty)).map(|(_, cv)| cv);
+                    }
+                    let len_u64 = self.infer_init_elems_len(elems)?;
                     if len_u64 > 65_536 {
                         return None;
                     }
                     let len = len_u64 as usize;
-                    let mut items = alloc::vec![ConstVal::Int(0); len];
+                    let mut items = alloc::vec![self.ct_zero_elem(elem_ty); len];
                     let mut cursor = 0usize;
                     for el in elems {
                         match &el.designator {
@@ -5330,6 +4371,9 @@ impl Analyzer {
             Designator::Nested(ps) => ps.as_slice(),
             single => core::slice::from_ref(single),
         };
+        if !self.require_layout(root_ty) {
+            return Vec::new();
+        }
         let mut states: Vec<DesignatedPlace> =
             alloc::vec![(0u64, self.types.unwrap_distinct(root_ty), None, Vec::new())];
         for part in parts {
@@ -5660,26 +4704,6 @@ impl Analyzer {
             }
         }
         fallback
-    }
-
-    pub(crate) fn resolve_typed_init_target(
-        &mut self,
-        ty: &crate::c3::ast::TypeExpr,
-        elems: &[crate::c3::ast::InitElem],
-    ) -> TypeId {
-        match &ty.kind {
-            crate::c3::ast::TypeExprKind::InferredArray(ete) => {
-                let ety = self.resolve_type(ete);
-                let len = self.infer_init_elems_len(elems);
-                self.types.make_array(ety, len)
-            }
-            crate::c3::ast::TypeExprKind::InferredVector(ete) => {
-                let ety = self.resolve_type(ete);
-                let len = self.infer_init_elems_len(elems);
-                self.types.make_vector(ety, len)
-            }
-            _ => self.resolve_type(ty),
-        }
     }
 
     pub(crate) fn lookup_fault_in_scope(&self, name: &str) -> Option<crate::c3::hir::FaultId> {
@@ -6105,33 +5129,11 @@ impl Analyzer {
         }
         Some((TypeId::VOID_PTR, ConstVal::List(out_items)))
     }
-    fn eval_const_global_val_eq(&self, lv: &ConstVal, rv: &ConstVal) -> Option<bool> {
+    pub(super) fn eval_const_global_val_eq(&self, lv: &ConstVal, rv: &ConstVal) -> Option<bool> {
         use crate::c3::hir::{GlobalInit, TypedExpr, TypedExprKind};
         fn cmp_texpr(a: &TypedExpr, b: &TypedExpr) -> Option<bool> {
             match (&a.kind, &b.kind) {
-                (TypedExprKind::Const(ca), TypedExprKind::Const(cb)) => match (ca, cb) {
-                    (
-                        ConstVal::GlobalAddr {
-                            gid: g1,
-                            offset: o1,
-                        },
-                        ConstVal::GlobalAddr {
-                            gid: g2,
-                            offset: o2,
-                        },
-                    ) => Some(g1 == g2 && o1 == o2),
-                    (ConstVal::GlobalAddr { .. }, ConstVal::Null)
-                    | (ConstVal::Null, ConstVal::GlobalAddr { .. }) => Some(false),
-                    (ConstVal::Null, ConstVal::Null) => Some(true),
-                    (ConstVal::Fn(f1), ConstVal::Fn(f2)) => Some(f1 == f2),
-                    (ConstVal::Fn(_), ConstVal::Null) | (ConstVal::Null, ConstVal::Fn(_)) => {
-                        Some(false)
-                    }
-                    _ => match eval_const_binop(BinaryOp::Eq, ca.clone(), cb.clone())? {
-                        ConstVal::Bool(eq) => Some(eq),
-                        _ => None,
-                    },
-                },
+                (TypedExprKind::Const(ca), TypedExprKind::Const(cb)) => const_vals_equal(ca, cb),
                 (TypedExprKind::FnRef(f1), TypedExprKind::FnRef(f2)) => Some(f1 == f2),
                 (TypedExprKind::ArrayLit(xs), TypedExprKind::ArrayLit(ys))
                     if xs.len() == ys.len() =>
@@ -6285,210 +5287,6 @@ fn assign_op_to_bin(op: crate::c3::ast::AssignOp) -> BinaryOp {
     }
 }
 
-fn eval_const_binop(op: BinaryOp, lv: ConstVal, rv: ConstVal) -> Option<ConstVal> {
-    if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr) {
-        let a = super::const_is_truthy(&lv);
-        let b = super::const_is_truthy(&rv);
-        return Some(ConstVal::Bool(if op == BinaryOp::LogAnd {
-            a && b
-        } else {
-            a || b
-        }));
-    }
-    if let (ConstVal::Typeid(a), ConstVal::Typeid(b)) = (&lv, &rv) {
-        return match op {
-            BinaryOp::Eq => Some(ConstVal::Bool(a == b)),
-            BinaryOp::Ne => Some(ConstVal::Bool(a != b)),
-            _ => None,
-        };
-    }
-    if op == BinaryOp::CtConcat {
-        match (lv, rv) {
-            (ConstVal::List(mut a), ConstVal::List(b)) => {
-                a.extend(b);
-                return Some(ConstVal::List(a));
-            }
-            (ConstVal::List(mut a), other) => {
-                a.push(other);
-                return Some(ConstVal::List(a));
-            }
-            (other, ConstVal::List(mut b)) => {
-                b.insert(0, other);
-                return Some(ConstVal::List(b));
-            }
-            (ConstVal::String(mut a), ConstVal::String(b)) => {
-                a.extend_from_slice(&b);
-                return Some(ConstVal::String(a));
-            }
-            (ConstVal::String(mut a), ConstVal::Int(c)) => {
-                a.push(c as u8);
-                return Some(ConstVal::String(a));
-            }
-            (ConstVal::String(mut a), ConstVal::Uint(c)) => {
-                a.push(c as u8);
-                return Some(ConstVal::String(a));
-            }
-            (ConstVal::Int(c), ConstVal::String(mut b)) => {
-                b.insert(0, c as u8);
-                return Some(ConstVal::String(b));
-            }
-            (ConstVal::Uint(c), ConstVal::String(mut b)) => {
-                b.insert(0, c as u8);
-                return Some(ConstVal::String(b));
-            }
-            (ConstVal::Bytes(mut a), ConstVal::Bytes(b)) => {
-                a.extend_from_slice(&b);
-                return Some(ConstVal::Bytes(a));
-            }
-            _ => return None,
-        }
-    }
-    if let (ConstVal::Bytes(a), ConstVal::Bytes(b)) = (&lv, &rv)
-        && a.len() == b.len()
-    {
-        match op {
-            BinaryOp::BitAnd => {
-                return Some(ConstVal::Bytes(
-                    a.iter().zip(b.iter()).map(|(&x, &y)| x & y).collect(),
-                ));
-            }
-            BinaryOp::BitOr => {
-                return Some(ConstVal::Bytes(
-                    a.iter().zip(b.iter()).map(|(&x, &y)| x | y).collect(),
-                ));
-            }
-            BinaryOp::BitXor => {
-                return Some(ConstVal::Bytes(
-                    a.iter().zip(b.iter()).map(|(&x, &y)| x ^ y).collect(),
-                ));
-            }
-            _ => {}
-        }
-    }
-    if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-        && let Some(eq) = const_vals_equal(&lv, &rv)
-    {
-        return Some(ConstVal::Bool(if op == BinaryOp::Eq { eq } else { !eq }));
-    }
-    if matches!(lv, ConstVal::Float(_)) || matches!(rv, ConstVal::Float(_)) {
-        let to_f64 = |v: &ConstVal| -> Option<f64> {
-            match v {
-                ConstVal::Float(f) => Some(*f),
-                ConstVal::Int(n) => Some(*n as f64),
-                ConstVal::Uint(n) => Some(*n as f64),
-                _ => None,
-            }
-        };
-        if let (Some(a), Some(b)) = (to_f64(&lv), to_f64(&rv)) {
-            return Some(match op {
-                BinaryOp::Add => ConstVal::Float(a + b),
-                BinaryOp::Sub => ConstVal::Float(a - b),
-                BinaryOp::Mul => ConstVal::Float(a * b),
-                BinaryOp::Div => ConstVal::Float(a / b),
-                BinaryOp::Mod => ConstVal::Float(a % b),
-                BinaryOp::Eq => ConstVal::Bool(a == b),
-                BinaryOp::Ne => ConstVal::Bool(a != b),
-                BinaryOp::Lt => ConstVal::Bool(a < b),
-                BinaryOp::Le => ConstVal::Bool(a <= b),
-                BinaryOp::Gt => ConstVal::Bool(a > b),
-                BinaryOp::Ge => ConstVal::Bool(a >= b),
-                _ => return None,
-            });
-        }
-    }
-    // Preserve unsigned 128-bit arithmetic when either operand is `Uint` and neither is negative.
-    let use_unsigned = matches!(lv, ConstVal::Uint(_))
-        || matches!(rv, ConstVal::Uint(_)) && !matches!(lv, ConstVal::Int(n) if n < 0);
-    let non_neg_both =
-        !matches!(lv, ConstVal::Int(n) if n < 0) && !matches!(rv, ConstVal::Int(n) if n < 0);
-    if use_unsigned && non_neg_both {
-        let ua = match lv {
-            ConstVal::Uint(n) => n,
-            ConstVal::Int(n) => n as u128,
-            ConstVal::Bool(b) => u128::from(b),
-            _ => return None,
-        };
-        let ub = match rv {
-            ConstVal::Uint(n) => n,
-            ConstVal::Int(n) => n as u128,
-            ConstVal::Bool(b) => u128::from(b),
-            _ => return None,
-        };
-        return Some(match op {
-            BinaryOp::Add => ConstVal::Uint(ua.wrapping_add(ub)),
-            BinaryOp::Sub => ConstVal::Uint(ua.wrapping_sub(ub)),
-            BinaryOp::Mul => ConstVal::Uint(ua.wrapping_mul(ub)),
-            BinaryOp::Div => {
-                if ub == 0 {
-                    return None;
-                }
-                ConstVal::Uint(ua / ub)
-            }
-            BinaryOp::Mod => {
-                if ub == 0 {
-                    return None;
-                }
-                ConstVal::Uint(ua % ub)
-            }
-            BinaryOp::Shl => ConstVal::Uint(ua.wrapping_shl(ub as u32)),
-            BinaryOp::Shr => ConstVal::Uint(ua.wrapping_shr(ub as u32)),
-            BinaryOp::BitAnd => ConstVal::Uint(ua & ub),
-            BinaryOp::BitOr => ConstVal::Uint(ua | ub),
-            BinaryOp::BitXor => ConstVal::Uint(ua ^ ub),
-            BinaryOp::Eq => ConstVal::Bool(ua == ub),
-            BinaryOp::Ne => ConstVal::Bool(ua != ub),
-            BinaryOp::Lt => ConstVal::Bool(ua < ub),
-            BinaryOp::Le => ConstVal::Bool(ua <= ub),
-            BinaryOp::Gt => ConstVal::Bool(ua > ub),
-            BinaryOp::Ge => ConstVal::Bool(ua >= ub),
-            BinaryOp::CtConcat | BinaryOp::CtAnd | BinaryOp::CtOr => return None,
-            BinaryOp::LogAnd | BinaryOp::LogOr => unreachable!(),
-        });
-    }
-    let a = match lv {
-        ConstVal::Int(n) => n,
-        ConstVal::Uint(n) => n as i128,
-        ConstVal::Bool(b) => i128::from(b),
-        _ => return None,
-    };
-    let b = match rv {
-        ConstVal::Int(n) => n,
-        ConstVal::Uint(n) => n as i128,
-        ConstVal::Bool(b) => i128::from(b),
-        _ => return None,
-    };
-    Some(match op {
-        BinaryOp::Add => ConstVal::Int(a.wrapping_add(b)),
-        BinaryOp::Sub => ConstVal::Int(a.wrapping_sub(b)),
-        BinaryOp::Mul => ConstVal::Int(a.wrapping_mul(b)),
-        BinaryOp::Div => {
-            if b == 0 {
-                return None;
-            }
-            ConstVal::Int(a.wrapping_div(b))
-        }
-        BinaryOp::Mod => {
-            if b == 0 {
-                return None;
-            }
-            ConstVal::Int(a.wrapping_rem(b))
-        }
-        BinaryOp::Shl => ConstVal::Int(a.wrapping_shl(b as u32)),
-        BinaryOp::Shr => ConstVal::Int(a.wrapping_shr(b as u32)),
-        BinaryOp::BitAnd => ConstVal::Int(a & b),
-        BinaryOp::BitOr => ConstVal::Int(a | b),
-        BinaryOp::BitXor => ConstVal::Int(a ^ b),
-        BinaryOp::Eq => ConstVal::Bool(a == b),
-        BinaryOp::Ne => ConstVal::Bool(a != b),
-        BinaryOp::Lt => ConstVal::Bool(a < b),
-        BinaryOp::Le => ConstVal::Bool(a <= b),
-        BinaryOp::Gt => ConstVal::Bool(a > b),
-        BinaryOp::Ge => ConstVal::Bool(a >= b),
-        BinaryOp::CtConcat | BinaryOp::CtAnd | BinaryOp::CtOr => return None,
-        BinaryOp::LogAnd | BinaryOp::LogOr => unreachable!(),
-    })
-}
-
 fn const_val_to_u128(cv: &ConstVal) -> Option<u128> {
     match cv {
         ConstVal::Int(n) => Some(*n as u128),
@@ -6595,93 +5393,6 @@ impl Analyzer {
             }
         }
     }
-
-    fn eval_const_ptr_offset(
-        &mut self,
-        op: BinaryOp,
-        lty: TypeId,
-        lv: &ConstVal,
-        rhs: &Expr,
-        rv: &ConstVal,
-    ) -> Option<(TypeId, ConstVal)> {
-        if !matches!(op, BinaryOp::Add | BinaryOp::Sub) {
-            return None;
-        }
-        if let ConstVal::GlobalAddr { gid, offset } = *lv
-            && let Some(elem) = self.types.ptr_elem(self.types.unwrap_distinct(lty))
-            && elem != TypeId::VOID
-        {
-            let delta_elems: i128 = match rv {
-                ConstVal::Int(n) => *n,
-                ConstVal::Uint(n) => *n as i128,
-                _ => return None,
-            };
-            let esz = self.types.size_of(elem) as i128;
-            let byte_delta = delta_elems.wrapping_mul(esz) as i64;
-            let new_off = if op == BinaryOp::Add {
-                offset.wrapping_add(byte_delta)
-            } else {
-                offset.wrapping_sub(byte_delta)
-            };
-            return Some((
-                lty,
-                ConstVal::GlobalAddr {
-                    gid,
-                    offset: new_off,
-                },
-            ));
-        }
-        // An address held as an integer (`(long*)8`): pointer +- integer
-        // moves by whole elements, and pointer - pointer is the distance in
-        // elements, as at run time.
-        let as_int = |v: &ConstVal| match v {
-            ConstVal::Int(n) => Some(*n),
-            ConstVal::Uint(n) => Some(*n as i128),
-            _ => None,
-        };
-        if let Some(elem) = self.types.ptr_elem(self.types.unwrap_distinct(lty))
-            && elem != TypeId::VOID
-            && let Some(addr) = as_int(lv)
-        {
-            let esz = self.types.size_of(elem).max(1) as i128;
-            let rhs_is_ptr = self.eval_const_typed(rhs).is_some_and(|(rty, _)| {
-                self.types
-                    .ptr_elem(self.types.unwrap_distinct(rty))
-                    .is_some()
-            });
-            let n = as_int(rv)?;
-            if op == BinaryOp::Sub && rhs_is_ptr {
-                return Some((TypeId::ISZ, ConstVal::Int(addr.wrapping_sub(n) / esz)));
-            }
-            let delta = n.wrapping_mul(esz);
-            let moved = if op == BinaryOp::Add {
-                addr.wrapping_add(delta)
-            } else {
-                addr.wrapping_sub(delta)
-            };
-            return Some((lty, ConstVal::Int(moved)));
-        }
-        if op == BinaryOp::Add {
-            let delta_elems: Option<i128> = as_int(lv);
-            if let Some(d) = delta_elems
-                && let Some((rty, ConstVal::GlobalAddr { gid, offset })) =
-                    self.eval_const_typed(rhs)
-                && let Some(elem) = self.types.ptr_elem(self.types.unwrap_distinct(rty))
-                && elem != TypeId::VOID
-            {
-                let esz = self.types.size_of(elem) as i128;
-                let new_off = offset.wrapping_add(d.wrapping_mul(esz) as i64);
-                return Some((
-                    rty,
-                    ConstVal::GlobalAddr {
-                        gid,
-                        offset: new_off,
-                    },
-                ));
-            }
-        }
-        None
-    }
 }
 
 fn is_reflect_call_ast(expr: &Expr) -> bool {
@@ -6690,44 +5401,6 @@ fn is_reflect_call_ast(expr: &Expr) -> bool {
         ExprKind::Call { callee, args, .. }
             if args.len() == 1 && matches!(&callee.kind, ExprKind::Ident(n) if n == "$reflect")
     )
-}
-
-fn stmts_are_pure_ct(stmts: &[crate::c3::ast::Stmt]) -> bool {
-    use crate::c3::ast::StmtKind;
-    stmts.iter().all(|s| match &s.kind {
-        StmtKind::Block(inner) => stmts_are_pure_ct(inner),
-        StmtKind::CtIf {
-            then_stmts,
-            else_stmts,
-            ..
-        } => stmts_are_pure_ct(then_stmts) && stmts_are_pure_ct(else_stmts),
-        StmtKind::CtSwitch { cases, default, .. } => {
-            cases.iter().all(|(_, b)| stmts_are_pure_ct(b)) && stmts_are_pure_ct(default)
-        }
-        StmtKind::CtFor { body, .. } | StmtKind::CtForeach { body, .. } => stmts_are_pure_ct(body),
-        StmtKind::CtAssert { .. } | StmtKind::CtEcho(_) => true,
-        StmtKind::VarDecl(vd) => vd.name.starts_with('$'),
-        StmtKind::Expr(e) => expr_is_ct_assign_or_step(e),
-        StmtKind::Return(_) => true,
-        _ => false,
-    })
-}
-
-fn expr_is_ct_assign_or_step(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Assign { lhs, .. } => match &lhs.kind {
-            ExprKind::Ident(n) => n.starts_with('$'),
-            ExprKind::Index { base, .. } => {
-                matches!(&base.kind, ExprKind::Ident(n) if n.starts_with('$'))
-            }
-            _ => false,
-        },
-        ExprKind::Unary { expr: sub, .. } => {
-            matches!(&sub.kind, ExprKind::Ident(n) if n.starts_with('$'))
-        }
-        ExprKind::Comma(es) => es.iter().all(expr_is_ct_assign_or_step),
-        _ => false,
-    }
 }
 
 /// The `cname` of declaration `name` of `module` with link name

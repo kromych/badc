@@ -97,6 +97,10 @@ impl Sema {
                 let pty = self.ti_field_ty(tu, "pointer")?;
                 let size_ty = self.ti_field_ty(pty, "size")?;
                 let attrs_ty = self.ti_field_ty(pty, "attrs")?;
+                let addrspace = self.ti_field_ty(attrs_ty, "addrspace")?;
+                let TypeKind::Optional(addrspace) = *self.types.get(addrspace) else {
+                    return None;
+                };
                 let size = match p.size {
                     PtrSize::One => "one",
                     PtrSize::Many => "many",
@@ -107,6 +111,7 @@ impl Sema {
                     ("const", ComptimeVal::Bool(p.is_const)),
                     ("volatile", ComptimeVal::Bool(p.is_volatile)),
                     ("allowzero", ComptimeVal::Bool(p.is_allowzero)),
+                    ("addrspace", opt(Some(self.ti_enum(addrspace, "generic")))),
                     (
                         "align",
                         opt(p.align.map(|a| ComptimeVal::Int(i128::from(a)))),
@@ -151,9 +156,11 @@ impl Sema {
             }
             TypeKind::AnyError => ("error_set", vec![("error_names", opt(None))]),
             TypeKind::ErrorSet(_) => {
-                let Some(names) = self.error_set_members(ty) else {
+                let Some(mut names) = self.error_set_members(ty) else {
                     return self.build_type_info_val(TypeId::ANYERROR);
                 };
+                // Reflection lists errors in intern order.
+                names.sort_by_key(|n| self.errors_map.get(n));
                 let pty = self.ti_field_ty(tu, "error_set")?;
                 let names_ty = self.ti_field_ty(pty, "error_names")?;
                 let names_ty = match self.types.get(names_ty) {
@@ -284,7 +291,7 @@ impl Sema {
                     .collect();
                 let fields = vec![
                     ("attrs", self.ti_struct(attrs_ty, attrs)),
-                    ("is_generic", ComptimeVal::Bool(f.is_generic())),
+                    ("is_generic", ComptimeVal::Bool(f.is_generic(&self.types))),
                     ("return_type", opt(known(f.ret))),
                     (
                         "param_types",

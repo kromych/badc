@@ -68,7 +68,7 @@ Rust library.
 | [Modula-2](./src/m2/README.md): ISO/IEC 10514-1, PIM3/PIM4, gm2's extensions | `modula2` | gcc's gm2 test suite and libraries, and the Amsterdam Compiler Kit's Modula-2 library and test programs |
 | [Hare](./src/hare/README.md) 0.26.3 | `hare` | harec's tests, the `hare` driver, and the standard library's tests |
 | [C3](./src/c3/README.md) | `c3` | c3c's test suite, its unit tests, and the hosted `lib/std` modules |
-| [Zig](./src/zig/README.md) | `zig` | the Zig 0.17.1 compiler and the test suites of eight Zig libraries. badc builds the compiler from its Zig sources, and that compiler emits the official `zig2.c` byte for byte and passes Zig's behavior tests. Built from that `zig2.c`, the compiler compiles itself to a byte-identical fixed point. |
+| [Zig](./src/zig/README.md) | `zig` | the Zig 0.17.1 compiler, [Zig's behavior tests](./demos/zig/README.md#zigs-behavior-suite), and eight Zig library suites. badc compiles the tests directly. The compiler badc builds from Zig's sources emits the official `zig2.c` byte for byte. Built from that `zig2.c`, the compiler compiles itself to a byte-identical fixed point. |
 | [Fortran](./src/fortran/README.md) 90, FORTRAN 77 fixed form | `fortran` | Reference BLAS, a part of Reference LAPACK, MINPACK, FFTPACK, and QUADPACK, with their tests |
 
 All six languages share the optimizer (`-O`), the interpreter (`--interp`),

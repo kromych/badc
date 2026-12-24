@@ -32,6 +32,7 @@ use super::wide_int::*;
 mod atomic;
 mod lanes;
 mod soft_float;
+mod var_args;
 use super::{AbiSig, ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 use lanes::BitAt;
 
@@ -54,6 +55,7 @@ struct FnIrGen<'a, 'b> {
     b: SsaBuilder,
     local_slots: Vec<i64>,
     ret_out_slot: Option<i64>,
+    incoming: Vec<Option<ValueId>>,
     ret_abi: ZigReturnAbi,
     ret_ty: TypeId,
     targets: BTreeMap<u32, ControlTarget>,
@@ -77,14 +79,15 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let naked = f.callconv == CallConvKind::Naked;
     let conv = abi.conv;
-    let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+    let mut b = SsaBuilder::new(ent_pc, abi.params.len(), f.is_varargs);
     b.set_name(f.link_name.clone());
     b.set_param_widths(abi.widths);
     if !abi.extra_widths.is_empty() {
         b.set_extra_param_widths(abi.extra_widths.clone());
     }
+    let int_only = f.is_varargs && m.target.abi_for(conv).variadic_int_only;
     for (i, ap) in abi.params.iter().enumerate() {
-        if ap.is_fp {
+        if ap.is_fp && !int_only {
             b.mark_param_fp(i);
         }
     }
@@ -156,7 +159,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let plan = plan_param_regs_aggs(
         abi.params.len(),
-        &abi.fp_mask,
+        b.param_fp_mask(),
         m.target.abi_for(abi.conv),
         &arg_aggs_for_plan,
         abi.widths,
@@ -167,7 +170,12 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             incoming.push(None);
             continue;
         }
-        let val = if m.target.is_wasm() {
+        let val = if f.is_varargs {
+            // The variadic prologue has already saved the incoming
+            // registers into the parameter slots.
+            let v = b.load_local(2 + i as i64, ap.load);
+            if ap.is_f32 { b.mark_f32(v) } else { v }
+        } else if m.target.is_wasm() {
             let v = b.param_ref(i as u32, ap.load);
             if ap.is_f32 { b.mark_f32(v) } else { v }
         } else {
@@ -236,6 +244,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let safety = m.hir.runtime_safety;
     let mut ir = FnIrGen {
+        incoming,
         m,
         f,
         b,
@@ -1411,7 +1420,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     _ => inner.ty,
                 };
                 if self.types().optional_null_is_zero(child) {
-                    IrVal::Scalar(self.as_scalar(iv, child))
+                    iv
                 } else {
                     let dst = self.alloc_temp_addr(ty);
                     self.copy_val_to_addr(iv, dst, child);
@@ -1435,7 +1444,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.check_non_null(ov, inner.ty);
                 }
                 let child = ty;
-                if self.types().optional_null_is_zero(child) {
+                if !self.types().is_aggregate(inner.ty) {
                     IrVal::Scalar(self.as_scalar(ov, inner.ty))
                 } else {
                     let addr = self.as_addr(ov, inner.ty);
@@ -1556,7 +1565,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.lower_array_init(elems, sentinel.as_deref(), ty)
             }
             HirExprKind::VectorInit(elems) => self.lower_array_init(elems, None, ty),
-            HirExprKind::Splat(val_expr) => {
+            HirExprKind::Splat {
+                elem: val_expr,
+                sentinel,
+            } => {
                 let v = self.lower_expr(val_expr);
                 if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
                     let dst = self.alloc_vector_temp(ty);
@@ -1566,7 +1578,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Addr(dst);
                 }
                 let dst = self.alloc_temp_addr(ty);
-                self.splat_at(v, dst, ty);
+                self.splat_at(v, dst, ty, sentinel.as_deref());
                 IrVal::Addr(dst)
             }
             HirExprKind::Shuffle { a, b: vb, mask } => self.lower_shuffle(a, vb, mask, ty),
@@ -1577,6 +1589,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Cast { kind, operand } => self.lower_cast(*kind, operand, ty),
             HirExprKind::OverflowOp { op, lhs, rhs } => self.lower_overflow_op(*op, lhs, rhs, ty),
             HirExprKind::Builtin { op, args } => self.lower_builtin(*op, args, ty),
+            HirExprKind::VaStart => self.lower_va_list(None, ty),
+            HirExprKind::VaCopy(ap) => self.lower_va_list(Some(ap), ty),
+            HirExprKind::VaArg(ap) => self.lower_va_arg(ap, ty),
+            HirExprKind::VaEnd(ap) => {
+                let v = self.lower_expr(ap);
+                let ptr = self.as_scalar(v, ap.ty);
+                self.b.intrinsic(Intrinsic::VaEnd as i64, vec![ptr]);
+                IrVal::Void
+            }
             HirExprKind::AtomicLoad { ptr } => self.lower_atomic_load(ptr, ty),
             HirExprKind::AtomicStore { ptr, val } => self.lower_atomic_store(ptr, val),
             HirExprKind::AtomicRmw { op, ptr, val } => self.lower_atomic_rmw(*op, ptr, val, ty),
@@ -1586,28 +1607,31 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 desired,
             } => self.lower_cmpxchg(ptr, expected, desired, ty),
             &HirExprKind::Call {
+                must_tail,
                 callee,
                 ref args,
                 at,
             } => {
-                let v = self.lower_direct_call(callee, args, ty, at);
+                let v = self.lower_direct_call(callee, args, ty, at, must_tail);
                 self.end_noreturn_call(v, ty, false)
             }
             &HirExprKind::CallExtern {
+                must_tail,
                 callee,
                 ref args,
                 at,
             } => {
-                let v = self.lower_extern_call(callee, args, ty, at);
+                let v = self.lower_extern_call(callee, args, ty, at, must_tail);
                 self.end_noreturn_call(v, ty, false)
             }
             HirExprKind::CallIndirect {
+                must_tail,
                 callee,
                 args,
                 fn_ty,
                 at,
             } => {
-                let v = self.lower_indirect_call(callee, args, (*fn_ty, ty), *at);
+                let v = self.lower_indirect_call(callee, args, (*fn_ty, ty), *at, *must_tail);
                 self.end_noreturn_call(v, ty, true)
             }
             HirExprKind::Block(blk) => self.lower_block(blk),
@@ -1815,15 +1839,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::ArrayInit { elems, sentinel } if in_place && array => {
                 self.array_init_at(elems, sentinel.as_deref(), ty, dst);
             }
-            HirExprKind::Splat(e) if in_place && array => {
+            HirExprKind::Splat { elem: e, sentinel } if in_place && array => {
                 let v = self.lower_expr(e);
                 if !self.terminated {
-                    self.splat_at(v, dst, ty);
+                    self.splat_at(v, dst, ty, sentinel.as_deref());
                 }
             }
             // As Zig's `opt_eu_base_ptr_init`, the optional is non-null and the
             // error union holds a payload before a literal is built in it.
-            HirExprKind::OptionalWrap(inner) if in_place && builds_in_place(inner) => {
+            HirExprKind::OptionalWrap(inner)
+                if in_place
+                    && builds_in_place(inner)
+                    && !self.types().optional_null_is_zero(inner.ty) =>
+            {
                 let foff = self.types().optional_flag_offset(inner.ty) as i64;
                 let faddr = self.b.binop_imm(BinOp::Add, dst, foff);
                 let one = self.b.imm(1);
@@ -1848,7 +1876,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Stores the element value `v` to every element of the array of type
     /// `ty` at `dst`.
-    fn splat_at(&mut self, v: IrVal, dst: ValueId, ty: TypeId) {
+    fn splat_at(&mut self, v: IrVal, dst: ValueId, ty: TypeId, sentinel: Option<&HirExpr>) {
         let TypeKind::Array(a) = self.types().get(ty).clone() else {
             return;
         };
@@ -1856,14 +1884,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if a.len as i64 * esz > 64 {
             let count = self.b.imm(a.len as i64);
             self.fill_elems(dst, count, v, a.child);
-            return;
+        } else {
+            for i in 0..a.len as i64 {
+                let eaddr = match i {
+                    0 => dst,
+                    _ => self.b.binop_imm(BinOp::Add, dst, i * esz),
+                };
+                self.copy_val_to_addr(v, eaddr, a.child);
+            }
         }
-        for i in 0..a.len as i64 {
-            let eaddr = match i {
-                0 => dst,
-                _ => self.b.binop_imm(BinOp::Add, dst, i * esz),
-            };
-            self.copy_val_to_addr(v, eaddr, a.child);
+        if let Some(end) = sentinel {
+            let at = self.b.binop_imm(BinOp::Add, dst, a.len as i64 * esz);
+            self.lower_into(end, at, a.child);
         }
     }
 
@@ -2206,6 +2238,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.neg(sv)
                 }
             }
+            HirUnaryOp::BitNot if ty == TypeId::BOOL => self.b.binop_imm(BinOp::Xor, sv, 1),
             HirUnaryOp::BitNot => {
                 let r = self.b.binop_imm(BinOp::Xor, sv, -1);
                 if let Some((signed, bits)) = self.types().int_info(ty) {
@@ -3212,7 +3245,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let ty = operands[0].ty;
         let handlers = &self.m.hir.panic_handlers.generic;
         if let Some(&fid) = handlers.get(&(PanicFn::SentinelMismatch, ty)) {
-            self.lower_direct_call(fid, operands, TypeId::NORETURN, operands[1].span.start);
+            self.lower_direct_call(
+                fid,
+                operands,
+                TypeId::NORETURN,
+                operands[1].span.start,
+                false,
+            );
             self.b.unreachable();
             return;
         }
@@ -3301,7 +3340,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return self.b.imm(1);
         };
         if self.types().optional_null_is_zero(child) {
-            let p = self.as_scalar(ov, opt_ty);
+            let p = if self.types().is_slice(child) {
+                let addr = self.as_addr(ov, opt_ty);
+                self.b.load(addr, self.m.ptr_load_kind())
+            } else {
+                self.as_scalar(ov, opt_ty)
+            };
             return self.b.binop_imm(BinOp::Ne, p, 0);
         }
         let addr = self.as_addr(ov, opt_ty);
@@ -3466,10 +3510,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.check_or_panic(out, PanicFn::IntegerPartOutOfBounds);
     }
 
-    /// Panics on a shift amount of `bits` or more, which only a width that
-    /// is not a power of two admits.
+    /// For a zero-bit operand the only legal shift amount is zero.
     fn check_shift_amount(&mut self, amount: ValueId, bits: u16) {
-        if self.safety && !bits.is_power_of_two() {
+        if self.safety && bits != 0 && !bits.is_power_of_two() {
             let out = self.b.binop_imm(BinOp::Uge, amount, i64::from(bits));
             self.check_or_panic(out, PanicFn::ShiftRhsTooBig);
         }
@@ -4784,16 +4827,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         abi: &AbiSig,
         args: &[HirExpr],
         ret_ty: TypeId,
+        must_tail: bool,
     ) -> (Vec<ValueId>, Vec<Option<u32>>, Option<i64>) {
         let mut call_args = Vec::new();
         let mut arg_agg_indices = Vec::new();
         let mut out_slot = None;
 
         if abi.ret_abi.is_out_ptr() {
-            let slot = self.alloc_temp_slot(ret_ty);
-            call_args.push(self.b.local_addr(slot));
+            if must_tail {
+                call_args.push(self.incoming[0].expect("indirect result pointer"));
+            } else {
+                let slot = self.alloc_temp_slot(ret_ty);
+                call_args.push(self.b.local_addr(slot));
+                out_slot = Some(slot);
+            }
             arg_agg_indices.push(None);
-            out_slot = Some(slot);
         }
 
         let shift = usize::from(abi.ret_abi.is_out_ptr());
@@ -4806,6 +4854,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let v = self.lower_expr(arg);
             self.push_call_arg(abi, aidx, v, arg.ty, &mut call_args, &mut arg_agg_indices);
             aidx += 1;
+        }
+        if must_tail {
+            // A by-reference aggregate must survive the epilogue. Reuse the
+            // private copy supplied by our caller, after every argument has
+            // been evaluated and copied so even swaps read the old values.
+            let mut i = shift;
+            for arg in args {
+                if self.types().is_zero_sized(arg.ty) {
+                    continue;
+                }
+                if self.types().is_aggregate(arg.ty) && arg_agg_indices[i].is_none() {
+                    let dst = self.incoming[i].expect("by-reference parameter");
+                    let size = self.types().size_of(arg.ty) as i64;
+                    let align = self.types().align_of(arg.ty).max(1) as u32;
+                    self.b.mcpy(dst, call_args[i], size, align);
+                    call_args[i] = dst;
+                }
+                i += 1;
+            }
         }
         (call_args, arg_agg_indices, out_slot)
     }
@@ -4854,6 +4921,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         arg_agg_indices: Vec<Option<u32>>,
         out_slot: Option<i64>,
         ret_ty: TypeId,
+        must_tail: bool,
     ) -> IrVal {
         self.b.set_call_arg_widths(call_v, abi.widths);
         if !abi.extra_widths.is_empty() {
@@ -4865,6 +4933,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if arg_agg_indices.iter().any(Option::is_some) {
             self.b.set_call_arg_aggs(call_v, arg_agg_indices);
+        }
+        // A required tail call returns the ABI value directly, before
+        // conversions from the carrier register into Zig's value representation.
+        if must_tail {
+            self.b.set_must_tail(call_v);
+            if self.types().is_zero_sized(ret_ty) {
+                self.b.return_none();
+            } else {
+                self.b.return_(call_v);
+            }
+            self.terminated = true;
+            return IrVal::Void;
         }
         if let Some(os) = out_slot {
             self.b.set_call_out_slot(call_v, os);
@@ -4992,10 +5072,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         args: &[HirExpr],
         ret_ty: TypeId,
         at: u32,
+        must_tail: bool,
     ) -> IrVal {
         let target_pc = self.m.fn_ent_pcs[&callee];
-        let abi = self.m.fn_abis[&callee].clone();
-        let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
+        let f = &self.m.hir.fns[callee.0 as usize];
+        let sig = &self.m.fn_abis[&callee];
+        let (abi, fixed) = if f.is_varargs {
+            let params: Vec<_> = f.params.iter().map(|&(_, ty)| ty).collect();
+            let abi = self.variadic_call_abi(&params, args, ret_ty, sig.conv);
+            let fixed = self.fixed_call_args(&params, &abi);
+            (abi, Some(fixed))
+        } else {
+            (sig.clone(), None)
+        };
+        let (call_args, agg_indices, out_slot) =
+            self.prepare_call_args(&abi, args, ret_ty, must_tail);
         self.set_src_at(at);
         let n = call_args.len();
         let call_v = self.b.call(
@@ -5006,7 +5097,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             abi.fp_mask.clone(),
             abi.conv,
         );
-        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
+        if let Some(n) = fixed {
+            self.b.set_call_variadic(call_v, n);
+        }
+        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty, must_tail)
     }
 
     fn lower_extern_call(
@@ -5015,6 +5109,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         args: &[HirExpr],
         ret_ty: TypeId,
         at: u32,
+        must_tail: bool,
     ) -> IrVal {
         let ef = &self.m.hir.extern_fns[callee.0 as usize];
         let conv = super::codegen_conv(ef.callconv);
@@ -5022,7 +5117,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             true => self.variadic_call_abi(&ef.params.clone(), args, ret_ty, conv),
             false => self.m.extern_fn_abis[&callee].clone(),
         };
-        let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
+        let (call_args, agg_indices, out_slot) =
+            self.prepare_call_args(&abi, args, ret_ty, must_tail);
         self.set_src_at(at);
         let ef = &self.m.hir.extern_fns[callee.0 as usize];
         let variadic = ef.is_varargs;
@@ -5038,7 +5134,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if variadic {
             self.b.set_call_variadic(call_v, fixed);
         }
-        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
+        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty, must_tail)
     }
 
     /// The count of a call's arguments that its parameters `params` name:
@@ -5064,24 +5160,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             .chain(extra.iter().map(|a| a.ty))
             .collect();
         let mut abi = compute_abi_sig(self.types(), self.m.target, conv, &all, ret_ty);
+        abi.variadic(self.m.target);
         if self.m.target.is_wasm() {
-            let shift = usize::from(abi.ret_abi.is_out_ptr());
-            let mut pos = shift;
-            for (i, &ty) in all.iter().enumerate() {
+            // Keep by-reference aggregates as pointers. Only narrow scalar
+            // slots need widening in the variadic buffer.
+            let mut pos = self.fixed_call_args(params, &abi);
+            for arg in extra {
+                let ty = arg.ty;
                 if self.types().is_zero_sized(ty) {
                     continue;
                 }
-                if i >= params.len() {
-                    if self.types().is_aggregate(ty) {
-                        abi.param_agg_descs[pos] =
-                            Some(super::abi::build_agg_desc(self.types(), self.m.target, ty));
-                    } else if self.types().float_bits(ty).is_none() && self.types().size_of(ty) < 4
-                    {
-                        if pos < 64 {
-                            abi.widths.set(pos, 4);
-                        } else if let Some(slot) = abi.extra_widths.get_mut(pos - 64) {
-                            *slot = 4;
-                        }
+                if !self.types().is_aggregate(ty)
+                    && self.types().float_bits(ty).is_none()
+                    && self.types().size_of(ty) < 4
+                {
+                    if pos < 64 {
+                        abi.widths.set(pos, 4);
+                    } else if let Some(slot) = abi.extra_widths.get_mut(pos - 64) {
+                        *slot = 4;
                     }
                 }
                 pos += 1;
@@ -5096,6 +5192,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         args: &[HirExpr],
         (fn_ty, ret_ty): (TypeId, TypeId),
         at: u32,
+        must_tail: bool,
     ) -> IrVal {
         let cv = self.lower_expr(callee);
         let target = self.as_scalar(cv, callee.ty);
@@ -5108,7 +5205,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             true => self.variadic_call_abi(&param_tys, args, ret_ty, conv),
             false => compute_abi_sig(self.types(), self.m.target, conv, &param_tys, ret_ty),
         };
-        let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
+        let (call_args, agg_indices, out_slot) =
+            self.prepare_call_args(&abi, args, ret_ty, must_tail);
         self.set_src_at(at);
         let fixed = self.fixed_call_args(&param_tys, &abi);
         let call_v = self.b.call_indirect(
@@ -5123,7 +5221,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if is_varargs {
             self.b.set_call_variadic(call_v, fixed);
         }
-        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
+        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty, must_tail)
     }
 
     fn lower_if(
@@ -5745,7 +5843,9 @@ enum IntWords {
 /// array literal, a splat, or one in an optional or an error union.
 fn builds_in_place(e: &HirExpr) -> bool {
     match &e.kind {
-        HirExprKind::StructInit(_) | HirExprKind::ArrayInit { .. } | HirExprKind::Splat(_) => true,
+        HirExprKind::StructInit(_) | HirExprKind::ArrayInit { .. } | HirExprKind::Splat { .. } => {
+            true
+        }
         HirExprKind::OptionalWrap(inner) | HirExprKind::ErrorUnionOk(inner) => {
             builds_in_place(inner)
         }

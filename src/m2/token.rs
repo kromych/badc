@@ -118,7 +118,7 @@ pub enum TokenKind {
     // Identifiers and literals
     Ident,
     IntLit { value: u128, radix: IntRadix },
-    RealLit(f64),
+    RealLit(crate::badc_codegen::softfloat::F128),
     CharLit(u32),
     StringLit(QuoteKind),
 

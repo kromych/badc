@@ -183,6 +183,28 @@ pub fn main() u8 {
 }
 
 #[test]
+fn zig_test_reports_failures_across_the_whole_suite() {
+    let dir = TempDir::new("badc-cli-zig-test-errors");
+    let src = dir.join("suite.zig");
+    let cases: String = (0..40)
+        .map(|i| format!("test \"case {i}\" {{ @compileError(\"case_{i}_failed\"); }}\n"))
+        .collect();
+    std::fs::write(&src, cases).unwrap();
+    let out = badc()
+        .arg("--zig-test")
+        .arg(&src)
+        .arg("-o")
+        .arg(exe_path(&dir, "suite"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for i in 0..40 {
+        assert!(stderr.contains(&format!("case_{i}_failed")), "{stderr}");
+    }
+}
+
+#[test]
 fn zig_test_runner_and_filter() {
     let dir = TempDir::new("badc-cli-zig-test");
     let src = dir.join("suite.zig");
@@ -1377,8 +1399,6 @@ pub fn main() u8 {
 /// `@extern` with `.is_thread_local` reaches the executing thread's copy of
 /// the thread-local variable it names.
 #[test]
-// TODO(#3375): an exported thread-local variable links for Windows.
-#[cfg(not(windows))]
 fn zig_extern_reaches_a_threadlocal_variable() {
     let dir = TempDir::new("badc-cli-zig-extern-tls");
     let src = dir.join("prog.zig");
@@ -1410,6 +1430,54 @@ pub fn main() u8 {
         );
         let run = Command::new(&bin).output().unwrap();
         assert_eq!(run.status.code(), Some(8), "exit status ({tag})");
+    }
+}
+
+/// A thread-local definition satisfies an export and a second unit's
+/// reference even though a PE export directory cannot hold its address.
+#[test]
+fn zig_threadlocal_export_links_across_units() {
+    let dir = TempDir::new("badc-cli-zig-tls-export");
+    let (src, reader) = (dir.join("prog.zig"), dir.join("read.c"));
+    std::fs::write(
+        &src,
+        "export threadlocal var tl: u32 = 5;\n\
+         extern fn read_tls() c_uint;\n\
+         pub fn main() u8 { return @intCast(read_tls()); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &reader,
+        "extern _Thread_local unsigned tl;\nunsigned read_tls(void) { return tl; }\n",
+    )
+    .unwrap();
+    for target in ["windows-x64", "windows-arm64", "host"] {
+        let mut cmd = badc();
+        if target != "host" {
+            cmd.args(["--target", target]);
+        }
+        let bin = exe_path(&dir, target);
+        let out = cmd
+            .arg(&src)
+            .arg(&reader)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if target == "host" {
+            assert_eq!(Command::new(&bin).status().unwrap().code(), Some(5));
+        } else {
+            let image = std::fs::read(&bin).unwrap();
+            let word = |at| u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+            let directories = word(0x3c) as usize + 24 + 112;
+            assert_eq!(word(directories), 0, "{target}: exported a TLS address");
+            assert_ne!(word(directories + 9 * 8), 0, "{target}: no TLS directory");
+        }
     }
 }
 

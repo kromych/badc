@@ -1,6 +1,7 @@
 //! Semantic analyzer, lazy declaration resolver, comptime evaluator, and
 //! monomorphizing HIR builder for Zig.
 
+mod atomic;
 pub mod body;
 pub mod builtins;
 pub mod comptime_val;
@@ -161,6 +162,20 @@ pub(crate) struct EvalSite {
     pub span: Span,
 }
 
+/// The address of a typed declaration can be taken before its value is known.
+#[derive(Clone, Copy)]
+enum InitAddress {
+    Constant {
+        ty: TypeId,
+        align: Option<u64>,
+    },
+    Variable {
+        ty: TypeId,
+        align: Option<u64>,
+        id: Option<GlobalId>,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub enum DeclBinding {
     Comptime(TypedComptime),
@@ -179,13 +194,10 @@ pub enum DeclBinding {
 impl DeclBinding {
     /// The function a declaration names: a function declaration, or a
     /// constant whose value is a function (`pub const f = other.f;`).
-    pub fn fn_template(&self) -> Option<&FnTemplateKey> {
+    pub fn fn_template(&self, types: &TypeTable) -> Option<&FnTemplateKey> {
         match self {
-            DeclBinding::FnTemplate(key)
-            | DeclBinding::Comptime(TypedComptime {
-                val: ComptimeVal::FnTemplate(key),
-                ..
-            }) => Some(key),
+            DeclBinding::FnTemplate(key) => Some(key),
+            DeclBinding::Comptime(cv) => cv.fn_template(types),
             _ => None,
         }
     }
@@ -315,6 +327,7 @@ pub struct Sema {
     pub const_slice_globals: BTreeMap<(TypeId, ComptimeKey), GlobalId>,
     /// The constant slot of each container-level constant whose address is taken.
     decl_const_slots: BTreeMap<(ContainerId, String), u32>,
+    initializing: BTreeMap<(ContainerId, String), InitAddress>,
     pub diagnostics: Vec<ZigError>,
     /// Errors raised, including those a failed analysis unit does not report.
     pub reports: usize,
@@ -467,6 +480,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         extern_globals: BTreeMap::new(),
         const_slice_globals: BTreeMap::new(),
         decl_const_slots: BTreeMap::new(),
+        initializing: BTreeMap::new(),
         diagnostics: Vec::new(),
         reports: 0,
         unit_failed: None,
@@ -569,6 +583,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
     }
 
     sema.fill_test_functions();
+    sema.select_weak_exports();
 
     // Zig fails a build that analyzed a `@compileLog`, at the first one,
     // with what each printed.
@@ -580,7 +595,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
             "found compile log statement\n\nCompile Log Output:\n{}",
             out.join("\n")
         );
-        sema.diagnostics.truncate(31);
+        sema.diagnostics.truncate(sema.diagnostic_limit() - 1);
         sema.err(file, span, msg);
     }
     if !sema.diagnostics.is_empty() {
@@ -865,6 +880,16 @@ impl Sema {
         }
     }
 
+    // Each independent test can fail. Keep its diagnostic even when an
+    // earlier file has already exhausted a single program's allowance.
+    fn diagnostic_limit(&self) -> usize {
+        if self.config.test_mode {
+            usize::MAX
+        } else {
+            32
+        }
+    }
+
     pub fn err(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
         self.reports += 1;
         match self.unit_failed {
@@ -872,7 +897,7 @@ impl Sema {
             Some(false) => self.unit_failed = Some(true),
             None => {}
         }
-        if self.diagnostics.len() < 32 {
+        if self.diagnostics.len() < self.diagnostic_limit() {
             let mut e = ZigError::new(Phase::Sema, span, msg);
             if let Some(f) = self.files.get(file.0 as usize) {
                 e = e.with_file(f.path.clone());
@@ -910,7 +935,7 @@ impl Sema {
     /// takes back as the file is analyzed once.
     fn err_astgen(&mut self, file: FileId, e: ZigError) {
         self.reports += 1;
-        if self.diagnostics.len() < 32 {
+        if self.diagnostics.len() < self.diagnostic_limit() {
             let path = self.files[file.0 as usize].path.clone();
             let mut e = e.with_file(path.clone());
             for n in &mut e.notes {
@@ -1319,15 +1344,11 @@ impl Sema {
         }))
     }
 
-    /// The pointee of a single-item pointer as an array, as Zig's
-    /// `typeIsArrayLike`: a tuple's length and the type all its fields share,
-    /// with `noreturn` for the empty tuple, whose pointer joins any element.
-    fn tuple_array_like(&mut self, p: &PtrTypeInfo) -> Option<(u64, TypeId)> {
-        if p.size != PtrSize::One {
-            return None;
-        }
-        self.ensure_fields(p.child);
-        let TypeKind::Struct(s) = self.types.get(p.child) else {
+    /// The length and common element of a homogeneous tuple, as Zig's
+    /// `typeIsArrayLike`. The empty tuple can coerce to any element type.
+    fn tuple_array_like(&mut self, ty: TypeId) -> Option<(u64, TypeId)> {
+        self.ensure_fields(ty);
+        let TypeKind::Struct(s) = self.types.get(ty) else {
             return None;
         };
         let first = match s.fields.first() {
@@ -1343,7 +1364,11 @@ impl Sema {
     /// array of a shared length, else a slice, or a many-item pointer with
     /// one.
     fn peer_tuple_ptr(&mut self, pa: &PtrTypeInfo, pb: &PtrTypeInfo) -> Option<TypeId> {
-        let (ta, tb) = (self.tuple_array_like(pa), self.tuple_array_like(pb));
+        let mut tuple = |p: &PtrTypeInfo| match p.size {
+            PtrSize::One => self.tuple_array_like(p.child),
+            _ => None,
+        };
+        let (ta, tb) = (tuple(pa), tuple(pb));
         if ta.is_none() && tb.is_none() {
             return None;
         }
@@ -1753,7 +1778,11 @@ impl Sema {
                 let tag_ty = (einfo.backing_ty != TypeId::VOID).then_some(einfo.backing_ty);
                 let fields = self.tag_values(file, cid, tag_ty, &defs);
                 if einfo.backing_ty == TypeId::VOID {
-                    einfo.backing_ty = self.types.enum_backing_for_count(fields.len());
+                    einfo.backing_ty = if fields.is_empty() && !einfo.non_exhaustive {
+                        TypeId::NORETURN
+                    } else {
+                        self.types.enum_backing_for_count(fields.len())
+                    };
                 }
                 einfo.fields = fields;
                 *self.types.get_mut(ty) = TypeKind::Enum(einfo);
@@ -1938,7 +1967,20 @@ impl Sema {
                 // The use may be in another file: the report is at the
                 // declaration.
                 let file = self.containers[cid.0 as usize].file;
-                let span = self.files[file.0 as usize].ast.decl(decl_id).span;
+                let decl = self.files[file.0 as usize].ast.decl(decl_id);
+                // A container's identity precedes its tag type, which may name
+                // a declaration in the container being defined.
+                if let DeclKind::Var(v) = &decl.kind
+                    && v.is_const
+                    && let Some(expr) = v.init
+                    && let Some(&ty) = self.container_memo.get(&(file, cid, expr, Vec::new()))
+                {
+                    return Some(DeclBinding::Comptime(TypedComptime::new(
+                        TypeId::TYPE,
+                        ComptimeVal::Type(ty),
+                    )));
+                }
+                let span = decl.span;
                 self.err(
                     file,
                     span,
@@ -1957,6 +1999,9 @@ impl Sema {
                 b
             });
             self.containers[cid.0 as usize].resolving.remove(name);
+            if !self.initializing.is_empty() {
+                self.initializing.remove(&(cid, name.into()));
+            }
             match binding {
                 Some(ref b) => {
                     let resolved = &mut self.containers[cid.0 as usize].resolved;
@@ -2020,7 +2065,7 @@ impl Sema {
     pub fn declaring_container(&mut self, cid: ContainerId, name: &str) -> Option<ContainerId> {
         let mut cur = Some(cid);
         while let Some(c) = cur {
-            if self.resolve_container_decl(c, name).is_some() {
+            if self.container_has_decl(c, name) {
                 return Some(c);
             }
             if self.containers[c.0 as usize].captured.contains_key(name) {
@@ -2127,12 +2172,17 @@ impl Sema {
                     let id = if let Some(&existing) = self.extern_fn_by_link.get(&fname) {
                         existing
                     } else {
+                        let align = fdecl
+                            .proto
+                            .align
+                            .and_then(|e| self.resolve_align(file, cid, &BTreeMap::new(), e));
                         let id = ExternFnId(self.hir_extern_fns.len() as u32);
                         self.hir_extern_fns.push(HirExternFn {
                             id,
                             name: fname.clone(),
                             link_name: fname.clone(),
                             extern_lib: fdecl.proto.extern_lib.clone(),
+                            align,
                             sym: Default::default(),
                             params,
                             ret,
@@ -2148,6 +2198,7 @@ impl Sema {
                         file,
                         container: cid,
                         decl: decl_id,
+                        signature: None,
                     }))
                 }
             }
@@ -2171,24 +2222,7 @@ impl Sema {
                         }
                         return None;
                     };
-                    let id = GlobalId(self.hir_globals.len() as u32);
-                    self.hir_globals.push(HirGlobal {
-                        id,
-                        name: vdecl.name.clone(),
-                        link_name: vdecl.name.clone(),
-                        ty,
-                        is_const: vdecl.is_const,
-                        is_threadlocal: vdecl.is_threadlocal,
-                        is_extern: true,
-                        extern_lib: vdecl.extern_lib.clone(),
-                        is_exported: false,
-                        sym: Default::default(),
-                        is_anon: false,
-                        align,
-                        init: HirGlobalInit::Zero,
-                        file,
-                        span: vdecl.span,
-                    });
+                    let id = self.new_variable(file, &vdecl, ty, align);
                     return Some(DeclBinding::Global {
                         id,
                         ty,
@@ -2196,7 +2230,22 @@ impl Sema {
                     });
                 }
 
-                if vdecl.is_const && vdecl.linkage != LinkageKind::Export && !vdecl.is_threadlocal {
+                let constant =
+                    vdecl.is_const && vdecl.linkage != LinkageKind::Export && !vdecl.is_threadlocal;
+                let key = (cid, vdecl.name.clone());
+                if let Some(ty) = explicit_ty {
+                    let place = if constant {
+                        InitAddress::Constant { ty, align }
+                    } else {
+                        InitAddress::Variable {
+                            ty,
+                            align,
+                            id: None,
+                        }
+                    };
+                    self.initializing.insert(key.clone(), place);
+                }
+                if constant {
                     // Container-level `const`: evaluate at comptime
                     if let Some(init_expr) = vdecl.init {
                         let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
@@ -2214,6 +2263,18 @@ impl Sema {
                         }
                         let final_ty = explicit_ty.unwrap_or(cv.ty);
                         let coerced = self.coerce_comptime(file, vdecl.span, cv, final_ty);
+                        if let Some(&slot) = self.decl_const_slots.get(&key) {
+                            self.heap.finish_const(slot, coerced.val.clone());
+                            if let Some(id) = self.heap.const_global(slot) {
+                                self.set_const_init(id, &coerced.val, file, vdecl.span);
+                            }
+                        }
+                        // A container-level function alias names the original
+                        // declaration after checking the initializer.
+                        if let ComptimeVal::FnTemplate(mut key) = coerced.val {
+                            key.signature = None;
+                            return Some(DeclBinding::FnTemplate(key));
+                        }
                         // The stated alignment is that of the declaration's
                         // object, which its address points to.
                         if let Some(a) = align
@@ -2251,10 +2312,33 @@ impl Sema {
                             "unable to evaluate comptime expression",
                         );
                     }
-                    // No global stands for a failed initializer, so a later
-                    // resolution reports the failure again.
                     let cv = cv?;
                     let ty = explicit_ty.unwrap_or(cv.ty);
+                    if vdecl.is_const
+                        && vdecl.linkage == LinkageKind::Export
+                        && !vdecl.is_threadlocal
+                        && matches!(self.types.get(ty), TypeKind::Fn(_))
+                    {
+                        if !self.check_export_type(file, vdecl.span, ty) {
+                            return None;
+                        }
+                        let value = self.coerce_comptime(file, vdecl.span, cv, ty);
+                        let target = self.export_definition(file, vdecl.span, &value.val)?;
+                        let section = vdecl.linksection.and_then(|e| {
+                            self.link_section((file, cid), &BTreeMap::new(), e, true)
+                        });
+                        self.register_export(
+                            file,
+                            vdecl.span,
+                            target,
+                            vdecl.name,
+                            HirSymbolOptions {
+                                section,
+                                ..Default::default()
+                            },
+                        );
+                        return Some(DeclBinding::Comptime(value));
+                    }
                     if self.comptime_only(ty) {
                         if vdecl.is_const {
                             let name = self.types.type_name(ty);
@@ -2270,32 +2354,13 @@ impl Sema {
                 };
                 let section = (vdecl.linksection)
                     .and_then(|e| self.link_section((file, cid), &BTreeMap::new(), e, false));
-                let id = GlobalId(self.hir_globals.len() as u32);
-                let link_name = if vdecl.linkage == LinkageKind::Export {
-                    vdecl.name.clone()
-                } else {
-                    format!("__zig_g{}_{}", id.0, vdecl.name)
+                let id = match self.initializing.get(&key) {
+                    Some(InitAddress::Variable { id: Some(id), .. }) => *id,
+                    _ => self.new_variable(file, &vdecl, ty, align),
                 };
-                self.hir_globals.push(HirGlobal {
-                    id,
-                    name: vdecl.name.clone(),
-                    link_name,
-                    ty,
-                    is_const: vdecl.is_const,
-                    is_threadlocal: vdecl.is_threadlocal,
-                    is_extern: false,
-                    extern_lib: None,
-                    is_exported: vdecl.linkage == LinkageKind::Export,
-                    sym: HirSymbolOptions {
-                        section,
-                        ..Default::default()
-                    },
-                    is_anon: false,
-                    align,
-                    init,
-                    file,
-                    span: vdecl.span,
-                });
+                let global = &mut self.hir_globals[id.0 as usize];
+                global.init = init;
+                global.sym.section = section;
                 Some(DeclBinding::Global {
                     id,
                     ty,
@@ -2303,6 +2368,77 @@ impl Sema {
                 })
             }
         }
+    }
+
+    fn new_variable(
+        &mut self,
+        file: FileId,
+        vdecl: &VarDecl,
+        ty: TypeId,
+        align: Option<u64>,
+    ) -> GlobalId {
+        let id = GlobalId(self.hir_globals.len() as u32);
+        let is_extern = vdecl.linkage == LinkageKind::Extern;
+        let is_exported = vdecl.linkage == LinkageKind::Export;
+        let link_name = if is_extern || is_exported {
+            vdecl.name.clone()
+        } else {
+            format!("__zig_g{}_{}", id.0, vdecl.name)
+        };
+        self.hir_globals.push(HirGlobal {
+            id,
+            name: vdecl.name.clone(),
+            link_name,
+            ty,
+            is_const: vdecl.is_const,
+            is_threadlocal: vdecl.is_threadlocal,
+            is_extern,
+            extern_lib: vdecl.extern_lib.clone(),
+            is_exported,
+            sym: Default::default(),
+            is_anon: false,
+            align,
+            init: HirGlobalInit::Zero,
+            file,
+            span: vdecl.span,
+        });
+        id
+    }
+
+    fn global_place(&mut self, cid: ContainerId, name: &str) -> Option<DeclBinding> {
+        if self.containers[cid.0 as usize].resolving.contains(name) {
+            let key = (cid, name.into());
+            if let Some(InitAddress::Variable { ty, align, id }) =
+                self.initializing.get(&key).copied()
+            {
+                let id = match id {
+                    Some(id) => id,
+                    None => {
+                        let container = &self.containers[cid.0 as usize];
+                        let file = container.file;
+                        let (decl, _) = *container.decls_by_name.get(name)?;
+                        let DeclKind::Var(v) =
+                            self.files[file.0 as usize].ast.decl(decl).kind.clone()
+                        else {
+                            return None;
+                        };
+                        let id = self.new_variable(file, &v, ty, align);
+                        self.initializing.insert(
+                            key,
+                            InitAddress::Variable {
+                                ty,
+                                align,
+                                id: Some(id),
+                            },
+                        );
+                        id
+                    }
+                };
+                let is_const = self.hir_globals[id.0 as usize].is_const;
+                return Some(DeclBinding::Global { id, ty, is_const });
+            }
+        }
+        self.resolve_container_decl(cid, name)
     }
 
     fn analyze_container_exports(&mut self, cid: ContainerId) {
@@ -2317,6 +2453,7 @@ impl Sema {
                             file,
                             container: cid,
                             decl: did,
+                            signature: None,
                         };
                         let _ = self.instantiate_fn(&key, &[], CallSite::root(file, f.span));
                     }
@@ -2451,6 +2588,7 @@ impl Sema {
             sym: Default::default(),
             align: None,
             is_noinline: false,
+            is_varargs: false,
             callconv: CallConvKind::Auto,
             stack_align: None,
             params: Vec::new(),
@@ -2481,6 +2619,19 @@ impl Sema {
         self.hir_tests.push(HirTest { name, fqn, fn_id });
     }
 
+    fn field_uses_open_decl(&self, cid: ContainerId) -> bool {
+        let owner = &self.containers[cid.0 as usize];
+        if owner.fields_resolved || owner.resolving.is_empty() {
+            return false;
+        }
+        let ast = &self.files[owner.file.0 as usize].ast;
+        let names: Vec<_> = owner.resolving.iter().map(String::as_str).collect();
+        owner.members.iter().any(|m| match m {
+            ContainerMember::Field(f) => f.ty.is_some_and(|e| ast.mentions(e, &names)),
+            _ => false,
+        })
+    }
+
     /// The type of a function with prototype `proto`. A parameter declared
     /// `anytype` or whose type names an earlier parameter, and a return type
     /// that names a parameter, are [`TypeId::GENERIC`], as Zig decides them
@@ -2509,7 +2660,7 @@ impl Sema {
                 ParamType::Expr(e) => self.eval_type_expr(file, cid, env, e)?,
                 ParamType::Anytype => TypeId::GENERIC,
             };
-            if i < 32 && (p.is_comptime || pt != TypeId::GENERIC && self.comptime_only(pt)) {
+            if i < 32 && p.is_comptime {
                 comptime_params |= 1 << i;
             }
             if i < 32 && p.is_noalias {
@@ -2518,7 +2669,15 @@ impl Sema {
             params.push(pt);
         }
         let all: Vec<&str> = names.iter().map(String::as_str).collect();
-        let generic = comptime_params != 0 || params.contains(&TypeId::GENERIC);
+        // A function pointer field can take its own container by value
+        // without requiring its layout to be resolved here.
+        let generic = comptime_params != 0
+            || params.iter().any(|&t| {
+                let owner = key.is_none()
+                    && self.types.container_id_of(t) == Some(cid)
+                    && self.field_uses_open_decl(cid);
+                !owner && self.comptime_only(t)
+            });
         let inferred = match key {
             Some(k) if !generic && self.infers_error_set(file, proto.ret_ty) => {
                 let args: Vec<_> = params.iter().map(|&t| (t, None)).collect();
@@ -2534,8 +2693,11 @@ impl Sema {
         } else {
             self.eval_return_type(file, cid, env, proto.ret_ty, inferred)?
         };
-        let (cc, stack_align) =
-            self.eval_callconv(file, cid, env, proto.callconv, proto.linkage)?;
+        let (cc, stack_align) = if proto.is_inline {
+            (CallConvKind::Inline, None)
+        } else {
+            self.eval_callconv(file, cid, env, proto.callconv, proto.linkage)?
+        };
         Some(self.types.intern_fn(FnTypeInfo {
             params,
             ret,
@@ -2584,7 +2746,8 @@ impl Sema {
     /// The call `@call(modifier, callee, tuple)` stands for: `callee` applied
     /// to a tuple literal's fields, or to the `len` fields of `tuple` or, with
     /// `bound`, of the tuple named `CALL_ARGS`. Under `.compile_time` the call
-    /// is `comptime`, and under `.always_tail` it returns from the caller.
+    /// is `comptime`. The runtime checker applies `.always_tail` to the
+    /// resolved call, when the function's signature is known.
     /// `at` is the offset of the `@call` token, the call's debug position.
     pub(crate) fn call_builtin_node(
         &mut self,
@@ -2621,10 +2784,10 @@ impl Sema {
             args: elems,
             lparen: at,
         });
-        let node = match modifier {
-            CallModifier::CompileTime => alloc(ExprKind::Comptime(call)),
-            CallModifier::AlwaysTail => alloc(ExprKind::Return(Some(call))),
-            _ => call,
+        let node = if modifier == CallModifier::CompileTime {
+            alloc(ExprKind::Comptime(call))
+        } else {
+            call
         };
         match modifier {
             CallModifier::AlwaysInline => self.call_inline.insert((file, call), true),
@@ -2635,94 +2798,16 @@ impl Sema {
         node
     }
 
-    /// Whether a value of `src` never coerces to `dst` by their kinds, as
-    /// Zig's `coerceExtra` has no rule between them: `bool`, numbers,
-    /// enums, enum literals, optionals, arrays, unions, pointers other than
-    /// C pointers and structs other than tuples. A value coerces to an
-    /// optional of its type, an enum literal to an enum or a union, and an
-    /// enum and a tagged union to each other.
-    pub fn kinds_never_coerce(&self, src: TypeId, dst: TypeId) -> bool {
-        #[derive(PartialEq, Clone, Copy)]
-        enum Kind {
-            Bool,
-            Number,
-            Enum,
-            EnumLiteral,
-            Optional,
-            Array,
-            Union,
-            Pointer,
-            Struct,
-            Other,
-        }
-        let kind = |t: TypeId| match self.types.get(t) {
-            TypeKind::Bool => Kind::Bool,
-            TypeKind::Int { .. }
-            | TypeKind::ComptimeInt
-            | TypeKind::Float { .. }
-            | TypeKind::ComptimeFloat => Kind::Number,
-            TypeKind::Enum(_) => Kind::Enum,
-            TypeKind::EnumLiteral => Kind::EnumLiteral,
-            TypeKind::Optional(_) => Kind::Optional,
-            TypeKind::Array(_) => Kind::Array,
-            TypeKind::Union(_) => Kind::Union,
-            TypeKind::Pointer(p) if p.size != PtrSize::C => Kind::Pointer,
-            TypeKind::Struct(s) if !s.is_tuple => Kind::Struct,
-            _ => Kind::Other,
-        };
-        match (kind(src), kind(dst)) {
-            (Kind::Struct, Kind::Struct) => src != dst,
-            (s, d) if s == d => false,
-            (Kind::Other, _) | (_, Kind::Other) | (_, Kind::Optional) => false,
-            (Kind::EnumLiteral, Kind::Enum | Kind::Union) => false,
-            (Kind::Enum, Kind::Union) | (Kind::Union, Kind::Enum) => false,
-            _ => true,
-        }
-    }
-
-    /// Whether `{}` coerces to `dst`: `void`, or an optional or error union
-    /// of a type it coerces to.
-    pub fn void_coerces(&self, dst: TypeId) -> bool {
-        match self.types.get(dst) {
-            TypeKind::Void | TypeKind::Generic => true,
-            TypeKind::Optional(p) | TypeKind::ErrorUnion { payload: p, .. } => {
-                self.void_coerces(*p)
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether a run-time value of the numeric type `src` coerces to `dst`:
-    /// an integer to an integer type holding all its values or to a float
-    /// whose significand holds its precision, a float to a float at least as
-    /// wide, never a float to an integer, as Zig's `coerceExtra`.
-    pub fn runtime_coerces(&self, src: TypeId, dst: TypeId) -> bool {
-        let t = &self.types;
-        match (
-            t.int_info(src),
-            t.int_info(dst),
-            t.float_bits(src),
-            t.float_bits(dst),
-        ) {
-            (Some((ss, sb)), Some((ds, db)), _, _) => (ss == ds && db >= sb) || (ds && db > sb),
-            (Some((ss, sb)), _, _, Some(db)) => {
-                let significand = match db {
-                    16 => 11,
-                    32 => 24,
-                    64 => 53,
-                    80 => 64,
-                    _ => 113,
-                };
-                sb - u16::from(ss) <= significand
-            }
-            (_, Some(_), Some(_), _) => false,
-            (_, _, Some(sb), Some(db)) => db >= sb,
-            _ => true,
-        }
-    }
-
     /// Reports the coercion of a `src` value to `dst` that Zig rejects.
     pub fn err_coercion(&mut self, file: FileId, span: Span, src: TypeId, dst: TypeId) {
+        // The implicit address of a function is the pointer being coerced.
+        let src = if matches!(self.types.get(src), TypeKind::Fn(_))
+            && matches!(self.types.get(dst), TypeKind::Pointer(_))
+        {
+            self.types.intern_one_ptr(src, true)
+        } else {
+            src
+        };
         let (d, s) = (self.types.type_name(dst), self.types.type_name(src));
         self.err(file, span, format!("expected type `{d}`, found `{s}`"));
     }
@@ -2772,16 +2857,25 @@ impl Sema {
     /// The type of `&f`: `*const fn ...`, aligned as `f` declares.
     pub fn fn_ptr_type(&mut self, fid: FnId) -> TypeId {
         let child = self.instance_fn_type(fid);
-        self.types.intern_ptr(PtrTypeInfo {
-            size: PtrSize::One,
-            is_const: true,
-            is_volatile: false,
-            is_allowzero: false,
-            align: self.hir_fns[fid.0 as usize].align.map(|a| a as u32),
-            sentinel: None,
+        self.types.place_ptr(
             child,
-            packed: None,
-        })
+            PlaceAttrs {
+                is_const: true,
+                align: self.hir_fns[fid.0 as usize].align,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn extern_fn_ptr_type(&mut self, id: ExternFnId, child: TypeId) -> TypeId {
+        self.types.place_ptr(
+            child,
+            PlaceAttrs {
+                is_const: true,
+                align: self.hir_extern_fns[id.0 as usize].align,
+                ..Default::default()
+            },
+        )
     }
 
     /// The function type of instance `fid`.
@@ -3029,6 +3123,18 @@ impl Sema {
         let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
             return None;
         };
+        let names: Vec<_> = fdecl
+            .proto
+            .params
+            .iter()
+            .filter_map(|p| p.name.as_deref())
+            .collect();
+        if self.files[key.file.0 as usize]
+            .ast
+            .mentions(fdecl.proto.ret_ty, &names)
+        {
+            return None;
+        }
         let params: Vec<_> = fdecl
             .proto
             .params
@@ -3092,6 +3198,40 @@ impl Sema {
         self.comptime_depth -= 1;
     }
 
+    /// Concrete slots of a coerced generic signature decide the argument
+    /// and result types. Only the generic slots consult the declaration.
+    fn signature_type(&self, key: &FnTemplateKey, param: Option<usize>) -> Option<TypeId> {
+        let TypeKind::Fn(sig) = self.types.get(key.signature?) else {
+            return None;
+        };
+        let ty = match param {
+            Some(i) => *sig.params.get(i)?,
+            None => sig.ret,
+        };
+        (ty != TypeId::GENERIC).then_some(ty)
+    }
+
+    fn instance_return_type(
+        &mut self,
+        key: &FnTemplateKey,
+        env: &EvalEnv,
+        ret: ExprId,
+        inferred: Option<TypeId>,
+    ) -> Option<TypeId> {
+        self.signature_type(key, None)
+            .or_else(|| self.eval_return_type(key.file, key.container, env, ret, inferred))
+    }
+
+    /// The receiver is addressed or dereferenced before wrapping the argument.
+    fn receiver_type(&self, mut ty: TypeId) -> TypeId {
+        while let TypeKind::Optional(payload) | TypeKind::ErrorUnion { payload, .. } =
+            self.types.get(ty)
+        {
+            ty = *payload;
+        }
+        ty
+    }
+
     /// The declared type of parameter `i` of `key`'s function in `env`, `None`
     /// for `anytype`. One that fails before any argument can decide it fails
     /// the function, as its declaration's type fails in Zig.
@@ -3102,6 +3242,9 @@ impl Sema {
         i: usize,
         env: &BTreeMap<String, TypedComptime>,
     ) -> Result<Option<TypeId>, ()> {
+        if let Some(t) = self.signature_type(key, Some(i)) {
+            return Ok(Some(t));
+        }
         let ParamType::Expr(te) = proto.params[i].ty else {
             return Ok(None);
         };
@@ -3237,13 +3380,7 @@ impl Sema {
         let inferred = self.infers_error_set(key.file, proto.ret_ty);
         let inferred = inferred.then(|| self.inferred_error_set(&memo_key, arg_specs));
         let ret_ty = self
-            .eval_return_type(
-                key.file,
-                key.container,
-                &const_env(&env),
-                proto.ret_ty,
-                inferred,
-            )
+            .instance_return_type(key, &const_env(&env), proto.ret_ty, inferred)
             .unwrap_or(TypeId::VOID);
 
         let fn_align = (proto.align)
@@ -3293,6 +3430,7 @@ impl Sema {
             },
             align: fn_align,
             is_noinline: proto.is_noinline,
+            is_varargs: proto.is_varargs,
             callconv,
             stack_align,
             params: runtime_params
@@ -3537,14 +3675,10 @@ impl Sema {
     }
 
     /// Compute Zig peer type resolution over two types.
-    /// Reports `ty` unless it is a float, `comptime_float` or a vector of
-    /// floats, the operand `@intFromFloat` takes.
+    /// `@intFromFloat` accepts a comptime number or a floating-point operand.
     pub fn check_float_operand(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
-        let float = |k: &TypeKind| matches!(k, TypeKind::Float { .. } | TypeKind::ComptimeFloat);
-        let ok = match self.types.get(ty) {
-            TypeKind::Vector(v) => float(self.types.get(v.child)),
-            k => float(k),
-        };
+        let scalar = self.types.scalar_type(ty);
+        let ok = self.types.is_float(scalar) || scalar == TypeId::COMPTIME_INT;
         if !ok {
             let msg = format!("expected float type, found `{}`", self.types.type_name(ty));
             self.err(file, span, msg);
@@ -3781,6 +3915,25 @@ impl Sema {
                 return (bits - u16::from(signed) <= significand).then_some(f);
             }
         }
+        for (ptr, other) in [(a, b), (b, a)] {
+            if let TypeKind::Pointer(p) = self.types.get(ptr).clone() {
+                if p.size == PtrSize::C
+                    && (other == TypeId::COMPTIME_INT
+                        || self.types.int_info(other).is_some_and(|(_, bits)| {
+                            usize::from(bits) <= 8 * self.types.target.ptr_width_bytes()
+                        }))
+                {
+                    return Some(ptr);
+                }
+                if p.size == PtrSize::One
+                    && p.is_const
+                    && matches!(self.types.get(other), TypeKind::Fn(_))
+                    && self.in_memory(p.child, other, false)
+                {
+                    return Some(ptr);
+                }
+            }
+        }
         // `*const [N:0]u8` + `*const [M:0]u8` or `[]const u8` -> `[]const u8`
         if let (TypeKind::Pointer(pa), TypeKind::Pointer(pb)) =
             (self.types.get(a).clone(), self.types.get(b).clone())
@@ -3791,9 +3944,11 @@ impl Sema {
             if let Some(t) = self.peer_c_ptr(&pa, &pb) {
                 return Some(t);
             }
-            // Two single pointers to arrays of same element type (e.g. string literals of different lengths).
+            // Equal array types keep the length when only the pointers'
+            // qualifiers or alignments differ.
             if pa.size == PtrSize::One
                 && pb.size == PtrSize::One
+                && pa.child != pb.child
                 && let (TypeKind::Array(aa), TypeKind::Array(ab)) = (
                     self.types.get(pa.child).clone(),
                     self.types.get(pb.child).clone(),
@@ -3859,15 +4014,28 @@ impl Sema {
                     ..pa
                 }));
             }
+            // Nested pointers can have different types with compatible
+            // representations, including an explicit ABI alignment.
+            if self.in_memory(a, b, false) {
+                return Some(a);
+            }
+            if self.in_memory(b, a, false) {
+                return Some(b);
+            }
         }
-        // Arrays of one length and element type keep a sentinel they share.
-        if let (TypeKind::Array(aa), TypeKind::Array(ab)) = (self.types.get(a), self.types.get(b))
+        if let (TypeKind::Array(aa), TypeKind::Array(ab)) =
+            (self.types.get(a).clone(), self.types.get(b).clone())
             && aa.len == ab.len
-            && aa.child == ab.child
         {
-            let (len, child) = (aa.len, aa.child);
+            let child = if self.in_memory(aa.child, ab.child, false) {
+                aa.child
+            } else if self.in_memory(ab.child, aa.child, false) {
+                ab.child
+            } else {
+                return None;
+            };
             let sentinel = aa.sentinel.filter(|_| aa.sentinel == ab.sentinel);
-            return Some(self.types.intern_array(len, child, sentinel));
+            return Some(self.types.intern_array(aa.len, child, sentinel));
         }
         // A vector and a vector or array of its length: a vector of the
         // elements' peer type.
@@ -3884,6 +4052,16 @@ impl Sema {
         {
             let child = self.peer_join(ca, cb)?;
             return Some(self.types.intern_vector(len, child));
+        }
+        // A tuple supplies the length. Coercion checks each of its elements.
+        for (seq, tuple) in [(a, b), (b, a)] {
+            if let Some((_, len, _)) = len_child(self.types.get(seq))
+                && matches!(self.types.get(tuple), TypeKind::Struct(s) if s.is_tuple)
+                && let Some((n, _)) = self.tuple_array_like(tuple)
+                && len == n
+            {
+                return Some(seq);
+            }
         }
         // Tuples of as many fields, field by field.
         if let Some((sa, sb)) = self.tuple_pair(a, b) {
@@ -4167,31 +4345,25 @@ impl Sema {
         src: TypedComptime,
         dst_ty: TypeId,
     ) -> TypedComptime {
+        if self.types.is_array_ptr(dst_ty)
+            && let ComptimeVal::Slice { ptr, len } = &src.val
+            && let Some(ty) = self.types.slice_array_ptr(src.ty, *len)
+        {
+            if !self.coercion_ok(ty, dst_ty, true) {
+                self.err_coercion(file, span, src.ty, dst_ty);
+                return TypedComptime::new(dst_ty, ComptimeVal::Undef);
+            }
+            return TypedComptime::new(dst_ty, ptr.clone().into_val());
+        }
         self.note_error_flow(src.ty, dst_ty);
         if src.ty == dst_ty {
             return src;
         }
         if !self.ensure_layout_resolved(file, span, dst_ty, layout::LayoutReason::Coerce) {
-            return src;
+            return TypedComptime::new(dst_ty, ComptimeVal::Undef);
         }
-        // A comptime-known integer or float takes the comptime type of its kind.
-        if dst_ty == TypeId::COMPTIME_INT {
-            return match comptime_val::int_value(&self.types, &src.val, src.ty) {
-                Some(v) if self.types.is_int(src.ty) => {
-                    TypedComptime::new(dst_ty, ComptimeVal::from_big(v))
-                }
-                _ => src,
-            };
-        }
-        if dst_ty == TypeId::COMPTIME_FLOAT {
-            return match src.val {
-                ComptimeVal::Float(_) if self.types.is_float(src.ty) => {
-                    TypedComptime::new(dst_ty, src.val)
-                }
-                _ => src,
-            };
-        }
-        if !self.coercion_ok(src.ty, dst_ty, true) {
+        let known = !matches!(src.val, ComptimeVal::RuntimeValue);
+        if !self.coercion_ok(src.ty, dst_ty, known) {
             self.err_coercion(file, span, src.ty, dst_ty);
             return TypedComptime::new(dst_ty, ComptimeVal::Undef);
         }
@@ -4203,6 +4375,20 @@ impl Sema {
         }
         self.ensure_fields(dst_ty);
         match self.types.get(dst_ty).clone() {
+            TypeKind::Fn(f) if f.is_generic(&self.types) => {
+                if let ComptimeVal::FnTemplate(mut key) = src.val {
+                    key.signature = Some(dst_ty);
+                    return TypedComptime::new(dst_ty, ComptimeVal::FnTemplate(key));
+                }
+            }
+            TypeKind::ComptimeInt => {
+                let v = match src.val {
+                    ComptimeVal::Float(fv) => self.int_from_float(file, span, fv, dst_ty, true),
+                    _ => comptime_val::int_value(&self.types, &src.val, src.ty)
+                        .map(ComptimeVal::from_big),
+                };
+                return TypedComptime::new(dst_ty, v.unwrap_or(ComptimeVal::Undef));
+            }
             TypeKind::Int { signed, bits } => {
                 if (bits > 128 || matches!(src.val, ComptimeVal::BigInt(_)))
                     && let Some(v) = comptime_val::int_value(&self.types, &src.val, src.ty)
@@ -4227,7 +4413,7 @@ impl Sema {
                     );
                 }
             }
-            TypeKind::Float { .. } => {
+            TypeKind::Float { .. } | TypeKind::ComptimeFloat => {
                 let fmt = comptime_val::float_format(&self.types, dst_ty);
                 // An integer or a typed float coerces only to a float holding
                 // its value exactly; a `comptime_float` rounds.
@@ -4375,6 +4561,11 @@ impl Sema {
                 if dp.size == PtrSize::Slice {
                     // Coerce `*[N]T` or `*const [N:0]u8` or `Bytes` to `[]T`.
                     match &src.val {
+                        ComptimeVal::Int(addr) if self.types.is_array_ptr(src.ty) => {
+                            let ptr = ComptimePtr::Address(*addr);
+                            let len = self.array_ptr_len(src.ty, &ptr);
+                            return TypedComptime::new(dst_ty, ComptimeVal::Slice { ptr, len });
+                        }
                         ComptimeVal::Bytes(b) => {
                             return TypedComptime::new(
                                 dst_ty,
@@ -4539,10 +4730,20 @@ impl Sema {
                                 TypedComptime::new(sty, sv),
                                 df.ty,
                             );
+                            if dst_s.is_tuple
+                                && df.is_comptime
+                                && let Some(ci) = df.comptime_val_idx
+                                && self.comptime_defaults[ci].val.to_key() != c.val.to_key()
+                            {
+                                self.err(file, span, "value stored in comptime field does not match the default value of the field");
+                            }
                             out_vals.push(c.val);
                         } else if let Some(ci) = df.comptime_val_idx {
                             out_vals.push(self.comptime_defaults[ci].val.clone());
                         } else {
+                            if dst_s.is_tuple {
+                                self.err(file, span, format!("missing tuple field: {di}"));
+                            }
                             self.ensure_type_fields_deep(df.ty);
                             out_vals.push(comptime_val::default_undef_val(&self.types, df.ty));
                         }
@@ -4728,7 +4929,6 @@ impl Sema {
             .read_slot(slot)
             .cloned()
             .unwrap_or(ComptimeVal::Undef);
-        let (bytes, relocs) = self.serialize_value(ty, &val, file, span);
         let gid = GlobalId(self.hir_globals.len() as u32);
         let name = format!("__zig_const_{}", gid.0);
         // A declaration is its own object; any other constant may share one.
@@ -4746,12 +4946,22 @@ impl Sema {
             sym: Default::default(),
             is_anon,
             align: self.heap.slot_align(slot),
-            init: HirGlobalInit::Bytes { bytes, relocs },
+            init: HirGlobalInit::Zero,
             file,
             span,
         });
+        // Relocations in the initializer may point back to this slot.
         self.heap.set_const_global(slot, gid);
+        if !matches!(val, ComptimeVal::RuntimeValue) {
+            self.set_const_init(gid, &val, file, span);
+        }
         gid
+    }
+
+    fn set_const_init(&mut self, id: GlobalId, val: &ComptimeVal, file: FileId, span: Span) {
+        let ty = self.hir_globals[id.0 as usize].ty;
+        let (bytes, relocs) = self.serialize_value(ty, val, file, span);
+        self.hir_globals[id.0 as usize].init = HirGlobalInit::Bytes { bytes, relocs };
     }
 
     /// `val` of type `ty` as bytes and relocations, each constant it points
@@ -4766,7 +4976,13 @@ impl Sema {
         self.ensure_type_laid_out(ty);
         self.lower_const_slots(val, file, span);
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-        serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs);
+        if serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs).is_none() {
+            self.err(
+                file,
+                span,
+                "a pointer relocation in a packed value must start on a byte boundary",
+            );
+        }
         (bytes, relocs)
     }
 

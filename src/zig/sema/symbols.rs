@@ -3,6 +3,7 @@
 //! `resolveExternOptions` read them.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -156,23 +157,13 @@ impl Sema {
         let Some(mut sym) = self.symbol_options(file, span, opts) else {
             return;
         };
-        let fid = match target.val {
-            ComptimeVal::Ptr(ComptimePtr::Fn(fid)) | ComptimeVal::FnConcrete(fid) => Some(fid),
-            ComptimeVal::FnTemplate(ref key) => {
-                self.instantiate_concrete(key, super::CallSite::at(file, span))
-            }
-            _ => None,
-        };
-        let export = match (fid, &target.val) {
-            (Some(fid), _) => HirExportTarget::Fn(fid),
-            (None, ComptimeVal::Ptr(ComptimePtr::Global { id, offset: 0 })) => {
-                HirExportTarget::Global(*id)
-            }
-            _ => {
-                let msg = "@export takes a pointer to a function or a variable";
-                self.err(file, span, msg);
-                return;
-            }
+        if let TypeKind::Pointer(p) = self.types.get(target.ty)
+            && !self.check_export_type(file, span, p.child)
+        {
+            return;
+        }
+        let Some(export) = self.export_definition(file, span, &target.val) else {
+            return;
         };
         if let Some(s) = self.option_string(opts, "section") {
             let code = matches!(export, HirExportTarget::Fn(_));
@@ -181,6 +172,62 @@ impl Sema {
             };
             sym.section = Some(s);
         }
+        self.register_export(file, span, export, name, sym);
+    }
+
+    pub(super) fn export_definition(
+        &mut self,
+        file: FileId,
+        span: Span,
+        value: &ComptimeVal,
+    ) -> Option<HirExportTarget> {
+        Some(match value {
+            ComptimeVal::Ptr(ComptimePtr::Fn(id)) | ComptimeVal::FnConcrete(id) => {
+                HirExportTarget::Fn(*id)
+            }
+            ComptimeVal::FnTemplate(key) => {
+                let id = self.instantiate_concrete(key, super::CallSite::at(file, span))?;
+                HirExportTarget::Fn(id)
+            }
+            ComptimeVal::Ptr(ComptimePtr::Global { id, offset: 0 }) => HirExportTarget::Global(*id),
+            ComptimeVal::Ptr(ComptimePtr::Slot {
+                slot,
+                path,
+                offset: 0,
+            }) if path.is_empty() && self.heap.is_const(*slot) => {
+                HirExportTarget::Global(self.const_slot_global(*slot, file, span))
+            }
+            ComptimeVal::Ptr(ComptimePtr::Const { val, ty }) => {
+                let value = TypedComptime::new(*ty, (**val).clone());
+                let Some(slot) = self.const_slot(&value) else {
+                    self.err(
+                        file,
+                        span,
+                        "export target must have a runtime representation",
+                    );
+                    return None;
+                };
+                HirExportTarget::Global(self.const_slot_global(slot, file, span))
+            }
+            _ => {
+                self.err(
+                    file,
+                    span,
+                    "@export takes a pointer to a function or a variable",
+                );
+                return None;
+            }
+        })
+    }
+
+    pub(super) fn register_export(
+        &mut self,
+        file: FileId,
+        span: Span,
+        export: HirExportTarget,
+        name: String,
+        mut sym: HirSymbolOptions,
+    ) {
         let (link_name, is_exported, def) = match export {
             HirExportTarget::Fn(fid) => {
                 let f = &mut self.hir_fns[fid.0 as usize];
@@ -188,6 +235,7 @@ impl Sema {
             }
             HirExportTarget::Global(id) => {
                 let g = &mut self.hir_globals[id.0 as usize];
+                g.is_anon = false;
                 (&mut g.link_name, &mut g.is_exported, &mut g.sym)
             }
         };
@@ -200,8 +248,16 @@ impl Sema {
             (Some(_), None) => sym.section = def.section.clone(),
             _ => {}
         }
-        if !*is_exported || *link_name == name {
+        if !*is_exported {
             (*link_name, *is_exported, *def) = (name, true, sym);
+            return;
+        }
+        if *link_name == name {
+            if !def.weak && !sym.weak {
+                self.err(file, span, format!("exported symbol collision: {name}"));
+            } else if def.weak {
+                *def = sym;
+            }
             return;
         }
         def.section = sym.section.take();
@@ -211,6 +267,64 @@ impl Sema {
             self.export_aliases
                 .push(HirExportAlias { target, name, sym });
         }
+    }
+
+    /// A strong export supersedes all weak exports of the name. Otherwise
+    /// one weak definition supplies it. Each object's own uses remain.
+    pub(super) fn select_weak_exports(&mut self) {
+        let mut bound = BTreeSet::new();
+        for f in &self.hir_fns {
+            if f.is_exported && !f.sym.weak && !bound.insert(f.link_name.clone()) {
+                self.err(
+                    f.file,
+                    f.span,
+                    format!("exported symbol collision: {}", f.link_name),
+                );
+                return;
+            }
+        }
+        for g in &self.hir_globals {
+            if g.is_exported && !g.sym.weak && !bound.insert(g.link_name.clone()) {
+                self.err(
+                    g.file,
+                    g.span,
+                    format!("exported symbol collision: {}", g.link_name),
+                );
+                return;
+            }
+        }
+        for a in &self.export_aliases {
+            if !a.sym.weak && !bound.insert(a.name.clone()) {
+                let (file, span) = match a.target {
+                    HirExportTarget::Fn(id) => {
+                        let f = &self.hir_fns[id.0 as usize];
+                        (f.file, f.span)
+                    }
+                    HirExportTarget::Global(id) => {
+                        let g = &self.hir_globals[id.0 as usize];
+                        (g.file, g.span)
+                    }
+                };
+                self.err(file, span, format!("exported symbol collision: {}", a.name));
+                return;
+            }
+        }
+        for f in &mut self.hir_fns {
+            if f.is_exported && f.sym.weak && !bound.insert(f.link_name.clone()) {
+                f.is_exported = false;
+                f.sym.weak = false;
+                f.link_name = format!("__zig_f{}_{}", f.id.0, f.name);
+            }
+        }
+        for g in &mut self.hir_globals {
+            if g.is_exported && g.sym.weak && !bound.insert(g.link_name.clone()) {
+                g.is_exported = false;
+                g.sym.weak = false;
+                g.link_name = format!("__zig_g{}_{}", g.id.0, g.name);
+            }
+        }
+        self.export_aliases
+            .retain(|a| !a.sym.weak || bound.insert(a.name.clone()));
     }
 
     /// `@extern(ptr_ty, opts)`: a pointer to the external symbol `opts`
@@ -291,6 +405,7 @@ impl Sema {
                             name: name.clone(),
                             link_name: name.clone(),
                             extern_lib: lib,
+                            align: ptr.align.map(u64::from),
                             sym,
                             params: f.params,
                             ret: f.ret,

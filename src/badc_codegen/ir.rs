@@ -106,6 +106,12 @@ pub(crate) struct CallOperands {
     /// The call ends in `__builtin_va_arg_pack()`, the variadic arguments of
     /// the call the inliner splices the enclosing function at.
     pub pack: bool,
+    /// The language requires a tail call, as for Zig's `.always_tail`.
+    /// The call ends its block and the block returns the call's value or
+    /// nothing for a void result. The emitter jumps or reports why it
+    /// cannot. The frontend checks that the signatures match, so incoming
+    /// argument slots can hold the callee's arguments.
+    pub must_tail: bool,
 }
 
 impl CallOperands {

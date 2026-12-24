@@ -83,6 +83,24 @@ pub(crate) struct AbiSig {
     pub conv: CallConv,
 }
 
+impl AbiSig {
+    /// A variadic Windows ARM64 call passes even named homogeneous
+    /// aggregates as integers, or by address when larger than two words.
+    fn variadic(&mut self, target: Target) {
+        if target.abi_row(self.conv) == Target::WindowsAarch64 {
+            for slot in &mut self.param_agg_descs {
+                if let Some(desc) = slot {
+                    if desc.size > 16 {
+                        *slot = None;
+                    } else {
+                        desc.homogeneous = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A library a binding names: its `#pragma dylib` name and its path.
 pub(crate) type Library = (&'static str, &'static str);
 
@@ -603,7 +621,10 @@ impl<'a> ModuleIrGen<'a> {
             self.fn_ent_pcs.insert(f.id, pc);
             let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
             let conv = codegen_conv(f.callconv);
-            let abi = compute_abi_sig(&self.hir.types, self.target, conv, &param_tys, f.ret);
+            let mut abi = compute_abi_sig(&self.hir.types, self.target, conv, &param_tys, f.ret);
+            if f.is_varargs {
+                abi.variadic(self.target);
+            }
             self.fn_abis.insert(f.id, abi);
 
             if f.name != f.link_name {
@@ -613,6 +634,7 @@ impl<'a> ModuleIrGen<'a> {
             sym.class = SymbolClass::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
+            sym.fn_type.params.variadic = f.is_varargs;
             sym.type_ = self.dwarf.object_type(&self.hir.types, f.ret).tag;
             sym.linkage = if f.is_exported {
                 Linkage::External
@@ -861,7 +883,18 @@ impl<'a> ModuleIrGen<'a> {
         self.layout_tls(&mut deferred_relocs);
         for g in &self.hir.globals {
             let i = g.id.0 as usize;
-            let (sz, al) = self.global_size_align(g);
+            let (sz, mut al) = self.global_size_align(g);
+            // Prefer a vector boundary for large, mutable array definitions
+            // without an explicit alignment. The pointee type keeps its ABI alignment.
+            if !g.is_extern
+                && !g.is_threadlocal
+                && !g.is_const
+                && g.align.is_none()
+                && sz >= 16
+                && matches!(self.hir.types.get(g.ty), TypeKind::Array(_))
+            {
+                al = al.max(16);
+            }
             if g.is_extern {
                 let sym_idx = self.symbols.len() as u32;
                 let mut sym = Symbol::named(g.link_name.clone());

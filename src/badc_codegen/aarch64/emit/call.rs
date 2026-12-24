@@ -1,5 +1,5 @@
 use super::*;
-use crate::badc_codegen::ir::CallOperands;
+use crate::badc_codegen::ssa::tail_call::{self, Callee, Decline};
 
 /// Caller-saved registers an indirect call can stage its target in; see
 /// `emit_call_indirect`. The outgoing area holds it when none is free.
@@ -620,10 +620,13 @@ pub(super) enum IndirectStage {
 pub(super) enum TailTarget {
     Local(usize),
     Import(usize),
+    /// `landing`: the branch goes through x16, which a `BTI c` landing pad
+    /// admits.
     Indirect {
         target: u32,
         br_reg: Reg,
         stage: IndirectStage,
+        landing: bool,
     },
 }
 
@@ -634,12 +637,13 @@ pub(super) struct TailCall<'a> {
     ops: CallSite<'a>,
 }
 
-/// The tail call `block` ends in, under the conditions x86-64's
-/// `detect_tail_call` states: the arguments fit the argument registers, no
-/// aggregate rides the call, neither function is variadic, both are on one
-/// convention and agree on the result's extension, and nothing addresses
-/// the frame. Windows on Arm describes a tail call's epilogue in its unwind
-/// data as it does a return's.
+/// The tail call `block` ends in, under [`tail_call::site`]'s checks: the
+/// arguments fit the argument registers, or the caller's own incoming area
+/// for a required call; no SVE value is passed or procedure call standard
+/// followed; and an indirect target takes a register the epilogue leaves
+/// alone, a required one under branch target identification included.
+/// Windows on Arm describes a tail call's epilogue in its unwind data as it
+/// does a return's.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn detect_tail_call<'a>(
     func: &'a FunctionSsa,
@@ -649,159 +653,119 @@ pub(super) fn detect_tail_call<'a>(
     ret_tags: &alloc::collections::BTreeMap<usize, i64>,
     imports: &super::ResolvedImports,
     target: Target,
-) -> Option<TailCall<'a>> {
+) -> Result<TailCall<'a>, Decline> {
     // A callee of another standard may change what the SVE PCS preserves.
-    if !abi.sibling_calls || func.is_variadic || func.sve_pcs.is_some() {
-        return None;
+    if func.sve_pcs.is_some() {
+        return Err(Decline::Sve);
     }
-    let (v, void) = super::ssa::emit_common::tail_call_site(func, alloc, block)?;
-    let ext = |tag: i64| super::return_extension(tag, target);
-    let own = ext(func.ret_type_tag?);
-    let operands = |cop: &'a CallOperands| CallSite {
+    let site = tail_call::site(
+        func,
+        alloc,
+        block,
+        abi.sibling_calls,
+        ret_tags,
+        imports,
+        target,
+    )?;
+    let cop = site.call;
+    let callee = match site.callee {
+        Callee::Local(pc) => TailTarget::Local(pc),
+        Callee::Import(index) => TailTarget::Import(index),
+        Callee::Indirect(fn_val) => {
+            // A `BTI c` landing pad admits `br` only through x16 or x17, the
+            // emitter's scratch pair, which the frame teardown writes; a
+            // required call moves its target to x16 after the teardown.
+            if abi.hardening.guard_cf || (abi.hardening.bti && !site.required) {
+                return Err(Decline::HardenedBranch);
+            }
+            let (br_reg, stage) =
+                indirect_stage(alloc, fn_val, &cop.args, abi).ok_or(Decline::NoRegister)?;
+            TailTarget::Indirect {
+                target: fn_val,
+                br_reg,
+                stage,
+                landing: abi.hardening.bti,
+            }
+        }
+    };
+    let ops = CallSite {
         ret_agg: None,
         ret_slot_off: 0,
         ..CallSite::of(cop, false)
     };
-    let (callee, ops) = match &func.insts[v as usize] {
-        Inst::Call {
-            target_pc,
-            call: cop,
-            ..
-        } if cop.ret_agg.is_none() => {
-            let CallOperands {
-                args,
-                callee_conv,
-                callee_variadic,
-                fixed_args,
-                ..
-            } = &**cop;
-            if *callee_variadic
-                || *fixed_args < args.len()
-                || *callee_conv != func.conv
-                || (!void && ext(*ret_tags.get(target_pc)?) != own)
-            {
-                return None;
-            }
-            (TailTarget::Local(*target_pc), operands(cop))
-        }
-        Inst::CallExt {
-            binding_idx,
-            call: cop,
-            ..
-        } if cop.ret_agg.is_none() => {
-            let index = imports.index_of_binding(*binding_idx)?;
-            let imp = &imports.imports[index];
-            // The caller extends a library function's result, which the
-            // jump skips.
-            if !imp.prototyped
-                || cop.callee_variadic
-                || func.conv != crate::badc_codegen::target::CallConv::Target
-                || own != ReturnExt::None
-                || (!void && ext(imp.return_type_tag?) != ReturnExt::None)
-            {
-                return None;
-            }
-            (TailTarget::Import(index), operands(cop))
-        }
-        Inst::CallIndirect {
-            target: fn_val,
-            call: cop,
-        } if cop.ret_agg.is_none() => {
-            // A `BTI c` landing pad admits `br` only through x16 or x17, the
-            // emitter's scratch pair, which the frame teardown writes.
-            if abi.hardening.guard_cf || abi.hardening.bti {
-                return None;
-            }
-            let CallOperands {
-                arg_aggs,
-                args,
-                callee_conv,
-                callee_variadic,
-                fixed_args,
-                fp_return,
-                ..
-            } = &**cop;
-            if *callee_variadic
-                || *fixed_args < args.len()
-                || *callee_conv != func.conv
-                || arg_aggs.iter().any(Option::is_some)
-            {
-                return None;
-            }
-            if !void {
-                let tag = func.ret_type_tag?;
-                let bare = crate::badc_codegen::types::strip_unsigned(tag);
-                let is_f32_ret = crate::badc_codegen::types::is_float_ty(bare);
-                if *fp_return != func.ret_is_fp || (func.ret_is_fp && func.is_f32(v) != is_f32_ret)
-                {
-                    return None;
-                }
-                if own != ReturnExt::None && !(own.high_word_only() && func.ret_low_word) {
-                    return None;
-                }
-            }
-            let free_tail = |r: u8| !abi.fixed_regs.has_gpr(r);
-            let target_place = place_of(alloc, *fn_val);
-            let (br_reg, stage) = match target_place {
-                Place::IntReg(r) if TARGET_SCRATCH_CANDIDATES.contains(&r) && free_tail(r) => {
-                    (Reg(r), IndirectStage::InPlace)
-                }
-                Place::Spill(_) => {
-                    let r = TARGET_SCRATCH_CANDIDATES
-                        .iter()
-                        .copied()
-                        .find(|&r| free_tail(r))?;
-                    (Reg(r), IndirectStage::AfterMarshal)
-                }
-                Place::IntReg(r) if r >= 19 => {
-                    let dst = TARGET_SCRATCH_CANDIDATES
-                        .iter()
-                        .copied()
-                        .find(|&r| free_tail(r))?;
-                    (Reg(dst), IndirectStage::AfterMarshal)
-                }
-                Place::IntReg(_) => {
-                    let dst = TARGET_SCRATCH_CANDIDATES.iter().copied().find(|&r| {
-                        free_tail(r)
-                            && !args.iter().any(|&a| {
-                                matches!(alloc.places.get(a as usize), Some(Place::IntReg(ar)) if *ar == r)
-                            })
-                    })?;
-                    (Reg(dst), IndirectStage::BeforeMarshal)
-                }
-                _ => return None,
-            };
-            (
-                TailTarget::Indirect {
-                    target: *fn_val,
-                    br_reg,
-                    stage,
-                },
-                operands(cop),
-            )
-        }
-        _ => return None,
-    };
-    if ops.arg_aggs.iter().any(Option::is_some)
-        || ops.args.iter().any(|&a| func.value_sve_kind(a).is_some())
-    {
-        return None;
+    if ops.args.iter().any(|&a| func.value_sve_kind(a).is_some()) {
+        return Err(Decline::Sve);
     }
-    // A stack argument would land in this function's incoming argument area.
     let plan = ops.plan(func, abi);
-    if plan.scratch_bytes > 0
-        || plan
-            .placements
-            .iter()
-            .any(|p| matches!(p, super::ArgPlacement::Stack(_)))
-    {
-        return None;
-    }
-    super::ssa::emit_common::frame_outlives_no_address(func).then_some(TailCall {
-        pc: v as usize,
+    tail_call::incoming_area_holds(func, abi, &plan, site.required)?;
+    tail_call::frame_released(func, site.required)?;
+    Ok(TailCall {
+        pc: site.v as usize,
         target: callee,
         ops,
     })
+}
+
+/// The scratch register an indirect tail call branches through, and when
+/// the target moves there relative to the argument marshalling.
+fn indirect_stage(
+    alloc: &Allocation,
+    fn_val: u32,
+    args: &[u32],
+    abi: super::Abi,
+) -> Option<(Reg, IndirectStage)> {
+    let free_tail = |r: u8| !abi.fixed_regs.has_gpr(r);
+    let free = || {
+        TARGET_SCRATCH_CANDIDATES
+            .iter()
+            .copied()
+            .find(|&r| free_tail(r))
+    };
+    Some(match place_of(alloc, fn_val) {
+        Place::IntReg(r) if TARGET_SCRATCH_CANDIDATES.contains(&r) && free_tail(r) => {
+            (Reg(r), IndirectStage::InPlace)
+        }
+        Place::Spill(_) => (Reg(free()?), IndirectStage::AfterMarshal),
+        Place::IntReg(r) if r >= 19 => (Reg(free()?), IndirectStage::AfterMarshal),
+        Place::IntReg(_) => {
+            let dst = TARGET_SCRATCH_CANDIDATES.iter().copied().find(|&r| {
+                free_tail(r)
+                    && !args.iter().any(|&a| {
+                        matches!(alloc.places.get(a as usize), Some(Place::IntReg(ar)) if *ar == r)
+                    })
+            })?;
+            (Reg(dst), IndirectStage::BeforeMarshal)
+        }
+        _ => return None,
+    })
+}
+
+/// Copy the arguments the marshal stored at `[sp + off]` to the slots this
+/// function's caller placed its own at (AAPCS64 6.4.2). The marshal read
+/// every source first, an incoming slot among them, so no slot is written
+/// before it is read. The copy goes through the scratch pair, which holds
+/// neither an argument nor the branch target.
+fn move_to_incoming(
+    code: &mut CodeBuf,
+    plan: &super::CallPlan,
+    frame: Frame,
+    lowered: u32,
+    scratch: &ScratchPool,
+) {
+    use super::encode::{LDR_W, LDR_X, LDRB, LDRH, STR_W, STR_X, STRB, STRH};
+    let (t, a) = (scratch.primary, scratch.secondary);
+    for (off, bytes) in tail_call::stack_slots(plan) {
+        let (load, store) = match bytes {
+            1 => (LDRB, STRB),
+            2 => (LDRH, STRH),
+            4 => (LDR_W, STR_W),
+            _ => (LDR_X, STR_X),
+        };
+        emit_mem(code, load, t.0, Reg(31), off.into(), a);
+        let at = super::frame::incoming_arg_disp(frame, off);
+        let loc = FrameLoc::at_fp(frame, at).sp_lowered(lowered);
+        emit_frame_mem(code, store, t.0, loc, a);
+    }
 }
 
 /// A tail call: `marshal_args`, the epilogue without the return, and `b` to
@@ -818,7 +782,7 @@ pub(super) fn emit_tail_call(
     plt_call_fixups: &mut Vec<PltCallFixup>,
     extern_sites: &mut Vec<super::UserExternCallSite>,
     extern_data_refs: &mut Vec<super::UserExternDataRef>,
-    uw: Option<&mut Vec<super::A64Step>>,
+    mut uw: Option<&mut Vec<super::A64Step>>,
 ) -> Result<usize, Unsupported> {
     let FnCtx {
         func,
@@ -830,15 +794,21 @@ pub(super) fn emit_tail_call(
     } = *fcx;
     let ops = tail.ops;
     let plan = ops.plan(func, abi);
+    let staged = tail_call::stack_slots(&plan).next().is_some();
     if let TailTarget::Indirect {
         target,
         br_reg,
         stage: IndirectStage::BeforeMarshal,
+        ..
     } = tail.target
         && let Place::IntReg(r) = place_of(alloc, target)
         && r != br_reg.0
     {
         emit_mov_reg(code, br_reg, Reg(r));
+    }
+    let lowered = frame.sp_lowering(plan.scratch_bytes);
+    if staged {
+        emit_stack_alloc(code, lowered, None);
     }
     marshal_args(
         code,
@@ -851,10 +821,15 @@ pub(super) fn emit_tail_call(
         func,
         abi,
     )?;
+    if staged {
+        move_to_incoming(code, &plan, frame, lowered, scratch);
+        emit_add_sp_imm(code, lowered);
+    }
     if let TailTarget::Indirect {
         target,
         br_reg,
         stage: IndirectStage::AfterMarshal,
+        ..
     } = tail.target
     {
         let tp = place_of(alloc, target);
@@ -865,6 +840,12 @@ pub(super) fn emit_tail_call(
             emit_mov_reg(code, br_reg, src);
         }
     }
+    // An indirect result belongs to our caller. Pass on its destination,
+    // saved by the prologue before any argument evaluation could clobber x8.
+    if func.indirect_result_slot != 0 {
+        let slot = local_slot(func.indirect_result_slot, func, frame);
+        emit_frame_mem(code, super::encode::LDR_X, 8, slot, scratch.primary);
+    }
     let start = emit_frame_exit(
         code,
         alloc,
@@ -873,7 +854,7 @@ pub(super) fn emit_tail_call(
         abi,
         extern_sites,
         extern_data_refs,
-        uw,
+        uw.as_deref_mut(),
     );
     match tail.target {
         TailTarget::Local(target_pc) => {
@@ -893,8 +874,17 @@ pub(super) fn emit_tail_call(
             });
             emit(code, enc_b(0));
         }
-        TailTarget::Indirect { br_reg, .. } => {
-            emit(code, enc_br(br_reg));
+        TailTarget::Indirect {
+            br_reg, landing, ..
+        } => {
+            let via = if landing { Reg(16) } else { br_reg };
+            if landing {
+                emit_mov_reg(code, via, br_reg);
+                if let Some(uw) = uw {
+                    uw.push(super::A64Step::Nop);
+                }
+            }
+            emit(code, enc_br(via));
         }
     }
     Ok(start)

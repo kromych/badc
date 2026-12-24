@@ -116,10 +116,12 @@ BEGIN
   IF x # x THEN
     RETURN x
   END;
-  IF x > 709.782712893384 THEN
+  IF ((SIZE(LONGREAL) = 8) & (x > 709.782712893384)) OR
+     (x > 11356.52340629414394949) THEN
     RETURN Raise(realValueException, 'LongMath.exp: result overflows')
   END;
-  IF x < -745.133219101941 THEN
+  IF ((SIZE(LONGREAL) = 8) & (x < -745.133219101941)) OR
+     (x < -11433.46274333629787884) THEN
     RETURN 0.0
   END;
   k := VAL(INTEGER, RoundInt64(x * INV_LN2));
@@ -145,7 +147,7 @@ BEGIN
   IF x <= 0.0 THEN
     RETURN Raise(realValueException, 'LongMath.ln: argument is not positive')
   END;
-  IF x > 1.7976931348623157E308 THEN
+  IF x > MAX(LONGREAL) THEN
     RETURN x
   END;
   k := 0;

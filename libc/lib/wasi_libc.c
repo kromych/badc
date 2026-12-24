@@ -2779,8 +2779,8 @@ int wcswidth(const wchar_t *s, size_t n) {
     return total;
 }
 
-// Inline IEEE-754 binary128 <-> binary64 conversions shared by `wasi_stdio.c`
-// and `wasi_math.c` so `printf`, `strtold`, and `libm` do not pull `float128.c`.
+// IEEE-754 binary128 <-> binary64 conversions used by wasi_math.c
+// without bringing in the binary128 arithmetic routines.
 _Static_assert(sizeof(long double) == 16, "WASI long double is IEEE binary128");
 
 double __wasi_ldbl_to_f64(long double ld) {

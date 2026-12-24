@@ -465,6 +465,27 @@ int main(int argc, char **argv) {
     );
 }
 
+#[test]
+fn wasi_formats_and_parses_long_double_in_binary128() {
+    let dir = tempdir("ldbl_io");
+    write_src(&dir, "io.c", include_str!("fixtures/wasi/ldbl_io.c"));
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        for opt in ["-O0", "-O"] {
+            must_badc(&dir, &["-q", target, opt, "io.c", "-o", "io.wasm"]);
+            let wasm = dir.join("io.wasm");
+            if common::engine_runs(&wasm) {
+                let run = run_wasi(&wasm, &["io"], &[], &[], b"");
+                assert_eq!(
+                    (run.exit, run.stdout.as_str()),
+                    (0, ""),
+                    "{target} {opt}: {}",
+                    run.stderr
+                );
+            }
+        }
+    }
+}
+
 /// The `long double` functions of <math.h> exact by definition compute on the
 /// binary128 value: each row's result is glibc's on aarch64 Linux, whose
 /// `long double` is the same format, outside double's range and precision.

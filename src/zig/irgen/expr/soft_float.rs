@@ -154,18 +154,14 @@ impl FnIrGen<'_, '_> {
         let n = call_args.len();
         let (fp, mask) = (abi.ret_is_fp, abi.fp_mask.clone());
         let v = self.b.call(pc, call_args, n, fp, mask, abi.conv);
-        self.finish_call_result(v, abi, aggs, out_slot, ret)
+        self.finish_call_result(v, abi, aggs, out_slot, ret, false)
     }
 
     /// The comptime value `v` of type `ty` in a temporary.
     pub(super) fn soft_float_const(&mut self, v: F128, ty: TypeId) -> IrVal {
         let img = v.image(self.soft_format(ty));
         let dst = self.alloc_temp_addr(ty);
-        let lo = self.b.imm(img as i64);
-        self.b.store(dst, lo, StoreKind::I64);
-        let hi = self.b.imm((img >> 64) as i64);
-        let hi_addr = self.b.binop_imm(BinOp::Add, dst, 8);
-        self.b.store(hi_addr, hi, StoreKind::I64);
+        self.b.store_wide_float(dst, img);
         IrVal::Addr(dst)
     }
 
@@ -213,17 +209,7 @@ impl FnIrGen<'_, '_> {
         let src = self.as_addr(v, ty);
         let dst = self.alloc_temp_addr(ty);
         self.b.mcpy(dst, src, 16, 16);
-        let hi_addr = self.b.binop_imm(BinOp::Add, dst, 8);
-        let hi = self.b.load(hi_addr, LoadKind::I64);
-        let sign = match self.soft_format(ty) {
-            Format::F80 => 0x8000,
-            _ => i64::MIN,
-        };
-        let hi = match abs {
-            true => self.b.binop_imm(BinOp::And, hi, !sign),
-            false => self.b.binop_imm(BinOp::Xor, hi, sign),
-        };
-        self.b.store(hi_addr, hi, StoreKind::I64);
+        self.b.change_float_sign(dst, self.soft_format(ty), abs);
         IrVal::Addr(dst)
     }
 

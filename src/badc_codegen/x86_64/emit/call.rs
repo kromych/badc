@@ -1,5 +1,5 @@
 use super::*;
-use crate::badc_codegen::ir::CallOperands;
+use crate::badc_codegen::ssa::tail_call::{self, Callee, Decline};
 
 /// Place every argument into its System V / Win64 slot in an order that
 /// survives overlaps: the allocator's caller-saved bank covers the
@@ -1573,20 +1573,38 @@ pub(super) struct TailCall<'a> {
     pub(super) target: TailTarget,
     pub(super) args: &'a [u32],
     pub(super) fp_arg_mask: &'a crate::badc_codegen::ir::FpMask,
+    arg_aggs: &'a [Option<u32>],
 }
 
-/// The tail call when `block` returns the value of its last instruction
-/// that emits code, a direct `Inst::Call` or a library `Inst::CallExt` the
-/// epilogue can replace by a jump (a sibling call, which
-/// `-fno-optimize-sibling-calls` turns off):
-/// the arguments fit the host argument-register window, this function is
-/// not variadic, the callee -- defined in this unit or declared with a
-/// prototype -- is on the same convention with a known return extension
-/// (none for a library callee, which is not variadic and whose result
-/// needs none), no aggregate rides the call, and no `LocalAddr` (user local or c5 cdecl
-/// cell) exists that could dangle once the frame is gone. The marshalled
-/// arguments ride caller-saved registers, disjoint from the callee-saved
-/// ones the epilogue restores.
+impl TailCall<'_> {
+    fn plan(
+        &self,
+        func: &FunctionSsa,
+        abi: super::Abi,
+    ) -> (super::CallPlan, Vec<Option<super::ArgAgg>>) {
+        let aggs = build_arg_aggs(self.arg_aggs, &func.agg_descs, abi);
+        if aggs.is_empty() {
+            let n = self.args.len();
+            return (super::plan_call_args(n, n, self.fp_arg_mask, abi), aggs);
+        }
+        let plan = super::plan_call_args_aggs(
+            self.args.len(),
+            self.args.len(),
+            self.fp_arg_mask,
+            abi,
+            &aggs,
+            false,
+            crate::badc_codegen::ir::ArgWidths::default(),
+        );
+        (plan, aggs)
+    }
+}
+
+/// The tail call `block` ends in, under [`tail_call::site`]'s checks: the
+/// arguments fit the registers and incoming stack area, and an indirect
+/// target, when no hardening routes the branch, takes a register the
+/// epilogue leaves alone. The marshalled arguments ride caller-saved
+/// registers, disjoint from the callee-saved ones the epilogue restores.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn detect_tail_call<'a>(
     func: &'a FunctionSsa,
@@ -1596,179 +1614,127 @@ pub(super) fn detect_tail_call<'a>(
     ret_tags: &alloc::collections::BTreeMap<usize, i64>,
     imports: &super::ResolvedImports,
     target: Target,
-) -> Option<TailCall<'a>> {
-    if !abi.sibling_calls {
-        return None;
-    }
-    let (v, void) = super::ssa::emit_common::tail_call_site(func, alloc, block)?;
-    let callee_ext = |tag: i64| super::return_extension(tag, target);
-    let own_ext = callee_ext(func.ret_type_tag?);
-    let (target, args, fp_arg_mask) = match &func.insts[v as usize] {
-        Inst::Call {
-            target_pc,
-            call: cop,
-            ..
-        } if cop.ret_agg.is_none() => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                callee_conv,
-                callee_variadic,
-                fixed_args,
-                fp_arg_mask,
-                ..
-            } = &**cop;
-            // The tail-call plan is the scalar one, which would pass an
-            // aggregate by address rather than in its eightbytes.
-            if arg_aggs.iter().any(Option::is_some) {
-                return None;
-            }
-            // A variadic callee, or one called with fewer named arguments than
-            // arguments (without a prototype on Win64), takes its own placement.
-            if *callee_variadic || *fixed_args < args.len() {
-                return None;
-            }
-            // A callee on another convention wants a different argument
-            // window, shadow space and preserved-register set.
-            if *callee_conv != func.conv {
-                return None;
-            }
-            // The callee's return extension replaces this function's, so the
-            // two contracts must agree; a function without a recorded type
-            // has none.
-            if !void && callee_ext(*ret_tags.get(target_pc)?) != own_ext {
-                return None;
-            }
-            (TailTarget::Local(*target_pc), args.as_slice(), fp_arg_mask)
-        }
-        Inst::CallExt {
-            binding_idx,
-            call: cop,
-            ..
-        } if cop.ret_agg.is_none() => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                callee_variadic,
-                fp_arg_mask,
-                ..
-            } = &**cop;
-            let index = imports.index_of_binding(*binding_idx)?;
-            let imp = &imports.imports[index];
-            // A library callee extends nothing, and the extension this call
-            // would apply to its result is skipped by the jump.
-            let scalar = arg_aggs.iter().all(Option::is_none);
-            if !scalar
-                || !imp.prototyped
-                || *callee_variadic
-                || func.conv != crate::badc_codegen::target::CallConv::Target
-                || (!void && callee_ext(imp.return_type_tag?) != ReturnExt::None)
-                || own_ext != ReturnExt::None
-            {
-                return None;
-            }
-            (TailTarget::Import(index), args.as_slice(), fp_arg_mask)
-        }
-        Inst::CallIndirect {
-            target: fn_val,
-            call: cop,
-        } if cop.ret_agg.is_none() => {
-            if alloc.int_mem_operand(*fn_val)
-                || abi.hardening.guard_cf
+) -> Result<TailCall<'a>, Decline> {
+    let site = tail_call::site(
+        func,
+        alloc,
+        block,
+        abi.sibling_calls,
+        ret_tags,
+        imports,
+        target,
+    )?;
+    let args = site.call.args.as_slice();
+    let tail_target = match site.callee {
+        Callee::Local(pc) => TailTarget::Local(pc),
+        Callee::Import(index) => TailTarget::Import(index),
+        Callee::Indirect(fn_val) => {
+            if abi.hardening.guard_cf
                 || abi.hardening.indirect_branch != crate::badc_codegen::IndirectBranch::Keep
                 || abi.hardening.sls_indirect_jmp
             {
-                return None;
+                return Err(Decline::HardenedBranch);
             }
-            let CallOperands {
-                arg_aggs,
-                args,
-                callee_conv,
-                callee_variadic,
-                fixed_args,
-                fp_arg_mask,
-                fp_return,
-                ..
-            } = &**cop;
-            if *callee_variadic
-                || *fixed_args < args.len()
-                || *callee_conv != func.conv
-                || arg_aggs.iter().any(Option::is_some)
-            {
-                return None;
+            if alloc.int_mem_operand(fn_val) {
+                return Err(Decline::NoRegister);
             }
-            if !void {
-                let tag = func.ret_type_tag?;
-                let bare = crate::badc_codegen::types::strip_unsigned(tag);
-                let is_f32_ret = crate::badc_codegen::types::is_float_ty(bare);
-                if *fp_return != func.ret_is_fp || (func.ret_is_fp && func.is_f32(v) != is_f32_ret)
-                {
-                    return None;
-                }
-                if own_ext != ReturnExt::None && !(own_ext.high_word_only() && func.ret_low_word) {
-                    return None;
-                }
+            let (jmp_reg, stage) =
+                indirect_stage(alloc, fn_val, args, abi).ok_or(Decline::NoRegister)?;
+            if site.required && matches!(stage, IndirectStage::BeforeMarshal) {
+                return Err(Decline::NoRegister);
             }
-            let tail_regs = [Reg::RAX, Reg::R10];
-            let free_tail = |r: Reg| !abi.fixed_regs.has_gpr(r.0);
-            let target_place = place_of(alloc, *fn_val);
-            let (jmp_reg, stage) = match target_place {
-                Place::IntReg(r) if tail_regs.iter().any(|t| t.0 == r && free_tail(*t)) => {
-                    (Reg(r), IndirectStage::InPlace)
-                }
-                Place::Spill(_) => {
-                    let r = tail_regs.into_iter().find(|&t| free_tail(t))?;
-                    (r, IndirectStage::AfterMarshal)
-                }
-                Place::IntReg(r) if !abi.int_arg_regs.contains(&r) && r != Reg::R11.0 => {
-                    let dst = tail_regs.into_iter().find(|&t| free_tail(t))?;
-                    (dst, IndirectStage::AfterMarshal)
-                }
-                Place::IntReg(_) => {
-                    let dst = tail_regs.into_iter().find(|&t| {
-                        free_tail(t)
-                            && !args.iter().any(|&a| {
-                                matches!(alloc.places.get(a as usize), Some(Place::IntReg(ar)) if *ar == t.0)
-                            })
-                    })?;
-                    (dst, IndirectStage::BeforeMarshal)
-                }
-                _ => return None,
-            };
-            (
-                TailTarget::Indirect {
-                    target: *fn_val,
-                    jmp_reg,
-                    stage,
-                    win64: target.is_windows(),
-                },
-                args.as_slice(),
-                fp_arg_mask,
-            )
+            TailTarget::Indirect {
+                target: fn_val,
+                jmp_reg,
+                stage,
+                win64: target.is_windows(),
+            }
+        }
+    };
+    let tail = TailCall {
+        pc: site.v as usize,
+        target: tail_target,
+        args,
+        fp_arg_mask: &site.call.fp_arg_mask,
+        arg_aggs: &site.call.arg_aggs,
+    };
+    let (plan, _) = tail.plan(func, abi);
+    tail_call::incoming_area_holds(func, abi, &plan, site.required)?;
+    tail_call::frame_released(func, site.required)?;
+    Ok(tail)
+}
+
+/// The register an indirect tail call jumps through, RAX or R10, and when
+/// the target moves there relative to the argument marshalling.
+fn indirect_stage(
+    alloc: &Allocation,
+    fn_val: u32,
+    args: &[u32],
+    abi: super::Abi,
+) -> Option<(Reg, IndirectStage)> {
+    let tail_regs = [Reg::RAX, Reg::R10];
+    let free_tail = |r: Reg| !abi.fixed_regs.has_gpr(r.0);
+    Some(match place_of(alloc, fn_val) {
+        Place::IntReg(r) if tail_regs.iter().any(|t| t.0 == r && free_tail(*t)) => {
+            (Reg(r), IndirectStage::InPlace)
+        }
+        Place::Spill(_) => {
+            let r = tail_regs.into_iter().find(|&t| free_tail(t))?;
+            (r, IndirectStage::AfterMarshal)
+        }
+        Place::IntReg(r) if !abi.int_arg_regs.contains(&r) && r != Reg::R11.0 => {
+            let dst = tail_regs.into_iter().find(|&t| free_tail(t))?;
+            (dst, IndirectStage::AfterMarshal)
+        }
+        Place::IntReg(_) => {
+            let dst = tail_regs.into_iter().find(|&t| {
+                free_tail(t)
+                    && !args.iter().any(|&a| {
+                        matches!(alloc.places.get(a as usize), Some(Place::IntReg(ar)) if *ar == t.0)
+                    })
+            })?;
+            (dst, IndirectStage::BeforeMarshal)
         }
         _ => return None,
-    };
-    // A stack argument would land in this function's incoming argument area.
-    let plan = super::plan_call_args(args.len(), args.len(), fp_arg_mask, abi);
-    if plan
-        .placements
-        .iter()
-        .any(|p| matches!(p, super::ArgPlacement::Stack(_)))
-    {
-        return None;
-    }
-    if func.is_variadic {
-        return None;
-    }
-    if !super::ssa::emit_common::frame_outlives_no_address(func) {
-        return None;
-    }
-    Some(TailCall {
-        pc: v as usize,
-        target,
-        args,
-        fp_arg_mask,
     })
+}
+
+/// Copy the arguments the marshal stored at `[rsp + off]` to the slots this
+/// function's caller placed its own at, `[rbp + 16 + off]`. The marshal read
+/// every source first, an incoming slot among them, so no slot is written
+/// before it is read. The copy goes through a register no argument, nor the
+/// jump, holds.
+fn move_to_incoming(
+    code: &mut CodeBuf,
+    plan: &super::CallPlan,
+    tail: TailCall<'_>,
+    alloc: &Allocation,
+    frame: Frame,
+    abi: super::Abi,
+) -> Emit {
+    let held = match tail.target {
+        TailTarget::Indirect {
+            target, jmp_reg, ..
+        } => match place_of(alloc, target) {
+            Place::IntReg(r) => [Some(jmp_reg.0), Some(r)],
+            _ => [Some(jmp_reg.0), None],
+        },
+        _ => [None, None],
+    };
+    let Some(t) = [Reg::R11, Reg::RAX, Reg::R10]
+        .into_iter()
+        .find(|r| !held.contains(&Some(r.0)) && !abi.fixed_regs.has_gpr(r.0))
+    else {
+        let why = tail_call::required_text(Decline::NoRegister.text());
+        return Err(Unsupported::at(why, tail.pc as u32));
+    };
+    debug_assert!(!frame.omit_fp || plan.scratch_bytes == 0);
+    for (off, width) in tail_call::stack_slots(plan) {
+        emit_load_unit(code, width, t, Reg::RSP, off as i32);
+        let (base, disp) = frame.fp_addr(super::frame::incoming_arg_off(off));
+        emit_store_unit(code, width, base, disp, t);
+    }
+    Ok(())
 }
 
 /// A tail call: `marshal_args; epilogue; jmp target`. The epilogue is
@@ -1788,27 +1754,20 @@ pub(super) fn emit_tail_call(
     extern_data_refs: &mut Vec<super::UserExternDataRef>,
     ex: &mut Vec<(usize, super::X64ExitStep)>,
 ) -> Emit {
-    let TailCall {
-        args, fp_arg_mask, ..
-    } = tail;
+    let args = tail.args;
     // The restores below write only registers the shared convention keeps,
     // none of which carries an argument.
-    let mut plan = super::plan_call_args(args.len(), args.len(), fp_arg_mask, abi);
-    // `detect_tail_call` rejects a call with a stack argument.
-    if plan
-        .placements
-        .iter()
-        .any(|p| matches!(p, super::ArgPlacement::Stack(_)))
-    {
-        unreachable!(
-            "ICE: tail-call planner returned a Stack arg placement; \
-             detect_tail_call should have rejected it"
-        );
-    }
-    // No scratch window is allocated here (the callee inherits the slot from
-    // this function's caller), so rsp has not moved and the marshal's
-    // sp shift must be zero.
-    plan.scratch_bytes = 0;
+    let (plan, aggs) = tail.plan(func, abi);
+    let staged = tail_call::stack_slots(&plan).next().is_some();
+    // With no argument in memory the callee takes the home area this
+    // function's caller reserved, and rsp does not move.
+    let plan = match staged {
+        true => windowed(&plan, frame)?,
+        false => super::CallPlan {
+            scratch_bytes: 0,
+            ..plan
+        },
+    };
     if let TailTarget::Indirect {
         target,
         jmp_reg,
@@ -1820,16 +1779,25 @@ pub(super) fn emit_tail_call(
     {
         emit_mov_rr(code, jmp_reg, Reg(r));
     }
+    if plan.scratch_bytes > 0 {
+        emit_stack_alloc(code, plan.scratch_bytes, None);
+    }
     marshal_args(
         code,
         &plan,
-        (args, &[], func),
-        &[],
+        (args, &func.insts, func),
+        &aggs,
         alloc,
         frame,
         abi,
         "TailCall",
     )?;
+    if staged {
+        move_to_incoming(code, &plan, tail, alloc, frame, abi)?;
+    }
+    if plan.scratch_bytes > 0 {
+        emit_add_rsp(code, plan.scratch_bytes);
+    }
     if let TailTarget::Indirect {
         target,
         jmp_reg,
@@ -1851,7 +1819,7 @@ pub(super) fn emit_tail_call(
     emit_canary_check(code, frame, abi, extern_sites, extern_data_refs);
     restore_dynamic_sp(code, frame, alloc);
     restore_callee_saved(code, frame, alloc, ex);
-    clear_upper(code, frame, wide_args(args, &[], &plan, alloc));
+    clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
     let tail_len = match tail.target {
         TailTarget::Local(_) | TailTarget::Import(_) => 5,
         TailTarget::Indirect { jmp_reg, win64, .. } => {
@@ -1956,7 +1924,7 @@ mod tests {
         else {
             panic!("swap6 calls sv6");
         };
-        let CallOperands {
+        let crate::badc_codegen::ir::CallOperands {
             args,
             callee_conv,
             fp_arg_mask,

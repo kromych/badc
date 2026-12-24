@@ -14,8 +14,8 @@ use super::Memory;
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::target::{LongDoubleKind, Target};
 
-/// The functions [`call`] computes; an `l` variant only where `long double`
-/// is `double`.
+/// The functions [`call`] computes. Target-wide `long double` currently
+/// supports only `sqrtl` here.
 pub(super) const NAMES: &[&str] = &[
     "acos",
     "asin",
@@ -326,9 +326,34 @@ pub(super) fn call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<
         },
     };
     if kind == Width::Long && mem.target.long_double() != LongDoubleKind::F64 {
-        return None;
+        return (name == "sqrtl").then(|| wide_sqrt(args, mem));
     }
     Some(compute(name, base, kind == Width::Single, args, mem))
+}
+
+fn wide_sqrt(args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
+    use crate::badc_codegen::softfloat::F128;
+    // Wasm passes the result address before the operand.
+    let out_ptr = mem.target.is_wasm();
+    let raw = *args
+        .get(usize::from(out_ptr))
+        .ok_or_else(|| C5Error::Runtime("vm_ssa: sqrtl: missing argument".into()))?;
+    let kind = mem.target.long_double();
+    let len = if kind == LongDoubleKind::X87 { 10 } else { 16 };
+    let mut bytes = [0; 16];
+    bytes[..len].copy_from_slice(mem.read_bytes_checked(raw as usize, len)?);
+    let x = F128::from_image(u128::from_le_bytes(bytes), kind.format());
+    let root = x.sqrt(kind.format());
+    if root.is_nan() && !x.is_nan() {
+        mem.fp.flags |= INVALID;
+    }
+    let bits = root.image(kind.format());
+    if out_ptr {
+        mem.write_bytes_checked(args[0] as usize, &bits.to_le_bytes())?;
+        Ok(args[0])
+    } else {
+        super::strtox::long_double_return(mem, kind, bits)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -28,17 +28,8 @@ impl<'a> Walker<'a> {
 
     /// The constant `v` in a fresh object.
     pub(in super::super) fn ld_const(&self, b: &mut SsaBuilder, v: F128) -> ValueId {
-        let img = v.image(self.target.long_double().format());
         let at = self.ld_temp(b);
-        for (off, half) in [(0, img as i64), (8, (img >> 64) as i64)] {
-            let v = b.imm(half);
-            let to = if off == 0 {
-                at
-            } else {
-                b.binop_imm(BinOp::Add, at, off)
-            };
-            b.store(to, v, StoreKind::I64);
-        }
+        b.store_wide_float(at, v.image(self.target.long_double().format()));
         at
     }
 
@@ -173,17 +164,7 @@ impl<'a> Walker<'a> {
     /// A copy of the value at `v`, its sign cleared (`abs`) or flipped.
     pub(in super::super) fn ld_sign(&self, b: &mut SsaBuilder, v: ValueId, abs: bool) -> ValueId {
         let at = self.ld_snapshot(b, v);
-        let sign = match self.target.long_double() {
-            LongDoubleKind::X87 => 0x8000,
-            _ => i64::MIN,
-        };
-        let hi_at = b.binop_imm(BinOp::Add, at, 8);
-        let hi = b.load(hi_at, LoadKind::I64);
-        let hi = match abs {
-            true => b.binop_imm(BinOp::And, hi, !sign),
-            false => b.binop_imm(BinOp::Xor, hi, sign),
-        };
-        b.store(hi_at, hi, StoreKind::I64);
+        b.change_float_sign(at, self.target.long_double().format(), abs);
         at
     }
 
@@ -301,21 +282,7 @@ impl<'a> Walker<'a> {
             b.switch_to(done);
             return b.load_local(slot, LoadKind::I64);
         }
-        let (name, rel) = match op {
-            BinOp::Fadd | BinOp::Add => ("__addtf3", None),
-            BinOp::Fsub | BinOp::Sub => ("__subtf3", None),
-            // A product is not contracted: each routine rounds once.
-            BinOp::Fmul | BinOp::FmulContractible | BinOp::Mul => ("__multf3", None),
-            BinOp::Fdiv | BinOp::Div => ("__divtf3", None),
-            BinOp::Feq | BinOp::Eq => ("__eqtf2", Some(BinOp::Eq)),
-            BinOp::Fne | BinOp::Ne => ("__netf2", Some(BinOp::Ne)),
-            BinOp::Flt | BinOp::Lt => ("__lttf2", Some(BinOp::Lt)),
-            BinOp::Fle | BinOp::Le => ("__letf2", Some(BinOp::Le)),
-            BinOp::Fgt | BinOp::Gt => ("__gttf2", Some(BinOp::Gt)),
-            BinOp::Fge | BinOp::Ge => ("__getf2", Some(BinOp::Ge)),
-            BinOp::Funo => ("__unordtf2", Some(BinOp::Ne)),
-            _ => unreachable!("no `long double` operator {op:?}"),
-        };
+        let (name, rel) = crate::badc_codegen::ssa::wide_float::routine(op);
         match rel {
             None => self.ld_libcall(b, name, &[(a, ld), (c, ld)], ld),
             Some(rel) => {

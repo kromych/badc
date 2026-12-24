@@ -77,6 +77,8 @@ pub(crate) mod magic;
 pub(crate) mod map_syms;
 pub(crate) mod passes;
 pub(crate) mod ssa;
+#[cfg(any(feature = "hare", feature = "zig"))]
+mod va_arg;
 pub use ssa::reg_alloc::{AllocationStats, allocation_stats};
 #[cfg(feature = "target-wasm")]
 #[cfg_attr(not(feature = "native-emit"), allow(dead_code))]

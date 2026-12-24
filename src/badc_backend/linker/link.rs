@@ -4157,6 +4157,7 @@ impl<'a> Link<'a> {
                 .chain(obj.includes.iter().map(|n| (n, "an `/INCLUDE`")));
             for (name, what) in named {
                 if !self.defined.contains_key(name.as_str())
+                    && !self.tls_defined.contains_key(name.as_str())
                     && !self.shlib_exports.contains(name.as_str())
                 {
                     self.note_undefined_at(name, &format!(" ({what} of {})", obj.source));

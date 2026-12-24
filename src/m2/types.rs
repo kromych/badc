@@ -70,13 +70,55 @@ pub enum Relating {
 pub enum RealWidth {
     F32,
     F64,
+    F80,
+    F128,
 }
 
 impl RealWidth {
+    pub(crate) fn wide(self) -> bool {
+        matches!(self, Self::F80 | Self::F128)
+    }
+
+    pub(crate) fn format(self) -> crate::badc_codegen::softfloat::Format {
+        use crate::badc_codegen::softfloat::Format;
+        match self {
+            Self::F32 => Format::F32,
+            Self::F64 => Format::F64,
+            Self::F80 => Format::F80,
+            Self::F128 => Format::F128,
+        }
+    }
+
+    /// The greatest positive finite value in this format.
+    pub(crate) fn max(self) -> crate::badc_codegen::softfloat::F128 {
+        use crate::badc_codegen::softfloat::F128;
+        let f = self.format();
+        let exp = if self == Self::F80 {
+            0x7fffu128 << 64
+        } else {
+            F128::INFINITY.image(f)
+        };
+        F128::from_image(exp - 1, f)
+    }
+
+    pub(crate) fn complex_bytes(
+        self,
+        re: crate::badc_codegen::softfloat::F128,
+        im: crate::badc_codegen::softfloat::F128,
+    ) -> Vec<u8> {
+        let n = self.bytes() as usize;
+        [
+            &re.image(self.format()).to_le_bytes()[..n],
+            &im.image(self.format()).to_le_bytes()[..n],
+        ]
+        .concat()
+    }
+
     pub const fn bytes(self) -> u64 {
         match self {
             RealWidth::F32 => 4,
             RealWidth::F64 => 8,
+            RealWidth::F80 | RealWidth::F128 => 16,
         }
     }
 }
@@ -271,11 +313,21 @@ impl Default for TypeTable {
 
 impl TypeTable {
     pub fn new() -> Self {
-        Self::with_ptr_width(8)
+        Self::with_layout(8, RealWidth::F64)
     }
 
     pub fn for_target(target: crate::Target) -> Self {
-        Self::with_ptr_width(target.ptr_width_bytes() as u64)
+        Self::for_dialect(target, false)
+    }
+
+    pub(crate) fn for_dialect(target: crate::Target, gm2: bool) -> Self {
+        use crate::badc_codegen::target::LongDoubleKind;
+        let long = match (gm2, target.long_double()) {
+            (true, LongDoubleKind::X87) => RealWidth::F80,
+            (true, LongDoubleKind::Binary128) => RealWidth::F128,
+            _ => RealWidth::F64,
+        };
+        Self::with_layout(target.ptr_width_bytes() as u64, long)
     }
 
     pub fn ptr_int_width(&self) -> IntWidth {
@@ -286,7 +338,8 @@ impl TypeTable {
         }
     }
 
-    fn with_ptr_width(ptr_width: u64) -> Self {
+    fn with_layout(ptr_width: u64, long: RealWidth) -> Self {
+        let size = long.bytes();
         let mut types = Vec::new();
         let mut push = |kind: M2TypeKind, size: u64, align: u64| -> M2TypeId {
             let id = M2TypeId(types.len() as u32);
@@ -297,7 +350,7 @@ impl TypeTable {
         let ty_void = push(M2TypeKind::Void, 0, 1);
         let ty_nil = push(M2TypeKind::Nil, ptr_width, ptr_width);
         let ty_int_lit = push(M2TypeKind::IntLit, 8, 8);
-        let ty_real_lit = push(M2TypeKind::RealLit, 8, 8);
+        let ty_real_lit = push(M2TypeKind::RealLit, size, size);
         let ty_boolean = push(M2TypeKind::Boolean, 1, 1);
         let ty_bool16 = push(M2TypeKind::Boolean, 2, 2);
         let ty_bool32 = push(M2TypeKind::Boolean, 4, 4);
@@ -385,11 +438,11 @@ impl TypeTable {
         );
         let ty_shortreal = push(M2TypeKind::Real(RealWidth::F32), 4, 4);
         let ty_real = push(M2TypeKind::Real(RealWidth::F64), 8, 8);
-        let ty_longreal = push(M2TypeKind::Real(RealWidth::F64), 8, 8);
+        let ty_longreal = push(M2TypeKind::Real(long), size, size);
         let ty_shortcomplex = push(M2TypeKind::Complex(RealWidth::F32), 8, 4);
         let ty_complex = push(M2TypeKind::Complex(RealWidth::F64), 16, 8);
-        let ty_longcomplex = push(M2TypeKind::Complex(RealWidth::F64), 16, 8);
-        let ty_complex_lit = push(M2TypeKind::ComplexLit, 16, 8);
+        let ty_longcomplex = push(M2TypeKind::Complex(long), 2 * size, size);
+        let ty_complex_lit = push(M2TypeKind::ComplexLit, 2 * size, size);
         let bitset_range = push(
             M2TypeKind::Subrange {
                 base: ty_cardinal,
@@ -710,7 +763,7 @@ impl TypeTable {
     pub fn complex_width(&self, id: M2TypeId) -> Option<RealWidth> {
         match self.get(self.resolve_opaque(id)).kind {
             M2TypeKind::Complex(w) => Some(w),
-            M2TypeKind::ComplexLit => Some(RealWidth::F64),
+            M2TypeKind::ComplexLit => self.complex_width(self.ty_longcomplex),
             _ => None,
         }
     }
@@ -745,15 +798,21 @@ impl TypeTable {
         )
     }
 
+    pub(crate) fn wide_real(&self, id: M2TypeId) -> bool {
+        self.real_width(id).is_some_and(RealWidth::wide)
+    }
+
+    /// Values lowered as an address, including 16-byte reals.
     pub fn is_aggregate(&self, id: M2TypeId) -> bool {
-        matches!(
-            self.get(self.resolve_opaque(id)).kind,
-            M2TypeKind::Array { .. }
-                | M2TypeKind::Record { .. }
-                | M2TypeKind::Complex(_)
-                | M2TypeKind::ComplexLit
-                | M2TypeKind::Set { words: 2.., .. }
-        )
+        self.wide_real(id)
+            || matches!(
+                self.get(self.resolve_opaque(id)).kind,
+                M2TypeKind::Array { .. }
+                    | M2TypeKind::Record { .. }
+                    | M2TypeKind::Complex(_)
+                    | M2TypeKind::ComplexLit
+                    | M2TypeKind::Set { words: 2.., .. }
+            )
     }
 
     pub fn ordinal_bounds(&self, id: M2TypeId) -> Option<(i128, i128)> {
@@ -1042,7 +1101,7 @@ impl TypeTable {
     pub fn real_width(&self, id: M2TypeId) -> Option<RealWidth> {
         match self.get(self.resolve_opaque(id)).kind {
             M2TypeKind::Real(w) => Some(w),
-            M2TypeKind::RealLit => Some(RealWidth::F64),
+            M2TypeKind::RealLit => self.real_width(self.ty_longreal),
             _ => None,
         }
     }

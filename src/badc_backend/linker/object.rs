@@ -1638,7 +1638,7 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         elf_comdats(bytes, shdrs, &roles.groups, &symbols, &sections, &record_of)?;
     let init_funcs = decode_init_arrays(
         bytes,
-        shdrs,
+        &elf,
         &roles.init_array_sections,
         &symbols,
         &comdat_of,
@@ -2406,11 +2406,12 @@ fn decode_relocs(
 /// `r_offset`) is preserved so same-priority entries keep source order.
 fn decode_init_arrays(
     bytes: &[u8],
-    shdrs: &[Elf64Shdr],
+    elf: &super::elf_rel::ElfRel,
     init_array_sections: &[(usize, InitTable)],
     symbols: &[NativeSymbol],
     comdat_of: &[Option<u32>],
 ) -> Result<Vec<NativeInitFunc>, C5Error> {
+    let shdrs = &elf.headers;
     let mut init_funcs: Vec<NativeInitFunc> = Vec::new();
     for (shndx, table) in init_array_sections {
         let shndx = *shndx;
@@ -2443,6 +2444,18 @@ fn decode_init_arrays(
                         ),
                     )
                 })?;
+                // A global function in a COMDAT group can lose its own
+                // text. Bind the slot by name to the surviving definition.
+                let section = elf.symbols[sym_idx].shndx as usize;
+                if sym.binding != 0
+                    && !sym.name.is_empty()
+                    && rela.r_addend == 0
+                    && sym.section == NativeSymSection::Text
+                    && comdat_of.get(section).is_some_and(Option::is_some)
+                {
+                    entries.push((rela.r_offset, InitTarget::Named(sym.name.clone())));
+                    continue;
+                }
                 let target = sym.init_target(rela.r_addend).ok_or_else(|| {
                     link_err(
                         Code::MALFORMED_INPUT,

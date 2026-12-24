@@ -980,6 +980,21 @@ impl SsaBuilder {
         self.pack_next_call
     }
 
+    /// The caller returns this call directly. Its result uses the caller's
+    /// ABI, including any aggregate descriptor, without a temporary slot.
+    #[cfg(feature = "zig")]
+    pub(crate) fn set_must_tail(&mut self, v: ValueId) {
+        match &mut self.func.insts[v as usize] {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                call.must_tail = true;
+                call.ret_agg = self.func.ret_agg;
+            }
+            _ => unreachable!("a tail call is a call"),
+        }
+    }
+
     /// True when value `v` was previously marked single-precision.
     pub(crate) fn is_f32(&self, v: ValueId) -> bool {
         self.func.is_f32(v)
@@ -2011,6 +2026,7 @@ impl SsaBuilder {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack,
+                must_tail: false,
             }
             .into(),
         })
@@ -2049,6 +2065,7 @@ impl SsaBuilder {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack,
+                must_tail: false,
             }
             .into(),
         });
@@ -2088,6 +2105,7 @@ impl SsaBuilder {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack,
+                must_tail: false,
             }
             .into(),
         })
@@ -2405,6 +2423,7 @@ impl SsaBuilder {
                 ret_agg: None,
                 ret_slot_local: 0,
                 pack,
+                must_tail: false,
                 ..Default::default()
             }
             .into(),

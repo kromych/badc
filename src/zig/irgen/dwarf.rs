@@ -279,8 +279,10 @@ impl DwarfBuilder {
                 if !types.is_zero_sized(*child) {
                     out.push(self.field(types, String::from("value"), 0, *child));
                 }
-                let foff = types.optional_flag_offset(*child) as usize;
-                out.push(StructField::plain(String::from("has_value"), foff, u8_tag));
+                if !types.optional_null_is_zero(*child) {
+                    let foff = types.optional_flag_offset(*child) as usize;
+                    out.push(StructField::plain(String::from("has_value"), foff, u8_tag));
+                }
                 out
             }
             TypeKind::ErrorUnion { payload, .. } => {

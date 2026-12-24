@@ -1883,24 +1883,43 @@ impl CallLink {
             return_address: 0,
         }
     }
+
+    /// The link of `frame`, for `callee` entered in its place by a tail
+    /// call: the same caller and return address.
+    pub(super) fn replacing(frame: &Frame<'_>, mem: &Memory, callee: usize) -> Self {
+        let word = |at: usize| {
+            let bytes = mem
+                .peek_bytes(at, 8)
+                .and_then(|b| <[u8; 8]>::try_from(b).ok());
+            u64::from_le_bytes(bytes.unwrap_or_default())
+        };
+        Self {
+            func_idx: callee,
+            caller_record: host_index_u64(word(frame.record)),
+            return_address: word(frame.record + 8) as i64,
+        }
+    }
+}
+
+/// A by-value aggregate lives in a private copy in the caller. A required
+/// tail call releases that frame before entering the callee, so it brings
+/// snapshots instead. Untagged arguments supply their value in one word.
+pub(super) enum ArgCopies<'a> {
+    InFrame(&'a [Option<u32>]),
+    Saved(&'a [Option<Vec<u8>>]),
 }
 
 /// Enter a call of `link`'s function: allocate its frame and record,
 /// and place `args` in its parameter slots per the c5 cdecl, arg `i` at
 /// `stack_base + (locals + i) * 8`.
 ///
-/// `arg_aggs` is the call site's per-argument aggregate tagging, which
-/// says how an aggregate argument was passed: an entry names the
-/// layout when the operand is the address of the caller's copy, and is
-/// unset when the operand is the aggregate's value in one machine
-/// word. Empty for a call with no aggregate argument and for the
-/// program entry. The registers reuse the storage of `regs`.
+/// The registers reuse the storage of `regs`.
 pub(super) fn enter_frame<'a>(
     prog: &Program<'a>,
     mem: &mut Memory,
     link: CallLink,
     args: &[i64],
-    arg_aggs: &[Option<u32>],
+    copies: ArgCopies<'_>,
     arg_is_addr: Vec<bool>,
     mut regs: Vec<i64>,
 ) -> Result<Frame<'a>, C5Error> {
@@ -1961,16 +1980,24 @@ pub(super) fn enter_frame<'a>(
                     "vm_ssa: aggregate parameter {i}: slot {slot} out of range"
                 ))
             })?;
-            if arg_aggs.get(i).copied().flatten().is_some() {
-                // Address form: `v` is the caller's copy.
-                mem.copy_within(dst, host_index(v), size)?;
-            } else {
-                // Value form: the callee's parameter list was not in scope
-                // at the call site, so the walker loaded an aggregate of at
-                // most one machine word into `v`. The word is the object's
-                // bytes, not its address.
-                let bytes = v.to_le_bytes();
-                mem.write_bytes(dst, &bytes[..size.min(bytes.len())])?;
+            match copies {
+                ArgCopies::InFrame(tags) if matches!(tags.get(i), Some(Some(_))) => {
+                    mem.copy_within(dst, host_index(v), size)?;
+                }
+                ArgCopies::Saved(saved) if let Some(Some(bytes)) = saved.get(i) => {
+                    if bytes.len() != size {
+                        return Err(C5Error::Runtime(format!(
+                            "vm_ssa: size mismatch for tail call argument {i}"
+                        )));
+                    }
+                    mem.write_bytes(dst, bytes)?;
+                }
+                _ => {
+                    // The callee's parameter list was not in scope at the
+                    // call site. The word holds the object's bytes.
+                    let bytes = v.to_le_bytes();
+                    mem.write_bytes(dst, &bytes[..size.min(bytes.len())])?;
+                }
             }
             continue;
         }

@@ -2,6 +2,7 @@
 
 mod builtins;
 mod consts;
+mod ct_check;
 mod decl_cycles;
 mod eval;
 mod expr;
@@ -359,6 +360,9 @@ pub fn analyze_units_with_warnings(
 
 pub(crate) type MethodVisEntry = (String, Visibility, usize);
 pub(crate) type MacroMethodEntry = (String, usize, MacroDecl);
+/// A top-level `$assert` or `$error`, checked once the declarations are
+/// resolved: its module, unit, and statement.
+pub(crate) type PendingCtAssert = (String, usize, super::ast::TopDecl);
 pub(crate) type PendingCtExpand = (
     String,
     usize,
@@ -408,7 +412,7 @@ pub(crate) struct Analyzer {
     pub(crate) pending_pass2_methods:
         BTreeMap<String, Vec<(String, usize, Vec<Attribute>, TopDecl)>>,
     /// User-defined attribute macros (`attrmacro @Foo(x) = @cname(x), ...;`).
-    pub(crate) attr_defs: BTreeMap<String, super::ast::AttrDefDecl>,
+    pub(crate) attr_defs: BTreeMap<String, (String, super::ast::AttrDefDecl)>,
     pub(crate) operators: CowBox<BTreeMap<(TypeId, OperatorKind), Vec<FnId>>>,
     pub(crate) symmetric_ops: CowBox<BTreeMap<(TypeId, OperatorKind), Vec<FnId>>>,
     #[allow(clippy::type_complexity)]
@@ -418,22 +422,23 @@ pub(crate) struct Analyzer {
     pub(crate) global_inits: Vec<Option<GlobalInit>>,
     pub(crate) typed_fns: Vec<TypedFn>,
     pub(crate) pending_fn_bodies: Vec<(String, usize, FnId, FnDecl)>,
-    pub(crate) pending_structs: Vec<(String, usize, TypeId, StructDecl)>,
+    pub(crate) pending_structs: Vec<TypeId>,
+    /// The declarations of the structs, unions, and bitstructs whose layout
+    /// is not computed yet, laid out on their first need.
+    pub(crate) layout_decls: BTreeMap<TypeId, LayoutDecl>,
+    seeded_structs: BTreeSet<(usize, Span)>,
+    probing_alias_at: Option<u32>,
+    /// The layouts being computed, with the name a cycle through them is
+    /// reported by, taken when it is reported.
+    pub(crate) layouts_in_progress: Vec<(TypeId, Span, Option<String>)>,
     pub(crate) all_resolved_structs: Vec<ResolvedStructRecord>,
     pub(crate) all_resolved_struct_tids: BTreeSet<TypeId>,
     pub(crate) const_table: consts::ConstTable,
     /// Whether a constant with an aggregate initializer may be evaluated:
     /// set once struct layouts are resolved.
     pub(crate) const_aggregates_open: bool,
-    pub(crate) structs_need_fixpoint: bool,
     pub(crate) pending_interfaces: Vec<(String, usize, TypeId, InterfaceDecl)>,
-    pub(crate) pending_ct_asserts: Vec<(
-        String,
-        usize,
-        super::ast::Expr,
-        Option<super::ast::Expr>,
-        Span,
-    )>,
+    pub(crate) pending_ct_asserts: Vec<PendingCtAssert>,
     pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
     pub(crate) pending_ct_echos: Vec<(String, usize, super::ast::Expr, Span)>,
@@ -450,8 +455,8 @@ pub(crate) struct Analyzer {
     pub(crate) fn_type_param_names: BTreeMap<TypeId, Vec<String>>,
     pub(crate) pass4_complete: bool,
     pub(crate) pending_aliases: Vec<(String, usize, AliasDecl)>,
-    pub(crate) pending_typedefs: Vec<(String, usize, TypeId, TypedefDecl)>,
-    pub(crate) pending_bitstructs: Vec<(String, usize, TypeId, BitstructDecl)>,
+    pub(crate) pending_typedefs: Vec<TypeId>,
+    pub(crate) pending_bitstructs: Vec<TypeId>,
     pub(crate) pending_consts: Vec<ConstId>,
     /// Exported constants and their explicit external names.
     pub(crate) exported_consts: Vec<(ConstId, Option<String>)>,
@@ -578,12 +583,12 @@ pub(crate) struct Analyzer {
     pub(crate) weak_type_aliases: BTreeMap<(String, String), (String, String)>,
     pub(crate) declared_mod_types: BTreeSet<(String, String)>,
     pub(crate) all_aliases: Vec<(String, usize, AliasDecl, Vec<Attribute>)>,
-    pub(crate) pending_tag_value_checks: Vec<(String, usize, super::ast::Expr, Span)>,
+    pub(crate) pending_tag_value_checks: Vec<(String, usize, super::ast::Expr)>,
     pub(crate) fatal_errors: Vec<C3Error>,
     pub(crate) nopadding_types: BTreeSet<TypeId>,
     pub(crate) fam_struct_types: BTreeSet<TypeId>,
     pub(crate) validated_struct_tids: BTreeSet<TypeId>,
-    pub(crate) pending_array_elem_checks: Vec<(usize, TypeId, Span)>,
+    pub(crate) pending_array_elem_checks: Vec<(usize, TypeId, Span, Option<u64>)>,
     pub(crate) struct_generic_method_fields: BTreeMap<TypeId, Vec<(String, Span)>>,
     pub(crate) in_top_level_ct_expand: bool,
     pub(crate) ct_expand_queried_types: BTreeSet<TypeId>,
@@ -609,7 +614,7 @@ pub(crate) struct Analyzer {
     pub(crate) in_write_lhs: u32,
     pub(crate) fn_type_call_meta: BTreeMap<TypeId, FnCallMeta>,
     pub(crate) fn_raw_opt_returns: BTreeMap<FnId, (String, Vec<super::ast::Expr>)>,
-    pub(crate) fn_format_attrs: BTreeMap<FnId, Vec<super::ast::Attribute>>,
+    pub(crate) fn_format_attrs: BTreeMap<FnId, usize>,
     pub(crate) alias_opt_returns: BTreeMap<(String, String), Vec<super::ast::Expr>>,
     pub(crate) switch_nextcases: Vec<(u32, Vec<(TypedExpr, Span)>)>,
     pub(crate) lifted_opt_call_spans: BTreeSet<Span>,
@@ -625,6 +630,22 @@ pub(crate) struct PendingGenericDocContract {
     pub docs: super::ast::DocContractSpec,
     pub call_span: Span,
     pub call_unit_idx: usize,
+}
+
+/// A declaration waiting for its layout or representation.
+#[derive(Debug, Clone)]
+pub(crate) struct LayoutDecl {
+    pub module: String,
+    pub unit: usize,
+    pub env: Option<Box<consts::GenericEnv>>,
+    pub decl: LayoutDeclKind,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum LayoutDeclKind {
+    Struct(StructDecl),
+    Bitstruct(BitstructDecl),
+    Typedef(TypedefDecl),
 }
 
 #[derive(Debug, Clone)]
@@ -747,11 +768,14 @@ impl Analyzer {
             typed_fns: Vec::new(),
             pending_fn_bodies: Vec::new(),
             pending_structs: Vec::new(),
+            layout_decls: BTreeMap::new(),
+            seeded_structs: BTreeSet::new(),
+            probing_alias_at: None,
+            layouts_in_progress: Vec::new(),
             all_resolved_structs: Vec::new(),
             all_resolved_struct_tids: BTreeSet::new(),
             const_table: consts::ConstTable::default(),
             const_aggregates_open: false,
-            structs_need_fixpoint: false,
             pending_interfaces: Vec::new(),
             pending_ct_asserts: Vec::new(),
             struct_interfaces: Vec::new(),
@@ -978,14 +1002,18 @@ impl Analyzer {
             return;
         }
         for a in attrs {
-            if let Some(ad) = self.attr_defs.get(&a.name) {
+            if let Some((module, ad)) = self.attr_defs.get(&a.name) {
                 let mut subst: BTreeMap<&str, &super::ast::Expr> = BTreeMap::new();
                 for (p, arg) in ad.params.iter().zip(a.args.iter()) {
                     subst.insert(p.as_str(), arg);
                 }
                 let mut body_expanded = Vec::with_capacity(ad.body.len());
                 for ba in &ad.body {
-                    let args = ba.args.iter().map(|e| subst_attr_expr(e, &subst)).collect();
+                    let args = ba
+                        .args
+                        .iter()
+                        .map(|e| subst_attr_expr(e, &subst, (module, self.modules.get(module))))
+                        .collect();
                     body_expanded.push(Attribute {
                         name: ba.name.clone(),
                         args,
@@ -1000,90 +1028,20 @@ impl Analyzer {
     }
 
     pub(crate) fn attrs_enabled(&mut self, attrs: &[Attribute]) -> bool {
-        let expanded = self.expand_attrs(attrs);
-        for a in &expanded {
-            if a.name == "feat" && !a.args.is_empty() {
-                let any_ok = a.args.iter().any(|arg| self.eval_feature_expr(arg));
-                if !any_ok {
-                    return false;
-                }
-            }
-            if a.name == "if"
-                && let Some(cond) = a.args.first()
-                && let Some(cv) = self.eval_const_expr(cond)
-                && !const_is_truthy(&cv)
-            {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// The value of a `$if` condition. A condition that does not fold to a
-    /// constant is an error, a path in it that names nothing reported as
-    /// such, and takes the `$else` branch.
-    pub(crate) fn ct_if_condition(&mut self, cond: &super::ast::Expr) -> bool {
-        use super::ast::ExprKind;
-        let err_mark = self.errors.len();
-        if let Some(v) = self.eval_const_expr(cond) {
-            return const_is_truthy(&v);
-        }
-        let mut operands = alloc::vec![cond];
-        while let Some(e) = operands.pop() {
-            match &e.kind {
-                ExprKind::Unary { expr, .. } => operands.push(expr),
-                ExprKind::Binary { lhs, rhs, .. } => operands.extend([&**lhs, &**rhs]),
-                ExprKind::Path {
-                    segments,
-                    generic_args,
-                } => {
-                    let _ = self.check_path_expr(segments, generic_args, e.span);
-                }
-                _ => {}
-            }
-        }
-        if self.errors.len() == err_mark {
-            let _ = self.check_expr(cond, None);
-        }
-        if self.errors.len() == err_mark {
-            self.err(
-                cond.span,
-                "Compile time evaluation requires a compile time constant value.",
-            );
-        }
-        false
+        self.decl_attrs_enabled(attrs, false)
     }
 
     /// Evaluate `@if(...)` attributes returning `Some(true)` if all hold, `Some(false)` if any
     /// definitely fails, or `None` if a condition cannot yet be evaluated.
     pub(crate) fn eval_if_attrs_status(&mut self, attrs: &[Attribute]) -> Option<bool> {
-        let expanded = self.expand_attrs(attrs);
-        let mut unknown = false;
-        for a in &expanded {
-            if a.name == "feat" && !a.args.is_empty() {
-                let any_ok = a.args.iter().any(|arg| self.eval_feature_expr(arg));
-                if !any_ok {
-                    return Some(false);
-                }
-            }
-            if a.name == "if"
-                && let Some(cond) = a.args.first()
-            {
-                let err_mark = self.errors.len();
-                let res = self.eval_const_expr(cond);
-                if self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                    unknown = true;
-                } else if let Some(cv) = res {
-                    if !const_is_truthy(&cv) {
-                        return Some(false);
-                    }
-                } else {
-                    unknown = true;
-                }
-            }
+        let mark = self.errors.len();
+        let enabled = self.attrs_enabled(attrs);
+        if self.errors.len() > mark {
+            self.errors.truncate(mark);
+            None
+        } else {
+            Some(enabled)
         }
-        if unknown { None } else { Some(true) }
     }
 
     fn register_free_macro(
@@ -1134,36 +1092,24 @@ impl Analyzer {
         let asserts = core::mem::take(&mut self.pending_ct_asserts);
         let saved_mod = self.cur_mod.clone();
         let saved_unit = self.cur_unit_idx;
-        for (mname, uidx, cond, msg, span) in asserts {
+        for (mname, uidx, d) in asserts {
             self.cur_mod = mname;
             self.cur_unit_idx = uidx;
-            let err_before = self.errors.len();
-            match self.eval_const_expr(&cond) {
-                Some(v) if !const_is_truthy(&v) => {
-                    let m = msg
-                        .as_ref()
-                        .and_then(|e| self.eval_const_expr(e))
-                        .and_then(|cv| match cv {
-                            ConstVal::String(b) => String::from_utf8(b).ok(),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| String::from("$assert failed"));
-                    self.err(span, m);
-                }
-                None if self.errors.len() == err_before => {
-                    self.err(
-                        cond.span,
-                        "Compile time evaluation requires a compile time constant value.",
-                    );
-                }
-                _ => {}
+            if let super::ast::TopDecl::CtAssert {
+                cond,
+                msg,
+                args,
+                span,
+            } = &d
+            {
+                self.check_ct_assert(cond.as_ref(), msg.as_ref(), args, *span);
             }
         }
         let echos = core::mem::take(&mut self.pending_ct_echos);
         for (mname, uidx, expr, _span) in echos {
             self.cur_mod = mname;
             self.cur_unit_idx = uidx;
-            let _ = self.eval_const_expr(&expr);
+            self.check_ct_echo(&expr);
         }
         self.cur_mod = saved_mod;
         self.cur_unit_idx = saved_unit;
@@ -1662,7 +1608,8 @@ impl Analyzer {
                             .or_insert_with(|| mac.clone());
                     }
                     TopDecl::AttrDef(ad) => {
-                        self.attr_defs.insert(ad.name.clone(), ad.clone());
+                        self.attr_defs
+                            .insert(ad.name.clone(), (mname.clone(), ad.clone()));
                     }
                     TopDecl::Const(c)
                         if c.generic_params.is_empty()
@@ -1703,7 +1650,8 @@ impl Analyzer {
                     for d in &sec.decls {
                         match d {
                             TopDecl::AttrDef(ad) => {
-                                self.attr_defs.insert(ad.name.clone(), ad.clone());
+                                self.attr_defs
+                                    .insert(ad.name.clone(), (mname.clone(), ad.clone()));
                             }
                             TopDecl::FaultDef(fd) if self.feat_attrs_enabled(&fd.attrs) => {
                                 let decl_builtin = has_attr(&fd.attrs, "builtin");
@@ -1767,6 +1715,22 @@ impl Analyzer {
             self.record_unit_section_imports(mname, *unit_idx, sec);
         }
         self.expand_module_imports();
+        // Register unconditional layouts before a condition can request
+        // one, including when the condition occurs earlier in the file.
+        for (unit_idx, mname, sec) in &concrete_sections {
+            self.cur_unit_idx = *unit_idx;
+            self.cur_mod = mname.clone();
+            for decl in &sec.decls {
+                if let TopDecl::Struct(s) = decl
+                    && generic_item_info(decl).is_none()
+                    && !has_attr(&self.expand_attrs(&s.attrs), "if")
+                    && self.feat_attrs_enabled(&s.attrs)
+                {
+                    self.register_struct_layout(mname, sec, s.clone());
+                    self.seeded_structs.insert((*unit_idx, s.span));
+                }
+            }
+        }
         self.bootstrap_enums_and_consts(&concrete_sections);
 
         // Evaluate `@if(...)` on conditional sections (with recursive + `std::core` imports active).
@@ -2238,79 +2202,35 @@ impl Analyzer {
         self.record_vis(mname, &name, item_attrs, sec_attrs);
     }
 
-    fn resolve_const_type(
-        &mut self,
-        ty_ast: &TypeExpr,
-        init_expr: &super::ast::Expr,
-        eval_val: Option<&ConstVal>,
-    ) -> TypeId {
-        let is_syntactically_empty = match &init_expr.kind {
-            super::ast::ExprKind::InitList(elems)
-            | super::ast::ExprKind::TypedInit { elems, .. } => elems.is_empty(),
-            super::ast::ExprKind::VectorLit(elems) => elems.is_empty(),
-            super::ast::ExprKind::StringLit(b) | super::ast::ExprKind::BytesLit(b) => b.is_empty(),
-            _ => false,
-        };
-        match &ty_ast.kind {
-            super::ast::TypeExprKind::InferredArray(elem_te) => {
-                let elem_ty = self.resolve_type(elem_te);
-                let raw_len = self.infer_const_seq_len(init_expr, elem_ty, false, eval_val);
-                let len = if raw_len == 0 && eval_val.is_none() && !is_syntactically_empty {
-                    0
-                } else {
-                    self.check_inferred_seq_len(raw_len, false, ty_ast.span)
-                };
-                self.types.make_array(elem_ty, len)
-            }
-            super::ast::TypeExprKind::InferredVector(elem_te) => {
-                let elem_ty = self.resolve_type(elem_te);
-                let raw_len = self.infer_const_seq_len(init_expr, elem_ty, true, eval_val);
-                let len = if raw_len == 0 && eval_val.is_none() && !is_syntactically_empty {
-                    0
-                } else {
-                    self.check_inferred_seq_len(raw_len, true, ty_ast.span)
-                };
-                self.types.make_vector(elem_ty, len)
-            }
-            _ => self.resolve_type(ty_ast),
+    fn register_struct_layout(&mut self, mname: &str, sec: &ModuleSection, s: StructDecl) {
+        let packed = has_attr(&s.attrs, "packed");
+        let tid =
+            self.types
+                .alloc_struct_placeholder(format!("{mname}::{}", s.name), s.is_union, packed);
+        self.record_declared_mod_type(
+            mname,
+            &s.name,
+            &s.attrs,
+            &sec.attrs,
+            Some(tid),
+            true,
+            s.span,
+        );
+        self.insert_mod_type(mname, s.name.clone(), tid, &s.attrs, &sec.attrs);
+        if !s.interfaces.is_empty() {
+            self.struct_interfaces
+                .push((String::from(mname), tid, s.interfaces.clone(), s.span));
         }
-    }
-
-    fn infer_const_seq_len(
-        &mut self,
-        init_expr: &super::ast::Expr,
-        elem_ty: TypeId,
-        is_vec: bool,
-        eval_val: Option<&ConstVal>,
-    ) -> u64 {
-        match &init_expr.kind {
-            super::ast::ExprKind::BytesLit(b) | super::ast::ExprKind::StringLit(b) => {
-                if is_vec {
-                    b.len() as u64
-                } else {
-                    let esz = self.types.size_of(elem_ty).max(1);
-                    (b.len() as u64) / esz
-                }
-            }
-            super::ast::ExprKind::Cast { expr: inner, .. } => {
-                self.infer_const_seq_len(inner, elem_ty, is_vec, eval_val)
-            }
-            super::ast::ExprKind::InitList(_)
-            | super::ast::ExprKind::TypedInit { .. }
-            | super::ast::ExprKind::VectorLit(_) => self.infer_init_array_len(init_expr),
-            _ => match eval_val {
-                Some(ConstVal::Bytes(b)) | Some(ConstVal::String(b)) => {
-                    if is_vec {
-                        b.len() as u64
-                    } else {
-                        let esz = self.types.size_of(elem_ty).max(1);
-                        (b.len() as u64) / esz
-                    }
-                }
-                Some(ConstVal::List(items)) => items.len() as u64,
-                _ => self.infer_init_array_len(init_expr),
+        self.layout_decls.insert(
+            tid,
+            LayoutDecl {
+                module: String::from(mname),
+                unit: self.cur_unit_idx,
+                env: self.generic_env_here(),
+                decl: LayoutDeclKind::Struct(s),
             },
-        }
+        );
+        self.pending_structs.push(tid);
     }
 
     pub(crate) fn register_section_pass1(&mut self, mname: &str, sec: &ModuleSection) {
@@ -2357,32 +2277,9 @@ impl Analyzer {
             }
             match decl {
                 TopDecl::Struct(s) => {
-                    let packed = has_attr(&s.attrs, "packed");
-                    let tid = self.types.alloc_struct_placeholder(
-                        format!("{mname}::{}", s.name),
-                        s.is_union,
-                        packed,
-                    );
-                    self.record_declared_mod_type(
-                        mname,
-                        &s.name,
-                        &s.attrs,
-                        &sec.attrs,
-                        Some(tid),
-                        true,
-                        s.span,
-                    );
-                    self.insert_mod_type(mname, s.name.clone(), tid, &s.attrs, &sec.attrs);
-                    if !s.interfaces.is_empty() {
-                        self.struct_interfaces.push((
-                            String::from(mname),
-                            tid,
-                            s.interfaces.clone(),
-                            s.span,
-                        ));
+                    if !self.seeded_structs.remove(&(self.cur_unit_idx, s.span)) {
+                        self.register_struct_layout(mname, sec, s);
                     }
-                    self.pending_structs
-                        .push((String::from(mname), self.cur_unit_idx, tid, s));
                 }
                 TopDecl::Interface(iface) => {
                     let tid = self
@@ -2523,12 +2420,16 @@ impl Analyzer {
                         &sec.attrs,
                     );
                     self.unresolved_typedef_ids.insert(placeholder);
-                    self.pending_typedefs.push((
-                        String::from(mname),
-                        self.cur_unit_idx,
+                    self.layout_decls.insert(
                         placeholder,
-                        td,
-                    ));
+                        LayoutDecl {
+                            module: String::from(mname),
+                            unit: self.cur_unit_idx,
+                            env: self.generic_env_here(),
+                            decl: LayoutDeclKind::Typedef(td),
+                        },
+                    );
+                    self.pending_typedefs.push(placeholder);
                 }
                 TopDecl::Bitstruct(bs) => {
                     let placeholder = self
@@ -2558,12 +2459,16 @@ impl Analyzer {
                             bs.span,
                         ));
                     }
-                    self.pending_bitstructs.push((
-                        String::from(mname),
-                        self.cur_unit_idx,
+                    self.layout_decls.insert(
                         placeholder,
-                        bs,
-                    ));
+                        LayoutDecl {
+                            module: String::from(mname),
+                            unit: self.cur_unit_idx,
+                            env: self.generic_env_here(),
+                            decl: LayoutDeclKind::Bitstruct(bs),
+                        },
+                    );
+                    self.pending_bitstructs.push(placeholder);
                 }
                 TopDecl::Const(c) => {
                     self.record_vis(mname, &c.name, &c.attrs, &sec.attrs);
@@ -2585,26 +2490,11 @@ impl Analyzer {
                     }
                 }
                 TopDecl::AttrDef(ad) => {
-                    self.attr_defs.insert(ad.name.clone(), ad);
+                    self.attr_defs
+                        .insert(ad.name.clone(), (String::from(mname), ad));
                 }
-                TopDecl::CtAssert { cond, msg, span } => {
-                    self.pending_ct_asserts.push((
-                        String::from(mname),
-                        self.cur_unit_idx,
-                        cond,
-                        msg,
-                        span,
-                    ));
-                }
-                TopDecl::CtError { msg, span } => {
-                    let m = self
-                        .eval_const_expr(&msg)
-                        .and_then(|cv| match cv {
-                            ConstVal::String(b) => String::from_utf8(b).ok(),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| String::from("$error"));
-                    self.err(span, m);
+                d @ TopDecl::CtAssert { .. } => {
+                    (self.pending_ct_asserts).push((String::from(mname), self.cur_unit_idx, d));
                 }
                 TopDecl::CtEcho { expr, span } => {
                     self.pending_ct_echos.push((
@@ -2759,9 +2649,9 @@ impl Analyzer {
             }
         }
 
-        // Install path aliases immediately, then resolve type/cond/const-type aliases and scalar
-        // consts together in a fixpoint loop so mutual dependencies (`env::WIN32`, `CLong -> Time_t`,
-        // forward-referenced consts) resolve in dependency order.
+        // Install path aliases first. Retry aliases whose names depend on
+        // another alias as names become available. Constants and layouts
+        // resolve on demand in their declaring scopes.
         let aliases = core::mem::take(&mut self.pending_aliases);
         let mut rem_aliases = Vec::new();
         let mut path_decls = Vec::new();
@@ -2812,6 +2702,7 @@ impl Analyzer {
             }
         }
         self.alias_cycles(&path_decls);
+        let saved_probe = self.probing_alias_at.replace(self.generic_depth);
         loop {
             let mut progressed = false;
             let mut next_aliases = Vec::new();
@@ -2891,7 +2782,11 @@ impl Analyzer {
                 break;
             }
         }
+        self.probing_alias_at = saved_probe;
         self.report_alias_cycles(&mut rem_aliases);
+        // A generic value argument in a remaining alias can require a cast
+        // to a typedef. Resolve its representation before checking the cast.
+        self.resolve_pending_typedefs();
         // Partition remaining aliases: defer `$Typeof(...)` aliases until after interfaces finish
         // (e.g. `alias WriteFn = $Typeof(OutStream.write);`) and finalize all other aliases now.
         let mut typeof_aliases = Vec::new();
@@ -2944,14 +2839,10 @@ impl Analyzer {
             self.install_type_alias(&mname, al.name, tid, is_builtin);
         }
 
-        self.resolve_pending_typedefs();
-
         // Resolve bitstructs before structs so structs containing bitstructs get exact sizes.
         let bitstructs = core::mem::take(&mut self.pending_bitstructs);
-        for (mname, uidx, tid, bs) in bitstructs {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            self.finish_bitstruct_layout(&mname, tid, &bs);
+        for tid in bitstructs {
+            self.require_layout(tid);
         }
 
         // Re-run enum backing layouts in case an enum's backing type was an alias/typedef just resolved.
@@ -2981,7 +2872,7 @@ impl Analyzer {
             }
         }
 
-        self.resolve_pending_structs_fixpoint();
+        self.resolve_pending_structs();
 
         // Finish enum variants and associated values now that struct layouts are complete.
         for (mname, uidx, tid, edecl) in enums {
@@ -3001,62 +2892,45 @@ impl Analyzer {
     }
 
     fn resolve_pending_typedefs(&mut self) {
-        // Resolve distinct typedefs before interfaces & structs; refresh layouts after structs.
-        let typedefs = core::mem::take(&mut self.pending_typedefs);
-        let mut resolved_typedefs: Vec<(TypeId, Span, String, bool, bool, Option<u64>)> =
-            Vec::new();
-        for (mname, uidx, tid, td) in typedefs {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            self.check_type_tag_self_ref(&td.name, &td.attrs);
-            let inner = self.resolve_type(&td.target);
-            let explicit_align = self.eval_align_attr(&td.attrs, td.span);
-            let is_constinit = has_attr(&td.attrs, "constinit");
-            let ttags = self.collect_tag_attrs(&td.attrs);
-            if !ttags.is_empty() {
-                self.type_tags.insert(tid, ttags);
-            }
-            self.types
-                .finish_distinct(tid, inner, td.is_inline, is_constinit, explicit_align);
-            self.unresolved_typedef_ids.remove(&tid);
-            resolved_typedefs.push((
-                tid,
-                td.span,
-                td.name.clone(),
-                td.is_inline,
-                is_constinit,
-                explicit_align,
-            ));
-            if !td.interfaces.is_empty() {
-                self.struct_interfaces
-                    .push((mname.clone(), tid, td.interfaces, td.span));
-            }
+        for tid in core::mem::take(&mut self.pending_typedefs) {
+            self.resolve_layout_decl(tid);
         }
-        // Detect and break cyclic or optional `typedef` definitions (`typedef A = A[2];`, `typedef A = int?;`).
-        for (tid, span, name, is_inline, is_constinit, explicit_align) in resolved_typedefs {
-            if let super::types::TypeKind::Distinct { inner, .. } = self.types.get(tid).kind
-                && self.types.is_optional(inner)
-            {
-                self.err(span, "An optional type cannot be used as a typedef target.");
-                self.types.finish_distinct(
-                    tid,
-                    self.types.unwrap_optional(inner),
-                    is_inline,
-                    is_constinit,
-                    explicit_align,
-                );
-                continue;
-            }
-            if self.type_has_value_cycle(tid) {
-                self.err(span, format!("Recursive definition of '{name}'."));
-                self.types.finish_distinct(
-                    tid,
-                    TypeId::INT,
-                    is_inline,
-                    is_constinit,
-                    explicit_align,
-                );
-            }
+    }
+
+    fn finish_typedef(&mut self, module: &str, tid: TypeId, td: &TypedefDecl) {
+        self.check_type_tag_self_ref(&td.name, &td.attrs);
+        let mut inner = self.resolve_type(&td.target);
+        if self.unresolved_typedef_ids.contains(&inner) && !self.resolve_layout_decl(inner) {
+            inner = TypeId::INT;
+        }
+        let align = self.eval_align_attr(&td.attrs, td.span);
+        let constinit = has_attr(&td.attrs, "constinit");
+        let tags = self.collect_tag_attrs(&td.attrs);
+        if !tags.is_empty() {
+            self.type_tags.insert(tid, tags);
+        }
+        if self.types.is_optional(inner) {
+            self.err(
+                td.span,
+                "An optional type cannot be used as a typedef target.",
+            );
+            inner = self.types.unwrap_optional(inner);
+        }
+        self.types
+            .finish_distinct(tid, inner, td.is_inline, constinit, align);
+        self.unresolved_typedef_ids.remove(&tid);
+        if self.type_has_value_cycle(tid) {
+            self.err(td.span, format!("Recursive definition of '{}'.", td.name));
+            self.types
+                .finish_distinct(tid, TypeId::INT, td.is_inline, constinit, align);
+        }
+        if !td.interfaces.is_empty() {
+            self.struct_interfaces.push((
+                String::from(module),
+                tid,
+                td.interfaces.clone(),
+                td.span,
+            ));
         }
     }
 
@@ -3226,10 +3100,19 @@ impl Analyzer {
         out
     }
 
-    fn resolve_pending_structs_fixpoint(&mut self) {
-        if self.generic_limit_exceeded
-            || (self.pending_structs.is_empty()
-                && (self.generic_depth > 0 || !self.structs_need_fixpoint))
+    /// Lays out the structs registered and not yet laid out on demand.
+    fn resolve_pending_structs(&mut self) {
+        // A generic module instantiated by a field can contain the enclosing
+        // struct by value even when the field is just a pointer. Lay out only
+        // the types actually needed, then drain its queue with the caller's.
+        if self
+            .probing_alias_at
+            .is_some_and(|d| d < self.generic_depth)
+            || self.generic_type_env.values().any(|arg| {
+                self.layouts_in_progress
+                    .iter()
+                    .any(|(open, ..)| open == arg)
+            })
         {
             return;
         }
@@ -3238,91 +3121,42 @@ impl Analyzer {
         } else {
             self.all_resolved_structs.len()
         };
-        let saved_mod = self.cur_mod.clone();
-        let saved_unit = self.cur_unit_idx;
-        let saved_tenv = self.generic_type_env.clone();
-        let saved_cenv = self.generic_const_env.clone();
-        let saved_ctenv = self.generic_const_types.clone();
-        for pass in 0..16 {
-            self.generic_type_env = saved_tenv.clone();
-            self.generic_const_env = saved_cenv.clone();
-            self.generic_const_types = saved_ctenv.clone();
-            while !self.pending_structs.is_empty() {
-                let batch = core::mem::take(&mut self.pending_structs);
-                for (mname, uidx, tid, decl) in batch {
-                    self.cur_mod = mname.clone();
-                    self.cur_unit_idx = uidx;
-                    self.finish_struct_layout(&mname, tid, &decl);
-                    if self.all_resolved_struct_tids.insert(tid) {
-                        self.structs_need_fixpoint = true;
-                        self.all_resolved_structs.push(ResolvedStructRecord {
-                            mname,
-                            uidx,
-                            tid,
-                            decl,
-                            generic_type_env: self.generic_type_env.clone(),
-                            generic_const_env: self.generic_const_env.clone(),
-                            generic_const_types: self.generic_const_types.clone(),
-                        });
-                    }
-                }
-            }
-            self.types.refresh_distinct_layouts();
-            let mut changed = false;
-            let count = self.all_resolved_structs.len();
-            for i in start_idx..count {
-                let rec = self.all_resolved_structs[i].clone();
-                let prev_sz = self.types.size_of(rec.tid);
-                let prev_al = self.types.align_of(rec.tid);
-                let prev_offs: Vec<u64> = match &self.types.get(rec.tid).kind {
-                    super::types::TypeKind::Struct(sl) => {
-                        sl.fields.iter().map(|f| f.offset).collect()
-                    }
-                    _ => Vec::new(),
-                };
-                self.cur_mod = rec.mname.clone();
-                self.cur_unit_idx = rec.uidx;
-                self.generic_type_env = rec.generic_type_env;
-                self.generic_const_env = rec.generic_const_env;
-                self.generic_const_types = rec.generic_const_types;
-                let err_mark = self.errors.len();
-                self.finish_struct_layout(&rec.mname, rec.tid, &rec.decl);
-                if (pass > 0 || start_idx == 0) && self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                }
-                let new_sz = self.types.size_of(rec.tid);
-                let new_al = self.types.align_of(rec.tid);
-                let new_offs: Vec<u64> = match &self.types.get(rec.tid).kind {
-                    super::types::TypeKind::Struct(sl) => {
-                        sl.fields.iter().map(|f| f.offset).collect()
-                    }
-                    _ => Vec::new(),
-                };
-                if new_sz != prev_sz || new_al != prev_al || new_offs != prev_offs {
-                    changed = true;
-                }
-            }
-            self.types.refresh_distinct_layouts();
-            if self.generic_depth == 0 && self.reevaluate_layout_consts() {
-                changed = true;
-            }
-            if self.generic_limit_exceeded || (!changed && self.pending_structs.is_empty()) {
-                break;
+        while !self.pending_structs.is_empty() {
+            for tid in core::mem::take(&mut self.pending_structs) {
+                self.require_layout(tid);
             }
         }
-        if self.generic_depth == 0 {
-            self.structs_need_fixpoint = false;
-        }
-        self.generic_type_env = saved_tenv;
-        self.generic_const_env = saved_cenv;
-        self.generic_const_types = saved_ctenv;
-        self.cur_mod = saved_mod;
-        self.cur_unit_idx = saved_unit;
         self.validate_resolved_structs(start_idx);
+    }
+
+    /// Records struct `tid` for the checks made once its layout exists.
+    pub(crate) fn record_resolved_struct(
+        &mut self,
+        mname: &str,
+        uidx: usize,
+        tid: TypeId,
+        decl: &StructDecl,
+    ) {
+        if self.all_resolved_struct_tids.insert(tid) {
+            self.all_resolved_structs.push(ResolvedStructRecord {
+                mname: String::from(mname),
+                uidx,
+                tid,
+                decl: decl.clone(),
+                generic_type_env: self.generic_type_env.clone(),
+                generic_const_env: self.generic_const_env.clone(),
+                generic_const_types: self.generic_const_types.clone(),
+            });
+        }
     }
 
     pub(crate) fn register_section_pass2(&mut self, mname: &str, sec: &ModuleSection) {
         self.cur_mod = String::from(mname);
+        for a in &sec.attrs {
+            if a.name == "link" {
+                self.check_link_attr(a);
+            }
+        }
         let decls = self.flatten_ct_top_decls(&sec.decls);
         for decl in decls {
             if generic_item_info(&decl).is_some() {
@@ -3385,17 +3219,7 @@ impl Analyzer {
                     }
                 }
                 TopDecl::GlobalVar(gv) => {
-                    let ty = gv
-                        .ty
-                        .as_ref()
-                        .map(|t| {
-                            if let Some(ref init_e) = gv.init {
-                                self.resolve_const_type(t, init_e, None)
-                            } else {
-                                self.resolve_type(t)
-                            }
-                        })
-                        .unwrap_or(TypeId::INT);
+                    let ty = gv.ty.as_ref().map_or(TypeId::INT, |t| self.resolve_type(t));
                     let gv_attrs = self.expand_attrs(&gv.attrs);
                     if !self.check_global_var_validation(mname, &gv, &gv_attrs, &sec.attrs, ty) {
                         continue;
@@ -3717,8 +3541,8 @@ impl Analyzer {
             self.fn_raw_opt_returns
                 .insert(fid, (String::from(mname), dc.opt_returns.clone()));
         }
-        if f_attrs.iter().any(|a| a.name == "format") {
-            self.fn_format_attrs.insert(fid, f_attrs.clone());
+        if let Some(index) = self.format_index(&f_attrs) {
+            self.fn_format_attrs.insert(fid, index);
         }
         let sig = FnSig {
             is_extern: is_extern_effective,
@@ -3756,7 +3580,15 @@ impl Analyzer {
         }
         for (pi, p) in f.params.iter().enumerate() {
             if !p.attrs.is_empty() {
-                let ptags = self.tags_in(mname, &p.attrs);
+                for a in &p.attrs {
+                    if matches!(a.name.as_str(), "align" | "if") {
+                        self.err(
+                            a.span,
+                            format!("'@{}' is not allowed on a parameter.", a.name),
+                        );
+                    }
+                }
+                let ptags = self.check_nested_tags(&p.attrs);
                 if !ptags.is_empty() {
                     self.param_tags.insert((fid, pi), ptags);
                 }
@@ -3930,7 +3762,15 @@ impl Analyzer {
                 || (defer_pass2_if
                     && matches!(
                         d,
-                        TopDecl::Fn(_) | TopDecl::GlobalVar(_) | TopDecl::Macro(_)
+                        TopDecl::Fn(_)
+                            | TopDecl::GlobalVar(_)
+                            | TopDecl::Macro(_)
+                            | TopDecl::Alias(AliasDecl {
+                                target: super::ast::AliasTarget::Type(_)
+                                    | super::ast::AliasTarget::CondType { .. }
+                                    | super::ast::AliasTarget::ConstType(_),
+                                ..
+                            })
                     ));
             if let Some(attrs) = decl_attrs {
                 let enabled = if defer_if {
@@ -3947,14 +3787,14 @@ impl Analyzer {
                     // The final pass diagnoses a condition with no value; an
                     // earlier one may run before the names it reads exist.
                     let take_then = if defer_pass2_if {
-                        (self.eval_const_expr(&ct.cond)).is_some_and(|v| const_is_truthy(&v))
+                        Some((self.eval_const_expr(&ct.cond)).is_some_and(|v| const_is_truthy(&v)))
                     } else {
-                        self.ct_if_condition(&ct.cond)
+                        self.ct_condition(&ct.cond, ct_check::CT_EVAL)
                     };
-                    let branch = if take_then {
-                        &ct.then_decls
-                    } else {
-                        &ct.else_decls
+                    let branch = match take_then {
+                        Some(true) => &ct.then_decls[..],
+                        Some(false) => &ct.else_decls[..],
+                        None => &[],
                     };
                     out.extend(self.flatten_ct_top_decls_inner(branch, defer_pass2_if));
                 }
@@ -3962,10 +3802,16 @@ impl Analyzer {
                     expr,
                     cases,
                     default,
-                    span,
+                    ..
                 } => {
                     if !defer_pass2_if {
-                        self.validate_ct_switch(expr.as_ref(), cases, *span);
+                        let branch = match self.ct_switch_case(expr.as_ref(), cases) {
+                            Some(Some(i)) => &cases[i].1[..],
+                            Some(None) => &default[..],
+                            None => &[],
+                        };
+                        out.extend(self.flatten_ct_top_decls_inner(branch, false));
+                        continue;
                     }
                     let mut chosen: Option<&[TopDecl]> = None;
                     if let Some(scrut) = expr {
@@ -4111,6 +3957,16 @@ impl Analyzer {
                     super::ast::GenericArg::Type(te) => self.resolve_type(te),
                     super::ast::GenericArg::Expr(e) => self.resolve_type_or_expr_type(e),
                 };
+                // Binding a function type as a generic argument completes its
+                // by-value parameters even for a pointer to the instance.
+                let ty = self.types.unwrap_distinct(self.types.unwrap_optional(tid));
+                if let super::types::TypeKind::FnPtr { params, .. } = &self.types.get(ty).kind {
+                    for param in params.clone() {
+                        if !self.require_layout(param) {
+                            return None;
+                        }
+                    }
+                }
                 let stid = self.types.stable_typeid(tid);
                 key_parts.push(format!("T{stid:016x}"));
                 ordered_vals.push((tid, ConstVal::Typeid(stid)));
@@ -4118,7 +3974,7 @@ impl Analyzer {
             } else {
                 let mark = self.errors.len();
                 let (folded, arg_span) = match arg {
-                    super::ast::GenericArg::Expr(e) => (self.eval_const_typed(e), e.span),
+                    super::ast::GenericArg::Expr(e) => (self.checked_const(e, None), e.span),
                     super::ast::GenericArg::Type(te) => {
                         if let super::ast::TypeExprKind::Named { path, .. } = &te.kind {
                             let fake = if path.len() == 1 {
@@ -4135,7 +3991,7 @@ impl Analyzer {
                                     span: te.span,
                                 }
                             };
-                            (self.eval_const_typed(&fake), te.span)
+                            (self.checked_const(&fake, None), te.span)
                         } else {
                             (None, te.span)
                         }
@@ -4171,21 +4027,15 @@ impl Analyzer {
             }
             return None;
         };
+        if self.has_unresolved_typedef(ty) && !self.require_layout(ty) {
+            return None;
+        }
         let flat = self.types.unwrap_distinct(ty);
         let scalar = matches!(
             v,
             ConstVal::Int(_) | ConstVal::Uint(_) | ConstVal::Bool(_) | ConstVal::Fault(_)
         );
-        // TODO(#3148): an alias is resolved before the typedefs, so a typedef
-        // value there is checked by its value alone.
-        let mut unfinished = false;
-        let mut t = ty;
-        while let super::types::TypeKind::Distinct { inner, .. } = self.types.get(t).kind {
-            unfinished |= self.unresolved_typedef_ids.contains(&t);
-            t = inner;
-        }
         let allowed = match &self.types.get(flat).kind {
-            _ if unfinished => true,
             super::types::TypeKind::Enum(e) if e.is_constset => self.types.is_int(e.backing),
             super::types::TypeKind::Enum(e) => {
                 let max = e.variants.len().saturating_sub(1);
@@ -4225,12 +4075,13 @@ impl Analyzer {
         }
     }
 
-    fn restore_pending_queues(&mut self, saved: PendingQueues) {
+    fn restore_pending_queues(&mut self, mut saved: PendingQueues) {
         self.pending_aliases = saved.aliases;
         self.pending_typedefs = saved.typedefs;
         self.pending_consts = saved.consts;
         self.pending_bitstructs = saved.bitstructs;
         self.pending_enums = saved.enums;
+        saved.structs.append(&mut self.pending_structs);
         self.pending_structs = saved.structs;
         self.pending_interfaces = saved.interfaces;
     }
@@ -4667,7 +4518,19 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_align_attr(&mut self, attrs: &[Attribute], span: Span) -> Option<u64> {
-        let raw = self.eval_attr_int(attrs, "align")?;
+        let attr = attrs.iter().find(|a| a.name == "align")?;
+        let [arg] = attr.args.as_slice() else {
+            self.err(attr.span, "'@align' requires one constant integer.");
+            return None;
+        };
+        let raw = match self.eval_const_expr(arg) {
+            Some(ConstVal::Int(n)) => n,
+            Some(ConstVal::Uint(n)) => n as i128,
+            _ => {
+                self.err(attr.span, "Expected a constant integer value as argument.");
+                return None;
+            }
+        };
         if raw <= 0 || raw > (1i128 << 29) || !(raw as u64).is_power_of_two() {
             self.err(
                 span,
@@ -4678,120 +4541,56 @@ impl Analyzer {
         Some(raw as u64)
     }
 
-    pub(crate) fn infer_init_array_len(&mut self, init: &super::ast::Expr) -> u64 {
-        match &init.kind {
-            super::ast::ExprKind::InitList(elems) => self.infer_init_elems_len(elems),
-            super::ast::ExprKind::TypedInit { elems, .. } => self.infer_init_elems_len(elems),
-            super::ast::ExprKind::StringLit(bytes) | super::ast::ExprKind::BytesLit(bytes) => {
-                bytes.len() as u64
+    /// An initializer designator selects a constant, nonnegative index.
+    pub(super) fn designator_index(&mut self, e: &super::ast::Expr) -> Option<u64> {
+        let index = match self.eval_const_expr(e) {
+            Some(ConstVal::Int(n)) => u64::try_from(n).ok(),
+            Some(ConstVal::Uint(n)) => u64::try_from(n).ok(),
+            _ => {
+                self.err(e.span, "The index must be a constant value.");
+                return None;
             }
-            super::ast::ExprKind::Cast { expr, .. } => self.infer_init_array_len(expr),
-            super::ast::ExprKind::BuiltinCall { name, args }
-                if matches!(name.as_str(), "wstr16" | "wstr32") =>
-            {
-                let s = args
-                    .first()
-                    .and_then(|a| self.eval_const_string(a))
-                    .unwrap_or_default();
-                let nul = args
-                    .get(1)
-                    .and_then(|a| self.eval_const_expr(a))
-                    .map(|cv| const_is_truthy(&cv))
-                    .unwrap_or(true);
-                let base = if name == "wstr16" {
-                    s.encode_utf16().count()
-                } else {
-                    s.chars().count()
-                };
-                (base + usize::from(nul)) as u64
-            }
-            super::ast::ExprKind::Call { callee, args, .. } => {
-                if let super::ast::ExprKind::Ident(ref name) = callee.kind
-                    && let Some(bname) = name.strip_prefix("$$")
-                    && matches!(bname, "wstr16" | "wstr32")
-                {
-                    let s = args
-                        .first()
-                        .and_then(|a| self.eval_const_string(&a.value))
-                        .unwrap_or_default();
-                    let nul = args
-                        .get(1)
-                        .and_then(|a| self.eval_const_expr(&a.value))
-                        .map(|cv| const_is_truthy(&cv))
-                        .unwrap_or(true);
-                    let base = if bname == "wstr16" {
-                        s.encode_utf16().count()
-                    } else {
-                        s.chars().count()
-                    };
-                    return (base + usize::from(nul)) as u64;
-                }
-                0
-            }
-            super::ast::ExprKind::Ident(name) if name.starts_with('$') => {
-                match self.ct_var_env.get(name) {
-                    Some(ConstVal::List(items)) => items.len() as u64,
-                    Some(ConstVal::String(b) | ConstVal::Bytes(b)) => b.len() as u64,
-                    _ => 0,
-                }
-            }
-            _ => 0,
+        };
+        if index.is_none() {
+            self.err(
+                e.span,
+                "The index must be a nonnegative integer within range.",
+            );
         }
+        index
     }
 
-    pub(crate) fn infer_init_elems_len(&mut self, elems: &[super::ast::InitElem]) -> u64 {
+    /// The extent of a list after splats are expanded. Designator ranges
+    /// include both endpoints. An invalid index cannot name a position.
+    pub(super) fn infer_init_elems_len(&mut self, elems: &[super::ast::InitElem]) -> Option<u64> {
+        use super::ast::Designator;
         let mut cursor = 0u64;
         let mut max_len = 0u64;
         for el in elems {
-            match (&el.designator, &el.value.kind) {
-                (Some(super::ast::Designator::Index(idx_e)), _) => {
-                    if let Some(i) = self.eval_const_int(idx_e)
-                        && i >= 0
-                    {
-                        cursor = u64::try_from(i).unwrap_or(u64::MAX);
-                    }
-                    cursor = cursor.saturating_add(1);
-                }
-                (Some(super::ast::Designator::IndexRange(_, hi_e)), _) => {
-                    if let Some(hi) = self.eval_const_int(hi_e)
-                        && hi >= 0
-                    {
-                        cursor = u64::try_from(hi).unwrap_or(u64::MAX).saturating_add(1);
-                    } else {
-                        cursor = cursor.saturating_add(1);
-                    }
-                }
-                (_, super::ast::ExprKind::CtVasplat(range)) => {
-                    let count = self.vaarg_range(range.as_ref()).map_or(0, |r| r.len());
-                    cursor = cursor.saturating_add(count as u64);
-                }
-                _ if el.is_splat => {
-                    let splat_len = if let Some((sty, scv)) = self.eval_const_typed(&el.value) {
-                        if let Some((_, n)) = self.types.array_info(sty)
-                            && n > 0
-                        {
-                            n
-                        } else {
-                            match scv {
-                                ConstVal::List(items) => items.len() as u64,
-                                ConstVal::String(b) | ConstVal::Bytes(b) => b.len() as u64,
-                                _ => 1,
-                            }
-                        }
-                    } else {
-                        1
-                    };
-                    cursor = cursor.saturating_add(splat_len);
-                }
-                _ => {
-                    cursor = cursor.saturating_add(1);
-                }
+            if el.is_splat {
+                return None;
             }
-            if cursor > max_len {
-                max_len = cursor;
+            let end = match &el.designator {
+                Some(Designator::Index(e)) => self.designator_index(e)?,
+                Some(Designator::IndexRange(lo, hi)) => {
+                    let lo = self.designator_index(lo)?;
+                    let hi = self.designator_index(hi)?;
+                    if hi < lo {
+                        self.err(el.span, "The end of a range cannot precede its start.");
+                        return None;
+                    }
+                    hi
+                }
+                _ => cursor,
+            };
+            if u128::from(end) >= validate_types::MAX_TYPE_BYTE_SIZE {
+                self.err(el.span, "Type size exceeds maximum allowed size.");
+                return None;
             }
+            cursor = end + 1;
+            max_len = max_len.max(cursor);
         }
-        max_len
+        Some(max_len)
     }
 
     /// Allocate temporary backing storage for `&&expr` or slice literals: uses a persistent
@@ -5085,6 +4884,7 @@ pub(crate) fn parse_operator_kind(s: &str, param_count: usize) -> Option<Operato
 fn subst_attr_expr(
     expr: &super::ast::Expr,
     subst: &BTreeMap<&str, &super::ast::Expr>,
+    owner: (&str, Option<&ModuleScope>),
 ) -> super::ast::Expr {
     use super::ast::{Expr, ExprKind};
     match &expr.kind {
@@ -5092,32 +4892,44 @@ fn subst_attr_expr(
             if let Some(rep) = subst.get(name.as_str()) {
                 return (*rep).clone();
             }
+            if owner.1.is_some_and(|m| m.consts.contains_key(name)) {
+                return Expr {
+                    kind: ExprKind::AttrConst {
+                        module: String::from(owner.0),
+                        name: name.clone(),
+                    },
+                    span: expr.span,
+                };
+            }
             expr.clone()
         }
         ExprKind::Binary { op, lhs, rhs } => Expr {
             kind: ExprKind::Binary {
                 op: *op,
-                lhs: alloc::boxed::Box::new(subst_attr_expr(lhs, subst)),
-                rhs: alloc::boxed::Box::new(subst_attr_expr(rhs, subst)),
+                lhs: alloc::boxed::Box::new(subst_attr_expr(lhs, subst, owner)),
+                rhs: alloc::boxed::Box::new(subst_attr_expr(rhs, subst, owner)),
             },
             span: expr.span,
         },
         ExprKind::Unary { op, expr: inner } => Expr {
             kind: ExprKind::Unary {
                 op: *op,
-                expr: alloc::boxed::Box::new(subst_attr_expr(inner, subst)),
+                expr: alloc::boxed::Box::new(subst_attr_expr(inner, subst, owner)),
             },
             span: expr.span,
         },
         ExprKind::Call { callee, args, .. } => Expr {
             kind: ExprKind::Call {
-                callee: alloc::boxed::Box::new(subst_attr_expr(callee, subst)),
+                callee: alloc::boxed::Box::new(subst_attr_expr(callee, subst, owner)),
                 args: args
                     .iter()
                     .map(|a| super::ast::CallArg {
                         name: a.name.clone(),
-                        name_expr: a.name_expr.as_ref().map(|e| subst_attr_expr(e, subst)),
-                        value: subst_attr_expr(&a.value, subst),
+                        name_expr: a
+                            .name_expr
+                            .as_ref()
+                            .map(|e| subst_attr_expr(e, subst, owner)),
+                        value: subst_attr_expr(&a.value, subst, owner),
                         is_splat: a.is_splat,
                         span: a.span,
                         text: a.text.clone(),
@@ -5131,7 +4943,7 @@ fn subst_attr_expr(
         ExprKind::Cast { ty, expr: sub } => Expr {
             kind: ExprKind::Cast {
                 ty: ty.clone(),
-                expr: alloc::boxed::Box::new(subst_attr_expr(sub, subst)),
+                expr: alloc::boxed::Box::new(subst_attr_expr(sub, subst, owner)),
             },
             span: expr.span,
         },
@@ -5142,7 +4954,7 @@ fn subst_attr_expr(
                     .map(|el| super::ast::InitElem {
                         designator: el.designator.clone(),
                         is_splat: el.is_splat,
-                        value: subst_attr_expr(&el.value, subst),
+                        value: subst_attr_expr(&el.value, subst, owner),
                         span: el.span,
                     })
                     .collect(),
@@ -5157,7 +4969,7 @@ fn subst_attr_expr(
                     .map(|el| super::ast::InitElem {
                         designator: el.designator.clone(),
                         is_splat: el.is_splat,
-                        value: subst_attr_expr(&el.value, subst),
+                        value: subst_attr_expr(&el.value, subst, owner),
                         span: el.span,
                     })
                     .collect(),
@@ -5165,7 +4977,12 @@ fn subst_attr_expr(
             span: expr.span,
         },
         ExprKind::VectorLit(elems) => Expr {
-            kind: ExprKind::VectorLit(elems.iter().map(|e| subst_attr_expr(e, subst)).collect()),
+            kind: ExprKind::VectorLit(
+                elems
+                    .iter()
+                    .map(|e| subst_attr_expr(e, subst, owner))
+                    .collect(),
+            ),
             span: expr.span,
         },
         ExprKind::Ternary {
@@ -5174,9 +4991,9 @@ fn subst_attr_expr(
             else_expr,
         } => Expr {
             kind: ExprKind::Ternary {
-                cond: alloc::boxed::Box::new(subst_attr_expr(cond, subst)),
-                then_expr: alloc::boxed::Box::new(subst_attr_expr(then_expr, subst)),
-                else_expr: alloc::boxed::Box::new(subst_attr_expr(else_expr, subst)),
+                cond: alloc::boxed::Box::new(subst_attr_expr(cond, subst, owner)),
+                then_expr: alloc::boxed::Box::new(subst_attr_expr(then_expr, subst, owner)),
+                else_expr: alloc::boxed::Box::new(subst_attr_expr(else_expr, subst, owner)),
             },
             span: expr.span,
         },
@@ -5186,22 +5003,22 @@ fn subst_attr_expr(
             else_expr,
         } => Expr {
             kind: ExprKind::CtTernary {
-                cond: alloc::boxed::Box::new(subst_attr_expr(cond, subst)),
-                then_expr: alloc::boxed::Box::new(subst_attr_expr(then_expr, subst)),
-                else_expr: alloc::boxed::Box::new(subst_attr_expr(else_expr, subst)),
+                cond: alloc::boxed::Box::new(subst_attr_expr(cond, subst, owner)),
+                then_expr: alloc::boxed::Box::new(subst_attr_expr(then_expr, subst, owner)),
+                else_expr: alloc::boxed::Box::new(subst_attr_expr(else_expr, subst, owner)),
             },
             span: expr.span,
         },
         ExprKind::Elvis { lhs, rhs } => Expr {
             kind: ExprKind::Elvis {
-                lhs: alloc::boxed::Box::new(subst_attr_expr(lhs, subst)),
-                rhs: alloc::boxed::Box::new(subst_attr_expr(rhs, subst)),
+                lhs: alloc::boxed::Box::new(subst_attr_expr(lhs, subst, owner)),
+                rhs: alloc::boxed::Box::new(subst_attr_expr(rhs, subst, owner)),
             },
             span: expr.span,
         },
         ExprKind::Field { base, name } => Expr {
             kind: ExprKind::Field {
-                base: alloc::boxed::Box::new(subst_attr_expr(base, subst)),
+                base: alloc::boxed::Box::new(subst_attr_expr(base, subst, owner)),
                 name: name.clone(),
             },
             span: expr.span,
@@ -5212,8 +5029,8 @@ fn subst_attr_expr(
             from_end,
         } => Expr {
             kind: ExprKind::Index {
-                base: alloc::boxed::Box::new(subst_attr_expr(base, subst)),
-                index: alloc::boxed::Box::new(subst_attr_expr(index, subst)),
+                base: alloc::boxed::Box::new(subst_attr_expr(base, subst, owner)),
+                index: alloc::boxed::Box::new(subst_attr_expr(index, subst, owner)),
                 from_end: *from_end,
             },
             span: expr.span,
@@ -5344,11 +5161,11 @@ struct BoundGenericArgs {
 
 struct PendingQueues {
     aliases: Vec<(String, usize, AliasDecl)>,
-    typedefs: Vec<(String, usize, TypeId, TypedefDecl)>,
+    typedefs: Vec<TypeId>,
     consts: Vec<ConstId>,
-    bitstructs: Vec<(String, usize, TypeId, BitstructDecl)>,
+    bitstructs: Vec<TypeId>,
     enums: Vec<(String, usize, TypeId, EnumDecl)>,
-    structs: Vec<(String, usize, TypeId, StructDecl)>,
+    structs: Vec<TypeId>,
     interfaces: Vec<(String, usize, TypeId, InterfaceDecl)>,
 }
 
@@ -5438,35 +5255,5 @@ fn strip_decl_generic_params(decl: TopDecl) -> TopDecl {
             TopDecl::Const(c)
         }
         other => other,
-    }
-}
-
-fn expr_may_depend_on_layout(expr: &super::ast::Expr) -> bool {
-    use super::ast::ExprKind;
-    match &expr.kind {
-        ExprKind::TypeProp { prop, .. } => {
-            matches!(prop.as_str(), "size" | "alignment" | "members")
-        }
-        ExprKind::Unary { expr: sub, .. }
-        | ExprKind::Cast { expr: sub, .. }
-        | ExprKind::Field { base: sub, .. }
-        | ExprKind::ForceUnwrap(sub) => expr_may_depend_on_layout(sub),
-        ExprKind::Binary { lhs, rhs, .. } => {
-            expr_may_depend_on_layout(lhs) || expr_may_depend_on_layout(rhs)
-        }
-        ExprKind::Ternary {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            expr_may_depend_on_layout(cond)
-                || expr_may_depend_on_layout(then_expr)
-                || expr_may_depend_on_layout(else_expr)
-        }
-        ExprKind::Call { callee, args, .. } => {
-            expr_may_depend_on_layout(callee)
-                || args.iter().any(|a| expr_may_depend_on_layout(&a.value))
-        }
-        _ => false,
     }
 }

@@ -262,12 +262,12 @@ pub fn analyze_modules_for_target(
     main: Option<&CompilationUnit>,
     target: Target,
 ) -> Result<TypedProgram, Vec<ParseError>> {
-    let mut sema = Sema::new(target);
-    sema.dialect = (main.into_iter().chain(impls.iter().copied()))
+    let dialect = (main.into_iter().chain(impls.iter().copied()))
         .chain(defs.iter().copied())
         .find(|u| u.span.unit != STDLIB_UNIT)
         .map_or(Dialect::default(), |u| u.dialect);
-    sema.types.gm2_references = sema.dialect.gm2();
+    let mut sema = Sema::new(target, dialect);
+    sema.types.gm2_references = dialect.gm2();
     sema.register_system_module();
     sema.register_runtime_module();
     for u in (main.into_iter().chain(impls.iter().copied())).chain(defs.iter().copied()) {
@@ -431,8 +431,8 @@ struct Sema {
 }
 
 impl Sema {
-    fn new(target: Target) -> Self {
-        let types = TypeTable::for_target(target);
+    fn new(target: Target, dialect: Dialect) -> Self {
+        let types = TypeTable::for_dialect(target, dialect.gm2());
         let mut universe = BTreeMap::new();
         universe.insert(String::from("BOOLEAN"), Sym::Type(types.ty_boolean));
         universe.insert(String::from("CHAR"), Sym::Type(types.ty_char));
@@ -542,7 +542,7 @@ impl Sema {
             layout_done: BTreeSet::new(),
             unhosted: BTreeSet::new(),
             unhosted_full: BTreeMap::new(),
-            dialect: Dialect::default(),
+            dialect,
             target,
         }
     }
@@ -576,14 +576,25 @@ impl Sema {
         items.insert(String::from("INTEGER32"), Sym::Type(self.types.ty_integer));
         items.insert(String::from("INTEGER64"), Sym::Type(self.types.ty_longint));
         items.insert(String::from("REAL32"), Sym::Type(self.types.ty_shortreal));
-        items.insert(String::from("REAL64"), Sym::Type(self.types.ty_longreal));
+        items.insert(
+            String::from("REAL64"),
+            Sym::Type(if self.types.wide_real(self.types.ty_longreal) {
+                self.types.ty_real
+            } else {
+                self.types.ty_longreal
+            }),
+        );
         items.insert(
             String::from("COMPLEX32"),
             Sym::Type(self.types.ty_shortcomplex),
         );
         items.insert(
             String::from("COMPLEX64"),
-            Sym::Type(self.types.ty_longcomplex),
+            Sym::Type(if self.types.wide_real(self.types.ty_longreal) {
+                self.types.ty_complex
+            } else {
+                self.types.ty_longcomplex
+            }),
         );
         for (name, hi, width, sz) in [
             ("BITSET8", 7i128, IntWidth::I8, 1u64),
@@ -3421,17 +3432,9 @@ impl Sema {
         }
         match self.types.get(resolved).kind {
             M2TypeKind::Set { base, .. } => self.eval_min_max(base, is_max, span),
-            M2TypeKind::Real(RealWidth::F32) => {
-                let v = if is_max {
-                    f32::MAX as f64
-                } else {
-                    f32::MIN as f64
-                };
-                (ConstVal::Real(v), tid)
-            }
-            M2TypeKind::Real(RealWidth::F64) => {
-                let v = if is_max { f64::MAX } else { f64::MIN };
-                (ConstVal::Real(v), tid)
+            M2TypeKind::Real(w) => {
+                let max = w.max();
+                (ConstVal::Real(if is_max { max } else { -max }), tid)
             }
             _ => {
                 self.error(
@@ -5048,8 +5051,12 @@ impl Sema {
                     span,
                 }
             }
+            TypedExprKind::Real(_) if expr.ty == self.types.ty_real_lit => TypedExpr {
+                ty: self.types.ty_real,
+                ..expr
+            },
             _ if self.types.real_width(expr.ty) == Some(RealWidth::F32) => {
-                let (from, to) = (expr.ty, self.types.ty_longreal);
+                let (from, to) = (expr.ty, self.types.ty_real);
                 let kind = TypedExprKind::Convert {
                     from,
                     to,
@@ -5896,12 +5903,25 @@ impl Sema {
                     err_expr(self.types.ty_error)
                 }
             },
-            ExprKind::Real(v) => TypedExpr {
-                kind: TypedExprKind::Real(*v),
-                ty: self.types.ty_real_lit,
-                line,
-                span: expr.span,
-            },
+            ExprKind::Real(text) => {
+                let width = expected
+                    .and_then(|ty| self.types.real_width(ty))
+                    .or_else(|| self.types.real_width(self.types.ty_longreal))
+                    .unwrap();
+                let Some(v) =
+                    crate::badc_codegen::softfloat::F128::from_decimal(text, width.format())
+                        .filter(|v| v.is_finite())
+                else {
+                    self.error(ErrorKind::Semantic, expr.span, "real literal out of range");
+                    return err_expr(self.types.ty_error);
+                };
+                TypedExpr {
+                    kind: TypedExprKind::Real(v),
+                    ty: self.types.ty_real_lit,
+                    line,
+                    span: expr.span,
+                }
+            }
             ExprKind::Char(c) => TypedExpr {
                 kind: TypedExprKind::Char(*c),
                 ty: self.types.ty_char,
@@ -6342,18 +6362,8 @@ impl Sema {
                         span,
                     };
                 }
-                let mut bytes = Vec::new();
-                // The components are stored at the type's width.
-                match self.types.complex_width(ty) {
-                    Some(RealWidth::F32) => {
-                        bytes.extend_from_slice(&(re as f32).to_le_bytes());
-                        bytes.extend_from_slice(&(im as f32).to_le_bytes());
-                    }
-                    _ => {
-                        bytes.extend_from_slice(&re.to_le_bytes());
-                        bytes.extend_from_slice(&im.to_le_bytes());
-                    }
-                }
+                let w = self.types.complex_width(ty).expect("a complex constant");
+                let bytes = w.complex_bytes(re, im);
                 TypedExprKind::ConstAggregate(bytes)
             }
             ConstVal::Char(c) => TypedExprKind::Char(c),

@@ -708,7 +708,7 @@ impl<'a> Dumper<'a> {
                 }
             },
             ExprKind::Real(v) => {
-                let _ = write!(self.out, "{v:?}");
+                self.out.push_str(v);
             }
             ExprKind::Char(c) => {
                 let _ = write!(self.out, "{c:o}C");

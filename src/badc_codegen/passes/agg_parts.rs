@@ -504,6 +504,14 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
                 let Terminator::Return(Some(v)) = block.terminator else {
                     continue;
                 };
+                // A required tail call forwards its result in place. There
+                // is no address to gather from and no code after the call.
+                if func.insts[v as usize]
+                    .call_operands()
+                    .is_some_and(|c| c.must_tail)
+                {
+                    continue;
+                }
                 let at = if block.inst_range.is_empty() {
                     At::Empty(b as BlockId)
                 } else {

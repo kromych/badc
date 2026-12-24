@@ -1787,12 +1787,14 @@ fn c3_user_modules_with_standard_names_are_defined_in_their_own_object() {
          fn int main() => extra::twice(4) + mine::thrice(1) + \"abc\".dlen() - 17;\n",
     )
     .unwrap();
-    let mut libs = vec![None, Some(std_dir.clone())];
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(dir.join("custom"), dir.join("linked")).unwrap();
-        libs.push(Some(dir.join("linked").join("std")));
-    }
+    std::os::unix::fs::symlink(dir.join("custom"), dir.join("linked")).unwrap();
+    let libs = [
+        None,
+        Some(std_dir),
+        #[cfg(unix)]
+        Some(dir.join("linked").join("std")),
+    ];
     let exe = |name: String| format!("{name}{}", std::env::consts::EXE_SUFFIX);
     for (i, lib) in libs.iter().enumerate() {
         let run = |args: &[&str]| {

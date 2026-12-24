@@ -5,12 +5,60 @@ use super::Sema;
 use super::comptime_val::one_possible_value;
 use crate::zig::ast::PtrSize;
 use crate::zig::types::{PtrTypeInfo, TypeId, TypeKind};
+use alloc::{format, string::String, vec, vec::Vec};
 
 impl Sema {
+    /// Why the pointer type `src` does not coerce to `dst`: it drops `const`
+    /// or `volatile`, or its child lies at another bit range of a host
+    /// integer. C pointers coerce either way, and a pointer to an empty array
+    /// or tuple drops `const`, as Zig's `checkPtrAttributes` allows.
+    pub(super) fn ptr_coercion_notes(&self, src: TypeId, dst: TypeId) -> Vec<String> {
+        let t = &self.types;
+        let unopt = |ty| match t.get(ty) {
+            TypeKind::Optional(inner) => *inner,
+            _ => ty,
+        };
+        let (TypeKind::Pointer(s), TypeKind::Pointer(d)) = (t.get(unopt(src)), t.get(unopt(dst)))
+        else {
+            return Vec::new();
+        };
+        let empty = match t.get(s.child) {
+            TypeKind::Array(a) => {
+                a.len == 0
+                    && (a.sentinel.is_none()
+                        || d.sentinel.is_none() && !matches!(d.size, PtrSize::C | PtrSize::Many))
+            }
+            // A pointer to a tuple coerced to a slice has its own report.
+            TypeKind::Struct(st) => {
+                st.is_tuple && (st.fields.is_empty() || d.size == PtrSize::Slice)
+            }
+            _ => false,
+        };
+        let (sp, dp) = (s.packed.unwrap_or_default(), d.packed.unwrap_or_default());
+        if s.size == PtrSize::C || d.size == PtrSize::C {
+            Vec::new()
+        } else if s.is_const && !d.is_const && !empty {
+            vec![String::from("cast discards const qualifier")]
+        } else if s.is_volatile && !d.is_volatile {
+            vec![String::from("cast discards volatile qualifier")]
+        } else {
+            let (sh, dh, so, d_o) = (sp.host_size, dp.host_size, sp.bit_offset, dp.bit_offset);
+            let host = (sh != dh).then(|| {
+                format!("pointer host size '{sh}' cannot cast into pointer host size '{dh}'")
+            });
+            let off = (so != d_o).then(|| {
+                format!("pointer bit offset '{so}' cannot cast into pointer bit offset '{d_o}'")
+            });
+            host.into_iter().chain(off).collect()
+        }
+    }
+
     /// Whether a value of `src` coerces to `dst` where both are pointers or
     /// pointer-like optionals, by size, element type, sentinel and alignment.
-    /// Qualifiers and bit ranges are reported by the caller.
-    pub fn pointer_coercion_ok(&mut self, src: TypeId, dst: TypeId) -> bool {
+    fn pointer_coercion_ok(&mut self, src: TypeId, dst: TypeId) -> bool {
+        if !self.ptr_coercion_notes(src, dst).is_empty() {
+            return false;
+        }
         let optional = |t: TypeId| matches!(self.types.get(t), TypeKind::Optional(_));
         if !(optional(src) && optional(dst)) {
             return self.pointer_coerces(src, dst);
@@ -258,15 +306,67 @@ impl Sema {
             (TypeKind::Fn(df), TypeKind::Fn(sf)) => {
                 (df.callconv, df.stack_align) == (sf.callconv, sf.stack_align)
                     && df.is_varargs == sf.is_varargs
-                    && df.comptime_params == sf.comptime_params
+                    && df.noalias_params == sf.noalias_params
+                    && df.is_generic(&self.types) == sf.is_generic(&self.types)
                     && df.params.len() == sf.params.len()
-                    && (sf.ret == TypeId::NORETURN && !dest_is_mut
+                    && (sf.ret == TypeId::GENERIC
+                        || sf.ret == TypeId::NORETURN && !dest_is_mut
                         || self.in_memory(df.ret, sf.ret, dest_is_mut))
                     && (df.params.iter().zip(&sf.params))
-                        .all(|(&dp, &sp)| self.in_memory(sp, dp, dest_is_mut))
+                        .enumerate()
+                        .all(|(i, (&dp, &sp))| {
+                            let ct = |bits: u32| i < 32 && bits & (1 << i) != 0;
+                            let (src_ct, dst_ct) = (ct(sf.comptime_params), ct(df.comptime_params));
+                            (src_ct == dst_ct
+                                || !dest_is_mut
+                                    && src_ct
+                                    && dp != TypeId::GENERIC
+                                    && self.types.is_comptime_only(dp))
+                                && (sp == TypeId::GENERIC
+                                    || dp == TypeId::GENERIC
+                                    || self.in_memory(sp, dp, dest_is_mut))
+                        })
             }
             _ => false,
         }
+    }
+
+    /// Whether a run-time value of the numeric type `src` coerces to `dst`:
+    /// an integer to an integer type holding all its values or to a float
+    /// whose significand holds its precision, a float to a float at least as
+    /// wide, never a float to an integer, as Zig's `coerceExtra`.
+    pub(super) fn number_coercion(&self, src: TypeId, dst: TypeId) -> Option<bool> {
+        let t = &self.types;
+        let number = |ty| t.is_int(ty) || t.is_float(ty);
+        if !number(src) || !number(dst) {
+            return None;
+        }
+        Some(
+            match (
+                t.int_info(src),
+                t.int_info(dst),
+                t.float_bits(src),
+                t.float_bits(dst),
+            ) {
+                (Some((ss, sb)), Some((ds, db)), _, _) => (ss == ds && db >= sb) || (ds && db > sb),
+                (Some((ss, sb)), _, _, Some(db)) => {
+                    let significand = match db {
+                        16 => 11,
+                        32 => 24,
+                        64 => 53,
+                        80 => 64,
+                        _ => 113,
+                    };
+                    sb.saturating_sub(u16::from(ss)) <= significand
+                }
+                (_, Some(_), Some(_), _) => false,
+                (_, _, Some(sb), Some(db)) => db >= sb,
+                _ => {
+                    matches!(src, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
+                        || matches!(dst, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
+                }
+            },
+        )
     }
 
     /// Whether a value of `src` coerces to `dst`, as Zig's `coerceExtra`
@@ -276,8 +376,6 @@ impl Sema {
     /// (`known`) also coerces to a number it may not fit, which
     /// `coerce_comptime` checks, and from an enum to a union, which
     /// `enum_to_union` decides.
-    /// Two pointers are left to `pointer_coercion_ok`, which
-    /// `check_coercion` applies with its notes.
     pub fn coercion_ok(&mut self, src: TypeId, dst: TypeId, known: bool) -> bool {
         if src == dst
             || matches!(src, TypeId::NORETURN | TypeId::UNDEFINED | TypeId::GENERIC)
@@ -286,27 +384,22 @@ impl Sema {
         {
             return true;
         }
-        let t = &self.types;
-        let number = |x: TypeId| {
-            t.int_info(x).is_some()
-                || t.float_bits(x).is_some()
-                || matches!(x, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
-        };
-        if number(src) && number(dst) {
-            return known || self.runtime_coerces(src, dst);
+        if let Some(runtime) = self.number_coercion(src, dst) {
+            return known || runtime;
         }
         let pointers = self.pointer_of(src).is_some() && self.pointer_of(dst).is_some();
         match (self.types.get(dst).clone(), self.types.get(src).clone()) {
             (TypeKind::Optional(_), TypeKind::Null) => true,
             (TypeKind::Optional(_), TypeKind::Optional(_)) => {
-                pointers || self.optional_wraps_optional(dst, src)
+                (pointers && self.pointer_coercion_ok(src, dst))
+                    || self.optional_wraps_optional(dst, src)
             }
             (TypeKind::Optional(child), _) => self.coercion_ok(src, child, known),
             (TypeKind::ErrorUnion { err, .. }, TypeKind::ErrorSet(_) | TypeKind::AnyError) => {
                 self.in_memory(err, src, false)
             }
             (TypeKind::ErrorUnion { payload, .. }, _) => self.coercion_ok(src, payload, known),
-            (TypeKind::Pointer(_), TypeKind::Pointer(_)) => true,
+            (TypeKind::Pointer(_), TypeKind::Pointer(_)) => self.pointer_coercion_ok(src, dst),
             (TypeKind::Pointer(p), TypeKind::Null) => p.size == PtrSize::C,
             (TypeKind::Pointer(p), TypeKind::Optional(child)) => {
                 p.size == PtrSize::C
@@ -318,16 +411,20 @@ impl Sema {
                 self.coercion_ok(src, addr, known)
             }
             (TypeKind::Enum(_), TypeKind::Union(u)) => u.tag_ty == Some(dst),
-            (TypeKind::Union(u), TypeKind::Enum(_)) => {
+            (TypeKind::Union(u), TypeKind::Enum(e)) => {
                 known
-                    || u.tag_ty == Some(src)
+                    || !e.non_exhaustive
+                        && u.tag_ty == Some(src)
                         && (u.fields.iter())
                             .all(|f| one_possible_value(&self.types, f.ty).is_some())
             }
             (TypeKind::Enum(_) | TypeKind::Union(_), TypeKind::EnumLiteral) => true,
             (TypeKind::Pointer(p), TypeKind::ComptimeInt) => p.size == PtrSize::C,
             // A function's body coerces as a pointer to it.
-            (TypeKind::Pointer(_), TypeKind::Fn(_)) => true,
+            (TypeKind::Pointer(_), TypeKind::Fn(_)) => {
+                let ptr = self.types.intern_one_ptr(src, true);
+                self.pointer_coercion_ok(ptr, dst)
+            }
             (TypeKind::Array(d), TypeKind::Array(s)) => {
                 d.len == s.len
                     && (d.sentinel.is_none() || d.sentinel == s.sentinel)
@@ -342,10 +439,16 @@ impl Sema {
             (TypeKind::Vector(d), TypeKind::Vector(s)) => {
                 d.len == s.len && self.coercion_ok(s.child, d.child, known)
             }
-            (
-                TypeKind::Struct(_) | TypeKind::Array(_) | TypeKind::Vector(_),
-                TypeKind::Struct(s),
-            ) => s.is_tuple,
+            // Tuple fields are coerced individually, including defaults.
+            (TypeKind::Struct(d), TypeKind::Struct(s)) => {
+                s.is_tuple && d.is_tuple && s.fields.len() <= d.fields.len()
+            }
+            (TypeKind::Array(d), TypeKind::Struct(s)) => {
+                s.is_tuple && d.len == s.fields.len() as u64
+            }
+            (TypeKind::Vector(d), TypeKind::Struct(s)) => {
+                s.is_tuple && d.len as usize == s.fields.len()
+            }
             _ => false,
         }
     }

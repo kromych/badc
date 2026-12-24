@@ -323,8 +323,9 @@ fn fmt_inst(inst: &Inst) -> String {
                 ..
             } = &**call;
             format!(
-                "Call {{ target_pc={target_pc}, args=[{}], fixed_args={fixed_args}, fp_return={fp_return}, fp_arg_mask={fp_arg_mask:#x} }}",
+                "Call {{ target_pc={target_pc}, args=[{}], fixed_args={fixed_args}, fp_return={fp_return}, fp_arg_mask={fp_arg_mask:#x}{} }}",
                 fmt_value_list(args),
+                must_tail(call),
             )
         }
         CallIndirect { target, call } => {
@@ -337,8 +338,9 @@ fn fmt_inst(inst: &Inst) -> String {
                 ..
             } = &**call;
             format!(
-                "CallIndirect {{ target=v{target}, args=[{}], callee_variadic={callee_variadic}, fixed_args={fixed_args}, fp_return={fp_return}, fp_arg_mask={fp_arg_mask:#x} }}",
+                "CallIndirect {{ target=v{target}, args=[{}], callee_variadic={callee_variadic}, fixed_args={fixed_args}, fp_return={fp_return}, fp_arg_mask={fp_arg_mask:#x}{} }}",
                 fmt_value_list(args),
+                must_tail(call),
             )
         }
         CallExt {
@@ -354,8 +356,9 @@ fn fmt_inst(inst: &Inst) -> String {
             // only when set so the common case keeps a stable form.
             let fp = if *fp_return { ", fp_return=true" } else { "" };
             format!(
-                "CallExt {{ binding_idx={binding_idx}, args=[{}], fp_arg_mask=0x{fp_arg_mask:x}{fp} }}",
+                "CallExt {{ binding_idx={binding_idx}, args=[{}], fp_arg_mask=0x{fp_arg_mask:x}{fp}{} }}",
                 fmt_value_list(args),
+                must_tail(call),
             )
         }
         Mcpy {
@@ -499,6 +502,11 @@ fn fmt_inst(inst: &Inst) -> String {
             )
         }
     }
+}
+
+/// The mark of a required tail call, printed only when set.
+fn must_tail(call: &CallOperands) -> &'static str {
+    if call.must_tail { ", must_tail" } else { "" }
 }
 
 fn fmt_value_list(vs: &[u32]) -> String {

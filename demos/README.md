@@ -431,6 +431,8 @@ the list of those expected to pass on the host. See [`c3/README.md`](./c3/README
 
 The Zig frontend (`--features "full zig"`) compiles the tests of eight
 pure-Zig libraries with `--zig-test`. The smoke runs the test binaries and
-checks their results against `zig/expected/<host>.txt`. See
-[`zig/README.md`](./zig/README.md) for the library suites and the builds
-of the Zig compiler itself.
+checks their results against `zig/expected/<host>.txt`. With
+`--behavior /path/to/zig-0.17.1`, the smoke compiles Zig's own
+`test/behavior.zig` directly and checks the passing files against the
+same manifest. See [`zig/README.md`](./zig/README.md) for both suites
+and the builds of the Zig compiler itself.

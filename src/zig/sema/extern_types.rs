@@ -30,6 +30,22 @@ fn allows_zig_types(cc: CallConvKind) -> bool {
 }
 
 impl Sema {
+    pub(super) fn check_va_arg_type(&mut self, file: FileId, span: Span, ty: TypeId) {
+        self.ensure_type_laid_out(ty);
+        if let Some(notes) = self.not_extern(ty, ExternPos::Param) {
+            let msg = format!(
+                "cannot get `{}` from variadic argument",
+                self.types.type_name(ty)
+            );
+            self.err_with_notes(
+                file,
+                span,
+                &msg,
+                notes.into_iter().map(|n| (span, n)).collect(),
+            );
+        }
+    }
+
     /// Reports the first parameter or return type of a function of calling
     /// convention `cc` declared by `proto` that the convention does not
     /// take, as Zig's `funcCommon` and `validateResolvedFuncType` do.
@@ -153,6 +169,21 @@ impl Sema {
         let notes = notes.into_iter().map(|n| (span, n)).collect();
         self.err_with_notes(file, span, &msg, notes);
         true
+    }
+
+    pub(super) fn check_export_type(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
+        self.ensure_fields(ty);
+        let Some(notes) = self.not_extern(ty, ExternPos::Other) else {
+            return true;
+        };
+        let msg = format!("unable to export type `{}`", self.types.type_name(ty));
+        self.err_with_notes(
+            file,
+            span,
+            &msg,
+            notes.into_iter().map(|n| (span, n)).collect(),
+        );
+        false
     }
 
     /// Why `ty` may not appear at `pos`: Zig's notes, none when it may.

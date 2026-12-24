@@ -1,5 +1,5 @@
 // Buffered FILE I/O, C99/C17 printf family, and C99 strtod family for
-// `--target=wasm32-wasi`.
+// the wasm32-wasi and wasm64-wasi targets.
 
 #ifdef __wasi__
 
@@ -756,14 +756,9 @@ static void sink_pad(struct fmt_sink *sk, char ch, int count) {
 #define FL_ALT    8
 #define FL_ZERO   16
 
-static unsigned long long dbl_bits(double x) {
-    unsigned long long u;
-    __builtin_memcpy(&u, &x, 8);
-    return u;
-}
-
-extern double __wasi_ldbl_to_f64(long double ld);
-extern long double __wasi_f64_to_ldbl(double d);
+// Use the IEEE image for each format. Even a printf with no floating
+// arguments must link without the binary128 arithmetic routines.
+typedef unsigned __int128 fp_word;
 
 static void fmt_padded(struct fmt_sink *sk, int flags, int width, const char *prefix,
                        size_t plen, const char *body, size_t blen, int zero_pad_body) {
@@ -777,171 +772,104 @@ static void fmt_padded(struct fmt_sink *sk, int flags, int width, const char *pr
     if (flags & FL_LEFT) sink_pad(sk, ' ', pad);
 }
 
-static void fmt_hexfloat(struct fmt_sink *sk, double val, int spec, int flags, int width,
-                         int prec) {
-    unsigned long long bits = dbl_bits(val);
-    int neg = (int)(bits >> 63);
-    int exp = (int)((bits >> 52) & 0x7FFU);
-    unsigned long long frac = bits & ((1ULL << 52) - 1ULL);
-    int upper = (spec == 'A');
+// Hexadecimal coefficients have 13 fraction digits in binary64 and 28
+// in binary128. Normalize subnormals before rounding to the requested digit.
+static void fmt_hexfloat(struct fmt_sink *sk, fp_word frac, int bits, int exp,
+                         int upper, int flags, int width, int prec, char *prefix, size_t plen) {
     const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    char prefix[4];
-    size_t plen = 0;
-    if (neg) prefix[plen++] = '-';
-    else if (flags & FL_PLUS) prefix[plen++] = '+';
-    else if (flags & FL_SPACE) prefix[plen++] = ' ';
     prefix[plen++] = '0';
     prefix[plen++] = upper ? 'X' : 'x';
-
-    int lead;
-    int bexp;
-    if (exp == 0 && frac == 0) {
-        lead = 0;
-        bexp = 0;
-    } else if (exp == 0) {
-        lead = 0;
-        bexp = -1022;
-        while ((frac & (1ULL << 52)) == 0) {
+    fp_word unit = (fp_word)1 << bits;
+    if (frac) {
+        while (frac < unit) {
             frac <<= 1;
-            bexp--;
+            exp--;
         }
-        lead = 1;
-        frac &= (1ULL << 52) - 1ULL;
     } else {
-        lead = 1;
-        bexp = exp - 1023;
+        exp = 0;
     }
 
-    int ndig;
-    if (prec >= 0) {
-        ndig = prec;
-    } else {
-        ndig = 13;
-        while (ndig > 0 && ((frac >> ((13 - ndig) * 4)) & 0xFU) == 0) {
-            ndig--;
-        }
-    }
-    if (prec >= 0 && prec < 13) {
-        int shift = (13 - prec) * 4;
-        unsigned long long half = 1ULL << (shift - 1);
-        unsigned long long rem = frac & ((1ULL << shift) - 1ULL);
-        unsigned long long kept = frac >> shift;
-        unsigned long long lsb = (prec == 0) ? (unsigned long long)lead : kept;
-        if (rem > half || (rem == half && (lsb & 1ULL))) {
-            kept++;
-            if (kept >= (1ULL << (prec * 4))) {
-                kept = 0;
-                lead++;
-                if (lead == 2) {
-                    lead = 1;
-                    bexp++;
-                }
-            }
-        }
+    int full = bits / 4;
+    if (prec < 0) {
+        prec = full;
+        while (prec && ((frac >> ((full - prec) * 4)) & 15) == 0) prec--;
+    } else if (prec < full) {
+        int shift = (full - prec) * 4;
+        fp_word half = (fp_word)1 << (shift - 1);
+        fp_word tail = frac & ((half << 1) - 1);
+        fp_word kept = frac >> shift;
+        if (tail > half || (tail == half && (kept & 1))) kept++;
         frac = kept << shift;
+        if (frac == unit * 2) {
+            frac = unit;
+            exp++;
+        }
     }
+    char out[32];
+    int n = 0;
+    out[n++] = (char)('0' + (int)(frac >> bits));
+    if (prec || (flags & FL_ALT)) out[n++] = '.';
+    int emitted = prec < full ? prec : full;
+    for (int i = 1; i <= emitted; i++)
+        out[n++] = digits[(int)(frac >> (bits - i * 4)) & 15];
 
-    char out[128];
-    size_t n = 0;
-    out[n++] = (char)('0' + lead);
-    if (ndig > 0 || (flags & FL_ALT)) {
-        out[n++] = '.';
-        int emitted = ndig < 13 ? ndig : 13;
-        for (int i = 0; i < emitted; i++) {
-            out[n++] = digits[(frac >> ((12 - i) * 4)) & 0xFU];
-        }
-        for (int i = emitted; i < ndig && n + 12 < sizeof(out); i++) {
-            out[n++] = '0';
-        }
-    }
-    out[n++] = upper ? 'P' : 'p';
-    out[n++] = bexp < 0 ? '-' : '+';
-    int ae = bexp < 0 ? -bexp : bexp;
-    char ebuf[16];
-    int el = 0;
+    char suffix[8];
+    int start = sizeof(suffix);
+    int ae = exp < 0 ? -exp : exp;
     do {
-        ebuf[el++] = (char)('0' + (ae % 10));
+        suffix[--start] = (char)('0' + ae % 10);
         ae /= 10;
-    } while (ae > 0);
-    while (el > 0) out[n++] = ebuf[--el];
-    fmt_padded(sk, flags, width, prefix, plen, out, n, 0);
+    } while (ae);
+    suffix[--start] = exp < 0 ? '-' : '+';
+    suffix[--start] = upper ? 'P' : 'p';
+    int extra = prec - emitted;
+    int pad = width - ((int)plen + n + (int)sizeof(suffix) - start);
+    pad = pad > extra ? pad - extra : 0;
+    if (!(flags & (FL_LEFT | FL_ZERO))) sink_pad(sk, ' ', pad);
+    sink_puts(sk, prefix, plen);
+    if ((flags & FL_ZERO) && !(flags & FL_LEFT)) sink_pad(sk, '0', pad);
+    sink_puts(sk, out, n);
+    sink_pad(sk, '0', extra);
+    sink_puts(sk, suffix + start, sizeof(suffix) - start);
+    if (flags & FL_LEFT) sink_pad(sk, ' ', pad);
 }
 
-// Multiprecision decimal digit generator (Dragonbox-free exact base-10^9).
-static void fmt_decfloat(struct fmt_sink *sk, double val, int spec, int flags, int width,
-                         int prec) {
-    unsigned long long bits = dbl_bits(val);
-    int neg = (int)(bits >> 63);
-    int exp = (int)((bits >> 52) & 0x7FFU);
-    unsigned long long frac = bits & ((1ULL << 52) - 1ULL);
-    int upper = (spec == 'F' || spec == 'E' || spec == 'G');
-
-    char prefix[2];
-    size_t plen = 0;
-    if (neg) prefix[plen++] = '-';
-    else if (flags & FL_PLUS) prefix[plen++] = '+';
-    else if (flags & FL_SPACE) prefix[plen++] = ' ';
-
-    if (exp == 0x7FF) {
-        flags &= ~FL_ZERO;
-        if (frac != 0) {
-            const char *s = upper ? "NAN" : "nan";
-            fmt_padded(sk, flags, width, prefix, plen, s, 3, 0);
-        } else {
-            const char *s = upper ? "INF" : "inf";
-            fmt_padded(sk, flags, width, prefix, plen, s, 3, 0);
-        }
-        return;
-    }
-
+// A finite value is mant * 2^e2. Keep every decimal digit through rounding.
+static void fmt_decfloat(struct fmt_sink *sk, fp_word mant, int e2, int wide,
+                         int spec, int flags, int width, int prec, char *prefix, size_t plen) {
+    int upper = (spec >= 'A' && spec <= 'Z');
     if (prec < 0) prec = 6;
     int orig_spec = spec | 32;
     if (orig_spec == 'g' && prec == 0) prec = 1;
 
-    // Extract exact integer mantissa m * 2^e2.
-    unsigned long long mant;
-    int e2;
-    if (exp == 0 && frac == 0) {
-        mant = 0;
-        e2 = 0;
-    } else if (exp == 0) {
-        mant = frac;
-        e2 = -1074;
-    } else {
-        mant = (1ULL << 52) | frac;
-        e2 = exp - 1075;
-    }
-
-    // Represent exact value in base 10^9 limbs `big[lo..hi]` around radix point `base`.
-    // 10^9 per limb: max 1024 bits above (~35 limbs) + max 1074 bits below (~120 limbs).
-    uint32_t big[180];
-    int mid = 45;
+    // The largest binary128 value has 4933 integer digits. Its smallest
+    // subnormal is 2^-16494, requiring 16494 fractional places.
+    int mid = wide ? 550 : 45;
+    int limit = mid + (wide ? 1834 : 121);
+    uint32_t big[limit];
     int lo = mid, hi = mid;
-    big[mid] = (uint32_t)(mant % 1000000000ULL);
-    unsigned long long carry = mant / 1000000000ULL;
-    while (carry > 0) {
-        lo--;
-        big[lo] = (uint32_t)(carry % 1000000000ULL);
-        carry /= 1000000000ULL;
-    }
-    if (e2 > 0) {
-        int rem = e2;
-        while (rem > 0) {
-            int sh = rem > 29 ? 29 : rem;
-            unsigned long long c = 0;
-            for (int i = hi; i >= lo; i--) {
-                unsigned long long v = ((unsigned long long)big[i] << sh) + c;
-                big[i] = (uint32_t)(v % 1000000000ULL);
-                c = v / 1000000000ULL;
-            }
-            while (c > 0 && lo > 0) {
-                lo--;
-                big[lo] = (uint32_t)(c % 1000000000ULL);
-                c /= 1000000000ULL;
-            }
-            rem -= sh;
+    // Bring in 29 bits at a time so the base conversion needs only
+    // 64-bit division. Positive exponents append zero bits the same way.
+    int left = wide ? 87 : 29;
+    big[mid] = (uint32_t)(mant >> left);
+    while (left || e2 > 0) {
+        unsigned long long carry = 0;
+        int sh = 29;
+        if (left) {
+            left -= sh;
+            carry = (uint32_t)(mant >> left) & 0x1fffffffU;
+        } else {
+            if (sh > e2) sh = e2;
+            e2 -= sh;
         }
-    } else if (e2 < 0) {
+        for (int i = hi; i >= lo; i--) {
+            unsigned long long v = ((unsigned long long)big[i] << sh) + carry;
+            big[i] = (uint32_t)(v % 1000000000ULL);
+            carry = v / 1000000000ULL;
+        }
+        if (carry) big[--lo] = (uint32_t)carry;
+    }
+    if (e2 < 0) {
         int rem = -e2;
         while (rem > 0) {
             int sh = rem > 9 ? 9 : rem;
@@ -953,7 +881,7 @@ static void fmt_decfloat(struct fmt_sink *sk, double val, int spec, int flags, i
                 big[i] = (uint32_t)((v >> sh) + r * mul);
                 r = v & mask;
             }
-            if (r > 0 && hi + 1 < 180) {
+            if (r > 0 && hi + 1 < limit) {
                 hi++;
                 big[hi] = (uint32_t)(r * mul);
             }
@@ -966,7 +894,8 @@ static void fmt_decfloat(struct fmt_sink *sk, double val, int spec, int flags, i
 
     // Extract decimal digits into `digs[]` with decimal exponent `dec_exp`
     // such that value = 0.d[0]d[1]... * 10^(dec_exp + 1) (so d[0] is at 10^dec_exp).
-    char digs[1200];
+    // At most 113 bits times 5^16494, plus the last limb's padding.
+    char digs[wide ? 11600 : 1200];
     int ndigs = 0;
     int dec_exp = 0;
     if (mant == 0) {
@@ -975,7 +904,7 @@ static void fmt_decfloat(struct fmt_sink *sk, double val, int spec, int flags, i
         dec_exp = 0;
     } else {
         int first = 1;
-        for (int i = lo; i <= hi && ndigs < 1150; i++) {
+        for (int i = lo; i <= hi; i++) {
             uint32_t v = big[i];
             char tmp[9];
             for (int k = 8; k >= 0; k--) {
@@ -989,7 +918,7 @@ static void fmt_decfloat(struct fmt_sink *sk, double val, int spec, int flags, i
                     first = 0;
                     dec_exp = limb_top_exp - k;
                 }
-                if (ndigs < 1150) digs[ndigs++] = tmp[k];
+                digs[ndigs++] = tmp[k];
             }
         }
         if (ndigs == 0) {
@@ -1104,7 +1033,8 @@ static void fmt_decfloat(struct fmt_sink *sk, double val, int spec, int flags, i
         int e = (mant == 0) ? 0 : dec_exp;
         buf[n++] = e < 0 ? '-' : '+';
         int ae = e < 0 ? -e : e;
-        if (ae >= 100) buf[n++] = (char)('0' + (ae / 100));
+        if (ae >= 1000) buf[n++] = (char)('0' + (ae / 1000));
+        if (ae >= 100) buf[n++] = (char)('0' + ((ae / 100) % 10));
         buf[n++] = (char)('0' + ((ae / 10) % 10));
         buf[n++] = (char)('0' + (ae % 10));
     } else {
@@ -1137,6 +1067,32 @@ static void fmt_decfloat(struct fmt_sink *sk, double val, int spec, int flags, i
 
     fmt_padded(sk, flags, width, prefix, plen, buf, n, 0);
     if (heap_out) free(heap_out);
+}
+
+static void fmt_float(struct fmt_sink *sk, fp_word image, int wide, int spec,
+                      int flags, int width, int prec) {
+    int bits = wide ? 112 : 52;
+    int bias = wide ? 16383 : 1023;
+    int exp = (int)(image >> bits) & (bias * 2 + 1);
+    fp_word unit = (fp_word)1 << bits;
+    fp_word mant = image & (unit - 1);
+    int upper = spec >= 'A' && spec <= 'Z';
+    char prefix[3];
+    size_t plen = 0;
+    if (image >> (wide ? 127 : 63)) prefix[plen++] = '-';
+    else if (flags & FL_PLUS) prefix[plen++] = '+';
+    else if (flags & FL_SPACE) prefix[plen++] = ' ';
+    if (exp == bias * 2 + 1) {
+        const char *s = mant ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        fmt_padded(sk, flags & ~FL_ZERO, width, prefix, plen, s, 3, 0);
+        return;
+    }
+    if (exp) mant |= unit;
+    int e = (exp ? exp : 1) - bias;
+    if (spec == 'a' || spec == 'A')
+        fmt_hexfloat(sk, mant, bits, e, upper, flags, width, prec, prefix, plen);
+    else
+        fmt_decfloat(sk, mant, mant ? e - bits : 0, wide, spec, flags, width, prec, prefix, plen);
 }
 
 static int fmt_core(struct fmt_sink *sk, const char *fmt, va_list ap) {
@@ -1326,17 +1282,16 @@ static int fmt_core(struct fmt_sink *sk, const char *fmt, va_list ap) {
                 fmt_padded(sk, flags, width, "", 0, s, slen, 0);
             }
         } else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' ||
-                   spec == 'g' || spec == 'G') {
-            double v = (len_mod == 6) ? __wasi_ldbl_to_f64(va_arg(ap, long double)) : va_arg(ap, double);
-            fmt_decfloat(sk, v, spec, flags, width, prec);
-        } else if (spec == 'a' || spec == 'A') {
-            double v = (len_mod == 6) ? __wasi_ldbl_to_f64(va_arg(ap, long double)) : va_arg(ap, double);
-            unsigned long long bits = dbl_bits(v);
-            if (((bits >> 52) & 0x7FFU) == 0x7FFU) {
-                fmt_decfloat(sk, v, spec == 'A' ? 'F' : 'f', flags, width, prec);
+                   spec == 'g' || spec == 'G' || spec == 'a' || spec == 'A') {
+            fp_word image = 0;
+            if (len_mod == 6) {
+                long double v = va_arg(ap, long double);
+                __builtin_memcpy(&image, &v, sizeof(v));
             } else {
-                fmt_hexfloat(sk, v, spec, flags, width, prec);
+                double v = va_arg(ap, double);
+                __builtin_memcpy(&image, &v, sizeof(v));
             }
+            fmt_float(sk, image, len_mod == 6, spec, flags, width, prec);
         } else if (spec == 'n') {
             if (len_mod == -2) *va_arg(ap, signed char *) = (signed char)sk->total;
             else if (len_mod == -1) *va_arg(ap, short *) = (short)sk->total;
@@ -1482,12 +1437,6 @@ int wprintf(const wchar_t *restrict fmt, ...) {
 
 // ---- Exact C99 strtod / strtof / strtold / wcstod / wcstof / wcstold ----
 
-static double bits_to_dbl(unsigned long long u) {
-    double d;
-    __builtin_memcpy(&d, &u, 8);
-    return d;
-}
-
 static int hex_val(int c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -1495,23 +1444,28 @@ static int hex_val(int c) {
     return -1;
 }
 
-// Assemble exact IEEE-754 double from rounded significand `q` and LSB exponent `e`.
-static double assemble_scaled(unsigned long long q, long e) {
-    if (q == 0) return 0.0;
-    int t = 63;
-    while (((q >> t) & 1ULL) == 0) t--;
-    if (e + t >= -1022) {
-        unsigned long long b =
-            ((unsigned long long)(e + t + 1023) << 52) | ((q << (52 - t)) & ((1ULL << 52) - 1ULL));
-        return bits_to_dbl(b);
-    }
-    int shift = -1074 - (int)e;
-    unsigned long long b = (shift >= 0) ? (q << shift) : (q >> -shift);
-    return bits_to_dbl(b);
+static fp_word fp_inf(int bits, long emax) {
+    return (fp_word)(emax * 2 + 1) << (bits - 1);
 }
 
-static double parse_hex_fp(const char *p, char **endp, int neg, int bits, long lsb_min, long emax) {
-    unsigned long long m = 0;
+// q is rounded to the destination precision, or to the subnormal grid.
+// For normal numbers its leading bit supplies one unit of biased exponent.
+static fp_word assemble_scaled(fp_word q, long lsb, int bits, long emax, int inexact) {
+    if (q >> bits) {
+        q >>= 1;
+        lsb++;
+    }
+    long exp = lsb + bits - 1;
+    if (exp > emax) {
+        errno = ERANGE;
+        return fp_inf(bits, emax);
+    }
+    if (inexact && !(q >> (bits - 1))) errno = ERANGE;
+    return ((fp_word)(exp + emax - 1) << (bits - 1)) + q;
+}
+
+static fp_word parse_hex_fp(const char *p, char **endp, int bits, long lsb_min, long emax) {
+    fp_word m = 0;
     long e = 0;
     int sticky = 0;
     int frac = 0;
@@ -1524,11 +1478,11 @@ static double parse_hex_fp(const char *p, char **endp, int neg, int bits, long l
         int d = hex_val((unsigned char)*p);
         if (d < 0) break;
         p++;
-        if (m >> 60) {
+        if (m >> 124) {
             if (d != 0) sticky = 1;
             if (!frac) e += 4;
         } else {
-            m = (m << 4) | (unsigned long long)d;
+            m = (m << 4) | (fp_word)d;
             if (frac) e -= 4;
         }
     }
@@ -1548,49 +1502,44 @@ static double parse_hex_fp(const char *p, char **endp, int neg, int bits, long l
         }
     }
     if (endp) *endp = (char *)p;
-    if (m == 0) return neg ? -0.0 : 0.0;
-    int top = 63;
+    if (m == 0) return 0;
+    int top = 127;
     while (((m >> top) & 1ULL) == 0) top--;
     long lsb = e + top - (bits - 1);
     if (lsb < lsb_min) lsb = lsb_min;
     long shift = lsb - e;
     int inexact = sticky;
-    unsigned long long q;
+    fp_word q;
     if (shift <= 0) {
         q = m << (-shift);
-    } else if (shift >= 64) {
-        q = (shift == 64 && (m > (1ULL << 63) || (m == (1ULL << 63) && sticky))) ? 1ULL : 0ULL;
+    } else if (shift >= 128) {
+        fp_word half = (fp_word)1 << 127;
+        q = shift == 128 && (m > half || (m == half && sticky));
         inexact = 1;
     } else {
-        unsigned long long rem = m & ((1ULL << shift) - 1ULL);
-        unsigned long long half = 1ULL << (shift - 1);
+        fp_word rem = m & (((fp_word)1 << shift) - 1ULL);
+        fp_word half = (fp_word)1 << (shift - 1);
         q = m >> shift;
         if (rem > half || (rem == half && (sticky || (q & 1ULL)))) q++;
         if (rem != 0) inexact = 1;
     }
-    if (q >> bits) {
-        q >>= 1;
-        lsb++;
-    }
-    if (lsb + bits - 1 > emax) {
-        errno = ERANGE;
-        return neg ? -HUGE_VAL : HUGE_VAL;
-    }
-    if (inexact && ((q >> (bits - 1)) == 0)) {
-        errno = ERANGE;
-    }
-    double v = assemble_scaled(q, lsb);
-    return neg ? -v : v;
+    return assemble_scaled(q, lsb, bits, emax, inexact);
 }
 
 // Multiprecision unsigned integer (base 2^32, little-endian limbs) for exact
-// decimal-to-binary conversion (`strtod` / `strtof`).
-#define FP_BIG_MAX 120
+// decimal-to-binary conversion. The longest binary128 rounding midpoint
+// has at most 114 bits times 5^16495, fewer than 11600 decimal digits.
+#define FP_QUAD_DIGITS 11600
 
 struct fp_big {
-    uint32_t w[FP_BIG_MAX];
-    int n;
+    uint32_t *w;
+    int n, cap;
 };
+
+static void bi_copy(struct fp_big *dest, const struct fp_big *src) {
+    dest->n = src->n;
+    memcpy(dest->w, src->w, src->n * sizeof(uint32_t));
+}
 
 static void bi_norm(struct fp_big *a) {
     while (a->n > 0 && a->w[a->n - 1] == 0) a->n--;
@@ -1608,7 +1557,7 @@ static void bi_mul_add(struct fp_big *a, uint32_t mul, uint32_t add) {
         a->w[i] = (uint32_t)v;
         carry = v >> 32;
     }
-    if (carry && a->n < FP_BIG_MAX) {
+    if (carry && a->n < a->cap) {
         a->w[a->n++] = (uint32_t)carry;
     }
 }
@@ -1629,7 +1578,7 @@ static void bi_shl(struct fp_big *a, int s) {
     int bs = s % 32;
     int old_n = a->n;
     int new_n = old_n + ws + (bs > 0 ? 1 : 0);
-    if (new_n > FP_BIG_MAX) new_n = FP_BIG_MAX;
+    if (new_n > a->cap) new_n = a->cap;
     for (int i = new_n - 1; i >= 0; i--) {
         uint32_t v = 0;
         int src = i - ws;
@@ -1674,19 +1623,24 @@ static void bi_sub(struct fp_big *a, const struct fp_big *b) {
     bi_norm(a);
 }
 
-static double dec_to_fp(const char *digs, int ndig, int exp10, int sticky, int neg, int bits,
-                        long lsb_min, long emax) {
-    if (ndig == 0) return neg ? -0.0 : 0.0;
+static fp_word dec_to_fp(const char *digs, int ndig, int exp10, int sticky, int bits,
+                         long lsb_min, long emax) {
+    if (ndig == 0) return 0;
     long top_dec = (long)exp10 + (long)ndig;
-    if (top_dec > 315) {
+    if (top_dec > (bits == 113 ? 4933 : 315)) {
         errno = ERANGE;
-        return neg ? -HUGE_VAL : HUGE_VAL;
+        return fp_inf(bits, emax);
     }
-    if (top_dec < -330) {
+    if (top_dec < (bits == 113 ? -4966 : -330)) {
         errno = ERANGE;
-        return neg ? -0.0 : 0.0;
+        return 0;
     }
-    struct fp_big num, den;
+    // The numerator needs at most 11600 decimal digits, the denominator
+    // at most 5^(11600+4966), plus space to align and round 113 bits.
+    int cap = bits == 113 ? 1240 : 120;
+    uint32_t work[3 * cap];
+    struct fp_big num = {work, 0, cap}, den = {work + cap, 0, cap};
+    struct fp_big cur = {work + 2 * cap, 0, cap};
     bi_set_u32(&num, 0);
     bi_set_u32(&den, 1);
     int i = 0;
@@ -1729,17 +1683,17 @@ static double dec_to_fp(const char *digs, int ndig, int exp10, int sticky, int n
         }
     }
     while (lsb > lsb_min) {
-        struct fp_big scaled_den = den;
-        bi_shl(&scaled_den, bits - 1);
-        if (bi_cmp(&num, &scaled_den) >= 0) break;
+        bi_copy(&cur, &den);
+        bi_shl(&cur, bits - 1);
+        if (bi_cmp(&num, &cur) >= 0) break;
         bi_shl(&num, 1);
         lsb--;
     }
 
-    unsigned long long q = 0;
+    fp_word q = 0;
     int top_shift = bi_bitlen(&num) - bi_bitlen(&den);
     if (top_shift >= 0) {
-        struct fp_big cur = den;
+        bi_copy(&cur, &den);
         bi_shl(&cur, top_shift);
         for (int b = top_shift; b >= 0; b--) {
             q <<= 1;
@@ -1761,33 +1715,22 @@ static double dec_to_fp(const char *digs, int ndig, int exp10, int sticky, int n
     if (cmp > 0 || (cmp == 0 && (sticky || (q & 1ULL)))) {
         q++;
     }
-    if (q >> bits) {
-        q >>= 1;
-        lsb++;
-    }
-    if (lsb + bits - 1 > emax) {
-        errno = ERANGE;
-        return neg ? -HUGE_VAL : HUGE_VAL;
-    }
-    if (inexact && ((q >> (bits - 1)) == 0)) {
-        errno = ERANGE;
-    }
-    double v = assemble_scaled(q, lsb);
-    return neg ? -v : v;
+    return assemble_scaled(q, lsb, bits, emax, inexact);
 }
 
-static double parse_fp_common(const char *s, char **endp, int bits, long lsb_min, long emax) {
+static fp_word parse_fp_common(const char *s, char **endp, int bits, long emax) {
+    long lsb_min = 2 - emax - bits;
     const char *p = s;
     while (isspace((unsigned char)*p)) p++;
-    int neg = 0;
-    if (*p == '-') { neg = 1; p++; }
+    fp_word sign = 0;
+    if (*p == '-') { sign = (fp_word)1 << (bits == 113 ? 127 : bits == 53 ? 63 : 31); p++; }
     else if (*p == '+') { p++; }
 
     if (strncasecmp(p, "inf", 3) == 0) {
         p += 3;
         if (strncasecmp(p, "inity", 5) == 0) p += 5;
         if (endp) *endp = (char *)p;
-        return neg ? -INFINITY : INFINITY;
+        return sign | fp_inf(bits, emax);
     }
     if (strncasecmp(p, "nan", 3) == 0) {
         p += 3;
@@ -1797,15 +1740,15 @@ static double parse_fp_common(const char *s, char **endp, int bits, long lsb_min
             if (*q == ')') p = q + 1;
         }
         if (endp) *endp = (char *)p;
-        unsigned long long nb = 0x7FF8000000000000ULL | (neg ? (1ULL << 63) : 0ULL);
-        return bits_to_dbl(nb);
+        return sign | fp_inf(bits, emax) | ((fp_word)1 << (bits - 2));
     }
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X') &&
         (isxdigit((unsigned char)p[2]) || (p[2] == '.' && isxdigit((unsigned char)p[3])))) {
-        return parse_hex_fp(p + 2, endp, neg, bits, lsb_min, emax);
+        return sign | parse_hex_fp(p + 2, endp, bits, lsb_min, emax);
     }
 
-    char digs[780];
+    int limit = bits == 113 ? FP_QUAD_DIGITS : 768;
+    char digs[limit];
     int ndig = 0;
     int sticky = 0;
     int saw_dot = 0;
@@ -1824,7 +1767,7 @@ static double parse_fp_common(const char *s, char **endp, int bits, long lsb_min
             if (saw_dot) exp10--;
             continue;
         }
-        if (ndig < 768) {
+        if (ndig < limit) {
             digs[ndig++] = ch;
             if (saw_dot) exp10--;
         } else {
@@ -1834,7 +1777,7 @@ static double parse_fp_common(const char *s, char **endp, int bits, long lsb_min
     }
     if (!saw_digit) {
         if (endp) *endp = (char *)s;
-        return 0.0;
+        return 0;
     }
     if (*p == 'e' || *p == 'E') {
         const char *es = p + 1;
@@ -1856,19 +1799,28 @@ static double parse_fp_common(const char *s, char **endp, int bits, long lsb_min
         ndig--;
         exp10++;
     }
-    return dec_to_fp(digs, ndig, exp10, sticky, neg, bits, lsb_min, emax);
+    return sign | dec_to_fp(digs, ndig, exp10, sticky, bits, lsb_min, emax);
 }
 
 double strtod(const char *restrict s, char **restrict endp) {
-    return parse_fp_common(s, endp, 53, -1074, 1023);
+    fp_word image = parse_fp_common(s, endp, 53, 1023);
+    double result;
+    __builtin_memcpy(&result, &image, sizeof(result));
+    return result;
 }
 
 float strtof(const char *restrict s, char **restrict endp) {
-    return (float)parse_fp_common(s, endp, 24, -149, 127);
+    fp_word image = parse_fp_common(s, endp, 24, 127);
+    float result;
+    __builtin_memcpy(&result, &image, sizeof(result));
+    return result;
 }
 
 long double strtold(const char *restrict s, char **restrict endp) {
-    return __wasi_f64_to_ldbl(strtod(s, endp));
+    fp_word image = parse_fp_common(s, endp, 113, 16383);
+    long double result;
+    __builtin_memcpy(&result, &image, sizeof(result));
+    return result;
 }
 
 double atof(const char *s) { return strtod(s, 0); }
@@ -1914,7 +1866,17 @@ float wcstof(const wchar_t *restrict s, wchar_t **restrict endp) {
 }
 
 long double wcstold(const wchar_t *restrict s, wchar_t **restrict endp) {
-    return __wasi_f64_to_ldbl(wcstod(s, endp));
+    size_t len = 0;
+    char *buf = narrow_wc_copy(s, &len);
+    if (!buf) {
+        if (endp) *endp = (wchar_t *)s;
+        return 0.0L;
+    }
+    char *ep = buf;
+    long double v = strtold(buf, &ep);
+    if (endp) *endp = (wchar_t *)(s + (size_t)(ep - buf));
+    free(buf);
+    return v;
 }
 
 #endif /* __wasi__ */

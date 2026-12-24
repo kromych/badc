@@ -321,7 +321,7 @@ which prints the plain message. Leading XDS language tags (`PROCEDURE ["C"]`,
 `VAR` parameters, XDS read-only export/parameter markers (`VAR x-: T;`, `x-: T`),
 and variadic `SEQ x: BYTE` parameters are also accepted. Foreign C procedures
 support trailing `...` (or `SEQ x: BYTE`) variadic parameters (applying C
-default argument promotion of `SHORTREAL` to `LONGREAL`), discarding return values in
+default argument promotion of `SHORTREAL` to `REAL`), discarding return values in
 statement position, passing string literals or `ARRAY OF CHAR` to `POINTER TO
 CHAR` (`PCSTR`), and passing `ARRAY OF CHAR` as a raw C pointer without a hidden
 `HIGH` parameter:
@@ -402,6 +402,14 @@ extern int M2Lib__Accum(int x);
 int main(void) { return M2Lib__Accum(12); }
 ```
 
+### Compiling Modules Separately
+
+With `-c`, badc reads imported definition modules and leaves their user
+implementations for the link. Each native object can supply the bundled
+modules it needs. Both badc and ELF linkers keep one copy of each bundled
+procedure and variable through COMDAT groups. The first importer runs a
+bundled module's initializer once. User definitions retain ordinary linkage.
+
 ### Running and Linking Mixed Builds
 
 Pass `.c` and `.mod`/`.def` files together under `--interp`, `--jit`, or native
@@ -450,6 +458,8 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 `Dialect::Gm2Iso` and `Dialect::Gm2Pim` (`--m2-dialect=gm2-iso|gm2-pim`) are
 the ISO and PIM dialects with these GNU Modula-2 extensions:
 
+- `LONGREAL` has the target's C `long double` format, including in constant
+  expressions, calls, and the components of `LONGCOMPLEX`.
 - `EXPORT QUALIFIED` in an ISO `DEFINITION MODULE`.
 - Optional results, `: [T]`, in procedure headings and procedure types. A
   call statement discards the result; the mark does not take part in type
@@ -598,11 +608,11 @@ END Add;
 | `CARDINAL`, `CARDINAL32`, `SYSTEM.CARDINAL32` | 4 | 4 | Unsigned 32-bit (`u32`) |
 | `LONGCARD`, `CARDINAL64`, `SYSTEM.CARDINAL64` | 8 | 8 | Unsigned 64-bit (`u64`) |
 | `SHORTREAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`, C `float`) |
-| `REAL` | 8 | 8 | IEEE-754 binary64 (`f64`, C `double`); see below |
-| `LONGREAL`, `SYSTEM.REAL64` | 8 | 8 | IEEE-754 binary64 (`f64`) |
+| `REAL`, `SYSTEM.REAL64` | 8 | 8 | IEEE-754 binary64 (C `double`) |
+| `LONGREAL` | 8 or 16 | 8 or 16 | Binary64 or C `long double`, as below |
 | `SHORTCOMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | gm2's pair of `SHORTREAL` (`re`, `im`) |
-| `COMPLEX` | 16 | 8 | ISO pair of `REAL` (`re`, `im`) |
-| `LONGCOMPLEX`, `SYSTEM.COMPLEX64` | 16 | 8 | ISO pair of `LONGREAL` (`re`, `im`) |
+| `COMPLEX`, `SYSTEM.COMPLEX64` | 16 | 8 | ISO pair of `REAL` (`re`, `im`) |
+| `LONGCOMPLEX` | 16 or 32 | 8 or 16 | Pair of `LONGREAL` (`re`, `im`) |
 | `BITSET`, `SYSTEM.BITSET64` | 8 | 8 | 64-bit bitmask (`SET OF [0..63]`) |
 | `SYSTEM.BITSET8` / `16` / `32` | 1 / 2 / 4 | 1 / 2 / 4 | Fixed-width packed bitsets (`[0..7]`..`[0..31]`) |
 | `PROC` | 8 | 8 | 64-bit procedure pointer (`PROCEDURE`) |
@@ -613,10 +623,19 @@ END Add;
 | `SYSTEM.CSIZE_T`, `SYSTEM.CSSIZE_T` | 8 | 8 | C `size_t` and `ssize_t`; see below |
 | `SYSTEM.BYTE`, `SYSTEM.LOC` | 1 | 1 | 8-bit raw storage unit |
 
-`REAL` is C's `double` in every dialect, as in GNU Modula-2, so a `FOR "C"`
-module declares a C `double` with `REAL`; PIM and ISO leave its size to the
-implementation, and ISO lets `LONGREAL` have `REAL`'s precision. `REAL` and
-`LONGREAL` stay distinct types.
+`REAL` is C's `double` in every dialect. `LONGREAL` remains a distinct type.
+In `gm2-pim` and `gm2-iso`, `LONGREAL` has the target's C `long double`
+format. On Linux x86-64 it uses x87 extended precision in 16 bytes. On
+Linux AArch64 and WebAssembly it uses IEEE binary128. Both formats have
+16-byte alignment. On macOS AArch64 and Windows it uses binary64.
+A variadic C call passes a `LONGREAL` in this format for `%Lf`, and passes
+`SHORTREAL` and `REAL` as a `double` for `%f`.
+
+In `iso` and `pim`, `LONGREAL` uses binary64 on every target. Where C's
+`long double` is wider, a `FOR "C"` declaration cannot express it in these
+dialects. Compile the importing module with `--m2-dialect=gm2-iso` or
+`--m2-dialect=gm2-pim`, or use a C wrapper taking and returning `double`.
+Use the same `LONGREAL` format in all units that share these types.
 
 Composite and user-defined types:
 
@@ -646,7 +665,7 @@ Composite and user-defined types:
   aggregate array of 64-bit words. `MIN`/`MAX` on set types return the base
   type's bounds, and `SYSTEM.ROTATE`/`SYSTEM.SHIFT` support both scalar and
   wide multi-word sets (at runtime and in `CONST` expressions).
-- **Complex types**: ISO `COMPLEX` and `LONGCOMPLEX` (`f64` pairs) and gm2's
+- **Complex types**: ISO `COMPLEX` and `LONGCOMPLEX` and gm2's
   `SHORTCOMPLEX` (`f32` pair) support 2-argument `CMPLX(re, im)`, 3-argument
   `CMPLX(T, re, im)`, `RE`, `IM`, `ABS`, unary `+`/`-`, binary
   `+`/`-`/`*`/`/`, equality `=`/`#`, and `CONST` evaluation. The operands of

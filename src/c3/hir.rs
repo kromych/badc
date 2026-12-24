@@ -174,6 +174,7 @@ pub struct LocalInfo {
     pub name: String,
     pub ty: TypeId,
     pub is_param: bool,
+    pub is_runtime_binding: bool,
     /// Source offset of the statement declaring the local.
     pub decl: u32,
     /// Source offset where the local's scope ends, 0 for the end of the

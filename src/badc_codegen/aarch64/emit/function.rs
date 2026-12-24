@@ -239,9 +239,10 @@ pub(crate) fn emit_function(
     };
     let outgoing = outgoing_bytes(func, alloc, abi, imports);
     // The frame and the emission read one decision on each block's tail call.
-    let tail_calls: Vec<Option<super::TailCall<'_>>> = (func.blocks.iter())
-        .map(|b| super::detect_tail_call(func, alloc, b, abi, ret_tags, imports, target))
-        .collect();
+    let tail_calls: Vec<Option<super::TailCall<'_>>> =
+        super::ssa::tail_call::plan_blocks(func, |b| {
+            super::detect_tail_call(func, alloc, b, abi, ret_tags, imports, target)
+        })?;
     let tail_pcs: Vec<usize> = tail_calls.iter().flatten().map(|t| t.pc).collect();
     let frame =
         super::frame::compute_frame_with_tail_calls(func, alloc, abi, target, outgoing, &tail_pcs);

@@ -237,6 +237,7 @@ mod tests {
                         pack: false,
                         extra_arg_widths: alloc::vec::Vec::new(),
                         ret_type_tag: None,
+                        must_tail: false,
                     }
                     .into(),
                 }, // v2 (b2, dead)
@@ -365,6 +366,7 @@ mod tests {
                         pack: false,
                         extra_arg_widths: alloc::vec::Vec::new(),
                         ret_type_tag: None,
+                        must_tail: false,
                     }
                     .into(),
                 }, // v2 (b2, dead)

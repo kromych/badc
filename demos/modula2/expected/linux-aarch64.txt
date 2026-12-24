@@ -1830,6 +1830,7 @@ pim/run/pass@gm2-libs constdef.mod
 pim/run/pass@gm2-libs constdynstr.mod
 pim/run/pass@gm2-libs conststr.mod
 pim/run/pass@gm2-libs conststr2.mod
+pim/run/pass@gm2-libs convert1.mod
 pim/run/pass@gm2-libs cycles.mod
 pim/run/pass@gm2-libs dec.mod
 pim/run/pass@gm2-libs enums.mod
@@ -1842,6 +1843,8 @@ pim/run/pass@gm2-libs int8.mod
 pim/run/pass@gm2-libs line.mod
 pim/run/pass@gm2-libs long.mod
 pim/run/pass@gm2-libs longfor.mod
+pim/run/pass@gm2-libs longint1.mod
+pim/run/pass@gm2-libs longint2.mod
 pim/run/pass@gm2-libs longint3.mod
 pim/run/pass@gm2-libs longint4.mod
 pim/run/pass@gm2-libs longint5.mod
@@ -1884,6 +1887,7 @@ pim/run/pass@gm2-libs testarray3.mod
 pim/run/pass@gm2-libs testarray4.mod
 pim/run/pass@gm2-libs testarray5.mod
 pim/run/pass@gm2-libs testavail.mod
+pim/run/pass@gm2-libs testbuiltins.mod
 pim/run/pass@gm2-libs testdiv.mod
 pim/run/pass@gm2-libs testforloopzero.mod
 pim/run/pass@gm2-libs testforloopzero2.mod

@@ -3520,6 +3520,7 @@ mod tests {
                         pack: false,
                         extra_arg_widths: alloc::vec::Vec::new(),
                         ret_type_tag: None,
+                        must_tail: false,
                     }
                     .into()
                 },
@@ -3741,6 +3742,7 @@ mod tests {
                         pack: false,
                         extra_arg_widths: alloc::vec::Vec::new(),
                         ret_type_tag: None,
+                        must_tail: false,
                     }
                     .into()
                 },

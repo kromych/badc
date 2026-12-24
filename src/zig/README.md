@@ -47,8 +47,10 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
 4. **Lowering (`irgen/`)**: HIR onto `Program` through `SsaBuilder`, with the
    target's C calling convention for `export` and `extern` functions
    (`abi.rs`), the other x86-64 one (`x86_64_win` on Linux, `x86_64_sysv`
-   on Windows), and `naked` functions with no frame; another convention is
-   an error, as for a backend without it. Integer arithmetic past 64 bits
+   on Windows), and `naked` functions with no frame. Other calling
+   conventions are rejected. C variadic calls and definitions use the
+   target's `VaList` with `@cVaStart`, `@cVaArg`, `@cVaCopy`, and `@cVaEnd`.
+   Integer arithmetic past 64 bits
    (`wide_int.rs`), `@Vector` operations (`@splat`, `@shuffle`, `@select`,
    `@reduce`, lane arithmetic),
    saturating and `*WithOverflow` arithmetic, packed field access, optionals
@@ -85,8 +87,12 @@ badc -fsyntax-only module.zig
 A second `.zig` input is an error, except under `-c` without `-o`, which
 builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 
-- `--zig-test`: build a runner for the reachable `test` declarations;
-  `--zig-test-filter=<text>` keeps those whose name contains it.
+- `--zig-test` builds a runner for the reachable `test` declarations.
+  Semantic analysis reports errors across the suite without the usual
+  32-error limit. `--zig-test-filter=<text>` selects named tests containing
+  the text and keeps unnamed tests. The [upstream behavior suite](../../demos/zig/README.md#zigs-behavior-suite)
+  runs directly under `--zig-test` with Zig 0.17.1's standard library
+  and test runner.
 - `--zig-test-runner=<path>`: the root module of a `--zig-test` build, which
   runs the tests through `builtin.test_functions`; with `--zig-std`, Zig's
   `compiler/test_runner.zig` is the default.
@@ -132,6 +138,9 @@ for the linker options and runtime requirements.
 
 ## Limitations
 
+- A 16-byte `@atomicLoad` uses compare-exchange and requires writable
+  storage at run time. A load from a known constant folds at compile time.
+- Required tail calls do not support variadic functions.
 - `f80` and `f128` objects hold their storage formats, and `c_longdouble`
   is the target's C `long double`. Run-time arithmetic, comparisons,
   conversions and the rounding builtins round once to the type's format,

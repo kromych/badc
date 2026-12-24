@@ -2319,10 +2319,11 @@ impl<'a> Parser<'a> {
                     span: tok.span,
                 }))
             }
-            TokenKind::RealLit(v) => {
+            TokenKind::RealLit(_) => {
                 self.advance();
+                let text = &self.source[tok.span.start as usize..tok.span.end as usize];
                 Ok(self.arena.alloc_expr(Expr {
-                    kind: ExprKind::Real(v),
+                    kind: ExprKind::Real(String::from_utf8_lossy(text).into_owned()),
                     span: tok.span,
                 }))
             }

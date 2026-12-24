@@ -526,6 +526,18 @@ struct CarvePlan {
     sym_idx: Vec<u64>,
 }
 
+/// One function or datum to keep once across all input objects.
+fn member_group(
+    sym: &crate::badc_codegen::symbol::Symbol,
+) -> Option<crate::badc_codegen::asm::AsmSectionGroup> {
+    sym.link_once
+        .then(|| crate::badc_codegen::asm::AsmSectionGroup {
+            name: sym.link_name().to_string(),
+            comdat: true,
+            selection: None,
+        })
+}
+
 impl CarvePlan {
     /// New (entry, offset) for a pre-carve `.text` offset, when moved.
     fn map_text(&self, off: u64) -> Option<(usize, u64)> {
@@ -1275,15 +1287,16 @@ pub(super) enum Listing {}
 /// The `.eh_frame` of the unit's functions under [`Build::unwind_tables`]
 /// on Linux: an FDE for each, from the frame its emitter recorded.
 fn own_eh_frame(
+    program: &Program,
     build: &Build,
     target: super::Target,
-) -> Result<Option<crate::badc_codegen::asm::AsmSection>, C5Error> {
+) -> Result<Vec<crate::badc_codegen::asm::AsmSection>, C5Error> {
     use crate::badc_codegen::ssa::cfi::{self, CfiArch, CfiTarget};
     let arch = match target {
-        _ if !build.unwind_tables => return Ok(None),
+        _ if !build.unwind_tables => return Ok(Vec::new()),
         super::Target::LinuxX64 if build.elf_class == ElfClass::Elf64 => CfiArch::X86_64,
         super::Target::LinuxAarch64 => CfiArch::Aarch64,
-        _ => return Ok(None),
+        _ => return Ok(Vec::new()),
     };
     let funcs: Vec<_> = match arch {
         CfiArch::Aarch64 => (build.a64_unwind.iter())
@@ -1295,15 +1308,42 @@ fn own_eh_frame(
     };
     let funcs: Vec<_> = funcs.into_iter().filter(|(b, e, _)| e > b).collect();
     if funcs.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let t = CfiTarget {
         arch,
         addr_bytes: 8,
     };
-    cfi::eh_frame_section(&funcs, t)
-        .map(Some)
-        .map_err(|e| RelocWriter::internal(alloc::format!("elf_reloc: `.eh_frame`: {e}")))
+    // Keep each link-once function's FDE in its own group. Otherwise
+    // a partial link leaves the table referring to discarded sections.
+    let members: BTreeMap<_, _> = program
+        .symbols
+        .iter()
+        .filter(|s| s.link_once && s.is_fun_entity())
+        .filter_map(|s| Some((*build.pc_to_native.get(s.val as usize)? as u32, s)))
+        .collect();
+    let mut sections = Vec::new();
+    let mut ordinary = Vec::new();
+    let emit = |rows: &[_]| {
+        cfi::eh_frame_section(rows, t)
+            .map_err(|e| RelocWriter::internal(alloc::format!("elf_reloc: `.eh_frame`: {e}")))
+    };
+    if members.is_empty() {
+        return Ok(alloc::vec![emit(&funcs)?]);
+    }
+    for f in funcs {
+        if let Some(sym) = members.get(&f.0) {
+            let mut section = emit(&[f])?;
+            section.group = member_group(sym);
+            sections.push(section);
+        } else {
+            ordinary.push(f);
+        }
+    }
+    if !ordinary.is_empty() {
+        sections.push(emit(&ordinary)?);
+    }
+    Ok(sections)
 }
 
 /// Emit a relocatable ELF object holding the contents of `build`,
@@ -1326,7 +1366,7 @@ pub(super) fn write_relocatable_listed(
     target: super::Target,
     listing: Option<&mut Listing>,
 ) -> Result<Vec<u8>, C5Error> {
-    let own = own_eh_frame(build, target)?;
+    let own = own_eh_frame(program, build, target)?;
     let asm_sections: Vec<_> = build.asm_sections.iter().chain(&own).collect();
     let mut w = RelocWriter::new(program, build, &asm_sections, machine, target);
     #[cfg(feature = "listing")]
@@ -1511,13 +1551,25 @@ impl<'a> RelocWriter<'a> {
             g.0 = g.0.min(lo);
             g.1 = g.1.max(hi);
         }
+        let groups: BTreeMap<_, _> = program
+            .symbols
+            .iter()
+            .filter_map(|s| Some((s.section_name.as_deref()?, member_group(s)?)))
+            .collect();
         let text_align = build.text_align.max(16) as u64;
         for (sec, (lo, hi)) in &text_groups {
             let shape = self.named_shape(sec, true, SHF_ALLOC | SHF_EXECINSTR)?;
             let carve = &mut self.layout.carve;
             let e = carve
                 .table
-                .get_or_insert(&shape.name, SHT_PROGBITS, shape.flags, text_align)
+                .get_or_insert_in(
+                    &shape.name,
+                    groups.get(sec),
+                    None,
+                    SHT_PROGBITS,
+                    shape.flags,
+                    text_align,
+                )
                 .map_err(Self::internal)?;
             carve.table.entries[e].entsize = shape.entsize;
             carve.text_ranges.push(CarveRange {
@@ -1646,9 +1698,10 @@ impl<'a> RelocWriter<'a> {
                 SHT_PROGBITS
             };
             let carve = &mut self.layout.carve;
+            let group = member_group(sym);
             let e = carve
                 .table
-                .get_or_insert(sec, sh_type, flags, align)
+                .get_or_insert_in(sec, group.as_ref(), None, sh_type, flags, align)
                 .map_err(Self::internal)?;
             carve.table.entries[e].entsize = shape.entsize;
             named_objs.push(NamedDataObj {
@@ -2823,7 +2876,18 @@ impl<'a> RelocWriter<'a> {
         match h {
             DataHome::Data(o) => (self.syms.data_sym_idx, o as i64),
             DataHome::Bss(o) => (self.syms.bss_sym_idx, o as i64),
-            DataHome::Named(e, o) => (self.layout.carve.sym_idx[e], o as i64),
+            DataHome::Named(e, o) => {
+                let carve = &self.layout.carve;
+                // The section of a link-once datum can be discarded. Its
+                // group signature names the object in the kept copy.
+                let sym = carve.table.entries[e]
+                    .group
+                    .as_ref()
+                    .and_then(|g| self.syms.defined_data_symidx.get(g.name.as_str()))
+                    .copied()
+                    .unwrap_or(carve.sym_idx[e]);
+                (sym, o as i64)
+            }
         }
     }
 

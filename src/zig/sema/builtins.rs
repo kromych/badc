@@ -43,6 +43,13 @@ pub(crate) fn cast_unwraps(name: &str) -> Option<(bool, bool)> {
 }
 
 impl Sema {
+    pub(super) fn int_from_ptr_type(&mut self, ty: TypeId) -> TypeId {
+        match self.types.get(ty) {
+            TypeKind::Vector(v) => self.types.intern_vector(v.len, TypeId::USIZE),
+            _ => TypeId::USIZE,
+        }
+    }
+
     /// The destination the cast builtin `name` takes from its result type
     /// `ty`, as Zig's `resolveDestType`: an error union gives its payload
     /// and an optional its child, as far as the builtin's rule removes them.
@@ -62,6 +69,35 @@ impl Sema {
             ty = *child;
         }
         Some(ty)
+    }
+
+    /// A known integer must fit the tag type and name a field of an exhaustive enum.
+    pub(crate) fn enum_from_int(
+        &mut self,
+        file: FileId,
+        span: Span,
+        dst: TypeId,
+        val: TypedComptime,
+    ) -> Option<TypedComptime> {
+        let TypeKind::Enum(e) = self.types.get(dst) else {
+            return None;
+        };
+        let Some(v) = int_value(&self.types, &val.val, val.ty) else {
+            return Some(TypedComptime::new(dst, val.val));
+        };
+        let image = int_of_type(&self.types, &v, e.backing_ty, false);
+        let found = image.filter(|i| e.non_exhaustive || e.field_with(&self.types, i).is_some());
+        if found.is_none() {
+            let name = self.types.type_name(dst);
+            let msg = match e.non_exhaustive {
+                true => {
+                    format!("int value `{v}` out of range of non-exhaustive enum `{name}`")
+                }
+                false => format!("enum `{name}` has no tag with value `{v}`"),
+            };
+            self.err(file, span, msg);
+        }
+        found.map(|i| TypedComptime::new(dst, i))
     }
 
     /// Evaluate a `@builtin(...)` call at comptime.
@@ -124,6 +160,9 @@ impl Sema {
         let target_ty = self.cast_dest(name, target_ty);
         let EvalSite { file, cid, span } = site;
         match name {
+            "atomicLoad" | "atomicStore" | "atomicRmw" | "cmpxchgStrong" | "cmpxchgWeak" => {
+                self.eval_atomic(site, frame, name, args)
+            }
             "import" => {
                 let path_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let bytes = path_cv.val.as_bytes(&self.heap, &self.types)?;
@@ -167,10 +206,7 @@ impl Sema {
                     };
                     peers.push((ty, Some(self.files[file.0 as usize].ast.expr(a).span)));
                 }
-                let mut res_ty = self.peer_types_at(file, span, &peers);
-                if res_ty == TypeId::NORETURN {
-                    res_ty = TypeId::VOID;
-                }
+                let res_ty = self.peer_types_at(file, span, &peers);
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(res_ty)))
             }
             "typeInfo" => {
@@ -324,7 +360,7 @@ impl Sema {
                 v
             }
             "Vector" => {
-                let len = self.arg_usize(file, cid, frame, *args.first()?)? as u32;
+                let len = self.arg_u32(file, cid, frame, *args.first()?)?;
                 let elem = self.arg_type(file, cid, frame, *args.get(1)?)?;
                 let vty = self.types.intern_vector(len, elem);
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(vty)))
@@ -396,7 +432,7 @@ impl Sema {
             "setEvalBranchQuota" => {
                 if let Some(q) = args
                     .first()
-                    .and_then(|&a| self.arg_usize(file, cid, frame, a))
+                    .and_then(|&a| self.arg_u32(file, cid, frame, a))
                 {
                     // Cap at 2M steps so buggy comptime loops terminate cleanly.
                     self.eval_quota = self.eval_quota.max((q as usize).min(2_000_000));
@@ -404,6 +440,11 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" | "export" => {
+                // A speculative argument evaluation must not install a symbol
+                // that checking the same expression will export again.
+                if name == "export" && self.folding_runtime {
+                    return None;
+                }
                 let opt = match name {
                     "setRuntimeSafety" => options::RUNTIME_SAFETY,
                     "setFloatMode" => options::FLOAT_MODE,
@@ -505,11 +546,20 @@ impl Sema {
             }
             "memset" => {
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let val = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
+                let elem = self.types.memory_elem(dst.ty)?;
+                let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(elem))?;
+                let val = self.coerce_comptime(file, span, val, elem);
                 self.exec_comptime_memset(&dst, &val);
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "src" => self.eval_comptime_src(file, span),
+            "breakpoint" if self.typeof_operand => {
+                Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
+            "trap" | "panic" if self.typeof_operand => Some(TypedComptime::new(
+                TypeId::NORETURN,
+                ComptimeVal::RuntimeValue,
+            )),
             "panic" => {
                 let msg = args
                     .first()
@@ -798,37 +848,19 @@ impl Sema {
                     _ => Some(val.ty),
                 };
                 let tag_int = tag_int.and_then(|t| self.types.backing_int_of(t));
-                let dst = target_ty.or(tag_int).unwrap_or(TypeId::COMPTIME_INT);
-                if let TypeKind::Union(u) = self.types.get(val.ty)
-                    && u.layout == ContainerLayout::Packed
-                {
-                    return Some(self.comptime_bitcast(val, dst));
+                let dst = tag_int.or(target_ty).unwrap_or(TypeId::COMPTIME_INT);
+                if self.types.is_packed(val.ty) {
+                    let v = self.comptime_bitcast(val, dst);
+                    return Some(match target_ty {
+                        Some(t) if t != dst => self.coerce_comptime(file, span, v, t),
+                        _ => v,
+                    });
                 }
                 let iv = match val.val {
                     ref v @ (ComptimeVal::Int(_) | ComptimeVal::BigInt(_)) => v.clone(),
                     ComptimeVal::Union { field_idx, .. } => {
                         let tag = self.types.union_field_tag(val.ty, field_idx);
                         tag.cloned().unwrap_or(ComptimeVal::Undef)
-                    }
-                    ComptimeVal::Struct(ref fields) => {
-                        // Packed struct backing int.
-                        if let TypeKind::Struct(s) = self.types.get(val.ty) {
-                            let mut acc: u128 = 0;
-                            for (f, fv) in s.fields.iter().zip(fields.iter()) {
-                                if f.is_comptime || f.bit_width == 0 {
-                                    continue;
-                                }
-                                let mask = if f.bit_width >= 128 {
-                                    u128::MAX
-                                } else {
-                                    (1u128 << f.bit_width) - 1
-                                };
-                                acc |= ((fv.as_int().unwrap_or(0) as u128) & mask) << f.bit_offset;
-                            }
-                            ComptimeVal::Int(acc as i128)
-                        } else {
-                            ComptimeVal::Int(0)
-                        }
                     }
                     _ => ComptimeVal::Int(0),
                 };
@@ -844,26 +876,7 @@ impl Sema {
                 let dst = target_ty?;
                 self.ensure_type_laid_out(dst);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let TypeKind::Enum(e) = self.types.get(dst).clone() else {
-                    return None;
-                };
-                let Some(v) = int_value(&self.types, &val.val, val.ty) else {
-                    return Some(TypedComptime::new(dst, val.val));
-                };
-                let image = int_of_type(&self.types, &v, e.backing_ty, false);
-                let found =
-                    image.filter(|i| e.non_exhaustive || e.field_with(&self.types, i).is_some());
-                if found.is_none() {
-                    let name = self.types.type_name(dst);
-                    let msg = match e.non_exhaustive {
-                        true => {
-                            format!("int value `{v}` out of range of non-exhaustive enum `{name}`")
-                        }
-                        false => format!("enum `{name}` has no tag with value `{v}`"),
-                    };
-                    self.err(file, span, msg);
-                }
-                found.map(|i| TypedComptime::new(dst, i))
+                self.enum_from_int(file, span, dst, val)
             }
             "enumFromInt" | "fromBackingInt" => {
                 if let Some(t) = target_ty {
@@ -878,8 +891,10 @@ impl Sema {
                     None => val,
                 };
                 let dst = target_ty.unwrap_or(val.ty);
-                let iv = val.val.as_int().unwrap_or(0);
-                Some(TypedComptime::new(dst, ComptimeVal::Int(iv)))
+                if self.types.is_packed(dst) {
+                    return Some(self.comptime_bitcast(val, dst));
+                }
+                Some(TypedComptime::new(dst, val.val))
             }
             "intFromError" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -894,7 +909,8 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::U16, ComptimeVal::Int(code)))
             }
             "errorFromInt" => {
-                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, Some(TypeId::U16))?;
+                let val = self.coerce_comptime(file, span, val, TypeId::U16);
                 let code = val.val.as_int().unwrap_or(0) as u16;
                 Some(TypedComptime::new(
                     TypeId::ANYERROR,
@@ -1007,17 +1023,28 @@ impl Sema {
             // null optional pointer's is 0.
             "intFromPtr" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let addr = match val.val {
-                    ComptimeVal::Optional(Some(p)) => *p,
-                    ComptimeVal::Optional(None) => ComptimeVal::Null,
-                    v => v,
+                let ty = self.int_from_ptr_type(val.ty);
+                let address = |v| {
+                    let addr = match v {
+                        ComptimeVal::Optional(Some(p)) => *p,
+                        ComptimeVal::Optional(None) => ComptimeVal::Null,
+                        v => v,
+                    };
+                    match addr {
+                        ComptimeVal::Int(_) | ComptimeVal::Undef | ComptimeVal::RuntimeValue => {
+                            Some(addr)
+                        }
+                        ComptimeVal::Null => Some(ComptimeVal::Int(0)),
+                        _ => None,
+                    }
                 };
-                let iv = match addr {
-                    ComptimeVal::Int(_) => addr.as_int()?,
-                    ComptimeVal::Null => 0,
-                    _ => return None,
+                let result = match val.val {
+                    ComptimeVal::Vector(v) => {
+                        ComptimeVal::Vector(v.into_iter().map(address).collect::<Option<_>>()?)
+                    }
+                    v => address(v)?,
                 };
-                Some(TypedComptime::new(TypeId::USIZE, ComptimeVal::Int(iv)))
+                Some(TypedComptime::new(ty, result))
             }
             "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
                 let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -1093,16 +1120,43 @@ impl Sema {
             }
             "mulAdd" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let mut ops = [F128::ZERO; 3];
-                for (op, &arg) in ops.iter_mut().zip(args.get(1..4)?) {
+                let mut values = Vec::with_capacity(3);
+                for &arg in args.get(1..4)? {
                     let v = self.arg_val(file, cid, frame, arg, Some(ty))?;
                     if v.val.holds_runtime() {
                         return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
                     }
-                    *op = self.float_value(&v, ty)?;
+                    values.push(self.coerce_comptime(file, span, v, ty).val);
                 }
-                let r = ops[0].mul_add(ops[1], ops[2], float_format(&self.types, ty));
-                Some(TypedComptime::new(ty, ComptimeVal::Float(r)))
+                let (elem, len) = match self.types.get(ty) {
+                    TypeKind::Vector(v) => (v.child, Some(v.len)),
+                    _ => (ty, None),
+                };
+                let fmt = float_format(&self.types, elem);
+                let lane = |i: usize| {
+                    let value = |n: usize| {
+                        let v = match &values[n] {
+                            ComptimeVal::Vector(es) => es.get(i)?,
+                            v => v,
+                        };
+                        match v {
+                            ComptimeVal::Float(x) => Some(*x),
+                            _ => None,
+                        }
+                    };
+                    Some(ComptimeVal::Float(value(0)?.mul_add(
+                        value(1)?,
+                        value(2)?,
+                        fmt,
+                    )))
+                };
+                let val = match len {
+                    Some(n) => {
+                        ComptimeVal::Vector((0..n as usize).map(lane).collect::<Option<_>>()?)
+                    }
+                    None => lane(0)?,
+                };
+                Some(TypedComptime::new(ty, val))
             }
             "divExact" | "divTrunc" | "divFloor" | "divCeil" | "mod" | "rem" => {
                 // Zig gives the operands no result type: they resolve as peers.
@@ -1550,7 +1604,7 @@ impl Sema {
                             },
                             _ => ComptimePtr::Null,
                         };
-                        return Some(TypedComptime::new(mptr_ty, ComptimeVal::Ptr(ptr)));
+                        return Some(TypedComptime::new(mptr_ty, ptr.into_val()));
                     }
                     _ => {}
                 }
@@ -1579,6 +1633,10 @@ impl Sema {
                 } else if let Some(derefed) = self.read_comptime_ptr(&cur_val, p.child) {
                     cur_ty = p.child;
                     cur_val = derefed;
+                } else if self.typeof_operand {
+                    // A field's type does not require reading the pointer's storage.
+                    cur_ty = p.child;
+                    cur_val = ComptimeVal::RuntimeValue;
                 }
                 // `.len` and `.ptr` through a `*[]T` are the slice's.
                 if matches!(self.types.get(cur_ty), TypeKind::Pointer(q) if q.size == PtrSize::Slice)
@@ -1771,6 +1829,10 @@ impl Sema {
                 if !self.check_float_operand(file, span, val.ty) {
                     return None;
                 }
+                if val.ty == TypeId::COMPTIME_INT && self.types.is_int(dst) {
+                    let v = int_value(&self.types, &val.val, val.ty)?;
+                    return self.exact_int(file, span, v, dst);
+                }
                 let fv = self.float_value(&val, val.ty)?;
                 if !self.types.is_int(dst) {
                     let int = fv.to_big().unwrap_or_else(|| BigInt::from_i128(0));
@@ -1813,12 +1875,13 @@ impl Sema {
     /// offset in the array, when `dst` addresses a sequence: a many-item
     /// pointer or a pointer to an array reaches the elements that follow.
     fn element_ptr_as_offset(&mut self, val: TypedComptime, dst: TypeId) -> TypedComptime {
-        let seq = match self.types.get(dst) {
-            TypeKind::Pointer(p) => {
-                p.size == PtrSize::Many || matches!(self.types.get(p.child), TypeKind::Array(_))
-            }
-            _ => false,
+        let TypeKind::Pointer(p) = self.types.get(dst) else {
+            return val;
         };
+        let row = matches!(self.types.get(val.ty), TypeKind::Pointer(sp)
+            if sp.size == PtrSize::One && sp.child == p.child);
+        let seq = matches!(p.size, PtrSize::Many | PtrSize::C)
+            || matches!(self.types.get(p.child), TypeKind::Array(_)) && !row;
         let ComptimeVal::Ptr(ComptimePtr::Slot {
             slot,
             path,
@@ -1842,9 +1905,55 @@ impl Sema {
         TypedComptime::new(val.ty, ComptimeVal::Ptr(ptr))
     }
 
-    /// `@ptrCast` of the comptime pointer `val` to `dst`, whose element type
-    /// differs: a pointer that reads the same bytes as `dst`'s elements.
-    /// `None` when the element type is the same, or the bytes are not known.
+    /// A fixed-size view may span preceding pointer casts, array elements
+    /// or fields. A many-item pointer can move in both directions within
+    /// the enclosing array or extern struct.
+    fn cast_region(
+        &mut self,
+        slot: u32,
+        path: &mut Vec<ComptimePathStep>,
+        offset: usize,
+        extent: Option<usize>,
+    ) -> Option<(TypeId, usize)> {
+        let mut ty = self.heap.path_type(&self.types, slot, path);
+        let mut at = match self.types.get(ty) {
+            TypeKind::Array(a) => offset.checked_mul(self.size_of(a.child) as usize)?,
+            _ if offset == 0 => 0,
+            _ => return None,
+        };
+        while let Some((step, outer)) = path.split_last() {
+            if let Some(n) = extent
+                && at.checked_add(n)? <= self.size_of(ty) as usize
+            {
+                break;
+            }
+            let holder = self.heap.path_type(&self.types, slot, outer);
+            let start = match (step, self.types.get(holder)) {
+                (ComptimePathStep::Field(i), TypeKind::Struct(s))
+                    if extent.is_some() || s.layout == ContainerLayout::Extern =>
+                {
+                    s.fields.get(*i)?.offset as usize
+                }
+                (ComptimePathStep::Index(i), TypeKind::Array(a)) => {
+                    i.checked_mul(self.size_of(a.child) as usize)?
+                }
+                (ComptimePathStep::View { byte_offset, .. }, _) => *byte_offset,
+                _ => break,
+            };
+            at = at.checked_add(start)?;
+            ty = holder;
+            path.pop();
+        }
+        if let Some(n) = extent
+            && at.checked_add(n)? > self.size_of(ty) as usize
+        {
+            return None;
+        }
+        Some((ty, at))
+    }
+
+    /// A comptime `@ptrCast` that changes the pointer's view of its storage.
+    /// `None` leaves the pointer itself unchanged.
     fn view_cast(&mut self, val: &TypedComptime, dst: TypeId) -> Option<ComptimeVal> {
         let (TypeKind::Pointer(sp), TypeKind::Pointer(dp)) =
             (self.types.get(val.ty).clone(), self.types.get(dst).clone())
@@ -1860,14 +1969,42 @@ impl Sema {
         };
         let ((s_elem, s_count), (d_elem, _)) = (elem(self, &sp), elem(self, &dp));
         let d_size = self.size_of(d_elem) as usize;
-        if s_elem == d_elem || d_size == 0 || self.size_of(s_elem) == 0 {
-            return None;
-        }
-        let (ptr, s_count) = match &val.val {
+        let s_size = self.size_of(s_elem) as usize;
+        let (mut ptr, s_count) = match &val.val {
             ComptimeVal::Slice { ptr, len } => (ptr.clone(), Some(*len)),
             ComptimeVal::Ptr(ptr) => (ptr.clone(), s_count),
             _ => return None,
         };
+        if dp.size == PtrSize::Slice && (d_elem == s_elem || s_size == 0 && d_size != 0) {
+            let len = if d_elem == s_elem { s_count? } else { 0 };
+            if sp.size == PtrSize::One && !matches!(self.types.get(sp.child), TypeKind::Array(_)) {
+                if let ComptimePtr::Const { ty, val } = ptr {
+                    let slot = self.heap.intern_const(ty, *val);
+                    ptr = ComptimePtr::Slot {
+                        slot,
+                        path: Vec::new(),
+                        offset: 0,
+                    };
+                }
+                if let ComptimePtr::Slot { path, .. } = &mut ptr {
+                    path.push(ComptimePathStep::Single);
+                }
+            }
+            return Some(ComptimeVal::Slice { ptr, len });
+        }
+        let many = matches!(dp.size, PtrSize::Many | PtrSize::C);
+        if many && s_elem == d_elem && matches!(ptr, ComptimePtr::Bytes { .. }) {
+            return None;
+        }
+        let regroup = s_size == 0
+            && d_size == 0
+            && sp.size == PtrSize::One
+            && dp.size == PtrSize::One
+            && sp.child != dp.child
+            && self.comptime_only(s_elem);
+        if !regroup && (s_elem == d_elem && !many || d_size == 0 || s_size == 0) {
+            return None;
+        }
         let (slot, path, offset) = match ptr {
             ComptimePtr::Slot { slot, path, offset } => (slot, path, offset),
             ComptimePtr::Const { val, ty } => (self.heap.intern_const(ty, *val), Vec::new(), 0),
@@ -1888,52 +2025,53 @@ impl Sema {
         if path.last() == Some(&ComptimePathStep::Single) {
             path.pop();
         }
-        let region_ty = self.heap.path_type(&self.types, slot, &path);
-        let region_size = self.size_of(region_ty) as usize;
-        let mut byte_offset = match self.types.get(region_ty) {
-            TypeKind::Array(a) => offset * self.size_of(a.child) as usize,
-            _ if offset == 0 => 0,
-            _ => return None,
-        };
-        let s_bytes = match s_count {
-            Some(n) => n * self.size_of(s_elem) as usize,
-            None => region_size.checked_sub(byte_offset)?,
-        };
-        let (view_ty, len) = match (dp.size, self.types.get(dp.child)) {
-            (PtrSize::One, _) => (dp.child, None),
-            _ => {
-                let n = s_bytes / d_size;
-                (self.types.intern_array(n as u64, d_elem, None), Some(n))
-            }
-        };
-        // A view past the place it starts at reads on into the value that
-        // holds the place, the memory Zig's pointer cast reinterprets.
-        let view_size = self.size_of(view_ty) as usize;
-        let mut region_size = region_size;
-        while byte_offset + view_size > region_size {
-            let step = path.pop()?;
-            let holder = self.heap.path_type(&self.types, slot, &path);
-            byte_offset += match (step, self.types.get(holder)) {
-                (ComptimePathStep::Index(i), TypeKind::Array(a)) => {
-                    i * self.size_of(a.child) as usize
-                }
-                (ComptimePathStep::Field(i), TypeKind::Struct(st)) => {
-                    st.fields.get(i)?.offset as usize
-                }
-                (ComptimePathStep::View { byte_offset, .. }, _) => byte_offset,
-                _ => return None,
+        if regroup {
+            let region_ty = self.heap.path_type(&self.types, slot, &path);
+            let (base, n) = array_shape(&self.types, region_ty)?;
+            let (other, m) = array_shape(&self.types, dp.child)?;
+            let stride = match self.types.get(region_ty) {
+                TypeKind::Array(a) => array_shape(&self.types, a.child)?.1,
+                _ => 1,
             };
-            region_size = self.size_of(holder) as usize;
+            let start = offset.checked_mul(stride)?;
+            if base != other || m == 0 || start.checked_add(m)? > n {
+                return None;
+            }
+            path.push(ComptimePathStep::Reshape {
+                start,
+                ty: dp.child,
+            });
+            return Some(ComptimeVal::Ptr(ComptimePtr::Slot {
+                slot,
+                path,
+                offset: 0,
+            }));
         }
-        path.push(ComptimePathStep::View {
-            byte_offset,
-            ty: view_ty,
-        });
-        let ptr = ComptimePtr::Slot {
-            slot,
-            path,
-            offset: 0,
+        let extent = match dp.size {
+            PtrSize::One => Some(self.size_of(dp.child) as usize),
+            PtrSize::Slice => Some(s_count?.checked_mul(s_size)?),
+            PtrSize::Many | PtrSize::C => None,
         };
+        let (region_ty, mut byte_offset) = self.cast_region(slot, &mut path, offset, extent)?;
+        let offset = if many { byte_offset / d_size } else { 0 };
+        byte_offset -= offset * d_size;
+        let (view_ty, len) = if dp.size == PtrSize::One {
+            (dp.child, None)
+        } else {
+            let bytes = match extent {
+                Some(n) => n,
+                None => (self.size_of(region_ty) as usize).checked_sub(byte_offset)?,
+            };
+            let n = bytes / d_size;
+            (self.types.intern_array(n as u64, d_elem, None), Some(n))
+        };
+        if region_ty != view_ty || byte_offset != 0 {
+            path.push(ComptimePathStep::View {
+                byte_offset,
+                ty: view_ty,
+            });
+        }
+        let ptr = ComptimePtr::Slot { slot, path, offset };
         Some(match (dp.size, len) {
             (PtrSize::Slice, Some(len)) => ComptimeVal::Slice { ptr, len },
             _ => ComptimeVal::Ptr(ptr),
@@ -2108,6 +2246,24 @@ impl Sema {
         {
             return Some(TypedComptime::new(a.ty, ComptimeVal::RuntimeValue));
         }
+        if let (TypeKind::Vector(x), TypeKind::Vector(y)) =
+            (self.types.get(a.ty), self.types.get(b.ty))
+        {
+            let (xt, yt) = (x.child, y.child);
+            let xs = self.extract_val_list(&a.val)?;
+            let ys = self.extract_val_list(&b.val)?;
+            if xs.len() != ys.len() {
+                self.err(file, span, "vector length mismatch in shift");
+                return None;
+            }
+            let mut lanes = Vec::with_capacity(xs.len());
+            for (x, y) in xs.into_iter().zip(ys) {
+                let xv = TypedComptime::new(xt, x);
+                let yv = TypedComptime::new(yt, y);
+                lanes.push(self.comptime_exact_shift(file, span, name, xv, yv)?.val);
+            }
+            return Some(TypedComptime::new(a.ty, ComptimeVal::Vector(lanes)));
+        }
         let x = int_value(&self.types, &a.val, a.ty)?;
         let s = int_value(&self.types, &b.val, b.ty)?.to_i128()?;
         let bits = self
@@ -2252,6 +2408,16 @@ impl Sema {
 
     pub fn read_comptime_ptr(&self, val: &ComptimeVal, expected_ty: TypeId) -> Option<ComptimeVal> {
         match val {
+            ComptimeVal::Ptr(ComptimePtr::ExternFn(id))
+                if matches!(self.types.get(expected_ty), TypeKind::Fn(_)) =>
+            {
+                Some(ComptimeVal::ExternFn(*id))
+            }
+            ComptimeVal::Ptr(ComptimePtr::Fn(id))
+                if matches!(self.types.get(expected_ty), TypeKind::Fn(_)) =>
+            {
+                Some(ComptimeVal::FnConcrete(*id))
+            }
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
                 let mut p = path.clone();
                 // A pointer to an array within a larger array reads a range of
@@ -2514,29 +2680,13 @@ impl Sema {
         };
         let fty = u.fields.get(idx)?.ty;
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-        serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs);
+        serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs)?;
         if !relocs.is_empty() {
             return None;
         }
         match u.layout {
-            ContainerLayout::Extern => {
-                let n = usize::try_from(self.size_of(fty)).ok()?;
-                deserialize_comptime(&self.types, fty, bytes.get(..n)?)
-            }
-            ContainerLayout::Packed => {
-                let bits = u16::try_from(self.bit_size_of(fty))
-                    .ok()
-                    .filter(|&b| b <= 128)?;
-                let low = (bytes.iter().take(16).enumerate())
-                    .fold(0u128, |v, (i, &b)| v | u128::from(b) << (8 * i));
-                let low = if bits < 128 {
-                    low & ((1u128 << bits) - 1)
-                } else {
-                    low
-                };
-                let int_ty = self.types.intern_int(false, bits);
-                let iv = TypedComptime::new(int_ty, ComptimeVal::Int(low as i128));
-                Some(self.comptime_bitcast(iv, fty).val)
+            ContainerLayout::Extern | ContainerLayout::Packed => {
+                deserialize_comptime(&self.types, fty, &bytes)
             }
             ContainerLayout::Auto => None,
         }
@@ -2554,9 +2704,24 @@ impl Sema {
         }
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
         let heap = &self.heap;
-        serialize_comptime(&self.types, heap, val.ty, &val.val, &mut bytes, &mut relocs);
-        if !relocs.is_empty() {
-            return None;
+        if serialize_comptime(&self.types, heap, val.ty, &val.val, &mut bytes, &mut relocs)
+            .is_none()
+            || !relocs.is_empty()
+        {
+            // A symbolic address has no concrete bits until link time.
+            return Some(if val.ty == dst {
+                val.val.clone()
+            } else {
+                ComptimeVal::RuntimeValue
+            });
+        }
+        if let Some(chunks) = self.types.bitcast_chunks(val.ty, dst) {
+            let mut out = vec![0; self.types.size_of(dst) as usize];
+            for (from, to, n) in chunks {
+                let bits = bytes[(from / 8) as usize] >> (from % 8);
+                out[(to / 8) as usize] |= (bits & (u8::MAX >> (8 - n))) << (to % 8);
+            }
+            return deserialize_comptime(&self.types, dst, &out);
         }
         // Equal bit sizes may differ in padding: `[5]u8` and `u40`.
         bytes.resize(self.size_of(dst) as usize, 0);

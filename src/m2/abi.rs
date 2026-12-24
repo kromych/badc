@@ -62,7 +62,7 @@ impl AbiTypes {
     }
 
     fn push(&mut self, size: u64, align: u64, union: bool, fields: Vec<StructField>) -> usize {
-        let align = (align as usize).clamp(1, 8);
+        let align = (align as usize).clamp(1, 16);
         let mut sd = StructDef::empty(String::new(), size as usize, align, union);
         (sd.fields, sd.is_anonymous) = (fields, true);
         self.structs.push(sd);
@@ -106,6 +106,9 @@ impl AbiTypes {
     /// The C type of the aggregate type `tid`.
     pub(crate) fn c_type(&self, types: &TypeTable, tid: M2TypeId) -> Option<i64> {
         let base = types.base_type(types.resolve_opaque(tid));
+        if types.wide_real(base) {
+            return Some(crate::badc_codegen::types::long_double_ty());
+        }
         self.ids.get(&base).map(|&sid| struct_ty_for(sid))
     }
 
@@ -126,6 +129,24 @@ impl AbiTypes {
 
     /// How a procedure returns a value of type `tid`.
     pub(crate) fn ret(&self, types: &TypeTable, tid: M2TypeId) -> StructReturnAbi {
+        // The System V COMPLEX_X87 result is not a pair of record fields.
+        if types.complex_width(tid) == Some(super::types::RealWidth::F80) {
+            use crate::badc_codegen::abi_classify::{FlatField, ScalarKind};
+            return StructReturnAbi::Regs(crate::badc_codegen::ir::AggDesc {
+                size: 32,
+                align: 16,
+                member_align: 16,
+                fields: alloc::vec![FlatField {
+                    offset: 0,
+                    size: 32,
+                    kind: ScalarKind::ComplexF80,
+                    align: 16,
+                    no_class: false
+                }],
+                homogeneous: None,
+                vector: false,
+            });
+        }
         match self.c_type(types, tid) {
             Some(ty) => struct_return_abi_conv(&self.structs, self.target, CallConv::Target, ty),
             None => StructReturnAbi::NotStruct,

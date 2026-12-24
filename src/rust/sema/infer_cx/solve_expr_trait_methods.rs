@@ -1,6 +1,5 @@
 //! Trait-method dispatch and coercion unification for `LocalConstraintSolver`.
 
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -9,6 +8,7 @@ use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::super::{ImplTargetHead, Sema, TraitId};
+use super::env::Env;
 use super::solve_expr::{ExprKey, LocalConstraintSolver, SelfMatchMode, self_param_ok};
 use super::traits::{ImplMatch, Obligation};
 use super::{InferArg, InferCx, InferSubst, InferTy, InferTyId};
@@ -21,7 +21,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         method: &str,
         method_ty_args: &[GenericArg],
         args: &'a [Expr],
-        env: &BTreeMap<String, InferTyId>,
+        env: &Env,
         call_key: ExprKey,
         call_span: Span,
         mode: SelfMatchMode,

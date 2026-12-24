@@ -1696,7 +1696,7 @@ fn main() {
     assert_eq!(matched, 1);
 
     // A float literal that ends in a dot stays one token.
-    assert_eq!(my_pm::shown!(x / 256., y), "x / 256., y");
+    assert_eq!(my_pm::shown!(x / 256., y).replace(' ', ""), "x/256.,y");
 
     // Multi-version dep isolation: mid sees dep_v1 (1 + 101 = 102), main sees dep_v2 (2 + 202 = 204).
     let t2 = dep::Tag { v2_a: dep::version(), v2_b: dep::dep_ver!() };

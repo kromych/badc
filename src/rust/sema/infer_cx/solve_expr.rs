@@ -21,15 +21,13 @@ use super::super::body::BodyChecker;
 use super::super::generics::{GenericTypeId, GenericTypeKind, MonoArg};
 use super::super::{FnId, FnSig};
 use super::callee::SolvedCallee;
+use super::env::Env;
 use super::queries::expr_mentions_env;
 use super::solve_body::{FnScope, Stalled};
 use super::traits::{Obligation, TraitPredicate};
 use super::{InferArg, InferConst, InferCx, InferSubst, InferTy, InferTyId};
 
 pub(crate) type ExprKey = usize;
-
-/// The types of the local variables in scope.
-pub(super) type Env = BTreeMap<String, InferTyId>;
 
 #[inline]
 pub(crate) fn expr_key(expr: &Expr) -> ExprKey {
@@ -152,7 +150,7 @@ pub(in crate::rust::sema) fn solve_generic_call_tree(
 ) -> SolvedCallMap {
     let mut solver = LocalConstraintSolver::new(bc);
     solver.record_spans = true;
-    let env = BTreeMap::new();
+    let env = Env::default();
     let root_ty = solver.lower_value_expr(root_expr, &env);
     if let Some(et) = expected_ty
         && !solver.bc.sema.types.is_unsized(et)
@@ -249,7 +247,7 @@ pub(in crate::rust::sema) fn solve_local_binding_call_hints(
 ) -> SolvedCallMap {
     let mut solver = LocalConstraintSolver::new(bc);
     solver.record_spans = true;
-    let empty_env = BTreeMap::new();
+    let empty_env = Env::default();
     let init_ty = solver.lower_value_expr(init, &empty_env);
     solver.cx.solve_obligations(solver.bc.sema);
     if let Some(ann_te) = partial_ann {
@@ -275,18 +273,18 @@ pub(in crate::rust::sema) fn solve_local_binding_call_hints(
         solver.apply_call_subst_numeric_fallback(&[init_ty]);
         return solver.finalize_call_map();
     }
-    let mut env = BTreeMap::new();
+    let mut env = Env::default();
     solver.bind_pat_into_env(pat, init_ty, &mut env);
     if env.is_empty() {
         return SolvedCallMap::new();
     }
     solver.record_spans = false;
-    let mut tracked: BTreeSet<String> = env.keys().cloned().collect();
+    let mut tracked: BTreeSet<String> = env.names().cloned().collect();
     solver.collect_stmt_constraints(rem, tail, block_expected, &mut env, &mut tracked, 0);
     solver.solve_worklist();
-    let mut escaping_roots: Vec<InferTyId> = Vec::with_capacity(1 + env.len());
+    let mut escaping_roots: Vec<InferTyId> = Vec::new();
     escaping_roots.push(init_ty);
-    escaping_roots.extend(env.values().copied());
+    escaping_roots.extend(env.iter().map(|(_, t)| t));
     solver.apply_call_subst_numeric_fallback(&escaping_roots);
     solver.finalize_call_map()
 }
@@ -302,9 +300,9 @@ pub(in crate::rust::sema) fn solve_local_closure_sig(
     block_expected: Option<TypeId>,
 ) -> Option<(Vec<TypeId>, Option<TypeId>)> {
     let mut solver = LocalConstraintSolver::new(bc);
-    let empty_env = BTreeMap::new();
+    let empty_env = Env::default();
     let cl_ty = solver.lower_value_expr(init, &empty_env);
-    let mut env = BTreeMap::new();
+    let mut env = Env::default();
     env.insert(String::from(name), cl_ty);
     let mut tracked = BTreeSet::new();
     tracked.insert(String::from(name));
@@ -340,7 +338,7 @@ pub(in crate::rust::sema) fn solve_for_iter_call_hints(
 ) -> SolvedCallMap {
     let mut solver = LocalConstraintSolver::new(bc);
     solver.record_spans = true;
-    let empty_env = BTreeMap::new();
+    let empty_env = Env::default();
     let iter_ty = solver.lower_value_expr(iter, &empty_env);
     solver.solve_worklist();
     if solver.expr_tys.is_empty() && solver.call_substs.is_empty() {
@@ -411,12 +409,12 @@ pub(in crate::rust::sema) fn solve_for_iter_call_hints(
         return SolvedCallMap::new();
     }
     solver.record_spans = false;
-    let mut env = BTreeMap::new();
+    let mut env = Env::default();
     solver.bind_pat_into_env(pat, et, &mut env);
     if env.is_empty() {
         return SolvedCallMap::new();
     }
-    let mut tracked: BTreeSet<String> = env.keys().cloned().collect();
+    let mut tracked: BTreeSet<String> = env.names().cloned().collect();
     solver.collect_stmt_constraints(
         &body.stmts,
         body.tail.as_deref(),
@@ -444,7 +442,7 @@ pub(in crate::rust::sema) fn solve_if_let_call_hints(
 ) -> SolvedCallMap {
     let mut solver = LocalConstraintSolver::new(bc);
     solver.record_spans = true;
-    let empty_env = BTreeMap::new();
+    let empty_env = Env::default();
     let scrut_ty = solver.lower_value_expr(scrutinee, &empty_env);
     solver.solve_worklist();
     if (solver.expr_tys.is_empty() && solver.call_substs.is_empty())
@@ -453,12 +451,12 @@ pub(in crate::rust::sema) fn solve_if_let_call_hints(
         return SolvedCallMap::new();
     }
     solver.record_spans = false;
-    let mut env = BTreeMap::new();
+    let mut env = Env::default();
     solver.bind_pat_into_env(pat, scrut_ty, &mut env);
     if env.is_empty() {
         return SolvedCallMap::new();
     }
-    let mut tracked: BTreeSet<String> = env.keys().cloned().collect();
+    let mut tracked: BTreeSet<String> = env.names().cloned().collect();
     solver.collect_stmt_constraints(
         &then_blk.stmts,
         then_blk.tail.as_deref(),
@@ -480,7 +478,7 @@ pub(in crate::rust::sema) fn solve_match_scrutinee_call_hints(
 ) -> SolvedCallMap {
     let mut solver = LocalConstraintSolver::new(bc);
     solver.record_spans = true;
-    let empty_env = BTreeMap::new();
+    let empty_env = Env::default();
     let scrut_ty = solver.lower_value_expr(scrutinee, &empty_env);
     solver.solve_worklist();
     if (solver.expr_tys.is_empty() && solver.call_substs.is_empty())
@@ -490,12 +488,12 @@ pub(in crate::rust::sema) fn solve_match_scrutinee_call_hints(
     }
     solver.record_spans = false;
     for arm in arms {
-        let mut arm_env = BTreeMap::new();
+        let mut arm_env = Env::default();
         solver.bind_pat_into_env(&arm.pat, scrut_ty, &mut arm_env);
         if arm_env.is_empty() {
             continue;
         }
-        let tracked: BTreeSet<String> = arm_env.keys().cloned().collect();
+        let tracked: BTreeSet<String> = arm_env.names().cloned().collect();
         if let Some(g) = &arm.guard {
             solver.collect_expr_constraints(g, &mut arm_env, &tracked, 0);
         }
@@ -540,7 +538,7 @@ pub(in crate::rust::sema) fn solve_local_binding_ty(
         }),
         None => var_ty,
     };
-    let mut env: BTreeMap<String, InferTyId> = BTreeMap::new();
+    let mut env = Env::default();
     env.insert(String::from(name), bound_ty);
     let mut tracked = BTreeSet::new();
     tracked.insert(String::from(name));
@@ -571,7 +569,7 @@ pub(in crate::rust::sema) fn solve_array_elem_ty(
     span: Span,
 ) -> Option<TypeId> {
     let mut solver = LocalConstraintSolver::new(bc);
-    let env = BTreeMap::new();
+    let env = Env::default();
     let arr_ty = solver.lower_value_expr(array_expr, &env);
     solver.solve_worklist();
     if solver.had_conflict {
@@ -594,7 +592,7 @@ pub(in crate::rust::sema) fn solve_iter_elem_ty(
     span: Span,
 ) -> Option<TypeId> {
     let mut solver = LocalConstraintSolver::new(bc);
-    let env = BTreeMap::new();
+    let env = Env::default();
     let iter_ty = solver.lower_value_expr(iter_expr, &env);
     solver.solve_worklist();
     for tname in ["Iterator", "IntoIterator"] {
@@ -632,12 +630,12 @@ pub(in crate::rust::sema) fn solve_tuple_binding_ty(
 ) -> Option<TypeId> {
     let mut solver = LocalConstraintSolver::new(bc);
     let ret_ty = solver.lower_incomplete_call_ret(init)?;
-    let mut env: BTreeMap<String, InferTyId> = BTreeMap::new();
+    let mut env = Env::default();
     solver.bind_pat_into_env(pat, ret_ty, &mut env);
     if env.is_empty() {
         return None;
     }
-    let mut tracked: BTreeSet<String> = env.keys().cloned().collect();
+    let mut tracked: BTreeSet<String> = env.names().cloned().collect();
     solver.collect_stmt_constraints(rem, tail, block_expected, &mut env, &mut tracked, 0);
     solver.solve_worklist();
     solver.cx.materialize(solver.bc.sema, ret_ty, init.span)
@@ -664,7 +662,7 @@ pub(in crate::rust::sema) fn solve_method_recv_expected(
     span: Span,
 ) -> SolvedMethodRecv {
     let mut solver = LocalConstraintSolver::new(bc);
-    let env = BTreeMap::new();
+    let env = Env::default();
     let recv_ty_inf = solver.lower_value_expr(receiver, &env);
     if !solver.cx.has_unresolved_var(recv_ty_inf) {
         return SolvedMethodRecv::default();
@@ -709,7 +707,7 @@ pub(in crate::rust::sema) fn solve_method_recv_try_ok(
     span: Span,
 ) -> SolvedMethodRecv {
     let mut solver = LocalConstraintSolver::new(bc);
-    let env = BTreeMap::new();
+    let env = Env::default();
     let recv_ty_inf = solver.lower_value_expr(receiver, &env);
     if !solver.cx.has_unresolved_var(recv_ty_inf) {
         return SolvedMethodRecv::default();
@@ -782,7 +780,7 @@ pub(super) fn self_param_ok(fdecl: &FnDecl, mode: SelfMatchMode) -> bool {
 type DeferredClosure<'a> = (
     Vec<InferTyId>,
     &'a [ClosureParam],
-    BTreeMap<String, InferTyId>,
+    Env,
     InferTyId,
     &'a Expr,
     bool,
@@ -1218,7 +1216,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     && method == "push"
                     && args.len() == 1
                 {
-                    let et = self.lower_value_expr(&args[0], &BTreeMap::new());
+                    let et = self.lower_value_expr(&args[0], &Env::default());
                     let _ = self.cx.unify(self.bc.sema, elem_var, et);
                 } else if let StmtKind::Let(__ls) = &st.kind
                     && let LetStmt {
@@ -1232,7 +1230,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     } = __ls.as_ref()
                     && name == "__vec_val"
                 {
-                    let et = self.lower_value_expr(vi, &BTreeMap::new());
+                    let et = self.lower_value_expr(vi, &Env::default());
                     let _ = self.cx.unify(self.bc.sema, elem_var, et);
                 }
             }
@@ -1294,7 +1292,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             }
         }
         if let ExprKind::MethodCall(mc) = &init.kind {
-            let empty_env = BTreeMap::new();
+            let empty_env = Env::default();
             let recv_ty = self
                 .lower_incomplete_init(&mc.receiver)
                 .unwrap_or_else(|| self.lower_value_expr(&mc.receiver, &empty_env));
@@ -1347,13 +1345,13 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     __pa.parent_ty_args(),
                     segs.last().unwrap(),
                     args,
-                    &BTreeMap::new(),
+                    &Env::default(),
                     expr_key(init),
                     init.span,
                 );
             }
             if __pa.parent_ty_args().is_empty()
-                && let Some(ret) = self.lower_call_in_env(init, &BTreeMap::new())
+                && let Some(ret) = self.lower_call_in_env(init, &Env::default())
                 && self.cx.has_unresolved_var(ret)
             {
                 return Some(ret);
@@ -1368,7 +1366,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             return self.unwrap_try_ok_infer_ty(inner_ty);
         }
         if let ExprKind::MethodCall(mc) = &init.kind {
-            let empty_env = BTreeMap::new();
+            let empty_env = Env::default();
             let rty = self.lower_value_expr(&mc.receiver, &empty_env);
             let ret = self.unify_method_call(
                 rty,
@@ -1384,14 +1382,10 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             }
             return None;
         }
-        self.lower_call_in_env(init, &BTreeMap::new())
+        self.lower_call_in_env(init, &Env::default())
     }
 
-    pub(super) fn lower_call_in_env(
-        &mut self,
-        init: &'a Expr,
-        env: &BTreeMap<String, InferTyId>,
-    ) -> Option<InferTyId> {
+    pub(super) fn lower_call_in_env(&mut self, init: &'a Expr, env: &Env) -> Option<InferTyId> {
         let ExprKind::Call { callee, args } = &init.kind else {
             return None;
         };
@@ -1693,7 +1687,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         parent_ty_args: &[GenericArg],
         method: &str,
         args: &'a [Expr],
-        env: &BTreeMap<String, InferTyId>,
+        env: &Env,
         call_key: ExprKey,
         call_span: Span,
     ) -> Option<InferTyId> {
@@ -2001,11 +1995,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         self.cx.concrete(lty)
     }
 
-    pub(super) fn lower_value_expr(
-        &mut self,
-        expr: &'a Expr,
-        env: &BTreeMap<String, InferTyId>,
-    ) -> InferTyId {
+    pub(super) fn lower_value_expr(&mut self, expr: &'a Expr, env: &Env) -> InferTyId {
         if self.whole_body {
             return self.check_expr(expr, env, None);
         }
@@ -2013,11 +2003,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         self.record_expr(expr_key(expr), expr.span, ty)
     }
 
-    pub(super) fn lower_value_expr_inner(
-        &mut self,
-        expr: &'a Expr,
-        env: &BTreeMap<String, InferTyId>,
-    ) -> InferTyId {
+    pub(super) fn lower_value_expr_inner(&mut self, expr: &'a Expr, env: &Env) -> InferTyId {
         if self.budget == 0 {
             return self.cx.fresh_ty_var();
         }
@@ -2056,7 +2042,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             ExprKind::Path { segs, args: __pa } => {
                 if segs.len() == 1 && __pa.parent_ty_args().is_empty() && __pa.ty_args().is_empty()
                 {
-                    if let Some(&t) = env.get(&segs[0]) {
+                    if let Some(t) = env.get(&segs[0]) {
                         return t;
                     }
                     if let Some((_, t)) = self.bc.lookup_local(&segs[0]) {
@@ -3287,11 +3273,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         }
     }
 
-    fn lower_block_value(
-        &mut self,
-        block: &'a Block,
-        env: &BTreeMap<String, InferTyId>,
-    ) -> InferTyId {
+    fn lower_block_value(&mut self, block: &'a Block, env: &Env) -> InferTyId {
         if block.stmts.is_empty() {
             return match block.tail.as_deref() {
                 Some(t) => self.lower_value_expr(t, env),

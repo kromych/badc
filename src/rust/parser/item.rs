@@ -205,7 +205,7 @@ impl<'a> Parser<'a> {
                         .insert(def.name.clone(), def.clone());
                 }
                 return Ok(alloc::vec![Item {
-                    blocks: Vec::new(),
+                    blocks: ThinVec::new(),
                     attrs,
                     vis,
                     kind: ItemKind::MacroDef(Box::new(def)),
@@ -253,7 +253,7 @@ impl<'a> Parser<'a> {
                     self.insert_exported_macro(def.name.clone(), def.clone());
                 }
                 return Ok(alloc::vec![Item {
-                    blocks: Vec::new(),
+                    blocks: ThinVec::new(),
                     attrs,
                     vis,
                     kind: ItemKind::MacroDef(Box::new(def)),
@@ -309,7 +309,7 @@ impl<'a> Parser<'a> {
                             ..
                         } = *ia;
                         return Ok(alloc::vec![Item {
-                            blocks: Vec::new(),
+                            blocks: ThinVec::new(),
                             attrs,
                             vis,
                             kind: ItemKind::GlobalAsm(Box::new(GlobalAsmDecl {
@@ -518,7 +518,7 @@ impl<'a> Parser<'a> {
             vis,
             kind,
             span,
-            blocks,
+            blocks: blocks.into(),
         })
     }
 
@@ -1335,7 +1335,7 @@ impl<'a> Parser<'a> {
                 let span = istart.merge(sdecl.span);
                 if enabled {
                     items.push(Item {
-                        blocks: Vec::new(),
+                        blocks: ThinVec::new(),
                         attrs,
                         vis,
                         kind: ItemKind::Static(Box::new(sdecl)),
@@ -1348,7 +1348,7 @@ impl<'a> Parser<'a> {
                 let end = self.expect(&TokenKind::Semi)?;
                 if enabled {
                     items.push(Item {
-                        blocks: Vec::new(),
+                        blocks: ThinVec::new(),
                         attrs,
                         vis,
                         kind: ItemKind::Struct(Box::new(StructDecl {
@@ -1365,7 +1365,7 @@ impl<'a> Parser<'a> {
                 let span = istart.merge(fdecl.span);
                 if enabled {
                     items.push(Item {
-                        blocks: Vec::new(),
+                        blocks: ThinVec::new(),
                         attrs,
                         vis,
                         kind: ItemKind::Fn(Box::new(fdecl)),
@@ -1725,7 +1725,7 @@ impl<'a> Parser<'a> {
                 span: sp,
             };
             let cell_static = Item {
-                blocks: Vec::new(),
+                blocks: ThinVec::new(),
                 attrs: Vec::new(),
                 vis: Vis::Private,
                 kind: ItemKind::Static(Box::new(StaticDecl {
@@ -1756,7 +1756,7 @@ impl<'a> Parser<'a> {
                 span: sp,
             };
             let init_fn = Item {
-                blocks: init_blocks,
+                blocks: init_blocks.into(),
                 attrs: Vec::new(),
                 vis: Vis::Private,
                 kind: ItemKind::Fn(Box::new(FnDecl {
@@ -1829,7 +1829,7 @@ impl<'a> Parser<'a> {
             };
             let items = Some(helper_items.id);
             let helper_fn = Item {
-                blocks: alloc::vec![helper_items],
+                blocks: alloc::vec![helper_items].into(),
                 attrs: Vec::new(),
                 vis: Vis::Private,
                 kind: ItemKind::Fn(Box::new(FnDecl {
@@ -1890,7 +1890,7 @@ impl<'a> Parser<'a> {
             };
             out.push(helper_fn);
             out.push(Item {
-                blocks: Vec::new(),
+                blocks: ThinVec::new(),
                 attrs,
                 vis,
                 kind: ItemKind::Static(Box::new(StaticDecl {

@@ -4,6 +4,7 @@
 pub(crate) mod callee;
 #[cfg(test)]
 mod coherence;
+pub(crate) mod env;
 mod lower;
 pub(crate) mod queries;
 pub(crate) mod solve_body;

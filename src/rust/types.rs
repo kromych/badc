@@ -1291,6 +1291,21 @@ impl TypeTable {
         matches!(self.get(id), TypeKind::Ref { inner, .. } if *inner == TY_STR)
     }
 
+    /// Whether `as` converts `from` to `to` other than by coercion.
+    pub fn is_primitive_cast(&self, from: TypeId, to: TypeId) -> bool {
+        use TypeKind::{Bool, Char, Float, FnPtr, Int, Ptr, Ref};
+        match (self.get(from), self.get(to)) {
+            (Int(_) | Float(_), Int(_) | Float(_)) => true,
+            (Bool | Char | Ptr { .. } | FnPtr(_), Int(_)) => true,
+            (Int(IntKind::U8), Char) => true,
+            (Int(_) | Ref { .. } | FnPtr(_), Ptr { .. }) => true,
+            // A thin pointer has no metadata for a wide one.
+            (Ptr { .. }, Ptr { .. }) => !self.is_fat_ptr(to) || self.is_fat_ptr(from),
+            (FnPtr(_), FnPtr(_)) => true,
+            _ => self.is_fieldless_enum(from) && self.is_int(to),
+        }
+    }
+
     pub fn is_fieldless_enum(&self, id: TypeId) -> bool {
         matches!(self.get(id), TypeKind::Enum(e) if !e.has_payload)
     }

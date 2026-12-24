@@ -1080,6 +1080,10 @@ impl Sema {
         self.core_ids.string_ty
     }
 
+    pub(crate) fn core_f16_ty(&self) -> Option<TypeId> {
+        self.modules[self.core_mod_id?].types.get("f16").copied()
+    }
+
     /// The type of a C string literal, `&CStr`.
     pub(crate) fn c_str_ref_ty(&mut self, span: Span) -> Result<TypeId, RustError> {
         let c_str = self

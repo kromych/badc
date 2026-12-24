@@ -1,6 +1,5 @@
 //! Method-call, fn-item, and coercion helpers for `LocalConstraintSolver`.
 
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -11,6 +10,7 @@ use crate::rust::types::*;
 
 use super::super::generics::{GenericTypeKind, SubstEnv};
 use super::super::{Sema, TraitId};
+use super::env::Env;
 use super::solve_call::Callee;
 use super::solve_expr::{ExprKey, LocalConstraintSolver, SelfMatchMode, self_param_ok};
 use super::traits::Obligation;
@@ -54,7 +54,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         self_trait_id: Option<TraitId>,
         method_ty_args: &[GenericArg],
         args: &'a [Expr],
-        env: &BTreeMap<String, InferTyId>,
+        env: &Env,
         call_key: ExprKey,
         call_span: Span,
     ) -> Option<InferTyId> {
@@ -114,7 +114,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         method: &str,
         method_ty_args: &[GenericArg],
         args: &'a [Expr],
-        env: &BTreeMap<String, InferTyId>,
+        env: &Env,
         call_key: ExprKey,
         span: Span,
     ) -> Option<InferTyId> {
@@ -233,7 +233,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         method: &str,
         method_ty_args: &[GenericArg],
         args: &'a [Expr],
-        env: &BTreeMap<String, InferTyId>,
+        env: &Env,
         call_key: ExprKey,
         span: Span,
     ) -> Option<InferTyId> {
@@ -373,7 +373,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         method: &str,
         method_ty_args: &[GenericArg],
         args: &'a [Expr],
-        env: &BTreeMap<String, InferTyId>,
+        env: &Env,
         call_key: ExprKey,
         span: Span,
     ) -> Option<InferTyId> {
@@ -669,7 +669,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         &mut self,
         qp: &'a QualifiedPathExpr,
         args: &'a [Expr],
-        env: &BTreeMap<String, InferTyId>,
+        env: &Env,
         call_key: ExprKey,
         span: Span,
     ) -> Option<InferTyId> {
@@ -810,7 +810,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         method: &str,
         method_ty_args: &[GenericArg],
         args: &'a [Expr],
-        env: &BTreeMap<String, InferTyId>,
+        env: &Env,
         call_key: ExprKey,
         span: Span,
     ) -> Option<InferTyId> {
@@ -1492,7 +1492,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         method: &str,
         method_ty_args: &[GenericArg],
         args: &'a [Expr],
-        env: &BTreeMap<String, InferTyId>,
+        env: &Env,
         call_key: ExprKey,
         call_span: Span,
         mode: SelfMatchMode,

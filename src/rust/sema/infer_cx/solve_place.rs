@@ -8,7 +8,8 @@ use crate::rust::ast::*;
 use crate::rust::types::*;
 
 use super::super::generics::GenericTypeKind;
-use super::solve_expr::{Env, LocalConstraintSolver};
+use super::env::Env;
+use super::solve_expr::LocalConstraintSolver;
 use super::solve_path::Site;
 use super::{InferArg, InferSubst, InferTy, InferTyId};
 
@@ -24,7 +25,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         if let [name] = segs
             && args.is_empty()
         {
-            if let Some(&t) = env.get(name) {
+            if let Some(t) = env.get(name) {
                 return Some(t);
             }
             if let Some((_, t)) = self.bc.lookup_local(name) {

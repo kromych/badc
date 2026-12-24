@@ -14,9 +14,10 @@ use super::super::builtin_methods::BuiltinClass;
 use super::super::generics::GenericTypeKind;
 use super::super::{FnId, GidNameRef, SubstEnv, TraitId};
 use super::callee::{Adjust, FnSource, SolvedCallee};
+use super::env::Env;
 use super::lower::ParamDecl;
 use super::solve_call::Callee;
-use super::solve_expr::{Env, ExprKey, LocalConstraintSolver, expr_key};
+use super::solve_expr::{ExprKey, LocalConstraintSolver, expr_key};
 use super::traits::{Obligation, TraitPredicate};
 use super::{FnPtrAbi, InferArg, InferConst, InferSubst, InferTy, InferTyId, VarKind};
 

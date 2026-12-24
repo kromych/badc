@@ -2923,7 +2923,7 @@ impl<'a> BodyChecker<'a> {
                             span: Span::DUMMY,
                         },
                         items: vec![Item {
-                            blocks: Vec::new(),
+                            blocks: ThinVec::new(),
                             attrs: Vec::new(),
                             vis: Vis::Private,
                             kind: ItemKind::Fn(Box::new(clone_fn)),

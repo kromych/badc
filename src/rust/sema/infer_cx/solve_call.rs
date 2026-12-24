@@ -7,7 +7,8 @@ use crate::rust::ast::*;
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
-use super::solve_expr::{Env, LocalConstraintSolver};
+use super::env::Env;
+use super::solve_expr::LocalConstraintSolver;
 use super::{InferArg, InferSubst, InferTyId};
 
 /// The declaration a call resolves to, with its type parameters replaced by `subst`.

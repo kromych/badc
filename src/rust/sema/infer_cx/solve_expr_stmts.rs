@@ -1,6 +1,6 @@
 //! Statement, control-flow, and pattern constraint collection for `LocalConstraintSolver`.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -9,6 +9,7 @@ use crate::rust::token::FloatSuffix;
 use crate::rust::types::*;
 
 use super::super::generics::{GenericTypeId, GenericTypeKind};
+use super::env::Env;
 use super::queries::{
     block_mentions_names, collect_pat_names, expr_mentions_names, stmts_mention_names,
 };
@@ -32,12 +33,7 @@ enum PatAdtFields {
 }
 
 impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
-    pub(super) fn bind_pat_into_env(
-        &mut self,
-        pat: &Pat,
-        ty: InferTyId,
-        env: &mut BTreeMap<String, InferTyId>,
-    ) {
+    pub(super) fn bind_pat_into_env(&mut self, pat: &Pat, ty: InferTyId, env: &mut Env) {
         self.bind_pat_with_mode(pat, ty, None, env);
     }
 
@@ -264,13 +260,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
 
     /// Binds a slice pattern's elements and its named rest, which has the type of the
     /// remaining sub-slice or sub-array.
-    fn bind_slice_pat(
-        &mut self,
-        sp: &SlicePat,
-        ty: InferTyId,
-        mode: Option<bool>,
-        env: &mut BTreeMap<String, InferTyId>,
-    ) {
+    fn bind_slice_pat(&mut self, sp: &SlicePat, ty: InferTyId, mode: Option<bool>, env: &mut Env) {
         let fixed = sp.prefix.len() + sp.suffix.len();
         let known = match *self.cx.node(ty) {
             InferTy::Slice(elem) => Some((elem, None)),
@@ -335,7 +325,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         pat: &Pat,
         ty: InferTyId,
         default_mode: Option<bool>,
-        env: &mut BTreeMap<String, InferTyId>,
+        env: &mut Env,
     ) {
         match &pat.kind {
             PatKind::Wildcard | PatKind::QualifiedPath(_) => {}
@@ -395,10 +385,10 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                         continue;
                     }
                     // Every alternative binds the same names at the same types.
-                    let mut alt_env = BTreeMap::new();
+                    let mut alt_env = Env::default();
                     self.bind_pat_with_mode(alt, ty, default_mode, &mut alt_env);
-                    for (name, t) in alt_env {
-                        if let Some(&first) = env.get(&name) {
+                    for (name, t) in alt_env.iter() {
+                        if let Some(first) = env.get(name) {
                             let _ = self.cx.unify(self.bc.sema, first, t);
                         }
                     }
@@ -471,7 +461,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
     pub(super) fn collect_expr_constraints(
         &mut self,
         expr: &'a Expr,
-        env: &mut BTreeMap<String, InferTyId>,
+        env: &mut Env,
         tracked: &BTreeSet<String>,
         depth: u32,
     ) {
@@ -714,8 +704,8 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 let mut inner_tracked = tracked.clone();
                 self.collect_expr_constraints(cond, &mut inner_env, &inner_tracked, depth + 1);
                 if !inner_tracked.is_empty() && expr_mentions_names(cond, &inner_tracked, 0) {
-                    for k in inner_env.keys() {
-                        if !env.contains_key(k) {
+                    for k in inner_env.names() {
+                        if !env.contains(k) {
                             inner_tracked.insert(k.clone());
                         }
                     }
@@ -836,7 +826,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         stmts: &'a [Stmt],
         tail: Option<&'a Expr>,
         block_expected: Option<TypeId>,
-        env: &mut BTreeMap<String, InferTyId>,
+        env: &mut Env,
         tracked: &mut BTreeSet<String>,
         depth: u32,
     ) {
@@ -1125,7 +1115,7 @@ pub(in crate::rust::sema) fn solve_match_arms_ty(
     let mut out = solver.cx.fresh_ty_var();
     let mut saw_non_never = false;
     for arm in arms {
-        let mut arm_env = BTreeMap::new();
+        let mut arm_env = Env::default();
         solver.bind_pat_into_env(&arm.pat, sty, &mut arm_env);
         let bty = solver.lower_value_expr(&arm.body, &arm_env);
         let b_res = solver.cx.resolve_shallow(bty);

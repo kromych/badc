@@ -9831,6 +9831,91 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn discarded_while_needs_no_common_result_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var i: u32 = 0;
+    _ = while (i < 3) : (i += 1) {
+        if (i == 7) break @as(u32, 5);
+    };
+    return @intCast(i);
+}
+"#,
+        3,
+    );
+}
+
+#[test]
+fn discarded_for_needs_no_common_result_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var n: u8 = 0;
+    _ = for (0..3) |i| {
+        n += 1;
+        if (i == 1) break @as(u32, 5);
+    } else false;
+    return n;
+}
+"#,
+        2,
+    );
+}
+
+#[test]
+fn discarded_inline_while_needs_no_common_result_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    comptime var i: u32 = 0;
+    var n: u8 = 0;
+    _ = inline while (i < 3) : (i += 1) {
+        n += 1;
+        if (i == 1) break @as(u32, 5);
+    } else false;
+    return n;
+}
+"#,
+        2,
+    );
+}
+
+#[test]
+fn discarded_inline_for_needs_no_common_result_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var n: u8 = 0;
+    _ = inline for (0..3) |i| {
+        n += 1;
+        if (i == 1) break @as(u32, 5);
+    } else false;
+    return n;
+}
+"#,
+        2,
+    );
+}
+
+#[test]
+fn discarded_unrolled_for_needs_no_common_result_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var n: u8 = 0;
+    _ = inline for (.{ 1, true, 3 }) |v| {
+        n += 1;
+        if (@TypeOf(v) == bool) break @as(u32, 5);
+    } else false;
+    return n;
+}
+"#,
+        2,
+    );
+}
+
 /// A loop passes its result location to its `break` operands and `else`:
 /// under `&` each yields a pointer to its place, a destructuring joins them
 /// element by element, and under `_ =` they join no peer type.

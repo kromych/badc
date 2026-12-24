@@ -6411,6 +6411,169 @@ pub fn main() u8 {
     }
 }
 
+#[test]
+fn pointer_arithmetic_narrows_explicit_alignment_by_the_byte_offset() {
+    run_zig_both(
+        r#"
+fn check(n: usize) u8 {
+    const p: [*]align(8) [3]u8 = @ptrFromInt(0x1000);
+    const a = p + 4;
+    const b = p - 8;
+    const c = p + n;
+    if (@typeInfo(@TypeOf(a)).pointer.attrs.@"align" != 4) return 1;
+    if (@typeInfo(@TypeOf(b)).pointer.attrs.@"align" != 8) return 2;
+    if (@typeInfo(@TypeOf(c)).pointer.attrs.@"align" != 1) return 3;
+    return 42;
+}
+pub fn main() u8 {
+    if (comptime check(1) != 42) return 4;
+    return check(1);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn converting_an_integer_to_a_c_pointer_keeps_the_source_load_width() {
+    run_zig_both(
+        r#"
+const Pair = extern struct { addr: i32, next: i32 };
+fn check(pair: *Pair) u8 {
+    const p: [*c]u8 = pair.addr;
+    if (p != 42 or pair.addr >= p + 1) return 1;
+    return @intCast(@intFromPtr(p));
+}
+pub fn main() u8 {
+    var pair: Pair = .{ .addr = 42, .next = 7 };
+    return check(&pair);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_comptime_pointer_cast_keeps_the_slice_length_and_address() {
+    run_zig_both(
+        r#"
+fn check(comptime T: type, p: *const T) void {
+    const s: []const T = @ptrCast(p);
+    if (s.len != 1 or &s[0] != p) @compileError("single item");
+    const b: []const u8 = @ptrCast(p);
+    if (b.len != @sizeOf(T)) @compileError("byte count");
+}
+pub fn main() u8 {
+    comptime check(u8, &42);
+    comptime check(void, &{});
+    comptime check(struct { x: u32 }, &.{ .x = 42 });
+    const empty: *const anyopaque = &.{};
+    const tuple: *const @TypeOf(.{}) = @ptrCast(@alignCast(empty));
+    if (@TypeOf(tuple.*) != @TypeOf(.{})) return 1;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_comptime_pointer_cast_regroups_elements_without_a_byte_layout() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const a: [3][2]comptime_int = .{ .{ 1, 2 }, .{ 3, 4 }, .{ 5, 6 } };
+    const middle: *const [3]comptime_int = @ptrCast(a[1..]);
+    comptime {
+        if (middle[0] != 3 or middle[2] != 5) @compileError("offset");
+        var b = a;
+        const p: *[2][3]comptime_int = @ptrCast(&b);
+        p[0][2] = 42;
+        if (b[1][0] != 42 or b[1][1] != 4) @compileError("alias");
+        b[2][0] = 7;
+        if (p[1][1] != 7) @compileError("read");
+    }
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_comptime_pointer_cast_keeps_offsets_in_the_enclosing_allocation() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    comptime {
+        var a: [3]u32 = .{ 1, 2, 3 };
+        var p: [*]i32 = @ptrCast(&a[2]);
+        p -= 2;
+        p[2] = -1;
+        if (a[2] != 0xffffffff) @compileError("write");
+        const bytes: *align(4) [12]u8 = @ptrCast(&a);
+        const q: *u32 = @ptrCast(bytes[4..8]);
+        if (q != &a[1] or q == &a[0] or q.* != 2) @compileError("address");
+        const Pair = extern struct { x: [2]u8, y: u8 };
+        const pair: Pair = .{ .x = .{ 1, 2 }, .y = 42 };
+        const data: [*c]const u8 = @ptrCast(&pair.x[0]);
+        if (data[2] != 42) @compileError("field offset");
+        var rows: [2][2]u8 = .{ .{ 1, 2 }, .{ 3, 4 } };
+        const many: [*][2]u8 = @ptrCast(&rows[0]);
+        const row: *[2]u8 = @ptrCast(&many[1]);
+        const s: []u8 = row;
+        if (s.len != 2 or s[1] != 4) @compileError("row");
+    }
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_comptime_pointer_slice_keeps_its_qualifiers_and_sentinel() {
+    run_zig_both(
+        r#"
+fn check() u8 {
+    var buf: [2:0]u8 = .{ 1, 42 };
+    const p: [*:0]u8 = &buf;
+    const tail = p[1..];
+    if (@TypeOf(tail) != [*:0]u8 or @TypeOf(p[1.. :0]) != [*:0]u8) return 1;
+    var x: u8 = 1;
+    const item = &x;
+    item[0..1][0] = tail[0];
+    const T = struct { items: [4]void };
+    const a: T = .{ .items = undefined };
+    if (@TypeOf(a.items[0..]) != *const [4]void) return 2;
+    return x;
+}
+pub fn main() u8 {
+    if (comptime check() != 42) return 3;
+    return check();
+}
+"#,
+        42,
+    );
+    let errors = compile_errors(
+        r#"
+pub fn main() u8 {
+    const bad = comptime blk: {
+        const ptr: [*:0]const u8 = "abc";
+        break :blk ptr[1.. :1];
+    };
+    return bad[0];
+}
+"#,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("must match existing sentinel")),
+        "{errors:?}"
+    );
+}
+
 /// A slice with a sentinel coerces to the many-item pointer with that
 /// sentinel and, when it is 0, to a C pointer: the slice's pointer, at a
 /// call's argument as at a declaration.

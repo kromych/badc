@@ -1871,12 +1871,13 @@ impl Sema {
     /// offset in the array, when `dst` addresses a sequence: a many-item
     /// pointer or a pointer to an array reaches the elements that follow.
     fn element_ptr_as_offset(&mut self, val: TypedComptime, dst: TypeId) -> TypedComptime {
-        let seq = match self.types.get(dst) {
-            TypeKind::Pointer(p) => {
-                p.size == PtrSize::Many || matches!(self.types.get(p.child), TypeKind::Array(_))
-            }
-            _ => false,
+        let TypeKind::Pointer(p) = self.types.get(dst) else {
+            return val;
         };
+        let row = matches!(self.types.get(val.ty), TypeKind::Pointer(sp)
+            if sp.size == PtrSize::One && sp.child == p.child);
+        let seq = matches!(p.size, PtrSize::Many | PtrSize::C)
+            || matches!(self.types.get(p.child), TypeKind::Array(_)) && !row;
         let ComptimeVal::Ptr(ComptimePtr::Slot {
             slot,
             path,
@@ -1900,9 +1901,55 @@ impl Sema {
         TypedComptime::new(val.ty, ComptimeVal::Ptr(ptr))
     }
 
-    /// `@ptrCast` of the comptime pointer `val` to `dst`, whose element type
-    /// differs: a pointer that reads the same bytes as `dst`'s elements.
-    /// `None` when the element type is the same, or the bytes are not known.
+    /// A fixed-size view may span preceding pointer casts, array elements
+    /// or fields. A many-item pointer can move in both directions within
+    /// the enclosing array or extern struct.
+    fn cast_region(
+        &mut self,
+        slot: u32,
+        path: &mut Vec<ComptimePathStep>,
+        offset: usize,
+        extent: Option<usize>,
+    ) -> Option<(TypeId, usize)> {
+        let mut ty = self.heap.path_type(&self.types, slot, path);
+        let mut at = match self.types.get(ty) {
+            TypeKind::Array(a) => offset.checked_mul(self.size_of(a.child) as usize)?,
+            _ if offset == 0 => 0,
+            _ => return None,
+        };
+        while let Some((step, outer)) = path.split_last() {
+            if let Some(n) = extent
+                && at.checked_add(n)? <= self.size_of(ty) as usize
+            {
+                break;
+            }
+            let holder = self.heap.path_type(&self.types, slot, outer);
+            let start = match (step, self.types.get(holder)) {
+                (ComptimePathStep::Field(i), TypeKind::Struct(s))
+                    if extent.is_some() || s.layout == ContainerLayout::Extern =>
+                {
+                    s.fields.get(*i)?.offset as usize
+                }
+                (ComptimePathStep::Index(i), TypeKind::Array(a)) => {
+                    i.checked_mul(self.size_of(a.child) as usize)?
+                }
+                (ComptimePathStep::View { byte_offset, .. }, _) => *byte_offset,
+                _ => break,
+            };
+            at = at.checked_add(start)?;
+            ty = holder;
+            path.pop();
+        }
+        if let Some(n) = extent
+            && at.checked_add(n)? > self.size_of(ty) as usize
+        {
+            return None;
+        }
+        Some((ty, at))
+    }
+
+    /// A comptime `@ptrCast` that changes the pointer's view of its storage.
+    /// `None` leaves the pointer itself unchanged.
     fn view_cast(&mut self, val: &TypedComptime, dst: TypeId) -> Option<ComptimeVal> {
         let (TypeKind::Pointer(sp), TypeKind::Pointer(dp)) =
             (self.types.get(val.ty).clone(), self.types.get(dst).clone())
@@ -1918,14 +1965,42 @@ impl Sema {
         };
         let ((s_elem, s_count), (d_elem, _)) = (elem(self, &sp), elem(self, &dp));
         let d_size = self.size_of(d_elem) as usize;
-        if s_elem == d_elem || d_size == 0 || self.size_of(s_elem) == 0 {
-            return None;
-        }
-        let (ptr, s_count) = match &val.val {
+        let s_size = self.size_of(s_elem) as usize;
+        let (mut ptr, s_count) = match &val.val {
             ComptimeVal::Slice { ptr, len } => (ptr.clone(), Some(*len)),
             ComptimeVal::Ptr(ptr) => (ptr.clone(), s_count),
             _ => return None,
         };
+        if dp.size == PtrSize::Slice && (d_elem == s_elem || s_size == 0 && d_size != 0) {
+            let len = if d_elem == s_elem { s_count? } else { 0 };
+            if sp.size == PtrSize::One && !matches!(self.types.get(sp.child), TypeKind::Array(_)) {
+                if let ComptimePtr::Const { ty, val } = ptr {
+                    let slot = self.heap.intern_const(ty, *val);
+                    ptr = ComptimePtr::Slot {
+                        slot,
+                        path: Vec::new(),
+                        offset: 0,
+                    };
+                }
+                if let ComptimePtr::Slot { path, .. } = &mut ptr {
+                    path.push(ComptimePathStep::Single);
+                }
+            }
+            return Some(ComptimeVal::Slice { ptr, len });
+        }
+        let many = matches!(dp.size, PtrSize::Many | PtrSize::C);
+        if many && s_elem == d_elem && matches!(ptr, ComptimePtr::Bytes { .. }) {
+            return None;
+        }
+        let regroup = s_size == 0
+            && d_size == 0
+            && sp.size == PtrSize::One
+            && dp.size == PtrSize::One
+            && sp.child != dp.child
+            && self.comptime_only(s_elem);
+        if !regroup && (s_elem == d_elem && !many || d_size == 0 || s_size == 0) {
+            return None;
+        }
         let (slot, path, offset) = match ptr {
             ComptimePtr::Slot { slot, path, offset } => (slot, path, offset),
             ComptimePtr::Const { val, ty } => (self.heap.intern_const(ty, *val), Vec::new(), 0),
@@ -1946,52 +2021,53 @@ impl Sema {
         if path.last() == Some(&ComptimePathStep::Single) {
             path.pop();
         }
-        let region_ty = self.heap.path_type(&self.types, slot, &path);
-        let region_size = self.size_of(region_ty) as usize;
-        let mut byte_offset = match self.types.get(region_ty) {
-            TypeKind::Array(a) => offset * self.size_of(a.child) as usize,
-            _ if offset == 0 => 0,
-            _ => return None,
-        };
-        let s_bytes = match s_count {
-            Some(n) => n * self.size_of(s_elem) as usize,
-            None => region_size.checked_sub(byte_offset)?,
-        };
-        let (view_ty, len) = match (dp.size, self.types.get(dp.child)) {
-            (PtrSize::One, _) => (dp.child, None),
-            _ => {
-                let n = s_bytes / d_size;
-                (self.types.intern_array(n as u64, d_elem, None), Some(n))
-            }
-        };
-        // A view past the place it starts at reads on into the value that
-        // holds the place, the memory Zig's pointer cast reinterprets.
-        let view_size = self.size_of(view_ty) as usize;
-        let mut region_size = region_size;
-        while byte_offset + view_size > region_size {
-            let step = path.pop()?;
-            let holder = self.heap.path_type(&self.types, slot, &path);
-            byte_offset += match (step, self.types.get(holder)) {
-                (ComptimePathStep::Index(i), TypeKind::Array(a)) => {
-                    i * self.size_of(a.child) as usize
-                }
-                (ComptimePathStep::Field(i), TypeKind::Struct(st)) => {
-                    st.fields.get(i)?.offset as usize
-                }
-                (ComptimePathStep::View { byte_offset, .. }, _) => byte_offset,
-                _ => return None,
+        if regroup {
+            let region_ty = self.heap.path_type(&self.types, slot, &path);
+            let (base, n) = array_shape(&self.types, region_ty)?;
+            let (other, m) = array_shape(&self.types, dp.child)?;
+            let stride = match self.types.get(region_ty) {
+                TypeKind::Array(a) => array_shape(&self.types, a.child)?.1,
+                _ => 1,
             };
-            region_size = self.size_of(holder) as usize;
+            let start = offset.checked_mul(stride)?;
+            if base != other || m == 0 || start.checked_add(m)? > n {
+                return None;
+            }
+            path.push(ComptimePathStep::Reshape {
+                start,
+                ty: dp.child,
+            });
+            return Some(ComptimeVal::Ptr(ComptimePtr::Slot {
+                slot,
+                path,
+                offset: 0,
+            }));
         }
-        path.push(ComptimePathStep::View {
-            byte_offset,
-            ty: view_ty,
-        });
-        let ptr = ComptimePtr::Slot {
-            slot,
-            path,
-            offset: 0,
+        let extent = match dp.size {
+            PtrSize::One => Some(self.size_of(dp.child) as usize),
+            PtrSize::Slice => Some(s_count?.checked_mul(s_size)?),
+            PtrSize::Many | PtrSize::C => None,
         };
+        let (region_ty, mut byte_offset) = self.cast_region(slot, &mut path, offset, extent)?;
+        let offset = if many { byte_offset / d_size } else { 0 };
+        byte_offset -= offset * d_size;
+        let (view_ty, len) = if dp.size == PtrSize::One {
+            (dp.child, None)
+        } else {
+            let bytes = match extent {
+                Some(n) => n,
+                None => (self.size_of(region_ty) as usize).checked_sub(byte_offset)?,
+            };
+            let n = bytes / d_size;
+            (self.types.intern_array(n as u64, d_elem, None), Some(n))
+        };
+        if region_ty != view_ty || byte_offset != 0 {
+            path.push(ComptimePathStep::View {
+                byte_offset,
+                ty: view_ty,
+            });
+        }
+        let ptr = ComptimePtr::Slot { slot, path, offset };
         Some(match (dp.size, len) {
             (PtrSize::Slice, Some(len)) => ComptimeVal::Slice { ptr, len },
             _ => ComptimeVal::Ptr(ptr),

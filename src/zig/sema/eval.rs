@@ -1780,7 +1780,11 @@ impl Sema {
         };
         match kind {
             _ if p.size == PtrSize::One => match self.types.get(p.child) {
-                TypeKind::AnyOpaque if !untyped => None,
+                TypeKind::AnyOpaque
+                    if !untyped || matches!(kind, ExprKind::Init { ty: None, .. }) =>
+                {
+                    None
+                }
                 TypeKind::Array(a) if a.len == 1 && !untyped => None,
                 _ => Some(p.child),
             },
@@ -2963,7 +2967,9 @@ impl Sema {
             {
                 TypeId::USIZE
             } else if matches!(op, BinaryOp::Add | BinaryOp::Sub) && self.is_non_slice_ptr(lv.ty) {
-                lv.ty
+                let index = rv.val.as_int().and_then(|v| u64::try_from(v).ok());
+                self.ensure_pointee_layout(lv.ty);
+                self.types.offset_ptr(lv.ty, index)
             } else {
                 self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None))
             };
@@ -2984,8 +2990,11 @@ impl Sema {
                 .checked_integer(file, span, rv, TypeId::USIZE)
                 .and_then(|v| v.as_int())
                 .map(|n| if op == BinaryOp::Sub { -n } else { n });
+            let index = n.and_then(|v| u64::try_from(v.unsigned_abs()).ok());
             return match n.and_then(|n| self.offset_comptime_ptr(&lv.val, elem, n)) {
-                Some(v) => EvalFlow::Value(TypedComptime::new(lv.ty, v)),
+                Some(v) => {
+                    EvalFlow::Value(TypedComptime::new(self.types.offset_ptr(lv.ty, index), v))
+                }
                 None => EvalFlow::Err,
             };
         }
@@ -3489,6 +3498,15 @@ impl Sema {
                 int_value(&self.types, iv, ity)
                     .is_some_and(|v| F128::from_big(&v, Format::F128).eq_value(*x))
             }
+            (ComptimeVal::Ptr(a), ComptimeVal::Ptr(b)) => {
+                match (
+                    self.heap.pointer_place(&self.types, a),
+                    self.heap.pointer_place(&self.types, b),
+                ) {
+                    (Some(x), Some(y)) => x == y,
+                    _ => a.to_key() == b.to_key(),
+                }
+            }
             (ComptimeVal::Type(ta), ComptimeVal::Type(tb)) => ta == tb,
             (ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => x == y,
             (ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
@@ -3616,6 +3634,9 @@ impl Sema {
                 (ComptimePathStep::Payload, TypeKind::Optional(c)) => (*c, off),
                 (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => {
                     (*payload, off + t.error_union_payload_offset(*payload))
+                }
+                (ComptimePathStep::View { byte_offset, ty }, _) => {
+                    (*ty, off.checked_add(*byte_offset as u64)?)
                 }
                 (ComptimePathStep::Single | ComptimePathStep::Index(0), _) => (ty, off),
                 _ => return None,
@@ -3770,8 +3791,9 @@ impl Sema {
         n: i128,
     ) -> Option<ComptimeVal> {
         let size = i128::from(self.size_of(elem));
+        let displacement = n.checked_mul(size)?;
         let ptr = match p {
-            ComptimeVal::Int(a) => return Some(ComptimeVal::Int(a.checked_add(n * size)?)),
+            ComptimeVal::Int(a) => return Some(ComptimeVal::Int(a.checked_add(displacement)?)),
             ComptimeVal::Ptr(p) => p,
             _ => return None,
         };
@@ -3796,13 +3818,13 @@ impl Sema {
                 within,
             } => ComptimePtr::Bytes {
                 bytes,
-                offset: usize::try_from(offset as i128 + n * size).ok()?,
+                offset: usize::try_from((offset as i128).checked_add(displacement)?).ok()?,
                 nul_terminated,
                 within,
             },
             ComptimePtr::Global { id, offset } => ComptimePtr::Global {
                 id,
-                offset: i64::try_from(i128::from(offset) + n * size).ok()?,
+                offset: i64::try_from(i128::from(offset).checked_add(displacement)?).ok()?,
             },
             _ => return None,
         }))
@@ -3919,6 +3941,7 @@ impl Sema {
             },
             _ => (TypeId::U8, true, None),
         };
+        let sent_at = sentinel.as_ref().map(|(f, s, _)| (*f, *s));
         let sentinel = sentinel.map(|(file, span, v)| {
             let v = self.coerce_comptime(file, span, v, elem_ty);
             self.types.intern_sentinel(v.val)
@@ -3940,25 +3963,41 @@ impl Sema {
         });
         let ends_at_len = matches!(hi, SliceEnd::Len) || (end.is_some() && end == base_len);
         let seq_sentinel = self.types.seq_sentinel(base.ty);
-        let result_ty = self.types.slice_result_ty(
-            elem_ty,
-            attrs,
-            lo_known.map(|l| l as u64),
-            end.map(|e| e as u64),
-            ends_at_len,
-            seq_sentinel,
-            sentinel,
-        );
+        let open_ptr = matches!(hi, SliceEnd::Len)
+            && matches!(self.types.get(base.ty), TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C));
+        let result_ty = if open_ptr {
+            if let Some((file, span)) = sent_at
+                && sentinel != seq_sentinel
+            {
+                self.err(
+                    file,
+                    span,
+                    "sentinel-terminated slicing of many-item pointer must match existing sentinel",
+                );
+                return EvalFlow::Err;
+            }
+            self.types.offset_ptr(base.ty, lo_known.map(|l| l as u64))
+        } else {
+            self.types.slice_result_ty(
+                elem_ty,
+                attrs,
+                lo_known.map(|l| l as u64),
+                end.map(|e| e as u64),
+                ends_at_len,
+                seq_sentinel,
+                sentinel,
+            )
+        };
         let to_array =
             matches!(self.types.get(result_ty), TypeKind::Pointer(p) if p.size == PtrSize::One);
         let value = |ptr: ComptimePtr| match to_array {
             true => ComptimeVal::Ptr(ptr),
             false => ComptimeVal::Slice { ptr, len: new_len },
         };
-        // `p[lo..]` of a many-item or C pointer is `p + lo`.
-        let many = matches!(self.types.get(base.ty), TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C));
-        if (many && matches!(hi, SliceEnd::Len)
-            || to_array && matches!(base.val, ComptimeVal::Int(_)))
+        if self.typeof_operand && matches!(base.val, ComptimeVal::Undef) {
+            return EvalFlow::Value(TypedComptime::new(result_ty, ComptimeVal::RuntimeValue));
+        }
+        if (open_ptr || to_array && matches!(base.val, ComptimeVal::Int(_)))
             && let Some(lo) = lo_known.filter(|_| !matches!(base.val, ComptimeVal::RuntimeValue))
         {
             return match self.offset_comptime_ptr(&base.val, elem_ty, lo as i128) {
@@ -3975,11 +4014,15 @@ impl Sema {
                 ..
             }
             | ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
-                let ptr = ComptimePtr::Slot {
-                    slot,
-                    path,
-                    offset: offset + lo,
+                let mut path = path;
+                if matches!(self.types.get(base.ty), TypeKind::Pointer(p) if p.size==PtrSize::One && !matches!(self.types.get(p.child),TypeKind::Array(_)))
+                {
+                    path.push(ComptimePathStep::Single);
+                }
+                let Some(offset) = offset.checked_add(lo) else {
+                    return EvalFlow::Err;
                 };
+                let ptr = ComptimePtr::Slot { slot, path, offset };
                 return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
             }
             _ => {}

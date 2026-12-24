@@ -890,10 +890,27 @@ impl TypeTable {
         let align = match base.align {
             Some(a) if self.size_of(elem) == 0 => Some(a),
             Some(a) if self.is_comptime_only(elem) => Some(a.min(self.align_of(elem))),
-            Some(a) => Some(offset_align(a, index.unwrap_or(1) * self.size_of(elem))),
+            // Only the low bits of the byte offset affect alignment.
+            Some(a) => Some(offset_align(
+                a,
+                index.unwrap_or(1).wrapping_mul(self.size_of(elem)),
+            )),
             None => None,
         };
         PlaceAttrs { align, ..base }
+    }
+
+    /// Pointer addition and subtraction preserve the qualifiers and narrow
+    /// an explicit alignment to what the byte offset guarantees.
+    pub fn offset_ptr(&mut self, ty: TypeId, index: Option<u64>) -> TypeId {
+        let TypeKind::Pointer(p) = self.get(ty) else {
+            return ty;
+        };
+        if p.align.is_none() {
+            return ty;
+        }
+        let attrs = self.elem_place(p.pointee(), p.child, index);
+        self.attrs_ptr(p.size, p.child, attrs, p.sentinel)
     }
 
     /// The alignment of the peer type of pointers `a` and `b`: none when

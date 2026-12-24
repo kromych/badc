@@ -14,6 +14,8 @@ The generators:
 
   initializers  nested designated initializers that override one another
                 (C17 6.7.9p19, p21), static, constant and at run time
+                The reference spells char array strings as character lists
+                so a later zero initializer replaces the corresponding byte.
   dropped       a relocated static declared in an operand that is parsed and
                 not evaluated (`sizeof`, `_Generic`, `typeof`, ...)
   layout        the bytes and bits of structures: bit-fields, zero widths,
@@ -151,6 +153,17 @@ static int sv(const char *s) { return s ? s[0] : -1; }
 """
 
 
+def initializer_reference(src):
+    # Clang can drop a zero store after copying a string into a large
+    # automatic aggregate. Spell out the same char[4] (C17 6.7.9p14, p21)
+    # for the reference only. Keep pointer initializers and overrides intact.
+    def chars(match):
+        values = [repr(c) for c in match[1]]
+        return ".name = { " + ", ".join(values + ["0"] * (4 - len(values))) + " }"
+
+    return re.sub(r'\.name = "([a-z]{1,3})"', chars, src)
+
+
 def gen_initializers(rnd):
     counter = itertools.count(1)
 
@@ -247,7 +260,8 @@ def gen_initializers(rnd):
     for i in range(6):
         reads = node_reads(f"t{i}")
         src += f'    printf("t{i}:' + " %d" * len(reads) + '\\n", ' + ", ".join(reads) + ");\n"
-    return Case({"main.c": src + "    return 0;\n}\n"})
+    src += "    return 0;\n}\n"
+    return Case({"main.c": src, "reference.c": initializer_reference(src)})
 
 
 # --- dropped --------------------------------------------------------------
@@ -1214,7 +1228,8 @@ DERIVED = ("mutated", "assembly")
 def gen_mutated(rnd):
     name = rnd.choice([n for n in GENERATORS if n not in DERIVED])
     files = generate(name, rnd.randrange(1 << 16)).files
-    tokens = TOKEN.findall(files[rnd.choice(sorted(f for f in files if f.endswith(".c")))])
+    units = sorted(f for f in files if f.endswith(".c") and f != "reference.c")
+    tokens = TOKEN.findall(files[rnd.choice(units)])
     for _ in range(rnd.randint(1, 3)):
         solid = [i for i, t in enumerate(tokens) if not t.isspace()]
         if not solid:
@@ -1244,6 +1259,7 @@ def gen_mutated(rnd):
 def gen_assembly(rnd):
     name = rnd.choice([n for n in GENERATORS if n not in DERIVED and n != "calls"])
     case = generate(name, rnd.randrange(1 << 16))
+    case.files.pop("reference.c", None)
     return Case(case.files, case.ref_flags, assembly=True)
 
 
@@ -1305,10 +1321,11 @@ def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=Non
     """`(verdict, detail)` for a single-unit case: "ok", "skip" or "differ"."""
     wasm = target.startswith("wasm")
     tflags = [f"--target={target}"] if target else []
+    ref_src = "reference.c" if "reference.c" in case.files else "main.c"
     want = None
     if wasm and wasm_ref_inc is not None:
         ref_flags = [f for f in case.ref_flags if not f.startswith("-fsanitize")]
-        built = run([cc, f"--target={target}", "-O0", "-w", *ref_flags, "-isystem", wasm_ref_inc, "-c", "main.c", "-o", "ref.o"], cwd)
+        built = run([cc, f"--target={target}", "-O0", "-w", *ref_flags, "-isystem", wasm_ref_inc, "-c", ref_src, "-o", "ref.o"], cwd)
         if built.returncode != 0:
             return "skip", "reference: " + first_error(built)
         linked = run([badc, "-q", *tflags, "--entry=__main_void", "ref.o", "-o", "ref.wasm"], cwd)
@@ -1318,7 +1335,7 @@ def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=Non
         if want is None:
             return "skip", "reference: " + failure
     elif not self_check:
-        built = run([cc, "-w", *case.ref_flags, "main.c", "-o", "ref"], cwd)
+        built = run([cc, "-w", *case.ref_flags, ref_src, "-o", "ref"], cwd)
         if built.returncode != 0:
             return "skip", "reference: " + first_error(built)
         want, failure = output_of("./ref", cwd)
@@ -1641,6 +1658,21 @@ def self_test():
         if got != want:
             failures.append(f"{what}: got {got!r}, want {want!r}")
 
+    def builds_for(case):
+        compile_unit = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+        with mock.patch.dict(globals(), run=compile_unit, output_of=mock.Mock(return_value=("", None))):
+            check_run(case, "cc", "badc", ".")
+        return [call.args[0] for call in compile_unit.call_args_list]
+
+    check("a designated zero overrides a byte of the char array",
+          initializer_reference('.name = "xy", .s = "q", .name[0] = 0'),
+          ".name = { 'x', 'y', 0, 0 }, .s = \"q\", .name[0] = 0")
+    init = generate("initializers", 90194)
+    check("badc sees the string initializer", '.name = "xy"' in init.files["main.c"])
+    check("the reference sees the same bytes", init.files["reference.c"], initializer_reference(init.files["main.c"]))
+    check("only the reference compiles the character list",
+          [arg for argv in builds_for(init) for arg in argv if arg.endswith(".c")],
+          ["reference.c", "main.c", "main.c"])
     for name in GENERATORS:
         first, again, other = generate(name, 3), generate(name, 3), generate(name, 4)
         check(f"{name} is a function of its seed", first.files, again.files)
@@ -1651,10 +1683,7 @@ def self_test():
             check(f"{name} balances its braces", all(t.count("{") == t.count("}") for t in first.files.values()))
         if name != "dropped":
             check(f"{name} varies with its seed", first.files != other.files)
-    compile_unit = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
-    with mock.patch.dict(globals(), run=compile_unit, output_of=mock.Mock(return_value=("", None))):
-        check_run(generate("floats", 94149), "cc", "badc", ".")
-    builds = [call.args[0] for call in compile_unit.call_args_list]
+    builds = builds_for(generate("floats", 94149))
     check("floats disables contraction for the reference and both badc builds",
           [argv[0] for argv in builds if "-ffp-contract=off" in argv], ["cc", "badc", "badc"])
     calls = generate("calls", 1)

@@ -317,25 +317,27 @@ pub mod arch {
             }
             uint8x16_t(out)
         }
-        pub unsafe fn vshrq_n_u8(a: uint8x16_t, n: i32) -> uint8x16_t {
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vshrq_n_u8<const N: i32>(a: uint8x16_t) -> uint8x16_t {
             let mut out = [0u8; 16];
             let mut i: usize = 0;
             while i < 16 {
-                out[i] = a.0[i] >> (n as u32);
+                out[i] = a.0[i] >> (N as u32);
                 i += 1;
             }
             uint8x16_t(out)
         }
-        pub unsafe fn vsriq_n_u8(a: uint8x16_t, b: uint8x16_t, n: i32) -> uint8x16_t {
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vsriq_n_u8<const N: i32>(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
             let mut out = [0u8; 16];
-            let mask: u8 = if n <= 0 {
+            let mask: u8 = if N <= 0 {
                 0
-            } else if n >= 8 {
+            } else if N >= 8 {
                 0xff
             } else {
-                0xffu8 << ((8 - n) as u32)
+                0xffu8 << ((8 - N) as u32)
             };
-            let shift: u32 = if n < 0 { 0 } else { n as u32 };
+            let shift: u32 = if N < 0 { 0 } else { N as u32 };
             let mut i: usize = 0;
             while i < 16 {
                 let lo = if shift >= 8 { 0u8 } else { b.0[i] >> shift };
@@ -387,11 +389,12 @@ pub mod arch {
             }
             uint16x8_t(out)
         }
-        pub unsafe fn vshrn_n_u16(a: uint16x8_t, n: i32) -> uint8x8_t {
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vshrn_n_u16<const N: i32>(a: uint16x8_t) -> uint8x8_t {
             let mut out = [0u8; 8];
             let mut i: usize = 0;
             while i < 8 {
-                out[i] = (a.0[i] >> (n as u32)) as u8;
+                out[i] = (a.0[i] >> (N as u32)) as u8;
                 i += 1;
             }
             uint8x8_t(out)
@@ -529,8 +532,9 @@ pub mod arch {
         pub unsafe fn vdupq_n_u32(val: u32) -> uint32x4_t {
             uint32x4_t([val, val, val, val])
         }
-        pub unsafe fn vgetq_lane_u32(a: uint32x4_t, lane: i32) -> u32 {
-            a.0[(lane & 3) as usize]
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vgetq_lane_u32<const IMM5: i32>(a: uint32x4_t) -> u32 {
+            a.0[(IMM5 & 3) as usize]
         }
         pub unsafe fn vsha1h_u32(hash_e: u32) -> u32 {
             hash_e.rotate_left(30)
@@ -617,18 +621,20 @@ pub mod arch {
         pub unsafe fn veorq_u64(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
             uint64x2_t([a.0[0] ^ b.0[0], a.0[1] ^ b.0[1]])
         }
-        pub unsafe fn vshrq_n_u64(a: uint64x2_t, n: i32) -> uint64x2_t {
-            if n <= 0 {
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vshrq_n_u64<const N: i32>(a: uint64x2_t) -> uint64x2_t {
+            if N <= 0 {
                 a
-            } else if n >= 64 {
+            } else if N >= 64 {
                 uint64x2_t([0, 0])
             } else {
-                let s = n as u32;
+                let s = N as u32;
                 uint64x2_t([a.0[0] >> s, a.0[1] >> s])
             }
         }
-        pub unsafe fn vextq_u64(a: uint64x2_t, b: uint64x2_t, n: i32) -> uint64x2_t {
-            if (n & 1) == 0 {
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vextq_u64<const N: i32>(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            if (N & 1) == 0 {
                 a
             } else {
                 uint64x2_t([a.0[1], b.0[0]])
@@ -822,20 +828,25 @@ pub mod arch {
             let o1 = tw0_1.0[1].wrapping_add(w9_10.0[1]).wrapping_add(s1_1);
             uint64x2_t([o0, o1])
         }
-        pub unsafe fn vget_lane_u64(a: uint64x1_t, _lane: i32) -> u64 {
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vget_lane_u64<const IMM5: i32>(a: uint64x1_t) -> u64 {
             a.0[0]
         }
-        pub unsafe fn vgetq_lane_u64(a: uint64x2_t, lane: i32) -> u64 {
-            a.0[(lane & 1) as usize]
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vgetq_lane_u64<const IMM5: i32>(a: uint64x2_t) -> u64 {
+            a.0[(IMM5 & 1) as usize]
         }
-        pub unsafe fn vgetq_lane_f32(a: float32x4_t, lane: i32) -> f32 {
-            a.0[(lane & 3) as usize]
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vgetq_lane_f32<const IMM5: i32>(a: float32x4_t) -> f32 {
+            a.0[(IMM5 & 3) as usize]
         }
-        pub unsafe fn vget_lane_f32(a: float32x2_t, lane: i32) -> f32 {
-            a.0[(lane & 1) as usize]
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vget_lane_f32<const IMM5: i32>(a: float32x2_t) -> f32 {
+            a.0[(IMM5 & 1) as usize]
         }
-        pub unsafe fn vdups_laneq_f32(a: float32x4_t, lane: i32) -> f32 {
-            a.0[(lane & 3) as usize]
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vdups_laneq_f32<const N: i32>(a: float32x4_t) -> f32 {
+            a.0[(N & 3) as usize]
         }
         pub unsafe fn vget_low_f32(a: float32x4_t) -> float32x2_t {
             float32x2_t([a.0[0], a.0[1]])
@@ -965,6 +976,7 @@ pub mod arch {
                 a.0[3].wrapping_add((b.0[3] as i32).wrapping_mul(c.0[3] as i32)),
             ])
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(3))]
         pub unsafe fn vmlal_laneq_s16<const LANE: i32>(a: int32x4_t, b: int16x4_t, c: int16x8_t) -> int32x4_t {
             let cv = c.0[LANE as usize] as i32;
             int32x4_t([
@@ -974,6 +986,7 @@ pub mod arch {
                 a.0[3].wrapping_add((b.0[3] as i32).wrapping_mul(cv)),
             ])
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(3))]
         pub unsafe fn vmlal_high_laneq_s16<const LANE: i32>(a: int32x4_t, b: int16x8_t, c: int16x8_t) -> int32x4_t {
             let cv = c.0[LANE as usize] as i32;
             int32x4_t([
@@ -1007,6 +1020,7 @@ pub mod arch {
                 a.0[7].wrapping_mul(b.0[7]),
             ])
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(1))]
         pub unsafe fn vshrq_n_s16<const N: i32>(a: int16x8_t) -> int16x8_t {
             int16x8_t([
                 a.0[0] >> N, a.0[1] >> N, a.0[2] >> N, a.0[3] >> N,
@@ -1273,8 +1287,9 @@ pub mod arch {
                 lane(a.0[7], b.0[7], c.0[7]),
             ])
         }
-        pub unsafe fn vdupq_lane_f32(a: float32x2_t, lane: i32) -> float32x4_t {
-            let v = a.0[(lane & 1) as usize];
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vdupq_lane_f32<const N: i32>(a: float32x2_t) -> float32x4_t {
+            let v = a.0[(N & 1) as usize];
             float32x4_t([v, v, v, v])
         }
         pub unsafe fn vcreate_s16(a: u64) -> int16x4_t {
@@ -1285,9 +1300,11 @@ pub mod arch {
                 ((a >> 48) & 0xffff) as i16,
             ])
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(1))]
         pub unsafe fn vget_lane_s16<const LANE: i32>(a: int16x4_t) -> i16 {
             a.0[(LANE & 3) as usize]
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(1))]
         pub unsafe fn vget_lane_u16<const LANE: i32>(a: uint16x4_t) -> u16 {
             a.0[(LANE & 3) as usize]
         }
@@ -1328,6 +1345,7 @@ pub mod arch {
             };
             int16x4_t([sat(a.0[0]), sat(a.0[1]), sat(a.0[2]), sat(a.0[3])])
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(1))]
         pub unsafe fn vqshrun_n_s32<const N: i32>(a: int32x4_t) -> uint16x4_t {
             let sat = |x: i32| -> u16 {
                 let s = x >> N;
@@ -1404,10 +1422,12 @@ pub mod arch {
         pub unsafe fn vorr_u32(a: uint32x2_t, b: uint32x2_t) -> uint32x2_t {
             uint32x2_t([a.0[0] | b.0[0], a.0[1] | b.0[1]])
         }
-        pub unsafe fn vdup_lane_u32(a: uint32x2_t, lane: i32) -> uint32x2_t {
-            let v = a.0[lane as usize];
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vdup_lane_u32<const N: i32>(a: uint32x2_t) -> uint32x2_t {
+            let v = a.0[N as usize];
             uint32x2_t([v, v])
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(1))]
         pub unsafe fn vshrq_n_s32<const N: i32>(a: int32x4_t) -> int32x4_t {
             int32x4_t([a.0[0] >> N, a.0[1] >> N, a.0[2] >> N, a.0[3] >> N])
         }
@@ -1447,8 +1467,9 @@ pub mod arch {
             }
             uint8x16_t(out)
         }
-        pub unsafe fn vdupq_laneq_f32(a: float32x4_t, lane: i32) -> float32x4_t {
-            let v = a.0[(lane & 3) as usize];
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vdupq_laneq_f32<const N: i32>(a: float32x4_t) -> float32x4_t {
+            let v = a.0[(N & 3) as usize];
             float32x4_t([v, v, v, v])
         }
         pub unsafe fn vld1q_f32(ptr: *const f32) -> float32x4_t {
@@ -1464,16 +1485,19 @@ pub mod arch {
             *ptr.add(2) = a.0[2];
             *ptr.add(3) = a.0[3];
         }
-        pub unsafe fn vsetq_lane_f32(val: f32, mut a: float32x4_t, lane: i32) -> float32x4_t {
-            a.0[(lane & 3) as usize] = val;
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vsetq_lane_f32<const LANE: i32>(val: f32, mut a: float32x4_t) -> float32x4_t {
+            a.0[(LANE & 3) as usize] = val;
             a
         }
-        pub unsafe fn vsetq_lane_u32(val: u32, mut a: uint32x4_t, lane: i32) -> uint32x4_t {
-            a.0[(lane & 3) as usize] = val;
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vsetq_lane_u32<const LANE: i32>(val: u32, mut a: uint32x4_t) -> uint32x4_t {
+            a.0[(LANE & 3) as usize] = val;
             a
         }
-        pub unsafe fn vsetq_lane_u64(val: u64, mut a: uint64x2_t, lane: i32) -> uint64x2_t {
-            a.0[(lane & 1) as usize] = val;
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vsetq_lane_u64<const LANE: i32>(val: u64, mut a: uint64x2_t) -> uint64x2_t {
+            a.0[(LANE & 1) as usize] = val;
             a
         }
         pub unsafe fn vabsq_f32(a: float32x4_t) -> float32x4_t {
@@ -1515,12 +1539,14 @@ pub mod arch {
         pub unsafe fn vmulq_n_f32(a: float32x4_t, b: f32) -> float32x4_t {
             float32x4_t([a.0[0] * b, a.0[1] * b, a.0[2] * b, a.0[3] * b])
         }
-        pub unsafe fn vmul_lane_f32(a: float32x2_t, b: float32x2_t, lane: i32) -> float32x2_t {
-            let s = b.0[(lane & 1) as usize];
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vmul_lane_f32<const LANE: i32>(a: float32x2_t, b: float32x2_t) -> float32x2_t {
+            let s = b.0[(LANE & 1) as usize];
             float32x2_t([a.0[0] * s, a.0[1] * s])
         }
-        pub unsafe fn vmuls_laneq_f32(a: f32, b: float32x4_t, lane: i32) -> f32 {
-            a * b.0[(lane & 3) as usize]
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vmuls_laneq_f32<const LANE: i32>(a: f32, b: float32x4_t) -> f32 {
+            a * b.0[(LANE & 3) as usize]
         }
         pub unsafe fn vdivq_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
             float32x4_t([
@@ -1538,13 +1564,9 @@ pub mod arch {
                 a.0[3] + b.0[3] * c.0[3],
             ])
         }
-        pub unsafe fn vfmaq_lane_f32(
-            a: float32x4_t,
-            b: float32x4_t,
-            c: float32x2_t,
-            lane: i32,
-        ) -> float32x4_t {
-            let s = c.0[(lane & 1) as usize];
+        #[rustc_legacy_const_generics(3)]
+        pub unsafe fn vfmaq_lane_f32<const LANE: i32>(a: float32x4_t, b: float32x4_t, c: float32x2_t) -> float32x4_t {
+            let s = c.0[(LANE & 1) as usize];
             float32x4_t([
                 a.0[0] + b.0[0] * s,
                 a.0[1] + b.0[1] * s,
@@ -1681,14 +1703,16 @@ pub mod arch {
                 f32::from_bits((a.0[1] >> 32) as u32),
             ])
         }
-        pub unsafe fn vextq_f32(a: float32x4_t, b: float32x4_t, n: i32) -> float32x4_t {
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vextq_f32<const N: i32>(a: float32x4_t, b: float32x4_t) -> float32x4_t {
             let all = [a.0[0], a.0[1], a.0[2], a.0[3], b.0[0], b.0[1], b.0[2], b.0[3]];
-            let k = (n & 3) as usize;
+            let k = (N & 3) as usize;
             float32x4_t([all[k], all[k + 1], all[k + 2], all[k + 3]])
         }
-        pub unsafe fn vextq_u32(a: uint32x4_t, b: uint32x4_t, n: i32) -> uint32x4_t {
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vextq_u32<const N: i32>(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
             let all = [a.0[0], a.0[1], a.0[2], a.0[3], b.0[0], b.0[1], b.0[2], b.0[3]];
-            let k = (n & 3) as usize;
+            let k = (N & 3) as usize;
             uint32x4_t([all[k], all[k + 1], all[k + 2], all[k + 3]])
         }
         pub unsafe fn vrev64q_f32(a: float32x4_t) -> float32x4_t {
@@ -1843,11 +1867,13 @@ pub mod arch {
         pub unsafe fn vget_high_u32(a: uint32x4_t) -> uint32x2_t {
             uint32x2_t([a.0[2], a.0[3]])
         }
-        pub unsafe fn vget_lane_u32(a: uint32x2_t, lane: i32) -> u32 {
-            a.0[(lane & 1) as usize]
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vget_lane_u32<const IMM5: i32>(a: uint32x2_t) -> u32 {
+            a.0[(IMM5 & 1) as usize]
         }
-        pub unsafe fn vgetq_lane_u8(a: uint8x16_t, lane: i32) -> u8 {
-            a.0[(lane & 15) as usize]
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vgetq_lane_u8<const IMM5: i32>(a: uint8x16_t) -> u8 {
+            a.0[(IMM5 & 15) as usize]
         }
         pub unsafe fn vaddq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
             let mut out = [0u16; 8];
@@ -1888,8 +1914,9 @@ pub mod arch {
             }
             uint8x16_t(out)
         }
-        pub unsafe fn vextq_u8(a: uint8x16_t, b: uint8x16_t, n: i32) -> uint8x16_t {
-            let k = (n & 15) as usize;
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vextq_u8<const N: i32>(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+            let k = (N & 15) as usize;
             let mut out = [0u8; 16];
             let mut i: usize = 0;
             while i < 16 {
@@ -2022,8 +2049,9 @@ pub mod arch {
                 __sqdmulh_i32(a.0[3], n),
             ])
         }
-        pub unsafe fn vshll_n_u16(a: uint16x4_t, n: i32) -> uint32x4_t {
-            let s = n as u32;
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vshll_n_u16<const N: i32>(a: uint16x4_t) -> uint32x4_t {
+            let s = N as u32;
             uint32x4_t([
                 (a.0[0] as u32) << s,
                 (a.0[1] as u32) << s,
@@ -2031,23 +2059,26 @@ pub mod arch {
                 (a.0[3] as u32) << s,
             ])
         }
-        pub unsafe fn vshlq_n_u32(a: uint32x4_t, n: i32) -> uint32x4_t {
-            let s = n as u32;
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vshlq_n_u32<const N: i32>(a: uint32x4_t) -> uint32x4_t {
+            let s = N as u32;
             uint32x4_t([a.0[0] << s, a.0[1] << s, a.0[2] << s, a.0[3] << s])
         }
-        pub unsafe fn vshr_n_u32(a: uint32x2_t, n: i32) -> uint32x2_t {
-            if n >= 32 {
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vshr_n_u32<const N: i32>(a: uint32x2_t) -> uint32x2_t {
+            if N >= 32 {
                 uint32x2_t([0, 0])
             } else {
-                let s = n as u32;
+                let s = N as u32;
                 uint32x2_t([a.0[0] >> s, a.0[1] >> s])
             }
         }
-        pub unsafe fn vshrq_n_u32(a: uint32x4_t, n: i32) -> uint32x4_t {
-            if n >= 32 {
+        #[rustc_legacy_const_generics(1)]
+        pub unsafe fn vshrq_n_u32<const N: i32>(a: uint32x4_t) -> uint32x4_t {
+            if N >= 32 {
                 uint32x4_t([0, 0, 0, 0])
             } else {
-                let s = n as u32;
+                let s = N as u32;
                 uint32x4_t([a.0[0] >> s, a.0[1] >> s, a.0[2] >> s, a.0[3] >> s])
             }
         }
@@ -2349,6 +2380,7 @@ pub mod arch {
             }
             uint32x4_t(out)
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(1))]
         pub unsafe fn vshrq_n_u16<const N: i32>(a: uint16x8_t) -> uint16x8_t {
             let mut out = [0u16; 8];
             let mut i: usize = 0;
@@ -2358,6 +2390,7 @@ pub mod arch {
             }
             uint16x8_t(out)
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(1))]
         pub unsafe fn vshlq_n_u16<const N: i32>(a: uint16x8_t) -> uint16x8_t {
             let mut out = [0u16; 8];
             let mut i: usize = 0;
@@ -2387,8 +2420,9 @@ pub mod arch {
             }
             uint8x16_t(out)
         }
-        pub unsafe fn vsetq_lane_u8(val: u8, mut a: uint8x16_t, lane: i32) -> uint8x16_t {
-            a.0[(lane & 15) as usize] = val;
+        #[rustc_legacy_const_generics(2)]
+        pub unsafe fn vsetq_lane_u8<const LANE: i32>(val: u8, mut a: uint8x16_t) -> uint8x16_t {
+            a.0[(LANE & 15) as usize] = val;
             a
         }
         pub unsafe fn vandq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
@@ -2553,10 +2587,12 @@ pub mod arch {
             }
             sum
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(2))]
         pub unsafe fn vsetq_lane_s16<const LANE: i32>(a: i16, mut b: int16x8_t) -> int16x8_t {
             b.0[LANE as usize] = a;
             b
         }
+        #[cfg_attr(badc_next, rustc_legacy_const_generics(2))]
         pub unsafe fn vsetq_lane_s32<const LANE: i32>(a: i32, mut b: int32x4_t) -> int32x4_t {
             b.0[LANE as usize] = a;
             b

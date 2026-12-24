@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use super::super::builtin_methods::BuiltinClass;
+use super::super::scope::ValueName;
 use super::super::{Sema, TraitId};
 use super::body::*;
 use super::defs::*;
@@ -54,7 +55,7 @@ impl Sema {
     /// Whether the module or a block that encloses it declares or imports the trait, or the
     /// prelude has it. A supertrait is not in scope by itself.
     fn is_trait_in_scope(&self, tid: TraitId, mut mod_id: usize) -> bool {
-        let has = |m: usize| self.modules[m].trait_ids().any(|t| t == tid);
+        let has = |m: usize| self.has_trait(m, tid);
         while !has(mod_id) {
             let m = &self.modules[mod_id];
             match m.parent {
@@ -63,6 +64,36 @@ impl Sema {
             }
         }
         true
+    }
+
+    /// The method `name` of strings, slices, or arrays. The library declares it as a public
+    /// function of a module, whose first parameter is the receiver.
+    // TODO: declare them in impls when the old type checker is gone.
+    fn library_method(&self, kind: &TyKind, name: &str) -> Option<Def> {
+        let module = match kind {
+            TyKind::Str => "str",
+            TyKind::Slice(_) => "slice",
+            TyKind::Array(..) => "array",
+            _ => return None,
+        };
+        let def = match self.public_library_name(module, name)? {
+            ValueName::Fn(def @ Def::Free(_)) => def,
+            _ => return None,
+        };
+        let mut first = self.fn_decl(def)?.params.first().and_then(|p| match p {
+            FnParam::Typed { ty, .. } => Some(ty),
+            FnParam::SelfParam { .. } => None,
+        })?;
+        while let TypeExprKind::Ref { inner, .. } = &first.kind {
+            first = inner;
+        }
+        let is_receiver = match (kind, &first.kind) {
+            (TyKind::Slice(_), TypeExprKind::Slice(_)) => true,
+            (TyKind::Array(..), TypeExprKind::Array(..)) => true,
+            (TyKind::Str, _) => first.as_ident() == Some("str"),
+            _ => false,
+        };
+        is_receiver.then_some(def)
     }
 
     pub(crate) fn core_module(&self, name: &str) -> Option<usize> {
@@ -113,16 +144,8 @@ impl Checker<'_> {
             add(Candidate::Fn(Def::Builtin(class, item)));
             return;
         }
-        let module = match kind {
-            TyKind::Str => "str",
-            TyKind::Slice(_) => "slice",
-            TyKind::Array(..) => "array",
-            _ => "",
-        };
-        if let Some(m) = self.sema.core_module(module) {
-            if let Some(&f) = self.sema.modules[m].generic_fns.get(name) {
-                add(Candidate::Fn(Def::Free(f)));
-            }
+        if let Some(def) = self.sema.library_method(&kind, name) {
+            add(Candidate::Fn(def));
         }
     }
 
@@ -162,9 +185,7 @@ impl Checker<'_> {
                         }
                     }
                 };
-                // `str::from_utf8` has no parameter of type `str`.
-                let is_str = mode == Mode::Path && ty == self.sema.tys.str;
-                if !self.unify(of, ty) && !is_str {
+                if !self.unify(of, ty) {
                     return None;
                 }
                 if let Def::Builtin(class, _) = d {
@@ -190,6 +211,14 @@ impl Checker<'_> {
                     let p = p.subst(&mut self.sema.tys, &args);
                     let p = self.normalize_goal(&p);
                     if self.holds(&p, 0) == Holds::No {
+                        return None;
+                    }
+                }
+                // The bounds of the function do not take part, but its result type has to exist.
+                if mode == Mode::Method {
+                    let ret = self.sema.tys.subst(info.sig.ret, &args);
+                    let ret = self.normalize(ret);
+                    if self.lacks_type(ret) {
                         return None;
                     }
                 }

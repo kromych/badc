@@ -1,6 +1,7 @@
 //! Type, path, and core-type resolution, enum layout calculation, and attribute
 //! parsing helpers.
 
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -8,6 +9,8 @@ use alloc::vec::Vec;
 use super::Sema;
 use super::const_eval::ConstVal;
 use super::generics::*;
+use super::scope::TypeName;
+use super::typeck::ty::AdtId;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
@@ -125,6 +128,7 @@ impl Sema {
                     None => TY_UNIT,
                 };
                 let dyn_ty = self.types.intern_dyn_trait(DynTraitType {
+                    autos: Vec::new(),
                     trait_id: usize::MAX,
                     name: String::from("FnMut"),
                     type_args: Vec::new(),
@@ -192,6 +196,7 @@ impl Sema {
                     resolved_assocs.push((aname.clone(), aty));
                 }
                 let dyn_ty = self.types.intern_dyn_trait(DynTraitType {
+                    autos: Vec::new(),
                     trait_id,
                     name: primary_path.join("::"),
                     type_args,
@@ -231,6 +236,7 @@ impl Sema {
                         None => TY_UNIT,
                     };
                     return Ok(self.types.intern_dyn_trait(DynTraitType {
+                        autos: Vec::new(),
                         trait_id: usize::MAX,
                         name: path.join("::"),
                         type_args: Vec::new(),
@@ -311,6 +317,7 @@ impl Sema {
                     path.join("::")
                 };
                 Ok(self.types.intern_dyn_trait(DynTraitType {
+                    autos: Vec::new(),
                     trait_id,
                     name: canonical_name,
                     type_args,
@@ -671,6 +678,12 @@ impl Sema {
     }
 
     pub(crate) fn resolve_module_path(&self, segs: &[String], from_mod: usize) -> Option<usize> {
+        if crate::rust::next() {
+            return match self.name_if_usable(segs, from_mod)? {
+                TypeName::Module(m) => Some(m),
+                _ => None,
+            };
+        }
         let mut cur = from_mod;
         let mut idx = 0;
         let leading_abs = segs.first().is_some_and(String::is_empty);
@@ -909,6 +922,12 @@ impl Sema {
         mod_id: usize,
         self_ty: Option<TypeId>,
     ) -> Option<TypeId> {
+        if crate::rust::next() {
+            return match self.name_if_usable(segs, mod_id)? {
+                TypeName::Adt(AdtId::Plain(id)) | TypeName::Primitive(id) => Some(id),
+                _ => None,
+            };
+        }
         if segs.is_empty() {
             return None;
         }
@@ -1170,6 +1189,10 @@ impl Sema {
             ("ops", "Index") => self.core_ids.index,
             ("ops", "IndexMut") => self.core_ids.index_mut,
             ("str", "FromStr") => self.core_ids.from_str,
+            _ if crate::rust::next() => match self.library_name(submod, name)? {
+                TypeName::Trait(id) => Some(id),
+                _ => None,
+            },
             _ => {
                 let cm = self.core_mod_id?;
                 let &sm = self.modules[cm].submodules.get(submod)?;
@@ -1523,6 +1546,20 @@ pub(super) fn intrinsic_of(attrs: &[Attr], name: &str) -> Option<String> {
         AttrArgs::EqStr(s) => s.clone(),
         _ => names::spelled(name).into_owned(),
     })
+}
+
+/// The unstable features that the attributes of a crate turn on.
+pub(super) fn features_of(attrs: &[Attr]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for attr in attrs.iter().filter(|a| a.path == ["feature"]) {
+        if let AttrArgs::List(list) = &attr.args {
+            out.extend(list.iter().filter_map(|meta| match meta {
+                AttrMeta::Word(name) => Some(name.clone()),
+                _ => None,
+            }));
+        }
+    }
+    out
 }
 
 pub(super) fn is_test_attr(attrs: &[Attr]) -> bool {

@@ -13,16 +13,18 @@ const MAX_PREFIX: usize = 160;
 
 impl Sema {
     pub(super) fn core_type(&self, module: &str, name: &str) -> Option<GenericTypeId> {
-        let core = &self.modules[self.core_mod_id?];
-        let module = &self.modules[*core.submodules.get(module)?];
-        module.generic_types.get(name).copied()
+        match self.core_adt(module, name)? {
+            AdtId::Generic(id) => Some(id),
+            AdtId::Plain(_) => None,
+        }
     }
 
     /// `core::panic::Location`
     pub(crate) fn location_ty(&self) -> Option<TypeId> {
-        let core = &self.modules[self.core_mod_id?];
-        let module = &self.modules[*core.submodules.get("panic")?];
-        module.types.get("Location").copied()
+        match self.core_adt("panic", "Location")? {
+            AdtId::Plain(id) => Some(id),
+            AdtId::Generic(_) => None,
+        }
     }
 
     /// Whether the function has the location of its caller as an additional last parameter.

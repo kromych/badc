@@ -4,6 +4,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::super::scope::{TypeName, ValueName};
 use super::body::*;
 use super::defs::*;
 use super::infer::VarKind;
@@ -11,7 +12,7 @@ use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::names;
-use crate::rust::types::{FloatKind, IntKind, TypeId};
+use crate::rust::types::{FloatKind, IntKind};
 
 /// The variables that a pattern binds, with the nodes that bind them.
 pub(super) type Bindings = Vec<(String, LocalId, Key)>;
@@ -335,7 +336,9 @@ impl Checker<'_> {
     fn pat_name(&mut self, name: &str) -> Res<Option<PatPath>> {
         let name = names::written(name);
         // Most identifiers name nothing; the lookup needs no result type then.
-        if !self.cx.sema.names_value(self.mod_id(), name) {
+        let path = [String::from(name)];
+        let value = self.sema.name_if_usable::<ValueName>(&path, self.mod_id());
+        if value.is_none() {
             return Ok(None);
         }
         match self.value_of_name(name)? {
@@ -474,22 +477,9 @@ impl Checker<'_> {
 impl super::super::Sema {
     /// The type `core::<module>::<name>`.
     pub(crate) fn core_adt(&self, module: &str, name: &str) -> Option<AdtId> {
-        let m = &self.modules[self.core_module(module)?];
-        let plain: Option<TypeId> = m.types.get(name).copied();
-        let generic = m.generic_types.get(name).copied();
-        generic.map(AdtId::Generic).or(plain.map(AdtId::Plain))
-    }
-
-    /// Whether `name` is a value in the module `m`, one that encloses it, or the prelude.
-    fn names_value(&self, m: usize, name: &str) -> bool {
-        let mut cur = Some(m);
-        while let Some(m) = cur {
-            if self.declares_value(m, name) {
-                return true;
-            }
-            cur = self.modules[m].parent;
+        match self.library_name(module, name)? {
+            TypeName::Adt(id) => Some(id),
+            _ => None,
         }
-        self.prelude_mod_id
-            .is_some_and(|p| self.declares_value(p, name))
     }
 }

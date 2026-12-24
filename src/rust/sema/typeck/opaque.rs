@@ -86,11 +86,14 @@ impl Sema {
     fn add_defined(&mut self, found: &mut Definers, def: Def, mod_id: usize) {
         let attrs = self.attrs_of(def);
         let listed = attrs.iter().find(|a| a.path == ["define_opaque"]);
-        let Some(AttrArgs::Raw(listed)) = listed.map(|a| a.args.clone()) else {
+        let Some(AttrArgs::List(listed)) = listed.map(|a| a.args.clone()) else {
             return;
         };
-        for path in listed.split(',') {
-            let segs: Vec<String> = path.split("::").map(|s| s.trim().into()).collect();
+        for path in listed {
+            let AttrMeta::Word(path) = path else {
+                continue;
+            };
+            let segs: Vec<String> = path.split("::").map(String::from).collect();
             if let Some(gid) = self.resolve_generic_type_path(&segs, mod_id) {
                 let (alias, function) = (self.def_id(Def::Alias(gid)), self.def_id(def));
                 found.add(alias, function);

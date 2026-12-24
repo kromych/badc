@@ -1,5 +1,6 @@
 //! The functions with the attribute `rustc_intrinsic`, which the compiler expands at the call.
 
+use super::super::generics::GenericTypeKind;
 use super::*;
 
 impl Lowerer<'_> {
@@ -53,10 +54,14 @@ impl Lowerer<'_> {
                 let id = hir(HirExprKind::IntLit(i128::from(ty.0)), TY_U64, span);
                 return self.aggregate(ret, 0, alloc::vec![(0, id)], span);
             }
-            "variant_count" => match types.get(ty) {
-                TypeKind::Enum(e) => HirExprKind::IntLit(e.variants.len() as i128),
-                _ => HirExprKind::IntLit(0),
-            },
+            "variant_count" => {
+                let decl = self.sema.declaration(ty);
+                let variants = decl.map_or(0, |d| match &d.kind {
+                    GenericTypeKind::Enum(e) => e.variants.len(),
+                    _ => 0,
+                });
+                HirExprKind::IntLit(variants as i128)
+            }
             "size_of_val" | "size_of_val_raw" => return self.size_of_val(values.remove(0), span),
             "align_of_val" | "align_of_val_raw" => {
                 return self.align_of_val(values.remove(0), span);

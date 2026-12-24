@@ -137,7 +137,7 @@ pub mod hash {
         }
     }
 
-    impl<H> Default for BuildHasherDefault<H> {
+    const impl<H> Default for BuildHasherDefault<H> {
         fn default() -> Self {
             Self::new()
         }

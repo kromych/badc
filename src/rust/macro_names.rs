@@ -14,7 +14,7 @@ use core::cell::RefCell;
 use super::ast::{UseTree, Vis};
 use super::diag::RustError;
 use super::hygiene::{Context, Contexts, MacroId};
-use super::macros::{MacroDef, parse_macro_items};
+use super::macros::{MacroDef, RuleKind, parse_macro_items};
 use super::span::SourceMap;
 
 /// The macros of the standard prelude.
@@ -131,12 +131,16 @@ pub enum MacroRef {
 }
 
 impl MacroRef {
-    fn kind(&self) -> MacroKind {
+    /// Whether an invocation of the `kind` can mean the macro.
+    fn is(&self, kind: MacroKind) -> bool {
         match self {
-            MacroRef::Rules(def) if def.is_macro_derive => MacroKind::Derive,
-            MacroRef::Rules(_) => MacroKind::Bang,
-            MacroRef::Proc(p) => p.kind,
-            MacroRef::Std(_, kind) => *kind,
+            MacroRef::Rules(def) => def.rules.iter().any(|rule| match rule.kind {
+                RuleKind::Bang => kind == MacroKind::Bang,
+                RuleKind::Derive => kind == MacroKind::Derive,
+                RuleKind::Attr(_) => kind == MacroKind::Attr,
+            }),
+            MacroRef::Proc(p) => p.kind == kind,
+            MacroRef::Std(_, k) => *k == kind,
         }
     }
 }
@@ -578,7 +582,8 @@ impl MacroNames {
             .macros
             .entry(String::from(name))
             .or_default();
-        named.retain(|(old, _)| old.kind() != mac.kind());
+        let kinds = [MacroKind::Bang, MacroKind::Attr, MacroKind::Derive];
+        named.retain(|(old, _)| !kinds.iter().any(|&k| old.is(k) && mac.is(k)));
         named.push((mac, vis));
     }
 
@@ -746,7 +751,7 @@ impl MacroNames {
         let (name, prefix) = path.split_last()?;
         if prefix.is_empty() {
             if let Some(def) = text.get(name).map(MacroRef::Rules)
-                && def.kind() == search.kind
+                && def.is(search.kind)
             {
                 return Some(def);
             }
@@ -785,7 +790,7 @@ impl MacroNames {
         let module = self.module(m);
         let named = module.macros.get(name).into_iter().flatten();
         for (mac, vis) in named {
-            if mac.kind() == search.kind && self.is_visible(*vis, m, from) {
+            if mac.is(search.kind) && self.is_visible(*vis, m, from) {
                 return Some(mac.clone());
             }
         }

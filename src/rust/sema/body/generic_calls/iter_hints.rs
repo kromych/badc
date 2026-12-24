@@ -176,6 +176,7 @@ impl<'a> BodyChecker<'a> {
             {
                 let it_tid = self.sema.core_trait_id("iter", "Iterator")?;
                 Some(self.sema.types.intern_dyn_trait(DynTraitType {
+                    autos: Vec::new(),
                     trait_id: it_tid.0 as usize,
                     name: String::from("Iterator"),
                     type_args: Vec::new(),

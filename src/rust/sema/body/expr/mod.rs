@@ -1476,6 +1476,8 @@ impl<'a> BodyChecker<'a> {
                 self.check_format_write(target, *newline, fmt, args, span)
             }
             ExprKind::Try(inner) => self.check_try_expr(inner, expected, span),
+            // The parser writes it as a `?` here.
+            ExprKind::Yeet(_) => Err(RustError::new(Phase::Sema, span, "unexpected `do yeet`")),
             ExprKind::TryBlock(__tb) => {
                 let TryBlockExpr { ty, body } = __tb.as_ref();
                 self.check_try_block(ty.as_deref(), body, expected, span)

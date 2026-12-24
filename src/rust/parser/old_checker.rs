@@ -1,5 +1,5 @@
-//! The lists of bounds that the old type checker reads, made from the list that the parser
-//! builds. They are empty in the new mode.
+//! What the old type checker reads in another form: the bounds in several lists, which are empty
+//! in the new mode, `do yeet` as a `?`, and const parameters that a call gives as values.
 //!
 //! TODO: remove this module and the fields that it fills with the old type checker.
 
@@ -393,4 +393,66 @@ fn name_opaque_self(ty: &mut TypeExpr, name: &str) {
         TypeExprKind::Path { segs, .. } if segs[0] == OPAQUE_SELF => segs[0] = String::from(name),
         _ => {}
     }
+}
+
+/// `do yeet value` as `None::<()>?` or `Err::<!, _>(value)?`.
+pub(super) fn yeet(value: Option<Box<Expr>>, span: Span) -> Expr {
+    let path = |names: [&str; 4], args: Vec<TypeExprKind>| {
+        let segs = core::iter::once("").chain(names).map(String::from);
+        let args = args.into_iter();
+        let args = args.map(|kind| GenericArg::Type(TypeExpr { kind, span }));
+        let kind = ExprKind::Path {
+            segs: segs.collect(),
+            args: PathArgs::new(args.collect(), Vec::new()),
+        };
+        Box::new(Expr { kind, span })
+    };
+    let tried = match value {
+        None => path(
+            ["core", "option", "Option", "None"],
+            alloc::vec![TypeExprKind::Tuple(Vec::new())],
+        ),
+        Some(value) => {
+            let callee = path(
+                ["core", "result", "Result", "Err"],
+                alloc::vec![TypeExprKind::Never, TypeExprKind::Infer],
+            );
+            let args = alloc::vec![*value];
+            let kind = ExprKind::Call { callee, args };
+            Box::new(Expr { kind, span })
+        }
+    };
+    Expr {
+        kind: ExprKind::Try(tried),
+        span,
+    }
+}
+
+/// Makes the const parameters of a function with `rustc_legacy_const_generics` parameters at the
+/// positions of the attribute, as most callers write them.
+pub(super) fn legacy_consts(f: &mut FnDecl, attrs: &[Attr]) {
+    let positions = legacy_const_positions(attrs);
+    if crate::rust::next() || positions.is_empty() {
+        return;
+    }
+    let mut params = f.params.to_vec();
+    let mut positions = positions.into_iter();
+    f.generics.retain(|gp| {
+        let GenericParam::Const(c) = gp else {
+            return true;
+        };
+        let Some(i) = positions.next().filter(|&i| i <= params.len()) else {
+            return true;
+        };
+        let kind = PatKind::Ident {
+            is_mut: false,
+            by_ref: false,
+            name: c.name.clone(),
+            subpat: None,
+        };
+        let (pat, ty, span) = (Pat { kind, span: c.span }, c.ty.clone(), c.span);
+        params.insert(i, FnParam::Typed { pat, ty, span });
+        false
+    });
+    f.params = params.into();
 }

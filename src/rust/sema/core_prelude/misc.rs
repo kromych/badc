@@ -126,7 +126,7 @@ pub mod hash {
         }
     }
 
-    impl<H> crate::default::Default for BuildHasherDefault<H> {
+    const impl<H> crate::default::Default for BuildHasherDefault<H> {
         fn default() -> BuildHasherDefault<H> {
             BuildHasherDefault::new()
         }
@@ -252,7 +252,7 @@ pub mod task {
         Pending,
     }
 
-    impl<T> crate::convert::From<T> for Poll<T> {
+    const impl<T> crate::convert::From<T> for Poll<T> {
         fn from(t: T) -> Poll<T> {
             Poll::Ready(t)
         }
@@ -477,6 +477,7 @@ pub mod future {
     use crate::pin::Pin;
     use crate::task::{Context, Poll};
 
+    #[diagnostic::on_unimplemented(message = "`{Self}` is not a future")]
     pub trait Future {
         type Output;
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
@@ -498,6 +499,7 @@ pub mod future {
         }
     }
 
+    #[diagnostic::on_unimplemented(message = "`{Self}` is not a future")]
     pub trait IntoFuture {
         type Output;
         type IntoFuture: Future<Output = Self::Output>;
@@ -901,44 +903,44 @@ pub mod time {
     impl crate::default::Default for Duration {
         fn default() -> Duration { Duration::ZERO }
     }
-    impl crate::ops::Add for Duration {
+    const impl crate::ops::Add for Duration {
         type Output = Duration;
         fn add(self, rhs: Duration) -> Duration {
             self.checked_add(rhs).expect("overflow when adding durations")
         }
     }
-    impl crate::ops::AddAssign for Duration {
+    const impl crate::ops::AddAssign for Duration {
         fn add_assign(&mut self, rhs: Duration) { *self = *self + rhs; }
     }
-    impl crate::ops::Sub for Duration {
+    const impl crate::ops::Sub for Duration {
         type Output = Duration;
         fn sub(self, rhs: Duration) -> Duration {
             self.checked_sub(rhs).expect("overflow when subtracting durations")
         }
     }
-    impl crate::ops::SubAssign for Duration {
+    const impl crate::ops::SubAssign for Duration {
         fn sub_assign(&mut self, rhs: Duration) { *self = *self - rhs; }
     }
-    impl crate::ops::Mul<u32> for Duration {
+    const impl crate::ops::Mul<u32> for Duration {
         type Output = Duration;
         fn mul(self, rhs: u32) -> Duration {
             self.checked_mul(rhs).expect("overflow when multiplying duration by scalar")
         }
     }
-    impl crate::ops::Mul<Duration> for u32 {
+    const impl crate::ops::Mul<Duration> for u32 {
         type Output = Duration;
         fn mul(self, rhs: Duration) -> Duration { rhs * self }
     }
-    impl crate::ops::MulAssign<u32> for Duration {
+    const impl crate::ops::MulAssign<u32> for Duration {
         fn mul_assign(&mut self, rhs: u32) { *self = *self * rhs; }
     }
-    impl crate::ops::Div<u32> for Duration {
+    const impl crate::ops::Div<u32> for Duration {
         type Output = Duration;
         fn div(self, rhs: u32) -> Duration {
             self.checked_div(rhs).expect("divide by zero error when dividing duration by scalar")
         }
     }
-    impl crate::ops::DivAssign<u32> for Duration {
+    const impl crate::ops::DivAssign<u32> for Duration {
         fn div_assign(&mut self, rhs: u32) { *self = *self / rhs; }
     }
     impl crate::iter::Sum for Duration {
@@ -1230,7 +1232,7 @@ macro_rules! __integer_try_from_char {
     )* };
 }
 __integer_try_from_char!(u8 u16 usize);
-impl crate::convert::TryFrom<u32> for char {
+const impl crate::convert::TryFrom<u32> for char {
     type Error = crate::char::CharTryFromError;
     fn try_from(value: u32) -> Result<char, crate::char::CharTryFromError> {
         crate::char::from_u32(value).ok_or(crate::char::CharTryFromError(()))
@@ -1371,6 +1373,50 @@ pub mod error {
             cur
         }
     }
+    #[cfg(badc_next)]
+    impl dyn Error {
+        pub fn sources(&self) -> Source<'_> {
+            Source { current: Some(self) }
+        }
+    }
+
+    /// The methods of the objects of `Error`, whose types differ in their auto traits.
+    #[cfg(badc_next)]
+    macro_rules! __error_methods {
+        ($($object:ty),*) => { $(
+            impl $object {
+                pub fn is<T: Error + 'static>(&self) -> bool {
+                    self.__type_id() == crate::any::TypeId::of::<T>()
+                }
+                pub fn downcast_ref<T: Error + 'static>(&self) -> Option<&T> {
+                    match self.is::<T>() {
+                        true => Some(unsafe { &*(self as *const $object as *const T) }),
+                        false => None,
+                    }
+                }
+                pub fn downcast_mut<T: Error + 'static>(&mut self) -> Option<&mut T> {
+                    match self.is::<T>() {
+                        true => Some(unsafe { &mut *(self as *mut $object as *mut T) }),
+                        false => None,
+                    }
+                }
+                pub fn downcast<T: Error + 'static>(
+                    self: crate::boxed::Box<Self>,
+                ) -> Result<crate::boxed::Box<T>, crate::boxed::Box<Self>> {
+                    if !self.is::<T>() {
+                        return Err(self);
+                    }
+                    let raw = crate::boxed::Box::into_raw(self);
+                    Ok(unsafe { crate::boxed::Box::from_raw(raw as *mut T) })
+                }
+            }
+        )* };
+    }
+
+    #[cfg(badc_next)]
+    __error_methods! { dyn Error, dyn Error + Send, dyn Error + Send + Sync }
+
+    #[cfg(not(badc_next))]
     impl dyn Error {
         pub fn sources(&self) -> Source<'_> {
             Source {
@@ -1424,7 +1470,7 @@ pub mod array {
         unsafe { &mut *(s as *mut T as *mut [T; 1]) }
     }
 
-    impl<T: crate::marker::Copy, const N: usize> crate::convert::TryFrom<&[T]> for [T; N] {
+    const impl<T: crate::marker::Copy, const N: usize> crate::convert::TryFrom<&[T]> for [T; N] {
         type Error = TryFromSliceError;
         fn try_from(slice: &[T]) -> crate::result::Result<[T; N], TryFromSliceError> {
             if slice.len() != N {
@@ -1437,7 +1483,7 @@ pub mod array {
             }
         }
     }
-    impl<T: crate::marker::Copy, const N: usize> crate::convert::TryFrom<&mut [T]> for [T; N] {
+    const impl<T: crate::marker::Copy, const N: usize> crate::convert::TryFrom<&mut [T]> for [T; N] {
         type Error = TryFromSliceError;
         fn try_from(slice: &mut [T]) -> crate::result::Result<[T; N], TryFromSliceError> {
             if slice.len() != N {
@@ -1450,7 +1496,7 @@ pub mod array {
             }
         }
     }
-    impl<'a, T, const N: usize> crate::convert::TryFrom<&'a [T]> for &'a [T; N] {
+    const impl<'a, T, const N: usize> crate::convert::TryFrom<&'a [T]> for &'a [T; N] {
         type Error = TryFromSliceError;
         fn try_from(slice: &'a [T]) -> crate::result::Result<&'a [T; N], TryFromSliceError> {
             if slice.len() == N {
@@ -1460,7 +1506,7 @@ pub mod array {
             }
         }
     }
-    impl<'a, T, const N: usize> crate::convert::TryFrom<&'a mut [T]> for &'a mut [T; N] {
+    const impl<'a, T, const N: usize> crate::convert::TryFrom<&'a mut [T]> for &'a mut [T; N] {
         type Error = TryFromSliceError;
         fn try_from(slice: &'a mut [T]) -> crate::result::Result<&'a mut [T; N], TryFromSliceError> {
             if slice.len() == N {

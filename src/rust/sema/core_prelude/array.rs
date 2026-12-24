@@ -24,13 +24,13 @@ pub mod array {
 
     impl crate::error::Error for TryFromSliceError {}
 
-    impl From<!> for TryFromSliceError {
+    const impl From<!> for TryFromSliceError {
         fn from(x: !) -> TryFromSliceError {
             x
         }
     }
 
-    impl<'a, T, const N: usize> TryFrom<&'a [T]> for &'a [T; N] {
+    const impl<'a, T, const N: usize> TryFrom<&'a [T]> for &'a [T; N] {
         type Error = TryFromSliceError;
         fn try_from(slice: &'a [T]) -> Result<&'a [T; N], TryFromSliceError> {
             if slice.len() == N {
@@ -41,7 +41,7 @@ pub mod array {
         }
     }
 
-    impl<'a, T, const N: usize> TryFrom<&'a mut [T]> for &'a mut [T; N] {
+    const impl<'a, T, const N: usize> TryFrom<&'a mut [T]> for &'a mut [T; N] {
         type Error = TryFromSliceError;
         fn try_from(slice: &'a mut [T]) -> Result<&'a mut [T; N], TryFromSliceError> {
             if slice.len() == N {
@@ -52,24 +52,24 @@ pub mod array {
         }
     }
 
-    impl<T, const N: usize> Borrow<[T]> for [T; N] {
+    const impl<T, const N: usize> Borrow<[T]> for [T; N] {
         fn borrow(&self) -> &[T] {
             self
         }
     }
-    impl<T, const N: usize> BorrowMut<[T]> for [T; N] {
+    const impl<T, const N: usize> BorrowMut<[T]> for [T; N] {
         fn borrow_mut(&mut self) -> &mut [T] {
             self
         }
     }
-    impl<T: Copy, const N: usize> TryFrom<&[T]> for [T; N] {
+    const impl<T: Copy, const N: usize> TryFrom<&[T]> for [T; N] {
         type Error = TryFromSliceError;
         fn try_from(slice: &[T]) -> Result<[T; N], TryFromSliceError> {
             <&Self>::try_from(slice).copied()
         }
     }
 
-    impl<T: Copy, const N: usize> TryFrom<&mut [T]> for [T; N] {
+    const impl<T: Copy, const N: usize> TryFrom<&mut [T]> for [T; N] {
         type Error = TryFromSliceError;
         fn try_from(slice: &mut [T]) -> Result<[T; N], TryFromSliceError> {
             <Self>::try_from(&*slice)

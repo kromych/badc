@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use super::Parser;
 use super::expand::{CallSite, Invoked};
+use super::old_checker;
 use super::path::PathStyle;
 use super::scan::scan_items;
 use crate::rust::ast::*;
@@ -905,8 +906,8 @@ impl<'a> Parser<'a> {
             && matches!(&self.peek(1).kind, TokenKind::Ident(y) if y == "yeet")
         {
             self.bump();
-            let yeet_tok = self.bump();
-            if matches!(
+            let mut span = start.merge(self.bump().span);
+            let has_value = !matches!(
                 self.cur().kind,
                 TokenKind::Semi
                     | TokenKind::RBrace
@@ -914,59 +915,19 @@ impl<'a> Parser<'a> {
                     | TokenKind::RParen
                     | TokenKind::RBracket
                     | TokenKind::FatArrow
-            ) {
-                let sp = start.merge(yeet_tok.span);
-                return Ok(Expr {
-                    kind: ExprKind::Try(Box::new(Expr {
-                        kind: ExprKind::Path {
-                            segs: alloc::vec![
-                                String::new(),
-                                String::from("core"),
-                                String::from("option"),
-                                String::from("Option"),
-                                String::from("None"),
-                            ],
-                            args: PathArgs::new(
-                                alloc::vec![GenericArg::Type(TypeExpr {
-                                    kind: TypeExprKind::Tuple(Vec::new()),
-                                    span: sp,
-                                })],
-                                Vec::new(),
-                            ),
-                        },
-                        span: sp,
-                    })),
-                    span: sp,
-                });
+            );
+            let mut value = None;
+            if has_value {
+                let e = self.parse_expr_with(allow_struct)?;
+                span = start.merge(e.span);
+                value = Some(Box::new(e));
             }
-            let val = self.parse_expr_with(allow_struct)?;
-            let sp = start.merge(val.span);
-            return Ok(Expr {
-                kind: ExprKind::Try(Box::new(Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(Expr {
-                            kind: ExprKind::Path {
-                                segs: alloc::vec![
-                                    String::new(),
-                                    String::from("core"),
-                                    String::from("result"),
-                                    String::from("Result"),
-                                    String::from("Err"),
-                                ],
-                                args: PathArgs::new(
-                                    [TypeExprKind::Never, TypeExprKind::Infer]
-                                        .map(|kind| GenericArg::Type(TypeExpr { kind, span: sp }))
-                                        .into(),
-                                    Vec::new(),
-                                ),
-                            },
-                            span: sp,
-                        }),
-                        args: alloc::vec![val],
-                    },
-                    span: sp,
-                })),
-                span: sp,
+            return Ok(match crate::rust::next() {
+                true => Expr {
+                    kind: ExprKind::Yeet(value),
+                    span,
+                },
+                false => old_checker::yeet(value, span),
             });
         }
 

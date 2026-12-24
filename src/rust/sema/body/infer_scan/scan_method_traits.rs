@@ -2673,6 +2673,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     if all_ok {
                         let dyn_ty = self.sema.types.intern_dyn_trait(DynTraitType {
+                            autos: Vec::new(),
                             trait_id: tid.0 as usize,
                             name: tname,
                             type_args: dt_args,

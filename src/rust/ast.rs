@@ -1,6 +1,7 @@
 //! Abstract Syntax Tree for the Rust frontend.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -259,6 +260,9 @@ impl PathArgs {
 pub struct Crate {
     pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
+    /// The names with which paths in its files and in the output of its macros begin. Those of
+    /// other crates are among them, and so are those of modules and types.
+    pub path_roots: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -266,6 +270,36 @@ pub struct Attr {
     pub path: Vec<String>,
     pub args: AttrArgs,
     pub span: Span,
+}
+
+/// The positions in a call, by `rustc_legacy_const_generics`, of the arguments that stand for the
+/// const parameters of the function.
+pub fn legacy_const_positions(attrs: &[Attr]) -> Vec<usize> {
+    let is_it = |a: &&Attr| a.path == ["rustc_legacy_const_generics"];
+    let Some(AttrArgs::List(list)) = attrs.iter().find(is_it).map(|a| &a.args) else {
+        return Vec::new();
+    };
+    let positions = list.iter().filter_map(|meta| match meta {
+        AttrMeta::Int(n) => usize::try_from(*n).ok(),
+        _ => None,
+    });
+    positions.collect()
+}
+
+/// The message of `diagnostic::on_unimplemented` for a type that has no impl of the trait.
+pub fn unimplemented_message(attrs: &[Attr]) -> Option<String> {
+    attrs.iter().find_map(|a| match &a.args {
+        AttrArgs::List(list)
+            if a.path == ["diagnostic", "on_unimplemented"]
+                || a.path == ["rustc_on_unimplemented"] =>
+        {
+            list.iter().find_map(|meta| match meta {
+                AttrMeta::NameValue { key, val } if key == "message" => Some(val.clone()),
+                _ => None,
+            })
+        }
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -759,6 +793,8 @@ pub struct TraitDecl {
     pub item_attrs: Vec<Vec<Attr>>,
     pub is_alias: bool,
     pub is_auto: bool,
+    /// The message of `on_unimplemented`, in which `{Self}` and `{T}` are the arguments.
+    pub message: Option<String>,
     pub span: Span,
 }
 
@@ -1492,7 +1528,7 @@ impl Expr {
                 f(E(&l.iter));
                 f(B(&l.body));
             }
-            ExprKind::Break { value, .. } | ExprKind::Return { value } => {
+            ExprKind::Break { value, .. } | ExprKind::Return { value } | ExprKind::Yeet(value) => {
                 value.iter().for_each(|e| f(E(e)));
             }
             ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Try(expr) => {
@@ -1683,6 +1719,8 @@ pub enum ExprKind {
     FormatPrint(Box<FormatPrintExpr>),
     FormatWrite(Box<FormatWriteExpr>),
     Try(Box<Expr>),
+    /// `do yeet value`: leaves the function or the `try` block with a failure made of the value.
+    Yeet(Option<Box<Expr>>),
     TryBlock(Box<TryBlockExpr>),
     Panic(Box<PanicExpr>),
     AssertEq(Box<AssertEqExpr>),

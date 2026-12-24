@@ -20,19 +20,20 @@ pub mod panic {
     }
 
     // TODO: the impls that the references and cells of the library need.
+    #[diagnostic::on_unimplemented(message = "the type `{Self}` may not be safely transferred across an unwind boundary")]
     pub auto trait UnwindSafe {}
     pub auto trait RefUnwindSafe {}
 
     #[derive(Default)]
     pub struct AssertUnwindSafe<T>(pub T);
 
-    impl<T> Deref for AssertUnwindSafe<T> {
+    const impl<T> Deref for AssertUnwindSafe<T> {
         type Target = T;
         fn deref(&self) -> &T {
             &self.0
         }
     }
-    impl<T> DerefMut for AssertUnwindSafe<T> {
+    const impl<T> DerefMut for AssertUnwindSafe<T> {
         fn deref_mut(&mut self) -> &mut T {
             &mut self.0
         }

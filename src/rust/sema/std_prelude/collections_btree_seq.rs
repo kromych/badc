@@ -220,11 +220,11 @@
                 }
             }
             #[inline]
-            pub fn len(&self) -> usize {
+            pub const fn len(&self) -> usize {
                 self.len
             }
             #[inline]
-            pub fn is_empty(&self) -> bool {
+            pub const fn is_empty(&self) -> bool {
                 self.len == 0
             }
             pub fn clear(&mut self) {
@@ -1536,7 +1536,7 @@
                 }
             }
         }
-        impl<K, V> crate::default::Default for BTreeMap<K, V> {
+        const impl<K, V> crate::default::Default for BTreeMap<K, V> {
             fn default() -> BTreeMap<K, V> {
                 BTreeMap::new()
             }
@@ -1697,9 +1697,9 @@
                 BTreeSet { map: super::btree_map::BTreeMap::new() }
             }
             #[inline]
-            pub fn len(&self) -> usize { self.map.len() }
+            pub const fn len(&self) -> usize { self.map.len() }
             #[inline]
-            pub fn is_empty(&self) -> bool { self.map.is_empty() }
+            pub const fn is_empty(&self) -> bool { self.map.is_empty() }
             pub fn clear(&mut self) { self.map.clear(); }
             pub fn first(&self) -> Option<&T> {
                 match self.map.first_key_value() {
@@ -2922,6 +2922,17 @@
         }
     }
 
+    #[cfg(badc_next)]
+    pub mod binary_heap {
+        pub use crate::__binary_heap::*;
+    }
+
+    #[cfg(badc_next)]
+    pub mod linked_list {
+        pub use crate::__linked_list::*;
+    }
+
+    #[cfg(not(badc_next))]
     pub mod binary_heap {
         use crate::cmp::Ord;
         use crate::option::Option;
@@ -3101,6 +3112,7 @@
         }
     }
 
+    #[cfg(not(badc_next))]
     pub mod linked_list {
         use crate::option::Option;
 

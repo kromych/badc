@@ -1365,6 +1365,7 @@ impl<'a> BodyChecker<'a> {
                 .sema
                 .types
                 .intern_dyn_trait(crate::rust::types::DynTraitType {
+                    autos: Vec::new(),
                     trait_id: iter_tid.0 as usize,
                     name: self.sema.traits[iter_tid.0 as usize].decl.name.clone(),
                     type_args: Vec::new(),

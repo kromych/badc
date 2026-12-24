@@ -5,6 +5,7 @@
 use super::derive::{block_of, call_expr, path_expr, path_ty};
 use super::generics::{GenericFnId, GenericFnTemplate};
 use super::resolve::{attr_str, has_attr};
+use super::scope::ValueName;
 use super::typeck::defs::{Def, Res, Scope};
 use super::typeck::lower::Lower;
 use super::typeck::ty::{Arg, Args, TraitRef};
@@ -29,7 +30,7 @@ impl Sema {
     /// Binds the names of the collected items, lays out the declared types, and makes the
     /// functions and statics that the program has in any case.
     pub(super) fn declare_program(&mut self) {
-        self.resolve_uses();
+        self.resolve_imports();
         self.populate_core_ids();
         self.register_trait_impls();
         self.log_phase("names");
@@ -121,9 +122,10 @@ impl Sema {
 
     /// The function `name` of the module `module` of the library.
     pub(crate) fn library_fn(&mut self, module: &str, name: &str) -> Res<Option<FnId>> {
-        let module = self.core_module(module).map(|m| &self.modules[m]);
-        let found = module.and_then(|m| m.generic_fns.get(name).copied());
-        found.map(|f| self.plain_instance(Def::Free(f))).transpose()
+        match self.library_name(module, name) {
+            Some(ValueName::Fn(def)) => self.plain_instance(def).map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// Whether `id` is the function `name` of the module `module` of the library.
@@ -131,9 +133,7 @@ impl Sema {
         let Some((def, _)) = self.defs.instances.keys.get(&id) else {
             return false;
         };
-        let module = self.core_module(module).map(|m| &self.modules[m]);
-        let found = module.and_then(|m| m.generic_fns.get(name).copied());
-        found.is_some_and(|f| self.def(*def) == Def::Free(f))
+        self.library_name(module, name) == Some(ValueName::Fn(self.def(*def)))
     }
 
     fn instantiate_roots(&mut self) -> Res<()> {
@@ -169,11 +169,13 @@ impl Sema {
             }
         }
         self.try_unwind = self.library_fn("panic", "$badc_try_unwind")?;
-        let env = self.core_module("env").map(|m| &self.modules[m].statics);
-        self.args = env.and_then(|s| {
-            let id = |name: &str| s.get(name).map(|&(id, _)| id);
-            Some([id("$badc_rs_argc")?, id("$badc_rs_argv")?])
-        });
+        let of_env = |name: &str| match self.library_name("env", name) {
+            Some(ValueName::Static(id)) => Some(id),
+            _ => None,
+        };
+        self.args = of_env("$badc_rs_argc")
+            .zip(of_env("$badc_rs_argv"))
+            .map(<[_; 2]>::from);
         let roots = self.globals.iter().filter(|g| g.is_root()).map(|g| g.id);
         let roots: Vec<GlobalId> = roots.chain(self.args.into_iter().flatten()).collect();
         roots.into_iter().try_for_each(|id| self.use_static(id))
@@ -219,7 +221,8 @@ impl Sema {
     /// Makes a function that passes `main` to `lang_start` the entry: `main` may return any type
     /// that implements `Termination`. An exported `main` is the entry itself.
     fn declare_main(&mut self) -> Res<()> {
-        let Some(&main) = self.modules[0].generic_fns.get("main") else {
+        let path = ["crate", "main"].map(String::from);
+        let Some(ValueName::Fn(Def::Free(main))) = self.name_if_usable(&path, 0) else {
             return Ok(());
         };
         let f = &self.generic_fns[main.0 as usize];

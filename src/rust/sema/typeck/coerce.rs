@@ -3,6 +3,7 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
+use super::super::TraitId;
 use super::body::{Cast, Checker, Expect, expr_key};
 use super::defs::*;
 use super::infer::VarKind;
@@ -150,7 +151,12 @@ impl Cx<'_> {
                         .iter()
                         .any(|p| matches!(p, Pred::Fn(f) if f.kind <= *kind)),
                 };
-                if !holds {
+                // The auto traits are those of the object or of its traits.
+                let has = |t: &TraitId| {
+                    let is_it = |p: &Pred| matches!(p, Pred::Trait(tr) if tr.trait_id == *t);
+                    bounds.iter().any(is_it)
+                };
+                if !holds || !b.autos.iter().all(has) {
                     return false;
                 }
                 if a.principal == b.principal && a.assocs == b.assocs {

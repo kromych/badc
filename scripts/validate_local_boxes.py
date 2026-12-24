@@ -598,7 +598,8 @@ def frontend_commands(python: str) -> list[str]:
     cargo = f'--release --locked --target-dir {run_demos.FRONTENDS_TARGET} --features "{FRONTEND_FEATURES}"'
     return [
         f"cargo build {cargo}",
-        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3:: zig:: fortran::",
+        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3:: zig:: fortran:: "
+        "c5::tests::vm_debugger c5::tests::wasm::frontends_",
         f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls",
     ]
 

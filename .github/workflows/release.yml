@@ -80,7 +80,7 @@ jobs:
       # tested as the gate's frontends step tests them.
       - name: cargo test (frontends)
         run: |
-          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran::
+          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_
           python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
 
       # The runtime and the on-demand C library compiled ahead for every

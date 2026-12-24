@@ -9708,6 +9708,44 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_known_pointer_to_a_generic_function_calls_the_template() {
+    run_zig_both(
+        r#"
+fn id(x: anytype) @TypeOf(x) { return x; }
+const global = &id;
+var result: u8 = 0;
+fn write(x: anytype) void { result = x; }
+pub fn main() u8 {
+    const local = &write;
+    const n = comptime global(@as(u8, 12));
+    var x: u8 = 15;
+    _ = &x;
+    local(global(x) + n);
+    return result + @call(.auto, global, .{x});
+}
+"#,
+        42,
+    );
+
+    let errors = compile_errors(
+        r#"
+fn accept(_: anytype) void {}
+pub fn main() void {
+    var p = &accept;
+    _ = &p;
+    p(42);
+}
+"#,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("unable to resolve comptime value")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn a_coerced_generic_function_uses_its_signature_at_the_call() {
     run_zig_both(
         r#"
@@ -13875,6 +13913,41 @@ pub fn main() u8 {
 "#,
         4,
     );
+}
+
+#[test]
+fn a_field_or_element_address_has_a_type_without_reading_the_storage() {
+    run_zig_both(
+        r#"
+var data: [256]u8 align(16) = undefined;
+const S = packed struct { a: i32, b: u8 };
+pub fn main() u8 {
+    const s: []align(128) const u16 = undefined;
+    if (@TypeOf(&s[0]) != *align(128) const u16) return 1;
+    if (@TypeOf(&s[2]) != *align(4) const u16) return 2;
+    const a: *align(16) [4]u8 = undefined;
+    if (@TypeOf(&a[2]) != *align(2) u8) return 3;
+    const b: [*]align(64) const u16 = @ptrFromInt(4096);
+    if (@TypeOf(&b[4]) != *align(8) const u16) return 4;
+    const p: *align(16) S = @alignCast(@as(*align(1) S, @ptrCast(&data[0])));
+    if (@typeInfo(@TypeOf(&p.a)).pointer.attrs.@"align" != 16) return 5;
+    return 42;
+}
+"#,
+        42,
+    );
+
+    for (ty, msg) in [
+        ("[2]u8", "index 2 outside array"),
+        ("*[2]u8", "index 2 outside array"),
+        ("[*]u8", "use of undefined value"),
+    ] {
+        let src = format!(
+            "pub fn main() u8 {{ const a: {ty} = undefined; return if (@TypeOf(&a[2]) == *u8) 0 else 1; }}"
+        );
+        let errors = compile_errors(&src);
+        assert!(errors.iter().any(|e| e.message.contains(msg)), "{errors:?}");
+    }
 }
 
 #[test]

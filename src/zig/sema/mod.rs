@@ -180,13 +180,10 @@ pub enum DeclBinding {
 impl DeclBinding {
     /// The function a declaration names: a function declaration, or a
     /// constant whose value is a function (`pub const f = other.f;`).
-    pub fn fn_template(&self) -> Option<&FnTemplateKey> {
+    pub fn fn_template(&self, types: &TypeTable) -> Option<&FnTemplateKey> {
         match self {
-            DeclBinding::FnTemplate(key)
-            | DeclBinding::Comptime(TypedComptime {
-                val: ComptimeVal::FnTemplate(key),
-                ..
-            }) => Some(key),
+            DeclBinding::FnTemplate(key) => Some(key),
+            DeclBinding::Comptime(cv) => cv.fn_template(types),
             _ => None,
         }
     }

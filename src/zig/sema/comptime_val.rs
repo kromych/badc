@@ -442,6 +442,21 @@ pub struct TypedComptime {
 }
 
 impl TypedComptime {
+    /// A generic function has no code address until its arguments are known.
+    /// Its address therefore carries the template, just as a bare function does.
+    pub fn fn_template(&self, types: &TypeTable) -> Option<&FnTemplateKey> {
+        match &self.val {
+            ComptimeVal::FnTemplate(key) => Some(key),
+            ComptimeVal::Ptr(ComptimePtr::Const { val, ty })
+                if matches!(types.get(self.ty), TypeKind::Pointer(p) if p.size == PtrSize::One && p.child == *ty)
+                    && let ComptimeVal::FnTemplate(key) = val.as_ref() =>
+            {
+                Some(key)
+            }
+            _ => None,
+        }
+    }
+
     pub fn as_usize(&self) -> Option<usize> {
         debug_assert!(self.ty == TypeId::USIZE || self.val.holds_runtime());
         usize::try_from(self.val.as_int()?).ok()

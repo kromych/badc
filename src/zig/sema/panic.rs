@@ -98,7 +98,10 @@ impl Sema {
             true => self.resolve_container_decl(ns, name),
             false => None,
         };
-        let key = key.as_ref().and_then(DeclBinding::fn_template).cloned();
+        let key = key
+            .as_ref()
+            .and_then(|b| b.fn_template(&self.types))
+            .cloned();
         if key.is_none() {
             let root = self.root_file();
             let root_cid = self.ensure_file_container(root);

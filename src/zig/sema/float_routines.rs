@@ -35,7 +35,7 @@ impl Sema {
         let key = (self.container_has_decl(cid, name))
             .then(|| self.resolve_container_decl(cid, name))
             .flatten()
-            .and_then(|d| d.fn_template().cloned());
+            .and_then(|d| d.fn_template(&self.types).cloned());
         if key.is_none() {
             let msg =
                 format!("the bundled `compiler_rt.zig` does not declare the routine `{name}`");

@@ -364,13 +364,6 @@ pub struct ModDecl {
 }
 
 #[derive(Debug, Clone)]
-pub struct GlobalAsmDecl {
-    pub templates: Vec<String>,
-    pub operands: Vec<AsmOperandSpec>,
-    pub options: AsmOptions,
-}
-
-#[derive(Debug, Clone)]
 pub enum ItemKind {
     Fn(Box<FnDecl>),
     Struct(Box<StructDecl>),
@@ -386,7 +379,7 @@ pub enum ItemKind {
     Mod(Box<ModDecl>),
     Use(Box<UseTree>),
     MacroDef(Box<MacroDef>),
-    GlobalAsm(Box<GlobalAsmDecl>),
+    GlobalAsm(Box<NakedAsmExpr>),
 }
 
 #[derive(Debug, Clone)]
@@ -406,6 +399,17 @@ pub enum FnKind {
 }
 
 impl FnKind {
+    pub const ALL: [Self; 3] = [FnKind::Fn, FnKind::FnMut, FnKind::FnOnce];
+
+    /// The method that calls.
+    pub fn method(self) -> &'static str {
+        match self {
+            FnKind::Fn => "call",
+            FnKind::FnMut => "call_mut",
+            FnKind::FnOnce => "call_once",
+        }
+    }
+
     pub fn trait_name(self) -> &'static str {
         match self {
             FnKind::Fn => "Fn",
@@ -737,6 +741,13 @@ impl TypeExpr {
     }
 }
 
+/// A direct part of an expression or a block.
+#[derive(Clone, Copy)]
+pub enum ExprPart<'a> {
+    Expr(&'a Expr),
+    Block(&'a Block),
+}
+
 /// A part of a type that [`TypeExpr::any`] looks at.
 pub enum TypePart<'a> {
     Type(&'a TypeExpr),
@@ -946,6 +957,8 @@ pub struct StructPat {
 pub struct SlicePat {
     pub prefix: Vec<Pat>,
     pub rest: Option<Option<String>>,
+    /// `ref` or `ref mut` before the binding of the rest.
+    pub rest_ref: Option<bool>,
     pub suffix: Vec<Pat>,
 }
 
@@ -1232,7 +1245,151 @@ pub struct InlineAsmExpr {
     pub brace_delim: bool,
 }
 
+impl Block {
+    /// Calls `f` for the direct parts of the statements and the tail.
+    pub fn parts<'a>(&'a self, f: &mut dyn FnMut(ExprPart<'a>)) {
+        for s in &self.stmts {
+            match &s.kind {
+                StmtKind::Let(l) => {
+                    l.init.iter().for_each(|e| f(ExprPart::Expr(e)));
+                    l.else_blk.iter().for_each(|b| f(ExprPart::Block(b)));
+                }
+                StmtKind::Expr { expr, .. } => f(ExprPart::Expr(expr)),
+            }
+        }
+        self.tail.iter().for_each(|e| f(ExprPart::Expr(e)));
+    }
+}
+
+impl AsmOperandSpec {
+    fn parts<'a>(&'a self, f: &mut dyn FnMut(ExprPart<'a>)) {
+        match &self.kind {
+            AsmOperandKind::In { expr, .. }
+            | AsmOperandKind::Const(expr)
+            | AsmOperandKind::Sym(expr) => {
+                f(ExprPart::Expr(expr));
+            }
+            AsmOperandKind::Out { expr, .. } => expr.iter().for_each(|e| f(ExprPart::Expr(e))),
+            AsmOperandKind::InOut {
+                in_expr, out_expr, ..
+            } => {
+                f(ExprPart::Expr(in_expr));
+                out_expr.iter().for_each(|e| f(ExprPart::Expr(e)));
+            }
+            AsmOperandKind::Label(b) => f(ExprPart::Block(b)),
+        }
+    }
+}
+
 impl Expr {
+    /// Calls `f` for the direct parts of the expression in the order of the text, without the
+    /// constants in types and patterns.
+    pub fn parts<'a>(&'a self, f: &mut dyn FnMut(ExprPart<'a>)) {
+        use ExprPart::{Block as B, Expr as E};
+        match &self.kind {
+            ExprKind::IntLit { .. }
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::CharLit(_)
+            | ExprKind::ByteLit(_)
+            | ExprKind::StrLit(_)
+            | ExprKind::ByteStrLit(_)
+            | ExprKind::CStrLit(_)
+            | ExprKind::Path { .. }
+            | ExprKind::QualifiedPath(_)
+            | ExprKind::Continue { .. }
+            | ExprKind::OffsetOf { .. } => {}
+            ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => f(B(block)),
+            ExprKind::If {
+                cond,
+                then_blk,
+                else_expr,
+            } => {
+                f(E(cond));
+                f(B(then_blk));
+                else_expr.iter().for_each(|e| f(E(e)));
+            }
+            ExprKind::IfLet(i) => {
+                f(E(&i.scrutinee));
+                f(B(&i.then_blk));
+                i.else_expr.iter().for_each(|e| f(E(e)));
+            }
+            ExprKind::Let { scrutinee, .. } => f(E(scrutinee)),
+            ExprKind::Match { scrutinee, arms } => {
+                f(E(scrutinee));
+                for a in arms {
+                    a.guard.iter().for_each(|e| f(E(e)));
+                    f(E(&a.body));
+                }
+            }
+            ExprKind::Loop { body, .. } => f(B(body)),
+            ExprKind::While(w) => {
+                f(E(&w.cond));
+                f(B(&w.body));
+            }
+            ExprKind::WhileLet(w) => {
+                f(E(&w.scrutinee));
+                f(B(&w.body));
+            }
+            ExprKind::For(l) => {
+                f(E(&l.iter));
+                f(B(&l.body));
+            }
+            ExprKind::Break { value, .. } | ExprKind::Return { value } => {
+                value.iter().for_each(|e| f(E(e)));
+            }
+            ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Try(expr) => {
+                f(E(expr));
+            }
+            ExprKind::Binary { lhs, rhs, .. }
+            | ExprKind::Assign { lhs, rhs }
+            | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+                f(E(lhs));
+                f(E(rhs));
+            }
+            ExprKind::Call { callee, args } => {
+                f(E(callee));
+                args.iter().for_each(|e| f(E(e)));
+            }
+            ExprKind::MethodCall(m) => {
+                f(E(&m.receiver));
+                m.args.iter().for_each(|e| f(E(e)));
+            }
+            ExprKind::Field { base, .. } => f(E(base)),
+            ExprKind::Index { base, index } => {
+                f(E(base));
+                f(E(index));
+            }
+            ExprKind::Tuple(es) | ExprKind::Array(es) => es.iter().for_each(|e| f(E(e))),
+            ExprKind::ArrayRepeat { value, count } => {
+                f(E(value));
+                f(E(count));
+            }
+            ExprKind::StructLit(s) => {
+                s.fields.iter().for_each(|(_, e)| f(E(e)));
+                s.base.iter().for_each(|e| f(E(e)));
+            }
+            ExprKind::Closure { body, .. } => f(E(body)),
+            ExprKind::Async(a) => f(B(&a.body)),
+            ExprKind::Range { start, end, .. } => {
+                start.iter().chain(end).for_each(|e| f(E(e)));
+            }
+            ExprKind::TryBlock(t) => f(B(&t.body)),
+            ExprKind::FormatPrint(p) => p.args.iter().for_each(|e| f(E(e))),
+            ExprKind::FormatWrite(w) => {
+                f(E(&w.target));
+                w.args.iter().for_each(|e| f(E(e)));
+            }
+            ExprKind::Panic(p) => p.args.iter().for_each(|e| f(E(e))),
+            ExprKind::AssertEq(a) => {
+                f(E(&a.lhs));
+                f(E(&a.rhs));
+            }
+            ExprKind::NakedAsm(a) => a.operands.iter().for_each(|o| o.parts(f)),
+            ExprKind::InlineAsm(a) => a.operands.iter().for_each(|o| o.parts(f)),
+        }
+    }
+
     /// Whether the syntax denotes a place: a path, a dereference, a field, or an element.
     pub fn is_place(&self) -> bool {
         matches!(
@@ -1397,10 +1554,8 @@ pub enum AsmOperandKind {
         is_split: bool,
     },
     Const(Box<Expr>),
-    Sym {
-        path: Vec<String>,
-        ty_args: Vec<GenericArg>,
-    },
+    /// The path of a function or static.
+    Sym(Box<Expr>),
     Label(Block),
 }
 

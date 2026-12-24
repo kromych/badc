@@ -552,6 +552,7 @@ impl<'a> BodyChecker<'a> {
                                 prefix,
                                 rest: None,
                                 suffix,
+                                ..
                             } = __sl.as_ref()
                             && !prefix.is_empty()
                             && suffix.is_empty()
@@ -2140,6 +2141,7 @@ impl<'a> BodyChecker<'a> {
                     prefix,
                     rest,
                     suffix,
+                    ..
                 } = __sl.as_ref();
                 for p in prefix {
                     self.push_pat_shadow_none(p, skip_name);
@@ -2314,6 +2316,7 @@ impl<'a> BodyChecker<'a> {
                     prefix,
                     rest,
                     suffix,
+                    ..
                 } = __sl.as_ref();
                 let elem_and_mode = match self.sema.types.get(cur_ty).clone() {
                     TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => Some((elem, cur_mode)),

@@ -13,6 +13,7 @@ pub mod alloc {
         pub fn posix_memalign(memptr: *mut *mut u8, alignment: usize, size: usize) -> i32;
     }
 
+    #[non_exhaustive]
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct LayoutError;
     pub type LayoutErr = LayoutError;
@@ -998,6 +999,35 @@ pub mod boxed {
 
 pub mod vec {
     use crate::option::Option;
+
+    /// `vec![elem; n]`
+    #[cfg(badc_next)]
+    pub fn from_elem<T: Clone>(elem: T, n: usize) -> Vec<T> {
+        let size = crate::mem::size_of::<T>();
+        if size != 0 && n != 0 && crate::mem::__is_bitwise_clone::<T>() {
+            let bytes = &raw const elem as *const u8;
+            if (0..size).all(|i| unsafe { *bytes.add(i) } == 0) {
+                let Ok(layout) = crate::alloc::Layout::array::<T>(n) else {
+                    panic!("capacity overflow");
+                };
+                let ptr = unsafe { crate::alloc::alloc_zeroed(layout) };
+                if ptr.is_null() {
+                    crate::alloc::handle_alloc_error(layout);
+                }
+                return unsafe { Vec::from_raw_parts(ptr as *mut T, n, n) };
+            }
+        }
+        let mut v = Vec::with_capacity(n);
+        v.resize(n, elem);
+        v
+    }
+
+    /// `vec![a, b, c]`
+    #[cfg(badc_next)]
+    #[inline]
+    pub fn __from_array<T, const N: usize>(elems: [T; N]) -> Vec<T> {
+        elems.into()
+    }
 
     #[repr(C)]
     pub struct Vec<T> {

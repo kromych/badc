@@ -856,6 +856,7 @@ impl<'a> BodyChecker<'a> {
                                 prefix: sl_elems,
                                 rest: None,
                                 suffix: sl_suffix,
+                                ..
                             } = __sl.as_ref()
                             && sl_suffix.is_empty()
                             && !sl_elems.is_empty()

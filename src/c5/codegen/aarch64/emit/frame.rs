@@ -774,10 +774,22 @@ pub(super) fn asm_operand_regs(
     args: &[u32],
     fixed: super::FixedRegs,
 ) -> Result<alloc::vec::Vec<Option<u8>>, alloc::string::String> {
+    use super::super::ssa::reg_alloc::{NO_FP_SCRATCH, RegBanks};
+    let is_fp = |op: &super::super::ir::AsmOperand| {
+        matches!(op.constraint, super::super::ir::AsmConstraint::Fp)
+    };
+    let scratch = match asm.operands.iter().any(is_fp) {
+        true => RegBanks::new(crate::c5::codegen::Target::LinuxAarch64, fixed)
+            .fp_scratch
+            .iter()
+            .filter(|&&r| r != NO_FP_SCRATCH)
+            .fold(0, |mask, r| mask | 1 << r),
+        false => 0,
+    };
     super::asm::assign_operand_regs(
         &asm.operands,
         asm.clobber_regs | fixed.kept_gpr(),
-        asm.clobber_fp_regs | fixed.fpr,
+        asm.clobber_fp_regs | fixed.fpr | scratch,
         &|i| {
             args.get(i)
                 .and_then(|&a| crate::c5::asm::asm_operand_const(func, a))
@@ -891,7 +903,7 @@ pub(crate) fn asm_binds_directly(
     for (i, op) in asm.operands.iter().enumerate() {
         let arg = args.get(i).copied();
         let addressed = naked && matches!(op.constraint, C::Mem | C::MemBase);
-        // An `x` / `y` operand takes a staged register, all below v8.
+        // An `x` / `y` operand takes a staged register, assigned within its limit.
         if op.fp_limit != 0 {
             return false;
         }

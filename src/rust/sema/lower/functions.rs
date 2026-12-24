@@ -47,6 +47,11 @@ impl Sema {
         module.types.get("Location").copied()
     }
 
+    /// Whether the function has the location of its caller as an additional last parameter.
+    pub(crate) fn is_tracked(&self, id: FnId) -> bool {
+        crate::rust::next() && self.track_caller_fns.contains(&id)
+    }
+
     /// The type of the parameter that a function with `#[track_caller]` has after its own.
     pub(crate) fn location_ref(&mut self) -> TypeId {
         let ty = self.location_ty().unwrap_or(TY_UNIT);
@@ -117,7 +122,7 @@ impl Sema {
         // Entered before its types, which can need the function itself.
         self.defs.instances.fns.insert(key.clone(), id);
         let (mut params, ret) = self.fn_types(def, args)?;
-        if self.track_caller_fns.contains(&id) {
+        if self.is_tracked(id) {
             params.push(self.location_ref());
         }
         let sig = &mut self.fn_sigs[id.0 as usize];
@@ -244,7 +249,7 @@ impl Sema {
                 let is_ctor = matches!(self.def(d), Def::Ctor(..));
                 if !is_ctor && self.intrinsic_name(d).is_none() {
                     let id = self.fn_instance(d, &a)?;
-                    if !self.track_caller_fns.contains(&id) {
+                    if !self.is_tracked(id) {
                         return Ok(id);
                     }
                     let declared = self.def(d);

@@ -884,6 +884,7 @@ pub mod io {
         }
     }
 
+    #[non_exhaustive]
     pub struct Chain<T, U> {
         first: T,
         second: U,
@@ -936,6 +937,7 @@ pub mod io {
         }
     }
 
+    #[non_exhaustive]
     pub struct Take<T> {
         inner: T,
         limit: u64,
@@ -1623,6 +1625,7 @@ pub mod io {
         }
     }
 
+    #[non_exhaustive]
     #[derive(Copy, Clone, Default, Debug)]
     pub struct Sink;
     pub const fn sink() -> Sink { Sink }
@@ -1631,6 +1634,7 @@ pub mod io {
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
 
+    #[non_exhaustive]
     #[derive(Copy, Clone, Default, Debug)]
     pub struct Empty;
     pub const fn empty() -> Empty { Empty }
@@ -1640,6 +1644,21 @@ pub mod io {
     impl BufRead for Empty {
         fn fill_buf(&mut self) -> Result<&[u8]> { CoreResult::Ok(&[]) }
         fn consume(&mut self, _amt: usize) {}
+    }
+
+    #[cfg(badc_next)]
+    fn __print_to(args: crate::fmt::Arguments<'_>, out: &mut dyn Write, name: &str) {
+        if let CoreResult::Err(e) = out.write_fmt(args) {
+            panic!("failed printing to {name}: {e}");
+        }
+    }
+    #[cfg(badc_next)]
+    pub fn _print(args: crate::fmt::Arguments<'_>) {
+        __print_to(args, &mut stdout(), "stdout");
+    }
+    #[cfg(badc_next)]
+    pub fn _eprint(args: crate::fmt::Arguments<'_>) {
+        __print_to(args, &mut stderr(), "stderr");
     }
 
     pub struct Stdout;

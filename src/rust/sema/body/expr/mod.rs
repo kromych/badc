@@ -1462,24 +1462,12 @@ impl<'a> BodyChecker<'a> {
                 } = __fp.as_ref();
                 self.check_format_print(*stderr, *newline, fmt, args, span)
             }
-            ExprKind::NakedAsm(__na) => {
-                let NakedAsmExpr {
-                    templates,
-                    operands,
-                    options,
-                } = __na.as_ref();
-                self.check_naked_asm(templates, operands, options, span)
-            }
-            ExprKind::InlineAsm(__ia) => {
-                let InlineAsmExpr {
-                    templates,
-                    operands,
-                    clobber_abis,
-                    options,
-                    ..
-                } = __ia.as_ref();
-                self.check_inline_asm(templates, operands, clobber_abis, options, span)
-            }
+            ExprKind::NakedAsm(a) => Ok(HirExpr {
+                kind: HirExprKind::NakedAsm(Box::new(self.check_naked_asm(a, span)?)),
+                ty: TY_NEVER,
+                span,
+            }),
+            ExprKind::InlineAsm(a) => self.check_inline_asm(a, span),
             ExprKind::FormatWrite(__fw) => {
                 let FormatWriteExpr {
                     target,

@@ -7,7 +7,7 @@ use super::super::typeck::instance::Provider;
 use super::super::typeck::ty::TraitRef;
 use super::*;
 
-type Constant = (ConstVal, TypeId);
+pub(crate) type Constant = (ConstVal, TypeId);
 
 /// A constant item, and where it is declared.
 struct Decl<'d> {
@@ -40,7 +40,7 @@ impl Lowerer<'_> {
 
 impl Sema {
     /// The constant `item` of the trait of `tr`, whose arguments are concrete.
-    fn trait_const(&mut self, tr: &TraitRef, item: u32) -> Res<Constant> {
+    pub(crate) fn trait_const(&mut self, tr: &TraitRef, item: u32) -> Res<Constant> {
         let key = (tr.clone(), item);
         if let Some(c) = self.defs.instances.trait_consts.get(&key) {
             return Ok(c.clone());
@@ -93,7 +93,7 @@ impl Sema {
     }
 
     /// The constant `item` of the inherent impl `idx` for concrete arguments.
-    fn impl_const(&mut self, idx: usize, item: u32, args: &Args) -> Res<Constant> {
+    pub(crate) fn impl_const(&mut self, idx: usize, item: u32, args: &Args) -> Res<Constant> {
         let key = (idx, item, Rc::clone(args));
         if let Some(c) = self.defs.instances.impl_consts.get(&key) {
             return Ok(c.clone());

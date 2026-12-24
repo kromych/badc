@@ -24,8 +24,8 @@ use super::int128::*;
 use super::{ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 
 mod ops;
+pub(super) use ops::collect_pat_local_ids;
 use ops::*;
-pub(super) use ops::{collect_pat_local_ids, is_place_expr};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum IrVal {
@@ -255,7 +255,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     if m.debug_info {
         let file_idx = f.file.0;
-        let line_map = m.line_maps.get(f.file.0 as usize);
+        let line_map = m.hir.debug_sources.get(f.file.0 as usize).map(|(_, l)| l);
         m.dwarf.record_fn_variables(
             &m.hir.types,
             f,
@@ -359,7 +359,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return;
         }
         let file = self.f.file.0;
-        if let Some(lm) = self.m.line_maps.get(file as usize) {
+        if let Some((_, lm)) = self.m.hir.debug_sources.get(file as usize) {
             let line = lm.line_col(span.start).line;
             if line > 0 {
                 self.b.set_src(InstSrc {
@@ -1054,7 +1054,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         subpat: None,
                     } = &pat.kind
                         && self.types().is_aggregate(ie.ty)
-                        && !is_place_expr(ie)
+                        && !ie.is_place()
                     {
                         if let Some(off) = self.async_local_offset(*local) {
                             let _ =
@@ -1089,7 +1089,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         }
                         let faddr = self.materialize_addr(fv, ptr_inner.ty);
                         self.emit_pat_with_addr(IrVal::Addr(faddr), Some(faddr), ie.ty, pat, None);
-                    } else if is_place_expr(ie) {
+                    } else if ie.is_place() {
                         let (paddr, packed) = self.eval_lvalue_addr(ie);
                         self.let_extend_scope = prev_ext;
                         if self.terminated {
@@ -1098,10 +1098,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let v = self.load_irval_from_addr(paddr, ie.ty, packed);
                         self.emit_pat_with_addr(v, Some(paddr), ie.ty, pat, None);
                     } else {
-                        let v = self.eval_expr(ie);
+                        let mut v = self.eval_expr(ie);
                         self.let_extend_scope = prev_ext;
                         if self.terminated {
                             return;
+                        }
+                        let by_ref =
+                            |p: &HirPat| matches!(p.kind, HirPatKind::Binding { by_ref: true, .. });
+                        if ie.reads_place() && pat.any(&mut |p| by_ref(p)) {
+                            let slot = self.alloc_temp_slot(ie.ty);
+                            self.store_irval_to_slot(slot, v, ie.ty);
+                            v = self.load_irval_from_slot(slot, ie.ty);
                         }
                         self.emit_pat(v, ie.ty, pat, None);
                     }

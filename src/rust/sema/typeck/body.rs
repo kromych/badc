@@ -347,7 +347,7 @@ impl Checker<'_> {
         });
         let ty = self.block(decl.body, Expect::Has(ret))?;
         self.returns(ty)?;
-        self.finish(decl.def, vars, decl.body)
+        self.finish(decl, vars)
     }
 
     /// Joins the type of the value of a body or of `return` with the result type.
@@ -359,7 +359,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn finish(mut self, def: Option<DefId>, opaques: Vec<Ty>, body: &Block) -> Res<BodyTypes> {
+    fn finish(mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
         self.solve()?;
         let never = self.sema.tys.never;
         self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
@@ -421,7 +421,8 @@ impl Checker<'_> {
         if open_args {
             return self.err("type annotations needed for the arguments of a function");
         }
-        let kinds = super::capture::analyze(&mut self.cx, &out, def, body)?;
+        super::exhaustive::check(&mut self.cx, &out, decl)?;
+        let kinds = super::capture::analyze(&mut self.cx, &out, decl.def, decl.body)?;
         for (callee, kind) in kinds {
             if let Some(c) = out.calls.get_mut(&callee) {
                 c.1 = kind;

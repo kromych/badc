@@ -709,7 +709,9 @@ pub(super) fn collect_expr_crate_refs(
             let InlineAsmExpr { operands, .. } = __ia.as_ref();
             for op in operands {
                 match &op.kind {
-                    AsmOperandKind::In { expr, .. } | AsmOperandKind::Const(expr) => {
+                    AsmOperandKind::In { expr, .. }
+                    | AsmOperandKind::Const(expr)
+                    | AsmOperandKind::Sym(expr) => {
                         collect_expr_crate_refs(expr, all_names, locals, out);
                     }
                     AsmOperandKind::Out { expr: Some(e), .. } => {
@@ -722,14 +724,6 @@ pub(super) fn collect_expr_crate_refs(
                         collect_expr_crate_refs(in_expr, all_names, locals, out);
                         if let Some(oe) = out_expr {
                             collect_expr_crate_refs(oe, all_names, locals, out);
-                        }
-                    }
-                    AsmOperandKind::Sym { path, ty_args } => {
-                        record_path_root(path, all_names, locals, out);
-                        for a in ty_args {
-                            if let GenericArg::Type(t) = a {
-                                collect_ty_crate_refs(t, all_names, locals, out);
-                            }
                         }
                     }
                     AsmOperandKind::Label(blk) => {

@@ -1,6 +1,7 @@
 //! Multi-pass semantic analysis, name/module resolution, layout computation,
 //! constant evaluation, type checking, and match exhaustiveness checking.
 
+mod asm;
 mod async_lower;
 mod body;
 mod builtin_methods;
@@ -245,9 +246,7 @@ pub(super) struct PendingExternFn {
 pub(super) struct PendingGlobalAsm {
     pub(super) mod_id: usize,
     pub(super) file: FileId,
-    pub(super) templates: Vec<String>,
-    pub(super) operands: Vec<AsmOperandSpec>,
-    pub(super) options: AsmOptions,
+    pub(super) asm: NakedAsmExpr,
     pub(super) span: Span,
 }
 
@@ -542,6 +541,8 @@ pub(crate) struct Sema {
     pub(crate) bodies: typeck::owner::Bodies,
     /// The module and the visibility of the fields of the structs and unions without generics.
     pub(crate) field_vis: HashMap<TypeId, (usize, Vec<Vis>)>,
+    /// The types with the attribute `non_exhaustive`.
+    pub(crate) non_exhaustive: HashSet<typeck::ty::AdtId>,
     /// The heads of the functions without generics whose return type has an `impl Trait`.
     pub(crate) rpit_decls: HashMap<FnId, (usize, FileId, Option<TypeId>, alloc::rc::Rc<FnDecl>)>,
     pub(crate) next_closure_id: usize,
@@ -590,7 +591,7 @@ pub(crate) struct Sema {
     pub(crate) checks: BTreeMap<Check, FnId>,
     pub(crate) global_allocator_static: Option<GlobalId>,
     pub(crate) global_allocator: Option<HirGlobalAllocator>,
-    pub(crate) file_asm: Vec<HirGlobalAsm>,
+    pub(crate) file_asm: Vec<HirNakedAsm>,
     next_label_id: u32,
 }
 
@@ -721,6 +722,7 @@ impl Sema {
             defs: typeck::defs::DefTable::default(),
             bodies: typeck::owner::Bodies::default(),
             field_vis: HashMap::new(),
+            non_exhaustive: HashSet::new(),
             rpit_decls: HashMap::new(),
             next_closure_id: 0,
             async_futures: BTreeMap::new(),
@@ -1094,6 +1096,12 @@ impl Sema {
         self.declare_items()?;
         if std::env::var_os("BADC_RUST_TYPECK").is_some_and(|v| v == "all") {
             self.check_all_bodies();
+        }
+        if super::next() {
+            let errors = self.check_own_bodies();
+            if !errors.is_empty() {
+                return Err(errors);
+            }
         }
 
         // Pass 8: type-check primary-crate and root concrete bodies eagerly; defer

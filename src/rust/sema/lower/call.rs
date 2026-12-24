@@ -3,6 +3,7 @@
 use super::super::typeck::body::Value;
 use super::super::typeck::defs::*;
 use super::super::typeck::instance::Resolved;
+use super::super::typeck::select::Answer;
 use super::super::typeck::ty::{Arg, TraitRef, TyKind};
 use super::vtable::Slot;
 use super::*;
@@ -33,11 +34,29 @@ impl Sema {
                 let id = self.type_id_of(ty)?;
                 match args.first().and_then(Arg::ty) {
                     Some(t) if self.box_inner_ty(id).is_some() => self.callable_types(t),
-                    _ => Err(self.type_error("the type is not callable", ty)),
+                    _ => self.implemented_call(ty),
                 }
             }
             _ => Err(self.type_error("the type is not callable", ty)),
         }
+    }
+
+    /// The signature of a type that implements a function trait itself.
+    fn implemented_call(&mut self, ty: Ty) -> Res<(Vec<TypeId>, TypeId)> {
+        let (params, ret) = self.in_instance(|cx| {
+            let Answer::Yes(c) = cx.callable(ty, None, 0) else {
+                return Err(cx.sema.type_error("the type is not callable", ty));
+            };
+            cx.solve()?;
+            let params: Vec<Ty> = c.params.iter().map(|&p| cx.resolve(p)).collect();
+            Ok((params, cx.resolve(c.ret)))
+        })?;
+        let mut id = |t| {
+            let t = self.concrete(t)?;
+            self.type_id_of(t)
+        };
+        let params = params.into_iter().map(&mut id).collect::<Res<_>>()?;
+        Ok((params, id(ret)?))
     }
 
     pub(super) fn intrinsic_name(&self, def: DefId) -> Option<String> {
@@ -140,7 +159,7 @@ impl Lowerer<'_> {
                     }
                     let callee = self.sema.fn_instance(d, &a)?;
                     let mut args = values;
-                    if self.sema.track_caller_fns.contains(&callee) {
+                    if self.sema.is_tracked(callee) {
                         let ty = self.sema.location_ref();
                         args.push(hir(HirExprKind::CallerLocation, ty, span));
                     }
@@ -297,7 +316,18 @@ impl Lowerer<'_> {
                     let target = self.hir_step(callee, Step::Deref)?;
                     self.call_value(target, kind, args, ret)
                 }
-                None => Err(self.sema.type_error("the type is not callable", ty)),
+                None => {
+                    let types: Vec<TypeId> = args.iter().map(|a| a.ty).collect();
+                    let tuple = self.sema.types.intern_tuple(types);
+                    let tys = [callee.ty, tuple];
+                    let args = hir(HirExprKind::TupleInit(args), tuple, span);
+                    let callee = match kind {
+                        FnKind::FnOnce => callee,
+                        _ => self.addr_of(callee, kind == FnKind::FnMut),
+                    };
+                    let method = ("ops", kind.trait_name(), kind.method());
+                    self.call_trait(method, &tys, alloc::vec![callee, args])
+                }
             },
         }
     }

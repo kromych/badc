@@ -1893,7 +1893,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Ident(s) if strip_hygiene_suffix(s) == "sym" => {
                     sub.bump();
-                    let (path, _) = sub.parse_simple_path()?;
+                    let (segs, span) = sub.parse_simple_path()?;
                     let ty_args = if sub.at(&TokenKind::ColonColon)
                         && matches!(sub.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
                     {
@@ -1902,7 +1902,9 @@ impl<'a> Parser<'a> {
                     } else {
                         Vec::new()
                     };
-                    AsmOperandKind::Sym { path, ty_args }
+                    let args = PathArgs::new(Vec::new(), ty_args);
+                    let kind = ExprKind::Path { segs, args };
+                    AsmOperandKind::Sym(Box::new(Expr { kind, span }))
                 }
                 TokenKind::Ident(s) if strip_hygiene_suffix(s) == "label" => {
                     sub.bump();

@@ -2470,12 +2470,29 @@ fn label_operand(mnem: &str) -> Option<usize> {
     })
 }
 
+/// The registers an `r` operand may take: the caller-saved ones, then the callee-saved
+/// ones, which the prologue saves for a statement that writes them. x16, x17, and x19 are
+/// the emitter's scratch, x18 belongs to the platform.
+#[rustfmt::skip]
+const GP_POOL: [u8; 25] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    20, 21, 22, 23, 24, 25, 26, 27, 28,
+];
+
+/// The registers a `w` operand may take, those of the emitter's scratch excepted. The
+/// callee-saved v8..v15 come last.
+#[rustfmt::skip]
+const FP_POOL: [u8; 32] = [
+    0, 1, 2, 3, 4, 5, 6, 7,
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    8, 9, 10, 11, 12, 13, 14, 15,
+];
+
 /// Assign an AArch64 register number to each register operand of the statement,
 /// per its constraint. Returns a vector parallel to `operands`: `Some(reg)` for
-/// a register operand, `None` for an immediate-only operand. `r` operands take
-/// free registers from a pool of x0..x15 (the emitter saves and restores them,
-/// and reserves x16 / x17 as bridge scratch); matching constraints alias the
-/// register of the operand they name.
+/// a register operand, `None` for an immediate-only operand. `r` and `w` operands
+/// take free registers of [`GP_POOL`] and [`FP_POOL`]; matching constraints alias
+/// the register of the operand they name.
 pub(crate) fn assign_operand_regs(
     operands: &[crate::c5::ir::AsmOperand],
     clobber_regs: u32,
@@ -2517,8 +2534,6 @@ pub(crate) fn assign_operand_regs(
             used[r as usize] = true;
         }
     }
-    // x0..x15 are the allocatable pool; x16/x17 are the emitter's scratch.
-    let pool: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     for (i, op) in operands.iter().enumerate() {
         let pooled = match op.constraint {
             C::Reg | C::Mem | C::MemBase => true,
@@ -2526,18 +2541,16 @@ pub(crate) fn assign_operand_regs(
             _ => false,
         };
         if pooled {
-            let r = pool
-                .iter()
-                .copied()
+            let r = GP_POOL
+                .into_iter()
                 .find(|&r| !used[r as usize])
                 .ok_or_else(|| String::from("inline asm: out of registers for operands"))?;
             used[r as usize] = true;
             assigned[i] = Some(r);
         }
     }
-    // SIMD/FP register pool for `w` operands (d0..d7). The GP and FP files are
-    // independent, so a number here does not clash with a GP assignment; the
-    // emitter tells them apart by the operand's constraint.
+    // The GP and FP files are independent, so a number here does not clash with a
+    // GP assignment; the emitter tells them apart by the operand's constraint.
     let mut fp_used = [false; 32];
     for r in 0..32u8 {
         if clobber_fp_regs & (1 << r) != 0 {
@@ -2546,8 +2559,9 @@ pub(crate) fn assign_operand_regs(
     }
     for (i, op) in operands.iter().enumerate() {
         if matches!(op.constraint, C::Fp) {
-            let r = (0u8..8)
-                .find(|&r| !fp_used[r as usize])
+            let r = FP_POOL
+                .into_iter()
+                .find(|&r| !fp_used[r as usize] && (op.fp_limit == 0 || r < op.fp_limit))
                 .ok_or_else(|| String::from("inline asm: out of FP registers for operands"))?;
             fp_used[r as usize] = true;
             assigned[i] = Some(r);
@@ -2742,6 +2756,20 @@ mod tests {
         let gp = [op(C::Reg), op(C::Reg), op(C::Reg)];
         let a = assign_operand_regs(&gp, (1 << 0) | (1 << 2), 0, &|_| None).unwrap();
         assert_eq!(a, [Some(1), Some(3), Some(4)]);
+        // Every caller-saved register clobbered: the callee-saved ones serve.
+        let caller_saved = 0x4003_FFFF;
+        let a = assign_operand_regs(&gp, caller_saved, 0, &|_| None).unwrap();
+        assert_eq!(a, [Some(20), Some(21), Some(22)]);
+        assert!(assign_operand_regs(&gp, 0x7FFF_FFFF, 0, &|_| None).is_err());
+        // The eight argument registers clobbered: `w` moves on, `x` (v0..v15) and
+        // `y` (v0..v7) stay within their limits.
+        let fp = |fp_limit| crate::c5::ir::AsmOperand {
+            fp_limit,
+            ..op(C::Fp)
+        };
+        let a = assign_operand_regs(&[fp(0), fp(16)], 0, 0xFF, &|_| None).unwrap();
+        assert_eq!(a, [Some(16), Some(8)]);
+        assert!(assign_operand_regs(&[fp(8)], 0, 0xFF, &|_| None).is_err());
         // An FP (d0) clobber pushes a `w` operand off d0 onto d1.
         let a = assign_operand_regs(&[op(C::Fp)], 0, 1 << 0, &|_| None).unwrap();
         assert_eq!(a, [Some(1)]);

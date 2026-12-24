@@ -1823,6 +1823,55 @@ fn ld_invocation_detection() {
 
 // ---------------------------------------------- COMDAT / linkonce
 
+/// The gABI requires SHF_GROUP on every section a group lists, including
+/// the unwind records and relocation sections of a link-once function.
+#[test]
+fn link_once_sections_carry_the_group_flag() {
+    use crate::badc_backend::linker::elf_rel;
+    use crate::badc_backend::object::elf_abi::SHF_GROUP;
+
+    for target in [Target::LinuxAarch64, Target::LinuxX64] {
+        let src = "int x = 1, y = 0; int f(void) { return x + y; }";
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        let mut program = Compiler::with_options(src.to_string(), target, opts)
+            .compile()
+            .unwrap();
+        for (name, section) in [("f", ".text.f"), ("x", ".data.x"), ("y", ".bss.y")] {
+            let sym = program.symbols.iter_mut().find(|s| s.name == name).unwrap();
+            sym.link_once = true;
+            sym.section_name = Some(section.to_string());
+        }
+        let native = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, target, native).unwrap();
+        let obj = elf_rel::read("group.o", &bytes).unwrap();
+        let members: Vec<_> = obj
+            .groups
+            .iter()
+            .flat_map(|g| &g.members)
+            .map(|&i| &obj.sections[i as usize])
+            .collect();
+        for name in [
+            ".text.f",
+            ".data.x",
+            ".bss.y",
+            ".eh_frame",
+            ".rela.text.f",
+            ".rela.eh_frame",
+        ] {
+            assert!(
+                members.iter().any(|s| s.name == name),
+                "{target:?}: missing {name}"
+            );
+        }
+        for s in members {
+            assert_ne!(s.flags & SHF_GROUP, 0, "{target:?}: {}", s.name);
+        }
+    }
+}
+
 /// One ET_REL input built section by section, for the group rules.
 fn group_obj(source: &str, secs: &[(&str, u64, &[u8])]) -> EtRel {
     EtRel {

@@ -218,6 +218,8 @@ exit(0) cycle = 11152710
   * [Fortran frontend](./src/fortran/README.md): the opt-in Fortran 90
     frontend (`--features fortran`), which compiles free- and fixed-form
     Fortran sources beside C with no Fortran runtime library.
+  * [Rust frontend](./src/rust/README.md): the opt-in Rust frontend
+    (`--features rust`), which is in development and in no release binary.
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.

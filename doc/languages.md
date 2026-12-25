@@ -25,6 +25,9 @@ under `--no-default-features` (`no_std + alloc`).
 | Library | 58 bundled ISO and PIM modules, loaded on demand | Hare's own standard library, found through `-L` or `HAREPATH` | a bundled `std::*` subset, or c3c's `lib/std` through `--c3-stdlib` | a bundled `std` subset and a `builtin` generated for the target, or a `std` tree through `--zig-std` | the intrinsic modules `ISO_FORTRAN_ENV`, `ISO_C_BINDING` and `IEEE_ARITHMETIC`; I/O and intrinsics lower onto the C library |
 | Reference | [src/m2/README.md](../src/m2/README.md) | [src/hare/README.md](../src/hare/README.md) | [src/c3/README.md](../src/c3/README.md) | [src/zig/README.md](../src/zig/README.md) | [src/fortran/README.md](../src/fortran/README.md) |
 
+A frontend for Rust (`rust`) is in development and in neither binary; see
+[src/rust/README.md](../src/rust/README.md).
+
 ## Building
 
 ```sh

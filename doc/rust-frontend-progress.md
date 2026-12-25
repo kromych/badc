@@ -1,5 +1,9 @@
 # Rust Frontend: `rustc` UI Test Suite Progress & Roadmap
 
+This is the log of the bring-up. The type checker, the import resolution, and the
+constant evaluation that it describes have been replaced, and its numbers are from
+before that. [src/rust/README.md](../src/rust/README.md) describes the frontend as it is.
+
 This document tracks `badc`'s standalone Rust frontend (`--features rust`) against `rust-lang/rust`'s official `tests/ui` `//@ run-pass` test suite and records progress in topological implementation order.
 
 ## Methodology

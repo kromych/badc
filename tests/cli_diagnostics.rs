@@ -67,3 +67,29 @@ fn a_literal_ends_before_an_unspliced_newline() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn unnamed_parameters_are_standard_from_c23() {
+    let dir = TempDir::new("badc-unnamed-param");
+    std::fs::write(
+        dir.join("param.c"),
+        "static int f(int, int b) { return b; }\nint main(void) { return f(1, 7) - 7; }\n",
+    )
+    .unwrap();
+    for (flags, ok, warn) in [
+        (&["-std=c23", "-Werror"][..], true, false),
+        (&["-std=c17"][..], true, true),
+        (&["-std=c17", "-Werror=c23-extensions"][..], false, true),
+        (&["-std=c17", "-Wno-c23-extensions"][..], true, false),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .current_dir(&dir)
+            .args(flags)
+            .args(["--interp", "param.c"])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), ok, "{flags:?}: {err}");
+        assert_eq!(err.contains("B2025"), warn, "{flags:?}: {err}");
+    }
+}

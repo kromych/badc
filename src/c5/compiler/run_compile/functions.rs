@@ -445,13 +445,39 @@ impl Compiler {
         self.symbols[id_idx].binding.set_decl_site(def.at);
         self.symbols[id_idx].binding.decl_file = self.intern_source_file() as u32;
         self.symbols[id_idx].binding.decl_in_user_source = self.in_user_source();
-        // C99 6.9.1p5: a definition names every parameter it declares.
         if params.indices.len() != params.types.len() {
-            return Err(self.compile_err_at(
-                Code::INVALID_DECLARATION,
-                def.at.line,
-                "parameter name omitted in a function definition",
-            ));
+            if self.lex.tk != '{' {
+                return Err(self.compile_err(
+                    Code::INVALID_DECLARATION,
+                    "parameter declarations cannot follow a prototype",
+                ));
+            }
+            if !self.std.prototypes_only() {
+                self.report_at(
+                    Code::C23_EXTENSIONS,
+                    def.at,
+                    "omitting the parameter name in a function definition is a C23 extension"
+                        .into(),
+                )?;
+            }
+            // Each parameter needs an ABI slot. Unnamed ones never enter name lookup.
+            params.indices = params
+                .spelled
+                .iter()
+                .zip(&params.types)
+                .map(|(param, &ty)| {
+                    if let Some(idx) = param.sym {
+                        return idx as usize;
+                    }
+                    let idx = self.symbols.len();
+                    self.symbols.push(Default::default());
+                    self.shadow_symbol(idx);
+                    self.symbols[idx].class = Token::Loc as i64;
+                    self.symbols[idx].type_ = ty;
+                    self.symbols[idx].binding.maybe_unused = true;
+                    idx
+                })
+                .collect();
         }
         // The function's block, from the parameter list's tags (C99 6.2.1p4).
         self.tag_scopes.push();

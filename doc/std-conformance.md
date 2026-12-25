@@ -448,8 +448,9 @@ From `c23` on, `bool`, `true`, and `false` are keywords, `1` and `0` in `#if`
 as well, and `<stdbool.h>` defines only `__bool_true_false_are_defined`. An
 empty parameter list declares no parameters, as `(void)` does (C23
 6.7.7.4p13), and an identifier list is an error, C23 having removed K&R
-function definitions. The
-GNU extensions are available in every dialect. `__STRICT_ANSI__` is defined
+function definitions. A parameter in a function definition may omit its name.
+Earlier dialects accept the omission with a `-Wc23-extensions` warning.
+The GNU extensions are available in every dialect. `__STRICT_ANSI__` is defined
 only under `--gnu` ([GCC](#gcc)): a `gnu*` name leaves it undefined, and a
 `c*` or `iso9899:*` name defines it. With `--gnu` and no
 `-std=`, `__STRICT_ANSI__` is defined, so a header takes its standard-C path

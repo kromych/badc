@@ -7049,19 +7049,19 @@ fn deprecated_declarations_warn_where_they_are_used() {
 }
 
 #[test]
-fn a_function_definition_names_its_parameters() {
-    // C99 6.9.1p5: a definition names its parameters; a declaration need not.
+fn unnamed_definition_parameters_keep_their_argument_positions() {
+    expect_compile_error(
+        "int f(a, int) int a; { return a; } int main(void) { return f(1, 2); }",
+        "parameter declarations cannot follow a prototype [B2021]",
+    );
     for src in [
         "int f(int) { return 0; } int main(void) { return f(1); }",
-        "int f(int, ...) { return 0; } int main(void) { return f(1); }",
-        "int f(int a, char *) { return a; } int main(void) { return f(1, 0); }",
-        "int f(int (*)(int)) { return 0; } int main(void) { return f(0); }",
-        "int f(a, int) int a; { return a; } int main(void) { return f(1, 2); }",
+        "int f(int, ...) { return 0; } int main(void) { return f(1, 2); }",
+        "int f(int a, char *) { return a; } int main(void) { return f(0, 0); }",
+        "int f(int (*)(int), int b) { return b - 7; } int main(void) { return f(0, 7); }",
+        "int f(int, int b, int, int d) { return b + d - 6; } int main(void) { return f(1, 2, 3, 4); }",
     ] {
-        expect_compile_error(
-            src,
-            "parameter name omitted in a function definition [B2021]",
-        );
+        assert_eq!(super::run_str(src), 0, "{src}");
     }
     let src = "int f(int, char *);\n\
                int f(int a, char *b) { return a + !b; }\n\

@@ -175,6 +175,9 @@ catalog! {
     2024, "incomplete-element-type", [], Error, Hard,
         [], Live,
         "an array whose element type is incomplete: an array of unknown size, `void`, or a tag declared without its body";
+    2025, "c23-extensions", [], Warning, Controllable,
+        [DEFAULT], Live,
+        "a C23 construct in an earlier dialect, including an unnamed parameter in a function definition";
     3001, "int-conversion", [], Error, Controllable,
         [DEFAULT], Live,
         "an integer and a pointer exchanged with no cast";
@@ -554,6 +557,7 @@ impl Code {
     pub const IMPLICIT_FALLTHROUGH: Code = Code::new(2017);
     pub const VLA_LARGER_THAN: Code = Code::new(2018);
     pub const MAIN: Code = Code::new(2019);
+    pub const C23_EXTENSIONS: Code = Code::new(2025);
     pub const INT_CONVERSION: Code = Code::new(3001);
     pub const INCOMPATIBLE_STRUCT_TYPES: Code = Code::new(3002);
     pub const RETURN_TYPE: Code = Code::new(3003);

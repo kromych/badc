@@ -70,7 +70,7 @@ impl Sema {
             },
             _ => return None,
         };
-        super::super::intrinsic_of(self.attrs_of(self.def(def)), name)
+        super::super::resolve::intrinsic_of(self.attrs_of(self.def(def)), name)
     }
 }
 

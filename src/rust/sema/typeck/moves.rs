@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::body::*;
 use super::capture::{Mode, call_access, captures_of, has_destructor, taken};
@@ -92,7 +92,7 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
         out,
         flow,
         paths: Vec::new(),
-        by_place: HashMap::new(),
+        by_place: HashMap::default(),
         errors: Vec::new(),
     };
     let uses: Vec<Vec<(Place, Access)>> = flow.nodes.iter().map(|n| c.uses(&n.event)).collect();

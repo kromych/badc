@@ -4,11 +4,12 @@
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::generics::TraitImplTemplate;
+use super::generics::{AdtDecl, GenericTypeKind, GenericTypeTemplate, TraitImplTemplate};
 use super::{Sema, has_derive, has_derive_const};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -17,32 +18,25 @@ use crate::rust::span::Span;
 use crate::rust::types::TypeId;
 
 #[derive(Debug, Clone)]
-pub(crate) enum DeriveDecl {
-    Struct(StructDecl),
-    Enum(EnumDecl),
-    Union(UnionDecl),
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct PendingDerive {
     pub mod_id: usize,
     pub attrs: Vec<Attr>,
-    pub decl: DeriveDecl,
+    pub decl: Rc<GenericTypeTemplate>,
     pub resolved_target: Option<TypeId>,
 }
 
-impl DeriveDecl {
+impl AdtDecl {
     fn span(&self) -> Span {
         match self {
-            DeriveDecl::Struct(s) => s.span,
-            DeriveDecl::Enum(e) => e.span,
-            DeriveDecl::Union(u) => u.span,
+            AdtDecl::Struct(s) => s.span,
+            AdtDecl::Enum(e) => e.span,
+            AdtDecl::Union(u) => u.span,
         }
     }
 
     /// Whether it is an enum without variants.
     fn is_empty(&self) -> bool {
-        matches!(self, DeriveDecl::Enum(e) if e.variants.is_empty())
+        matches!(self, AdtDecl::Enum(e) if e.variants.is_empty())
     }
 
     fn field_types(&self) -> Vec<&TypeExpr> {
@@ -52,9 +46,9 @@ impl DeriveDecl {
             StructKind::Named(fs) => fs.iter().map(|f| &f.ty).collect(),
         };
         match self {
-            DeriveDecl::Struct(s) => of(&s.kind),
-            DeriveDecl::Enum(e) => e.variants.iter().flat_map(|v| of(&v.kind)).collect(),
-            DeriveDecl::Union(u) => u.fields.iter().map(|f| &f.ty).collect(),
+            AdtDecl::Struct(s) => of(&s.kind),
+            AdtDecl::Enum(e) => e.variants.iter().flat_map(|v| of(&v.kind)).collect(),
+            AdtDecl::Union(u) => u.fields.iter().map(|f| &f.ty).collect(),
         }
     }
 }
@@ -189,11 +183,12 @@ struct Header {
 }
 
 impl Header {
-    fn new(decl: &DeriveDecl) -> Self {
-        let (name, generics, where_clause, where_bounds) = match decl {
-            DeriveDecl::Struct(s) => (&s.name, &s.generics, &s.where_clause, &s.where_bounds),
-            DeriveDecl::Enum(e) => (&e.name, &e.generics, &e.where_clause, &e.where_bounds),
-            DeriveDecl::Union(u) => (&u.name, &u.generics, &u.where_clause, &u.where_bounds),
+    fn new(tpl: &GenericTypeTemplate, decl: &AdtDecl) -> Self {
+        let (name, generics) = (&tpl.name, &tpl.generics);
+        let (where_clause, where_bounds) = match decl {
+            AdtDecl::Struct(s) => (&s.where_clause, &s.where_bounds),
+            AdtDecl::Enum(e) => (&e.where_clause, &e.where_bounds),
+            AdtDecl::Union(u) => (&u.where_clause, &u.where_bounds),
         };
         let mut generics = generics.clone();
         let mut args = Vec::with_capacity(generics.len());
@@ -363,9 +358,9 @@ fn sized(field: Expr, is_last: bool) -> Expr {
     if is_last { ref_expr(field) } else { field }
 }
 
-fn build_debug_body(decl: &DeriveDecl) -> Block {
+fn build_debug_body(decl: &AdtDecl) -> Block {
     match decl {
-        DeriveDecl::Struct(s) => {
+        AdtDecl::Struct(s) => {
             let expr = match &s.kind {
                 StructKind::Unit => method_expr(
                     path_expr(&["f"]),
@@ -413,7 +408,7 @@ fn build_debug_body(decl: &DeriveDecl) -> Block {
             };
             block_of(Vec::new(), Some(expr))
         }
-        DeriveDecl::Enum(e) => {
+        AdtDecl::Enum(e) => {
             let mut arms = Vec::with_capacity(e.variants.len());
             for v in &e.variants {
                 let (pat, binds) = variant_pat(v, "f");
@@ -483,7 +478,7 @@ fn build_debug_body(decl: &DeriveDecl) -> Block {
                 }),
             )
         }
-        DeriveDecl::Union(u) => block_of(
+        AdtDecl::Union(u) => block_of(
             Vec::new(),
             Some(method_expr(
                 path_expr(&["f"]),
@@ -497,10 +492,10 @@ fn build_debug_body(decl: &DeriveDecl) -> Block {
     }
 }
 
-fn build_clone_body(decl: &DeriveDecl) -> Block {
+fn build_clone_body(decl: &AdtDecl) -> Block {
     let clone_fn = || path_expr(&["core", "clone", "Clone", "clone"]);
     match decl {
-        DeriveDecl::Struct(s) => {
+        AdtDecl::Struct(s) => {
             let expr = match &s.kind {
                 StructKind::Unit => path_expr(&["Self"]),
                 StructKind::Tuple(tfs) => {
@@ -533,7 +528,7 @@ fn build_clone_body(decl: &DeriveDecl) -> Block {
             };
             block_of(Vec::new(), Some(expr))
         }
-        DeriveDecl::Enum(e) => {
+        AdtDecl::Enum(e) => {
             let mut arms = Vec::with_capacity(e.variants.len());
             for v in &e.variants {
                 let (pat, binds) = variant_pat(v, "c");
@@ -598,7 +593,7 @@ fn build_clone_body(decl: &DeriveDecl) -> Block {
                 }),
             )
         }
-        DeriveDecl::Union(_) => block_of(
+        AdtDecl::Union(_) => block_of(
             Vec::new(),
             Some(Expr {
                 kind: ExprKind::Unary {
@@ -611,7 +606,7 @@ fn build_clone_body(decl: &DeriveDecl) -> Block {
     }
 }
 
-fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
+fn build_default_body(decl: &AdtDecl) -> Option<Block> {
     let def_call = || {
         call_expr(
             path_expr(&["core", "default", "Default", "default"]),
@@ -619,7 +614,7 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
         )
     };
     match decl {
-        DeriveDecl::Struct(s) => {
+        AdtDecl::Struct(s) => {
             let expr = match &s.kind {
                 StructKind::Unit => path_expr(&["Self"]),
                 StructKind::Tuple(tfs) => {
@@ -645,7 +640,7 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
             };
             Some(block_of(Vec::new(), Some(expr)))
         }
-        DeriveDecl::Enum(e) => {
+        AdtDecl::Enum(e) => {
             let v = e.variants.iter().find(|v| v.is_default)?;
             let expr = match &v.kind {
                 StructKind::Unit => Expr {
@@ -687,7 +682,7 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
             };
             Some(block_of(Vec::new(), Some(expr)))
         }
-        DeriveDecl::Union(_) => None,
+        AdtDecl::Union(_) => None,
     }
 }
 
@@ -714,9 +709,9 @@ fn chain_eq_pairs(pairs: Vec<(Expr, Expr)>) -> Expr {
     acc
 }
 
-fn build_partial_eq_body(decl: &DeriveDecl) -> Block {
+fn build_partial_eq_body(decl: &AdtDecl) -> Block {
     match decl {
-        DeriveDecl::Struct(s) => {
+        AdtDecl::Struct(s) => {
             let pairs = match &s.kind {
                 StructKind::Unit => Vec::new(),
                 StructKind::Tuple(tfs) => (0..tfs.len())
@@ -739,7 +734,7 @@ fn build_partial_eq_body(decl: &DeriveDecl) -> Block {
             };
             block_of(Vec::new(), Some(chain_eq_pairs(pairs)))
         }
-        DeriveDecl::Enum(e) => {
+        AdtDecl::Enum(e) => {
             let mut arms = Vec::with_capacity(e.variants.len() + 1);
             for v in &e.variants {
                 let (pa, ba) = variant_pat(v, "a");
@@ -793,7 +788,7 @@ fn build_partial_eq_body(decl: &DeriveDecl) -> Block {
                 }),
             )
         }
-        DeriveDecl::Union(_) => block_of(
+        AdtDecl::Union(_) => block_of(
             Vec::new(),
             Some(Expr {
                 kind: ExprKind::BoolLit(false),
@@ -865,9 +860,9 @@ fn variant_disc_expr(scrutinee: &str) -> Expr {
     call_expr(function, vec![path_expr(&[scrutinee])])
 }
 
-fn build_ord_body(decl: &DeriveDecl, is_partial: bool) -> Block {
+fn build_ord_body(decl: &AdtDecl, is_partial: bool) -> Block {
     match decl {
-        DeriveDecl::Struct(s) => {
+        AdtDecl::Struct(s) => {
             let pairs = match &s.kind {
                 StructKind::Unit => Vec::new(),
                 StructKind::Tuple(tfs) => (0..tfs.len())
@@ -890,7 +885,7 @@ fn build_ord_body(decl: &DeriveDecl, is_partial: bool) -> Block {
             };
             block_of(Vec::new(), Some(chain_cmp_pairs(pairs, is_partial)))
         }
-        DeriveDecl::Enum(e) => {
+        AdtDecl::Enum(e) => {
             let mut arms = Vec::with_capacity(e.variants.len() + 1);
             for v in &e.variants {
                 let (pa, ba) = variant_pat(v, "a");
@@ -954,11 +949,11 @@ fn build_ord_body(decl: &DeriveDecl, is_partial: bool) -> Block {
                 }),
             )
         }
-        DeriveDecl::Union(_) => block_of(Vec::new(), Some(chain_cmp_pairs(Vec::new(), is_partial))),
+        AdtDecl::Union(_) => block_of(Vec::new(), Some(chain_cmp_pairs(Vec::new(), is_partial))),
     }
 }
 
-fn build_hash_body(decl: &DeriveDecl) -> Block {
+fn build_hash_body(decl: &AdtDecl) -> Block {
     let hash_field = |e: Expr| Stmt {
         kind: StmtKind::Expr {
             expr: call_expr(
@@ -970,7 +965,7 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
         span: D,
     };
     match decl {
-        DeriveDecl::Struct(s) => {
+        AdtDecl::Struct(s) => {
             let stmts = match &s.kind {
                 StructKind::Unit => Vec::new(),
                 StructKind::Tuple(tfs) => (0..tfs.len())
@@ -983,7 +978,7 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
             };
             block_of(stmts, None)
         }
-        DeriveDecl::Enum(e) => {
+        AdtDecl::Enum(e) => {
             let mut arms = Vec::with_capacity(e.variants.len());
             for v in &e.variants {
                 let (pat, binds) = variant_pat(v, "h");
@@ -1023,7 +1018,7 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
                 }),
             )
         }
-        DeriveDecl::Union(_) => block_of(Vec::new(), None),
+        AdtDecl::Union(_) => block_of(Vec::new(), None),
     }
 }
 
@@ -1074,33 +1069,34 @@ fn signature(name: &str) -> (Vec<FnParam>, Option<TypeExpr>) {
 }
 
 impl Sema {
-    /// Records the traits to derive for the type that `item` declares, which is `target` unless
-    /// it has generics.
-    pub(crate) fn queue_derives(&mut self, mod_id: usize, item: &Item, target: Option<TypeId>) {
+    /// Records the traits to derive for the type of the declaration `decl`, which is `target`
+    /// unless it has generics.
+    pub(super) fn queue_derives(
+        &mut self,
+        decl: Rc<GenericTypeTemplate>,
+        attrs: Vec<Attr>,
+        target: Option<TypeId>,
+    ) {
         let mut traits = DERIVABLE.iter();
-        if !traits.any(|(_, name, _)| has_derive(&item.attrs, name)) {
-            return;
+        if traits.any(|(_, name, _)| has_derive(&attrs, name)) {
+            self.pending_derives.push(PendingDerive {
+                mod_id: decl.mod_id,
+                attrs,
+                decl,
+                resolved_target: target,
+            });
         }
-        let decl = match &item.kind {
-            ItemKind::Struct(d) => DeriveDecl::Struct(d.as_ref().clone()),
-            ItemKind::Enum(d) => DeriveDecl::Enum(d.as_ref().clone()),
-            ItemKind::Union(d) => DeriveDecl::Union(d.as_ref().clone()),
-            _ => return,
-        };
-        self.pending_derives.push(PendingDerive {
-            mod_id,
-            attrs: item.attrs.clone(),
-            decl,
-            resolved_target: target,
-        });
     }
 
     pub(crate) fn synthesize_all_derived_impls(&mut self) {
         for pd in core::mem::take(&mut self.pending_derives) {
-            let header = Header::new(&pd.decl);
+            let GenericTypeKind::Adt(decl) = &pd.decl.kind else {
+                continue;
+            };
+            let header = Header::new(&pd.decl, decl);
             for (module, name, method) in DERIVABLE {
                 if has_derive(&pd.attrs, name) {
-                    self.derive_impl(&pd, &header, (module, name), method);
+                    self.derive_impl(&pd, decl, &header, (module, name), method);
                 }
             }
         }
@@ -1111,6 +1107,7 @@ impl Sema {
     fn derive_impl(
         &mut self,
         pd: &PendingDerive,
+        decl: &AdtDecl,
         original: &Header,
         (module, name): (&str, &str),
         method: Option<&str>,
@@ -1118,12 +1115,11 @@ impl Sema {
         let Some(trait_id) = self.core_trait_id(module, name) else {
             return;
         };
-        let decl = &pd.decl;
         let mut reject = |message: String| {
             let error = RustError::new(Phase::Sema, decl.span(), message);
             self.errors.push(error);
         };
-        let is_union = matches!(decl, DeriveDecl::Union(_));
+        let is_union = matches!(decl, AdtDecl::Union(_));
         // A `Copy` type without type parameters is cloned by copying it.
         let by_copy = is_union || has_derive(&pd.attrs, "Copy") && !original.has_type_params();
         let this = || {
@@ -1160,7 +1156,7 @@ impl Sema {
         let own = path(module, name);
         let header = match name {
             // The default variant of an enum has no fields.
-            "Default" if matches!(decl, DeriveDecl::Enum(_)) => original.bounded(&[]),
+            "Default" if matches!(decl, AdtDecl::Enum(_)) => original.bounded(&[]),
             "Clone" | "TrivialClone" if is_union => {
                 original.bounded(&[path("clone", "Clone"), path("marker", "Copy")])
             }
@@ -1217,7 +1213,7 @@ impl Sema {
             }
         });
         if name == "Clone" && by_copy {
-            self.derive_impl(pd, original, ("clone", "TrivialClone"), None);
+            self.derive_impl(pd, decl, original, ("clone", "TrivialClone"), None);
         }
         self.trait_impls.push(TraitImplTemplate {
             mod_id: pd.mod_id,

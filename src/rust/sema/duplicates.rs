@@ -66,7 +66,7 @@ fn repeated(name: &str, span: Span) -> RustError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::Target;
+    use crate::badc_codegen::target::Target;
     use crate::rust::sema::parse_library;
     use crate::rust::{LibrarySources, SourceMap};
 

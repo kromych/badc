@@ -5,7 +5,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::moves::{Moved, Moves, Path, Step, boxed, moved_parts, path};
 use crate::rust::ast::{BinOpKind, UnaryOp};
@@ -108,7 +108,7 @@ impl Sema {
             locals: core::mem::take(&mut f.locals),
             awaits: f.async_meta.is_some().then(Vec::new),
             moved,
-            values: HashMap::new(),
+            values: HashMap::default(),
             scopes: Vec::new(),
             extended: 0,
             depth: 0,

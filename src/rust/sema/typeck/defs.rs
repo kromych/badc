@@ -6,11 +6,11 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::super::constant::{ConstId, Queries};
 use super::super::generics::{
-    GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg,
+    AdtDecl, GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg,
 };
 use super::super::{ExternFnId, GlobalId, Sema, TraitId};
 use super::capture::Capture;
@@ -1136,9 +1136,9 @@ impl Sema {
             mod_id: decl.mod_id,
             generics: decl.generics.clone(),
             where_clause: match &decl.kind {
-                GenericTypeKind::Struct(d) => d.where_clause.clone(),
-                GenericTypeKind::Enum(d) => d.where_clause.clone(),
-                GenericTypeKind::Union(d) => d.where_clause.clone(),
+                GenericTypeKind::Adt(AdtDecl::Struct(d)) => d.where_clause.clone(),
+                GenericTypeKind::Adt(AdtDecl::Enum(d)) => d.where_clause.clone(),
+                GenericTypeKind::Adt(AdtDecl::Union(d)) => d.where_clause.clone(),
                 _ => Vec::new(),
             },
         };
@@ -1192,9 +1192,9 @@ impl Sema {
     fn declared_adt(&mut self, id: AdtId, decl: &GenericTypeTemplate) -> Res<AdtInfo> {
         let scope = self.decl_scope(id, decl)?;
         let kind = match &decl.kind {
-            GenericTypeKind::Struct(_) => AdtKind::Struct,
-            GenericTypeKind::Union(_) => AdtKind::Union,
-            GenericTypeKind::Enum(_) => AdtKind::Enum,
+            GenericTypeKind::Adt(AdtDecl::Struct(_)) => AdtKind::Struct,
+            GenericTypeKind::Adt(AdtDecl::Union(_)) => AdtKind::Union,
+            GenericTypeKind::Adt(AdtDecl::Enum(_)) => AdtKind::Enum,
             _ => return Err(no_item()),
         };
         let mut variants = Vec::new();

@@ -5,7 +5,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::super::lower::ObjectLayout;
 use super::super::{FnId, Sema, TraitId};
@@ -156,10 +156,10 @@ impl Sema {
     fn make_concrete(&mut self, ty: Ty) -> Res<Ty> {
         let kind = self.tys.kind(ty).clone();
         let mut replace = Replace::parts_of(&kind);
-        for (from, to) in &mut replace.types {
+        for (from, to) in replace.types.iter_mut() {
             *to = self.concrete(*from)?;
         }
-        for (from, to) in &mut replace.consts {
+        for (from, to) in replace.consts.iter_mut() {
             *to = self.evaluated(*from)?;
         }
         let ty = self.tys.fold_parts(ty, &mut replace);

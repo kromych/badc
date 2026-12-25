@@ -4,9 +4,9 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
-use super::super::generics::{GenericTypeId, GenericTypeKind};
+use super::super::generics::{AdtDecl, GenericTypeId, GenericTypeKind};
 use super::super::{CrateInfo, Sema, TraitId};
 use super::body::RevealOpaque;
 use super::defs::*;
@@ -167,12 +167,12 @@ impl<'a> Cx<'a> {
             krate: None,
             reveals: false,
             defining: Vec::new(),
-            closures: HashMap::new(),
+            closures: HashMap::default(),
             span: Span::DUMMY,
             open: Vec::new(),
             reached: usize::MAX,
-            holds_cache: HashMap::new(),
-            bounds_cache: HashMap::new(),
+            holds_cache: HashMap::default(),
+            bounds_cache: HashMap::default(),
         };
         let mut env = preds.to_vec();
         cx.elaborate(&mut env);
@@ -1337,7 +1337,7 @@ impl<'a> Cx<'a> {
         let kind = match self.kind(ty) {
             TyKind::Param(..) | TyKind::Proj(..) | TyKind::Opaque(..) => return Projected::Rigid,
             TyKind::Adt(id, _) => match self.sema.adt_decl(id) {
-                Ok(decl) if matches!(decl.kind, GenericTypeKind::Enum(_)) => {
+                Ok(decl) if matches!(decl.kind, GenericTypeKind::Adt(AdtDecl::Enum(_))) => {
                     decl.repr.int_tag.unwrap_or(IntKind::Isize)
                 }
                 _ => IntKind::U8,
@@ -1419,10 +1419,10 @@ impl<'a> Cx<'a> {
     fn normalize_parts(&mut self, ty: Ty, depth: u32) -> Ty {
         let kind = self.sema.tys.kind(ty).clone();
         let mut replace = Replace::parts_of(&kind);
-        for (from, to) in &mut replace.types {
+        for (from, to) in replace.types.iter_mut() {
             *to = self.normalize_at(*from, depth);
         }
-        for (from, to) in &mut replace.consts {
+        for (from, to) in replace.consts.iter_mut() {
             *to = self.normalize_const(*from);
         }
         self.sema.tys.fold_parts(ty, &mut replace)
@@ -1554,8 +1554,8 @@ impl Replace {
     /// Each part of `kind`, as its own replacement.
     pub fn parts_of(kind: &TyKind) -> Self {
         let mut out = Self {
-            types: HashMap::new(),
-            consts: HashMap::new(),
+            types: HashMap::default(),
+            consts: HashMap::default(),
         };
         all_parts(kind, &mut |part| match part {
             Arg::Ty(t) => _ = out.types.insert(t, t),

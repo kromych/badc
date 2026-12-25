@@ -4,9 +4,11 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::CallConv;
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ir::{
+    ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
+};
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::target::CallConv;
 use crate::rust::ast::BinOpKind;
 use crate::rust::hir::*;
 use crate::rust::span::Span;
@@ -46,7 +48,7 @@ pub(crate) fn lower_eq_helper(m: &mut ModuleIrGen<'_>, ty: TypeId, ent_pc: usize
         eq_stack: vec![ty],
         scopes: vec![Vec::new()],
         let_extend_scope: None,
-        addr_slot_origin: hashbrown::HashMap::new(),
+        addr_slot_origin: crate::hash::HashMap::default(),
         span: Span::DUMMY,
     };
     let res = ir.emit_structural_eq_addrs(la, ra, ty);

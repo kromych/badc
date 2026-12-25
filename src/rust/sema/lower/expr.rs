@@ -235,16 +235,6 @@ impl Lowerer<'_> {
             ExprKind::Index { .. } => return self.err(span, "an index is a place"),
             ExprKind::InlineAsm(a) => return self.inline_asm(a, span),
             ExprKind::NakedAsm(a) => HirExprKind::NakedAsm(Box::new(self.naked_asm(a, span)?)),
-            // TODO: the macro expands to a call that formats the message.
-            ExprKind::Panic(p) => {
-                let text = p.fmt.as_deref().unwrap_or("explicit panic");
-                let fmt = Some(text.replace('{', "{{").replace('}', "}}"));
-                let args = Vec::new();
-                HirExprKind::Panic(Box::new(HirPanic { fmt, args }))
-            }
-            ExprKind::FormatPrint(_) | ExprKind::FormatWrite(_) | ExprKind::AssertEq(_) => {
-                return self.err(span, "the macro is not expanded by its rules");
-            }
         };
         Ok(hir(kind, ty, span))
     }

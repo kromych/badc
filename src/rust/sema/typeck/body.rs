@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::{Deref, DerefMut};
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::super::GlobalId;
 use super::super::scope::ValueName;
@@ -295,7 +295,7 @@ pub(super) struct RevealOpaque {
 
 impl RevealOpaque {
     pub fn new(def: DefId, vars: Vec<Ty>) -> Self {
-        let memo = HashMap::new();
+        let memo = HashMap::default();
         Self { def, vars, memo }
     }
 }
@@ -470,16 +470,16 @@ impl Checker<'_> {
                 open.get_or_insert((*t, what));
             }
         };
-        for (k, t) in &mut out.exprs {
+        for (k, t) in out.exprs.iter_mut() {
             resolve(t, *k);
         }
-        for (k, t) in &mut out.pats {
+        for (k, t) in out.pats.iter_mut() {
             resolve(t, *k);
         }
-        for (k, ts) in &mut out.pointers {
+        for (k, ts) in out.pointers.iter_mut() {
             ts.iter_mut().for_each(|t| resolve(t, *k));
         }
-        for (k, (t, _)) in &mut out.offsets {
+        for (k, (t, _)) in out.offsets.iter_mut() {
             resolve(t, *k);
         }
         for l in &mut out.locals {

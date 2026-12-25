@@ -5,13 +5,14 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs};
-use crate::c5::ir::{
+use crate::badc_codegen::ir::{
     ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, AtomicRmwOp, BinOp, BlockId,
-    FpCastKind, FpMask, FpRegs, FunctionSsa, InstSrc, LoadKind, MemOrder, StoreKind, ValueId,
+    FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, MemOrder, StoreKind, ValueId,
 };
-use crate::c5::op::Intrinsic;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs};
 
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
@@ -65,7 +66,7 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) eq_stack: Vec<TypeId>,
     pub(super) scopes: Vec<Vec<i64>>,
     pub(super) let_extend_scope: Option<usize>,
-    pub(super) addr_slot_origin: hashbrown::HashMap<ValueId, i64>,
+    pub(super) addr_slot_origin: crate::hash::HashMap<ValueId, i64>,
     /// The place of the current expression.
     pub(super) span: Span,
 }
@@ -100,9 +101,6 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     if let Some(asm_text) = extract_naked_asm_block(&f.body) {
         let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
         b.set_name(f.symbol());
-        if !m.debug_info {
-            b.disable_src();
-        }
         let _ = b.inline_asm(
             alloc::boxed::Box::new(AsmBlock {
                 template: asm_text.as_bytes().to_vec(),
@@ -124,9 +122,6 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
     b.set_name(f.symbol());
-    if !m.debug_info {
-        b.disable_src();
-    }
     b.set_param_widths(abi.widths);
     for (i, ap) in abi.params.iter().enumerate() {
         if ap.is_fp {
@@ -266,7 +261,9 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             let ot = m.dwarf.object_type(&m.hir.types, loc.ty);
             let name = names::written(name);
             let mut v = ot.variable(ent_pc, name, slot, loc.is_param);
-            (v.decl_file, v.decl_line) = m.place(loc.span).unwrap_or_default();
+            if let Some((file, at)) = m.place(loc.span) {
+                (v.decl_file, v.decl_line) = (file, at.line);
+            }
             variables.push(v);
         }
         m.variables.append(&mut variables);
@@ -325,7 +322,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         eq_stack: Vec::new(),
         scopes: vec![Vec::new()],
         let_extend_scope: None,
-        addr_slot_origin: hashbrown::HashMap::new(),
+        addr_slot_origin: crate::hash::HashMap::default(),
         span: f.span,
     };
 
@@ -366,9 +363,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if !self.m.debug_info {
             return;
         }
-        if let Some((file, line)) = self.m.place(span) {
+        if let Some((file, at)) = self.m.place(span) {
             self.b.set_src(InstSrc {
-                line,
+                line: at.line,
+                col: at.col,
                 file,
                 offset: span.start,
             });
@@ -994,23 +992,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.terminated = true;
     }
 
-    /// Traps if the byte at `at` of the string at `ptr` continues a character.
-    fn check_char_boundary(&mut self, ptr: ValueId, len: ValueId, at: ValueId) {
-        let (bb_load, bb_ok) = (self.b.new_block(), self.b.new_block());
-        let inside = self.b.binop(BinOp::Ult, at, len);
-        self.b.branch_nonzero(inside, bb_load, bb_ok);
-        self.b.switch_to(bb_load);
-        let addr = self.b.binop(BinOp::Add, ptr, at);
-        let byte = self.b.load(addr, LoadKind::U8);
-        let top = self.b.binop_imm(BinOp::And, byte, 0xc0);
-        let continues = self.b.binop_imm(BinOp::Eq, top, 0x80);
-        self.trap_if_with(continues, |ir| {
-            ir.emit_trap_with_msg("string index is not on a character boundary");
-        });
-        self.b.jmp(bb_ok);
-        self.b.switch_to(bb_ok);
-    }
-
     /// Reports the failure `check`, which `args` describe, if `bad` is nonzero.
     pub(super) fn trap_if(&mut self, bad: ValueId, check: Check, args: &[ValueId]) {
         self.trap_if_with(bad, |ir| ir.fail(check, args));
@@ -1505,7 +1486,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 HirExprKind::CallExtern { callee, args } => {
                     if let AggDst::FreshSlot(slot) = d {
                         let ef = self.m.hir.extern_fns[callee.0 as usize].clone();
-                        if crate::c5::ir::returns_twice_fn_name(&ef.link_name) {
+                        if crate::badc_codegen::ir::returns_twice_fn_name(&ef.link_name) {
                             self.b.mark_returns_twice();
                         }
                         let abi = self.m.extern_fn_abis[callee].clone();
@@ -1994,7 +1975,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::CallExtern { callee, args } => {
                 let ef = self.m.hir.extern_fns[callee.0 as usize].clone();
-                if self.m.target == crate::c5::Target::WindowsAarch64 {
+                if self.m.target == crate::badc_codegen::target::Target::WindowsAarch64 {
                     if ef.link_name == "__c5_aarch64_setjmp" && args.len() == 1 {
                         let av = self.eval_expr(&args[0]);
                         if self.terminated {
@@ -2023,7 +2004,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         return IrVal::Void;
                     }
                 }
-                if crate::c5::ir::returns_twice_fn_name(&ef.link_name) {
+                if crate::badc_codegen::ir::returns_twice_fn_name(&ef.link_name) {
                     self.b.mark_returns_twice();
                 }
                 let abi = self.m.extern_fn_abis[callee].clone();
@@ -2202,69 +2183,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Index { .. } => {
                 let (addr, packed) = self.eval_lvalue_addr(expr);
                 self.load_irval_from_addr(addr, ty, packed)
-            }
-            HirExprKind::Slice {
-                base,
-                start,
-                end,
-                inclusive,
-            } => {
-                let (data_ptr, len_opt) = self.eval_seq_ptr_and_len(base);
-                let total_len = len_opt.unwrap_or_else(|| self.b.imm(0));
-                let s_val = match start {
-                    Some(se) => {
-                        let v = self.eval_expr(se);
-                        self.as_scalar(v, TY_USIZE)
-                    }
-                    None => self.b.imm(0),
-                };
-                let e_val = match end {
-                    Some(ee) => {
-                        let v = self.eval_expr(ee);
-                        let raw = self.as_scalar(v, TY_USIZE);
-                        if *inclusive {
-                            self.b.binop_imm(BinOp::Add, raw, 1)
-                        } else {
-                            raw
-                        }
-                    }
-                    None => total_len,
-                };
-                if self.m.runtime_checks {
-                    let bad1 = self.b.binop(BinOp::Ugt, s_val, e_val);
-                    let bad2 = self.b.binop(BinOp::Ugt, e_val, total_len);
-                    let mut bad = self.b.binop(BinOp::Or, bad1, bad2);
-                    if *inclusive && end.is_some() {
-                        // `..=usize::MAX` has no exclusive end.
-                        let wrapped = self.b.binop_imm(BinOp::Eq, e_val, 0);
-                        bad = self.b.binop(BinOp::Or, bad, wrapped);
-                    }
-                    self.trap_if_with(bad, |ir| {
-                        ir.emit_trap_with_msg("slice index out of bounds");
-                    });
-                    if self.types().is_str_ref(ty) {
-                        for (_, at) in [(start, s_val), (end, e_val)]
-                            .iter()
-                            .filter(|v| v.0.is_some())
-                        {
-                            self.check_char_boundary(data_ptr, total_len, *at);
-                        }
-                    }
-                }
-                let elem_ty = self.types().fat_ptr_elem(ty).unwrap_or(TY_U8);
-                let esz = self.types().size_of(elem_ty) as i64;
-                let byte_off = if esz == 1 {
-                    s_val
-                } else {
-                    self.b.binop_imm(BinOp::Mul, s_val, esz)
-                };
-                let new_ptr = self.b.binop(BinOp::Add, data_ptr, byte_off);
-                let new_len = self.b.binop(BinOp::Sub, e_val, s_val);
-                let addr = self.alloc_temp_addr(ty);
-                self.b.store(addr, new_ptr, StoreKind::I64);
-                let laddr = self.b.binop_imm(BinOp::Add, addr, 8);
-                self.b.store(laddr, new_len, StoreKind::I64);
-                IrVal::Addr(addr)
             }
             HirExprKind::ArrayToSlice { array_ptr, len } => {
                 let pv = self.eval_expr(array_ptr);
@@ -2559,72 +2477,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 asm.volatile,
                 asm.noreturn,
             ),
-            HirExprKind::FormatPrint(fp) => {
-                self.emit_format_print(fp.stderr, fp.newline, &fp.fmt, &fp.args);
-                IrVal::Void
-            }
-            HirExprKind::Panic(p) => {
-                let HirPanic { fmt, args } = p.as_ref();
-                if self.m.freestanding || self.m.hir.panic_handler.is_some() {
-                    self.emit_freestanding_panic(fmt.as_deref().unwrap_or("panicked"));
-                    return IrVal::Void;
-                }
-                if let Some(fstr) = fmt {
-                    self.emit_write_stderr_bytes(b"panicked: ");
-                    self.emit_format_print(true, true, fstr, args);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                } else {
-                    self.emit_write_stderr_bytes(b"panicked\n");
-                }
-                if let Some(pc) = self.m.try_unwind_ent_pc {
-                    let _ = self
-                        .b
-                        .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
-                }
-                let abort_bind = self.m.ensure_c_binding("abort");
-                let _ = self
-                    .b
-                    .call_ext(abort_bind, Vec::new(), FpMask::EMPTY, false);
-                let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-                self.b.unreachable();
-                self.terminated = true;
-                IrVal::Void
-            }
-            HirExprKind::AssertEq(ae) => {
-                let HirAssertEq {
-                    is_ne,
-                    lhs,
-                    rhs,
-                    msg,
-                } = ae.as_ref();
-                let lv = self.eval_expr(lhs);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                let rv = self.eval_expr(rhs);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                let eq = self.emit_structural_eq(lv, rv, lhs.ty);
-                let bb_ok = self.b.new_block();
-                let bb_fail = self.b.new_block();
-                self.b.expect(Some(true));
-                if *is_ne {
-                    self.b.branch_zero(eq, bb_ok, bb_fail);
-                } else {
-                    self.b.branch_nonzero(eq, bb_ok, bb_fail);
-                }
-                self.b.switch_to(bb_fail);
-                let text = msg.as_deref().unwrap_or(if *is_ne {
-                    "assertion `left != right` failed"
-                } else {
-                    "assertion `left == right` failed"
-                });
-                self.emit_trap_with_msg(text);
-                self.terminated = false;
-                self.b.switch_to(bb_ok);
+            HirExprKind::Panic(message) => {
+                self.emit_trap_with_msg(message);
                 IrVal::Void
             }
             HirExprKind::Let(_) => self.eval_condition(expr),

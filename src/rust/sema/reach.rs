@@ -230,7 +230,7 @@ impl Sema {
             queue: Vec::new(),
         };
         let origin = |span: Span| sema.sources.origin(span);
-        let mut lowered = HashMap::with_capacity(sema.completed_hir_fns.len());
+        let mut lowered = HashMap::default();
         for f in sema.completed_hir_fns.iter() {
             lowered.insert(f.id, f);
             let is_root = roots == Roots::Lowered

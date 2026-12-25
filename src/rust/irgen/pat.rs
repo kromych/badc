@@ -4,9 +4,9 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::CallConv;
-use crate::c5::ir::{BinOp, BlockId, FpCastKind, LoadKind, StoreKind, ValueId};
-use crate::c5::op::Intrinsic;
+use crate::badc_codegen::ir::{BinOp, BlockId, FpCastKind, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::target::CallConv;
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
 use crate::rust::types::*;

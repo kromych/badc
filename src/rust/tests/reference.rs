@@ -65,6 +65,10 @@ pub(super) fn check(src: &str, target: Option<Target>, flags: &[&str]) -> Result
         Target::LinuxAarch64 => "aarch64-unknown-linux-gnu",
         Target::WindowsX64 => "x86_64-pc-windows-msvc",
         Target::WindowsAarch64 => "aarch64-pc-windows-msvc",
+        Target::Wasm32 => "wasm32-unknown-unknown",
+        Target::Wasm32Wasi => "wasm32-wasip1",
+        Target::Wasm64 => "wasm64-unknown-unknown",
+        Target::Wasm64Wasi => "wasm64-wasip1",
     });
     let mut all = vec!["--emit=metadata"];
     all.extend(triple.iter().flat_map(|triple| ["--target", triple]));

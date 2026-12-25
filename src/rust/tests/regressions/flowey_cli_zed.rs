@@ -1506,9 +1506,8 @@ fn status() -> i32 {
 "#;
     run_rust_both(src, 0);
 
-    // Cross-target Windows check: `snprintf` and `printf` stay unbound external
-    // symbols (satisfied from `libc/lib/printf_ext.c` -> `ucrtbase.dll`) rather
-    // than binding directly to `msvcrt.dll`, and `fmaf` binds to `ucrtbase.dll`.
+    // On Windows no DLL provides the formatted output functions as such, and `fmaf` is one of
+    // those that the link takes from the bundled C library.
     let win_src = r#"
 unsafe extern "C" {
     fn fmaf(a: f32, b: f32, c: f32) -> f32;
@@ -1543,24 +1542,11 @@ fn main() {
                     );
                 }
             }
+            // The library offers its own definition to the link.
+            let mut open = prog.extern_function_imports.iter();
             assert!(
-                prog.dylibs.iter().any(|d| d.path.contains("ucrtbase")
-                    && d.bindings.iter().any(|b| b.real_symbol == "fmaf")),
-                "{target:?}: expected fmaf bound to ucrtbase"
-            );
-            // The library formats without the C functions.
-            continue;
-            assert!(
-                prog.extern_function_imports
-                    .iter()
-                    .any(|(_, n)| n == "snprintf"),
-                "{target:?}: expected unbound external snprintf for printf_ext.c"
-            );
-            assert!(
-                prog.extern_function_imports
-                    .iter()
-                    .any(|(_, n)| n == "printf"),
-                "{target:?}: expected unbound external printf for printf_ext.c"
+                open.any(|(_, name)| name == "fmaf"),
+                "{target:?}: `fmaf` is not left to the link"
             );
             let mut nopts = NativeOptions::new().with_optimize();
             nopts.output_kind = OutputKind::Relocatable;

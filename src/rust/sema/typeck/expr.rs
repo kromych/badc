@@ -318,45 +318,6 @@ impl Checker<'_> {
                 self.diverges = false;
                 Ok(target)
             }
-            ExprKind::FormatPrint(f) => {
-                self.exprs(&f.args)?;
-                Ok(self.sema.tys.unit)
-            }
-            ExprKind::FormatWrite(f) => {
-                let target = self.expr(&f.target, Expect::None)?;
-                self.exprs(&f.args)?;
-                if !f.is_method {
-                    let unit = self.sema.tys.unit;
-                    let error = self.core_adt("fmt", "Error")?;
-                    let result = self.core_adt("result", "Result")?;
-                    let tys = &mut self.sema.tys;
-                    let error = tys.adt(error, Vec::new());
-                    return Ok(tys.adt(result, alloc::vec![Arg::Ty(unit), Arg::Ty(error)]));
-                }
-                let Some((found, adjust, _)) = self.find_method(target, "write_fmt")? else {
-                    let t = self.show(target);
-                    return self.err(alloc::format!("no method `write_fmt` for `{t}`"));
-                };
-                let def = found.def;
-                self.complete_assoc(def, &found.args, &[])?;
-                let info = self.sema.def_info(def)?;
-                let (_, ret) = self.instantiate_sig(&info.sig, &found.args);
-                let args = found.args.into();
-                self.out.callees.insert(key, Callee { def, args, adjust });
-                Ok(ret)
-            }
-            ExprKind::Panic(p) => {
-                self.exprs(&p.args)?;
-                Ok(self.sema.tys.never)
-            }
-            ExprKind::AssertEq(a) => {
-                let l = self.expr(&a.lhs, Expect::None)?;
-                let r = self.expr(&a.rhs, Expect::None)?;
-                let (l, r) = (self.value_ty(l), self.value_ty(r));
-                let ret = self.operator(BinOpKind::Eq, l, r, false)?;
-                self.builtin_operator(BinOpKind::Eq, l, r, ret, false)?;
-                Ok(self.sema.tys.unit)
-            }
             ExprKind::OffsetOf { ty, fields } => {
                 let of = self.lower_ty(ty)?;
                 let path = self.field_path(of, fields)?;
@@ -375,13 +336,6 @@ impl Checker<'_> {
                 })
             }
         }
-    }
-
-    fn exprs(&mut self, es: &[Expr]) -> Res<()> {
-        for e in es {
-            self.expr(e, Expect::None)?;
-        }
-        Ok(())
     }
 
     /// The type of the variable that would hold a value of type `ty`: a diverging expression

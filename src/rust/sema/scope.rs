@@ -3,7 +3,7 @@
 //! A module has a table of names for each namespace. A name is declared there, imported by its
 //! name, or provided by glob imports, whose names give way to the others.
 
-use hashbrown::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 use super::constant::ConstId;
 use super::typeck::defs::Def;
@@ -117,8 +117,8 @@ impl Space for TypeName {
             TypeName::Module(m) if sema.modules[m].parent.is_none() => "crate",
             TypeName::Module(_) => "module",
             TypeName::Adt(id) => match sema.adt_decl(id).as_ref().map(|d| &d.kind) {
-                Ok(GenericTypeKind::Enum(_)) => "enum",
-                Ok(GenericTypeKind::Union(_)) => "union",
+                Ok(GenericTypeKind::Adt(AdtDecl::Enum(_))) => "enum",
+                Ok(GenericTypeKind::Adt(AdtDecl::Union(_))) => "union",
                 _ => "struct",
             },
             TypeName::Alias(_) => "type alias",
@@ -151,7 +151,7 @@ impl Space for ValueName {
     fn kind(self, sema: &Sema) -> &'static str {
         let is_tuple = |id| {
             let decl = sema.adt_decl(id);
-            decl.is_ok_and(|d| matches!(&d.kind, GenericTypeKind::Struct(s) if matches!(s.kind, StructKind::Tuple(_))))
+            decl.is_ok_and(|d| matches!(&d.kind, GenericTypeKind::Adt(AdtDecl::Struct(s)) if matches!(s.kind, StructKind::Tuple(_))))
         };
         match self {
             ValueName::Const(_) => "constant",
@@ -328,7 +328,7 @@ impl Sema {
         let Ok(decl) = self.adt_decl(id) else {
             return;
         };
-        let GenericTypeKind::Struct(s) = &decl.kind else {
+        let GenericTypeKind::Adt(AdtDecl::Struct(s)) = &decl.kind else {
             return;
         };
         let fields = match &s.kind {
@@ -580,7 +580,7 @@ impl Sema {
             Ok(decl) => decl,
             Err(_) => return Vec::new(),
         };
-        let GenericTypeKind::Enum(e) = &decl.kind else {
+        let GenericTypeKind::Adt(AdtDecl::Enum(e)) = &decl.kind else {
             return Vec::new();
         };
         let variants = e.variants.iter();

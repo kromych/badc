@@ -7,7 +7,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::super::TraitId;
 use super::super::constant::ExprId;
@@ -186,9 +186,9 @@ impl TyTable {
         let none = Ty(0);
         let mut t = Self {
             entries: Vec::new(),
-            ids: HashMap::new(),
+            ids: HashMap::default(),
             names: Vec::new(),
-            name_ids: HashMap::new(),
+            name_ids: HashMap::default(),
             unit: none,
             never: none,
             bool: none,
@@ -401,12 +401,12 @@ impl TyTable {
     }
 
     pub fn subst(&mut self, ty: Ty, args: &[Arg]) -> Ty {
-        let memo = HashMap::new();
+        let memo = HashMap::default();
         self.fold(ty, &mut Subst { args, memo })
     }
 
     pub fn subst_args(&mut self, list: &[Arg], args: &[Arg]) -> Vec<Arg> {
-        let memo = HashMap::new();
+        let memo = HashMap::default();
         self.fold_args(list, &mut Subst { args, memo })
     }
 }
@@ -501,7 +501,7 @@ impl Pred {
     }
 
     pub fn subst(&self, table: &mut TyTable, args: &[Arg]) -> Pred {
-        let memo = HashMap::new();
+        let memo = HashMap::default();
         self.fold(table, &mut Subst { args, memo })
     }
 }

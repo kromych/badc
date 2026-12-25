@@ -1,6 +1,6 @@
 //! The functions with the attribute `rustc_intrinsic`, which the compiler expands at the call.
 
-use super::super::generics::GenericTypeKind;
+use super::super::generics::{AdtDecl, GenericTypeKind};
 use super::*;
 
 impl Lowerer<'_> {
@@ -57,7 +57,7 @@ impl Lowerer<'_> {
             "variant_count" => {
                 let decl = self.sema.declaration(ty);
                 let variants = decl.map_or(0, |d| match &d.kind {
-                    GenericTypeKind::Enum(e) => e.variants.len(),
+                    GenericTypeKind::Adt(AdtDecl::Enum(e)) => e.variants.len(),
                     _ => 0,
                 });
                 HirExprKind::IntLit(variants as i128)

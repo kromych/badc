@@ -1,7 +1,7 @@
 //! 128-bit integer SSA lowering (`i128` and `u128`) as `(lo, hi)` 64-bit pairs.
 
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{BinOp, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ssa::build::SsaBuilder;
 
 pub(crate) fn load_i128(b: &mut SsaBuilder, addr: ValueId) -> (ValueId, ValueId) {
     let lo = b.load(addr, LoadKind::I64);

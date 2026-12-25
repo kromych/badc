@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::ty::*;
 
@@ -172,7 +172,7 @@ impl Infer {
             infer: self,
             types: Vec::new(),
             consts: Vec::new(),
-            memo: HashMap::new(),
+            memo: HashMap::default(),
         };
         tys.fold_args(args, &mut f)
     }
@@ -267,17 +267,17 @@ impl Infer {
 
     /// `ty` with every variable replaced that has a type.
     pub fn resolve(&self, tys: &mut TyTable, ty: Ty) -> Ty {
-        let memo = HashMap::new();
+        let memo = HashMap::default();
         tys.fold(ty, &mut Resolve { infer: self, memo })
     }
 
     pub fn resolve_args(&self, tys: &mut TyTable, args: &[Arg]) -> Vec<Arg> {
-        let memo = HashMap::new();
+        let memo = HashMap::default();
         tys.fold_args(args, &mut Resolve { infer: self, memo })
     }
 
     pub fn resolve_pred(&self, tys: &mut TyTable, p: &Pred) -> Pred {
-        let memo = HashMap::new();
+        let memo = HashMap::default();
         p.fold(tys, &mut Resolve { infer: self, memo })
     }
 

@@ -1460,7 +1460,20 @@ impl Sema {
             src
         };
         let (d, s) = (self.types.type_name(dst), self.types.type_name(src));
-        self.err(file, span, format!("expected type `{d}`, found `{s}`"));
+        let msg = format!("expected type `{d}`, found `{s}`");
+        let note = |ty| {
+            let kind = match self.types.get(ty) {
+                TypeKind::Struct(_) => "struct",
+                TypeKind::Enum(_) => "enum",
+                TypeKind::Union(_) => "union",
+                TypeKind::Opaque { .. } => "opaque",
+                _ => return None,
+            };
+            Some((ty, None, format!("{kind} declared here")))
+        };
+        // Zig points at the value's declaration before the expected type's.
+        let notes = [note(src), note(dst)].into_iter().flatten();
+        self.err_with_decl_notes(file, span, &msg, notes);
     }
 
     pub fn is_non_slice_ptr(&self, t: TypeId) -> bool {

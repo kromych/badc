@@ -39,6 +39,31 @@ fn config() -> SemaConfig {
 }
 
 #[test]
+fn failed_container_coercions_note_the_source_and_destination_declarations() {
+    for (kind, body, value) in [
+        ("enum", "{ a }", ".a"),
+        ("struct", "{ n: u8 }", ".{ .n = 5 }"),
+        ("union", "{ n: u8 }", ".{ .n = 5 }"),
+        ("opaque", "{}", "undefined"),
+    ] {
+        let src = format!(
+            "const E = {kind} {body};\nconst F = {kind} {body};\n\
+             pub fn main() void {{ const v: F = {value}; const e: E = v; _ = e; }}"
+        );
+        let errs = analyze_source(&src).expect_err(&src);
+        let e = &errs[0];
+        assert_eq!(e.message, "expected type `main.E`, found `main.F`");
+        assert_eq!(e.notes.len(), 2, "{e:?}");
+        let starts = [src.rfind(kind).unwrap(), src.find(kind).unwrap()];
+        for (note, start) in e.notes.iter().zip(starts) {
+            assert_eq!(note.file.as_deref(), Some("main.zig"));
+            assert_eq!(note.span.start as usize, start);
+            assert_eq!(note.message, format!("{kind} declared here"));
+        }
+    }
+}
+
+#[test]
 fn slicing_a_non_array_names_the_operand_type() {
     for (src, ty) in [
         (

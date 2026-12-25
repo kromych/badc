@@ -354,7 +354,7 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
         let suf = &self.src[suf_start..self.pos];
-        if is_float || matches!(suf, "f" | "F" | "f32" | "f64" | "d" | "D") {
+        if is_float || matches!(suf, "f" | "F" | "d" | "D") {
             let clean: String = self.src[digit_start..num_end]
                 .chars()
                 .filter(|&c| c != '_')
@@ -363,15 +363,7 @@ impl<'a> Lexer<'a> {
                 self.err(start, format!("invalid floating-point literal `{clean}`"));
                 0.0
             });
-            let fsuf = match suf {
-                "" => FloatSuffix::None,
-                "f" | "F" | "f32" => FloatSuffix::F32,
-                "f64" | "d" | "D" => FloatSuffix::F64,
-                _ => {
-                    self.err(start, format!("unknown float suffix `{suf}`"));
-                    FloatSuffix::None
-                }
-            };
+            let fsuf = self.parse_float_suffix(start, suf);
             if !val.is_finite() || (fsuf == FloatSuffix::F32 && !(val as f32).is_finite()) {
                 self.err(start, "The float value is out of range.");
             }
@@ -469,15 +461,7 @@ impl<'a> Lexer<'a> {
             while !self.eof() && is_ident_continue(self.peek()) {
                 self.pos += 1;
             }
-            let fsuf = match &self.src[ss..self.pos] {
-                "" => FloatSuffix::None,
-                "f" | "F" | "f32" => FloatSuffix::F32,
-                "f64" | "d" | "D" => FloatSuffix::F64,
-                other => {
-                    self.err(start, format!("unknown hex float suffix `{other}`"));
-                    FloatSuffix::None
-                }
-            };
+            let fsuf = self.parse_float_suffix(start, &self.src[ss..self.pos]);
             let val = parse_hex_float(&self.src[dig_start..frac_end], exp);
             if !val.is_finite() || (fsuf == FloatSuffix::F32 && !(val as f32).is_finite()) {
                 self.err(start, "The float value is out of range.");
@@ -543,26 +527,28 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn parse_int_suffix(&mut self, start: u32, suf: &str) -> IntSuffix {
+    fn parse_float_suffix(&mut self, start: u32, suf: &str) -> FloatSuffix {
         match suf {
-            "" => IntSuffix::None,
-            "i8" => IntSuffix::I8,
-            "u8" => IntSuffix::U8,
-            "i16" => IntSuffix::I16,
-            "u16" => IntSuffix::U16,
-            "i32" => IntSuffix::I32,
-            "u32" => IntSuffix::U32,
-            "i64" => IntSuffix::I64,
-            "u64" => IntSuffix::U64,
-            "i128" => IntSuffix::I128,
-            "u128" => IntSuffix::U128,
-            "u" | "U" => IntSuffix::Unsigned,
-            "l" | "L" => IntSuffix::SignedLong,
-            "ll" | "LL" => IntSuffix::I128,
-            "ul" | "UL" | "lu" | "LU" => IntSuffix::UnsignedLong,
-            "ull" | "ULL" | "llu" | "LLU" => IntSuffix::U128,
+            "" => FloatSuffix::None,
+            "f" | "F" => FloatSuffix::F32,
+            "d" | "D" => FloatSuffix::F64,
             _ => {
-                self.err(start, format!("unknown integer suffix `{suf}`"));
+                self.err(start, "This doesn't seem to be a valid literal.");
+                FloatSuffix::None
+            }
+        }
+    }
+
+    fn parse_int_suffix(&mut self, start: u32, suf: &str) -> IntSuffix {
+        match suf.as_bytes() {
+            [] => IntSuffix::None,
+            [b'u' | b'U'] => IntSuffix::Unsigned,
+            [b'l' | b'L'] => IntSuffix::SignedLong,
+            [b'l' | b'L', b'l' | b'L'] => IntSuffix::I128,
+            [b'u' | b'U', b'l' | b'L'] => IntSuffix::UnsignedLong,
+            [b'u' | b'U', b'l' | b'L', b'l' | b'L'] => IntSuffix::U128,
+            _ => {
+                self.err(start, "This doesn't seem to be a valid literal.");
                 IntSuffix::None
             }
         }

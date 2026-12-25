@@ -12,7 +12,7 @@ fn lexer_comments_literals_and_ident_classes() {
         /* outer /* nested */ still outer */
         <* doc comment *>
         module demo::sub;
-        const int MAX_VAL = 1_000u64;
+        const int MAX_VAL = 1_000ul;
         struct Point { double x; }
         fn int main() {
             String raw = `hello\nworld`;
@@ -66,6 +66,60 @@ fn lexer_comments_literals_and_ident_classes() {
         toks.iter()
             .any(|t| matches!(&t.kind, TokenKind::StringLit(b) if b == br"hello\nworld"))
     );
+}
+
+#[test]
+fn literal_suffixes_use_letters_and_put_unsigned_first() {
+    use crate::c3::token::{FloatSuffix, IntSuffix};
+    for (suf, expected) in [
+        ("l", IntSuffix::SignedLong),
+        ("Ll", IntSuffix::I128),
+        ("u", IntSuffix::Unsigned),
+        ("uL", IntSuffix::UnsignedLong),
+        ("UlL", IntSuffix::U128),
+    ] {
+        for prefix in ["1", "0x1", "0o1", "0b1"] {
+            let literal = format!("{prefix}{suf}");
+            assert_eq!(
+                lex(&literal).unwrap()[0].kind,
+                TokenKind::IntLit(1, expected)
+            );
+        }
+    }
+    for (literal, expected) in [
+        ("1.0f", FloatSuffix::F32),
+        ("1D", FloatSuffix::F64),
+        ("0x1p0F", FloatSuffix::F32),
+        ("0x1p0d", FloatSuffix::F64),
+    ] {
+        assert_eq!(
+            lex(literal).unwrap()[0].kind,
+            TokenKind::FloatLit(1.0, expected)
+        );
+    }
+    for literal in [
+        "1u8", "1i8", "1u16", "1i32", "1u32", "1u64", "1i128", "1lu", "1llu", "0x1u32", "0b1i8",
+        "0o1u64", "1f32", "1.0f32", "1.0f64", "0x1p0f64",
+    ] {
+        let errors = lex(literal).expect_err(literal);
+        assert_eq!(
+            errors[0].message,
+            "This doesn't seem to be a valid literal."
+        );
+        assert_eq!(errors[0].span, span::Span::new(0, literal.len() as u32));
+    }
+}
+
+#[test]
+fn type_queries_use_the_capitalized_typeof_keyword() {
+    let errs = analyze("fn void f(int x) { $typeof(x) a = 2; }").expect_err("lowercase type");
+    assert!(errs[0].message.contains("expected `;`"), "{errs:?}");
+    let errs = analyze("fn void f() { int a = $sizeof(int); }").expect_err("unknown query");
+    assert!(
+        errs[0].message.contains("'$sizeof' could not be found"),
+        "{errs:?}"
+    );
+    analyze("fn void f(int x) { $Typeof(x) a = 2; }").expect("capitalized type");
 }
 
 #[test]

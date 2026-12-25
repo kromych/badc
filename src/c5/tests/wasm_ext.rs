@@ -126,6 +126,64 @@ fn wasm_object_checks_local_indices_before_tracing_relocations() {
 }
 
 #[test]
+fn wasm_gc_traces_individual_data_objects_and_their_relocations() {
+    let lib = "
+        static const unsigned table[4] __attribute__((aligned(64))) = {0x11223344, 42, 0x99aabbcc, 17};
+        static const unsigned dead_table[4] = {0xabcdef01, 0xabcdef02, 0xabcdef03, 0xabcdef04};
+        static const unsigned retained __attribute__((used)) = 0x1a2b3c4d;
+        static const unsigned *volatile past = table + 4;
+        unsigned read_table(int i) {
+            return past[-1] == 17 && !((unsigned long)table % 64) ? table[i & 3] : 0;
+        }
+        unsigned read_unused(int i) { return dead_table[i & 3]; }";
+    let main = "unsigned read_table(int); int main(void) { return read_table(1) != 42; }";
+    let mut runner = NodeWorker::spawn();
+    let contains = |bytes: &[u8], word: u32| bytes.windows(4).any(|w| w == word.to_le_bytes());
+    for target in [Target::Wasm32, Target::Wasm64] {
+        for optimize in [false, true] {
+            let object = |src, name| {
+                let emitted = compile_emit_wasm(
+                    src,
+                    target,
+                    OutputKind::Relocatable,
+                    WasmExtFlags {
+                        optimize,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                parse_wasm_object(&emitted.image, name).unwrap()
+            };
+            let objects = vec![object(main, "main.o"), object(lib, "lib.o")];
+            for gc_sections in [false, true] {
+                let wasm = link_wasm_objects(
+                    objects.clone(),
+                    &WasmLinkOptions {
+                        target,
+                        gc_sections,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    contains(&wasm, 0xabcdef01),
+                    !gc_sections,
+                    "{target:?} opt={optimize}"
+                );
+                assert!(contains(&wasm, 0x11223344), "the referenced data is live");
+                assert!(contains(&wasm, 0x1a2b3c4d), "a local used object is a root");
+                if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&wasm)) {
+                    assert_eq!(
+                        runner.call_main(&wasm, target.is_wasm64(), &["gc"]),
+                        CallResult::Ok(0)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn wasm_omits_zero_runs_only_in_fresh_memory() {
     let src = "
         static volatile unsigned char a[131072] = { [16384] = 17, [98304] = 25 };

@@ -2055,8 +2055,9 @@ fn for_control_variables_belong_to_the_enclosing_block() {
             };
             analyze_unit(&parse_with_options(&src, opts).expect(decl))
         };
+        let global = "VAR i: INTEGER; PROCEDURE P; BEGIN FOR i := 1 TO 2 DO END END P;";
+        assert_eq!(check(global).is_ok(), dialect.gm2(), "{dialect:?}");
         for decl in [
-            "VAR i: INTEGER; PROCEDURE P; BEGIN FOR i := 1 TO 2 DO END END P;",
             "PROCEDURE P(VAR i: INTEGER); BEGIN FOR i := 1 TO 2 DO END END P;",
             "PROCEDURE P; VAR i: INTEGER; PROCEDURE Q; BEGIN FOR i := 1 TO 2 DO END END Q; END P;",
             "VAR r: RECORD i: INTEGER END; BEGIN WITH r DO FOR i := 1 TO 2 DO END END",

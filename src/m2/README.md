@@ -511,6 +511,10 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
 - `FLOATS(x)` and `FLOATL(x)` convert an ordinal or real operand to
   `SHORTREAL` and `LONGREAL`, respectively. The same target precision
   applies in constant expressions and at run time.
+- A procedure can use a global variable as its `FOR` counter. For a
+  whole-number counter, the `TO` bound and `BY` step must also be usable
+  in a comparison and addition with the counter. For example, an `INTEGER`
+  counter can start at a `CARDINAL` value but cannot end at one.
 - Under `gm2-iso`, the relations `<`, `<=`, `>`, `>=` of two `ADDRESS`
   values, unsigned, and their difference `a - b`, an `ADDRESS`; the other
   `ADDRESS` arithmetic stays rejected, as in GNU Modula-2's ISO mode.

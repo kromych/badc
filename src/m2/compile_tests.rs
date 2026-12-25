@@ -5090,6 +5090,43 @@ END RangeConst.
     }
 }
 
+#[test]
+fn gm2_for_bound_and_step_use_expression_compatibility() {
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        run_all_backends_in(
+            dialect,
+            "MODULE Bounds;
+             TYPE Digit = [0..9];
+             VAR i, n: INTEGER; c: CARDINAL; d: Digit;
+             PROCEDURE Count;
+             BEGIN FOR i := c TO 4 BY 1 DO INC(n) END END Count;
+             BEGIN
+               c := 2; n := 0;
+               Count;
+               FOR d := 0 TO c BY CARDINAL(1) DO INC(n) END;
+               FOR c := 2 TO 0 BY -1 DO INC(n) END;
+               HALT(n)
+             END Bounds.",
+            9,
+        );
+        for (bound, role) in [
+            ("c", "TO bound"),
+            ("l", "TO bound"),
+            ("10 BY stride", "BY step"),
+        ] {
+            let src = alloc::format!(
+                "MODULE Bounds;
+                 CONST stride = CARDINAL(1);
+                 VAR i: INTEGER; c: CARDINAL; l: LONGINT;
+                 BEGIN FOR i := 0 TO {bound} DO END END Bounds."
+            );
+            let opts = CompileOptions::default().with_dialect(dialect);
+            let errors = compile_with_options(&src, opts).expect_err(bound);
+            assert!(errors[0].message.contains(role), "{errors:?}");
+        }
+    }
+}
+
 /// Under the gm2 dialects an operation on subranges declared without a host
 /// type and whole-number literals computes in LONGINT, or LONGCARD when only
 /// that holds the operands' ranges, and its result stays unhosted; such a
@@ -5209,7 +5246,7 @@ MODULE Sweep;
 FROM SYSTEM IMPORT BYTE;
 TYPE Sec = [0..59];
 VAR
-  s: Sec; c: CARDINAL; n1, n2: LONGINT; r1, r2, k: INTEGER; score: INTEGER;
+  s: Sec; c: CARDINAL; n1, n2, k: LONGINT; r1, r2: INTEGER; score: INTEGER;
 
 PROCEDURE Bytes(a: ARRAY OF BYTE): CARDINAL;
 BEGIN

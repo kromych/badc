@@ -779,6 +779,8 @@ pim/fail expression.mod
 pim/fail expression2.mod
 pim/fail expression3.mod
 pim/fail foovaltype.mod
+pim/fail forloop.mod
+pim/fail forloopby.mod
 pim/fail func.mod
 pim/fail good.mod
 pim/fail highice.mod

@@ -797,8 +797,38 @@ impl Sema {
         1
     }
 
+    /// FOR starts with an assignment. GNU Modula-2 checks the upper bound
+    /// and increment as operands of a comparison and an addition, before
+    /// either can be converted by assignment to the counter.
+    pub(super) fn check_for_operand(
+        &mut self,
+        counter: M2TypeId,
+        operand: M2TypeId,
+        span: Span,
+        role: &str,
+    ) {
+        if self.dialect.gm2()
+            && self.types.is_integer(counter)
+            && self.types.is_integer(operand)
+            && !self.is_unhosted(counter)
+            && !self.is_unhosted(operand)
+            && self.types.common_numeric(counter, operand).is_none()
+        {
+            self.error(
+                ErrorKind::Type,
+                span,
+                format!("FOR {role} is not expression-compatible with the control variable"),
+            );
+        }
+    }
+
     /// A FOR statement's step, a whole-number constant (PIM4 9.8).
-    pub(super) fn for_step(&mut self, unit: &CompilationUnit, id: ExprId) -> Option<i128> {
+    pub(super) fn for_step(
+        &mut self,
+        unit: &CompilationUnit,
+        id: ExprId,
+        counter: M2TypeId,
+    ) -> Option<i128> {
         let (v, ty) = self.const_value(unit, id);
         if ty != self.types.ty_error && !self.types.is_integer(ty) {
             self.error(
@@ -808,6 +838,7 @@ impl Sema {
             );
             return None;
         }
+        self.check_for_operand(counter, ty, unit.expr(id).span, "BY step");
         self.ordinal_of(&v, ty, unit.expr(id).span)
     }
 

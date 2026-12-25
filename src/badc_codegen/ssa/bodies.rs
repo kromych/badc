@@ -116,6 +116,56 @@ impl core::ops::DerefMut for Bodies {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SsaBodies(pub(crate) Vec<FunctionSsa>);
 
+/// A prebuilt direct call carries an entry pc or a flat library index.
+/// Resolve the names once, before any pass can reuse the caller's slots.
+fn mark_returns_twice(program: &Program, funcs: &mut [FunctionSsa]) {
+    use crate::badc_codegen::ir::returns_twice_fn_name;
+    use crate::badc_codegen::symbol::SymbolClass;
+
+    let mut entries: BTreeSet<_> = program
+        .extern_function_imports
+        .iter()
+        .filter(|(_, name)| returns_twice_fn_name(name))
+        .map(|&(pc, _)| pc)
+        .collect();
+    let mut bindings: BTreeSet<_> = program
+        .dylibs
+        .iter()
+        .flat_map(|lib| &lib.bindings)
+        .enumerate()
+        .filter(|(_, b)| {
+            !b.is_data
+                && (returns_twice_fn_name(&b.local_name) || returns_twice_fn_name(&b.real_symbol))
+        })
+        .map(|(i, _)| i as i64)
+        .collect();
+    for s in &program.symbols {
+        if s.is_returns_twice_callee() {
+            if s.is_fun_entity() && s.val > 0 {
+                entries.insert(s.val as usize);
+            } else if s.class == SymbolClass::Sys as i64 {
+                bindings.insert(s.val);
+            }
+        }
+    }
+    for f in funcs {
+        f.has_returns_twice_call |= f.extern_call_refs.iter().any(|&(_, sym)| {
+            program
+                .symbols
+                .get(sym as usize)
+                .is_some_and(Symbol::is_returns_twice_callee)
+        });
+        if f.has_returns_twice_call || (entries.is_empty() && bindings.is_empty()) {
+            continue;
+        }
+        f.has_returns_twice_call = f.insts.iter().any(|inst| match inst {
+            Inst::Call { target_pc, .. } => entries.contains(target_pc),
+            Inst::CallExt { binding_idx, .. } => bindings.contains(binding_idx),
+            _ => false,
+        });
+    }
+}
+
 impl DataOffsets for SsaBodies {
     fn remap_data_offsets(&mut self, r: &dyn DataRemap) {
         for f in &mut self.0 {
@@ -148,7 +198,7 @@ impl FunctionBodies for SsaBodies {
 
     fn lower(
         &self,
-        _: &Program,
+        program: &Program,
         _: BodyOptions,
         reachable: &BTreeSet<usize>,
     ) -> (Vec<FunctionSsa>, Vec<(usize, C5Error)>) {
@@ -158,6 +208,7 @@ impl FunctionBodies for SsaBodies {
             .cloned()
             .collect();
         out.sort_by_key(|f| f.ent_pc);
+        mark_returns_twice(program, &mut out);
         (out, Vec::new())
     }
 

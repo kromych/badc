@@ -1629,3 +1629,29 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         _ => None,
     }
 }
+
+#[test]
+fn external_calls_mark_only_the_returns_twice_callers() {
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::zig::{CompileOptions, compile_source_with_options};
+    for target in [Target::LinuxX64, Target::MacOSAarch64, Target::WindowsX64] {
+        let opts = CompileOptions::default().with_target(target);
+        let src = r#"
+            extern fn setjmp(env: *anyopaque) c_int;
+            extern fn vfork() c_int;
+            extern fn ordinary() c_int;
+            export fn save(env: *anyopaque) c_int { return setjmp(env); }
+            export fn fork_child() c_int { return vfork(); }
+            export fn once() c_int { return ordinary(); }
+            pub fn main() void {}
+        "#;
+        let prog = compile_source_with_options(src, &opts).expect("compile external calls");
+        for optimize in [false, true] {
+            let funcs = produce_ssa_funcs(&prog, target, optimize, true).expect("lower calls");
+            for (name, twice) in [("save", true), ("fork_child", true), ("once", false)] {
+                let f = funcs.iter().find(|f| f.name == name).expect(name);
+                assert_eq!(f.has_returns_twice_call, twice, "{target:?} {name}");
+            }
+        }
+    }
+}

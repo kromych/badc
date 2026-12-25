@@ -1356,6 +1356,7 @@ jobs:
               || github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           DEPLOY_KEY: ${{ secrets.PERF_DATA_DEPLOY_KEY }}
+          PERF_BRANCH: ${{ github.head_ref || github.ref_name }}
         shell: bash
         run: |
           set -eu
@@ -1385,7 +1386,7 @@ jobs:
             # the branch the work is on.
             python scripts/perf_publish.py --data perf-out/perf.json --repo "$repo" \
               --sha "${{ github.event.pull_request.head.sha || github.sha }}" \
-              --branch "${{ github.head_ref || github.ref_name }}" \
+              --branch "$PERF_BRANCH" \
               --runner "${{ matrix.os }}" $benches --run-id "$GITHUB_RUN_ID"
             if git -C "$repo" push origin HEAD:main; then exit 0; fi
             git -C "$repo" fetch --depth 1 origin main
@@ -1421,6 +1422,7 @@ jobs:
       - name: file the pull request run's records under this commit
         env:
           DEPLOY_KEY: ${{ secrets.PERF_DATA_DEPLOY_KEY }}
+          PERF_BRANCH: ${{ github.head_ref || github.ref_name }}
           HEAD_SHA: ${{ needs.verified.outputs.head }}
         shell: bash
         run: |

@@ -304,6 +304,9 @@ impl Sema {
                         }
                         return None;
                     };
+                    if !self.check_symbol_type(file, vdecl.span, ty, vdecl.linkage) {
+                        return None;
+                    }
                     let id = self.new_variable(file, &vdecl, ty, align);
                     return Some(DeclBinding::Global {
                         id,
@@ -401,7 +404,7 @@ impl Sema {
                         && !vdecl.is_threadlocal
                         && matches!(self.types.get(ty), TypeKind::Fn(_))
                     {
-                        if !self.check_export_type(file, vdecl.span, ty) {
+                        if !self.check_symbol_type(file, vdecl.span, ty, vdecl.linkage) {
                             return None;
                         }
                         let value = self.coerce_comptime(file, vdecl.span, cv, ty);
@@ -428,6 +431,9 @@ impl Sema {
                         } else {
                             self.report_comptime_only_var(file, ty, at);
                         }
+                        return None;
+                    }
+                    if !self.check_symbol_type(file, vdecl.span, ty, vdecl.linkage) {
                         return None;
                     }
                     let coerced = self.coerce_comptime(file, vdecl.span, cv, ty);

@@ -7,14 +7,14 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::zig::ast::{ContainerLayout, ExprKind, FnProto, ParamType, PtrSize};
+use crate::zig::ast::{ContainerLayout, ExprKind, FnProto, LinkageKind, ParamType, PtrSize};
 use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::Sema;
 
 /// Where a type appears: in a signature, as an array's element, or as the
-/// pointee of `@extern`.
+/// type of an external symbol.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExternPos {
     Ret,
@@ -171,12 +171,25 @@ impl Sema {
         true
     }
 
-    pub(super) fn check_export_type(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
+    pub(super) fn check_symbol_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        ty: TypeId,
+        linkage: LinkageKind,
+    ) -> bool {
+        if linkage == LinkageKind::Normal {
+            return true;
+        }
         self.ensure_fields(ty);
         let Some(notes) = self.not_extern(ty, ExternPos::Other) else {
             return true;
         };
-        let msg = format!("unable to export type `{}`", self.types.type_name(ty));
+        let name = self.types.type_name(ty);
+        let msg = match linkage {
+            LinkageKind::Extern => format!("extern variable cannot have type `{name}`"),
+            _ => format!("unable to export type `{name}`"),
+        };
         self.err_with_notes(
             file,
             span,

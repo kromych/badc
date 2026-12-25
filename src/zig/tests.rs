@@ -3659,6 +3659,41 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn exported_and_extern_variables_use_the_symbol_abi() {
+    for (ty, why) in [
+        ("struct { a: u8 }", "struct with automatic layout"),
+        ("[]const u8", "slices have no guaranteed"),
+        ("[2][]const u8", "slices have no guaranteed"),
+        ("@Vector(4, u8)", "vectors have no guaranteed"),
+        ("void", "zero bit type"),
+        ("noreturn", "only allowed as a return type"),
+    ] {
+        for (decl, msg) in [
+            (
+                format!("export var g: {ty} = undefined;"),
+                "unable to export type",
+            ),
+            (
+                format!("extern var g: {ty};"),
+                "extern variable cannot have type",
+            ),
+        ] {
+            let src = format!("{decl} pub fn main() void {{ _ = &g; }}");
+            let errs = compile_errors(&src);
+            assert!(errs[0].message.starts_with(msg), "{src}: {errs:?}");
+            assert!(
+                errs[0].notes.iter().any(|n| n.message.contains(why)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+    run_zig_both(
+        "export var a: [2]u8 = .{ 4, 6 }; pub fn main() u8 { return a[1]; }",
+        6,
+    );
+}
+
 /// A container-level variable needs an initializer, which gives a `var`
 /// its type unless one is stated, and the type must not be comptime-only,
 /// as Zig's `validateVarType` has it. An `extern` variable states its type

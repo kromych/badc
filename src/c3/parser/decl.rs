@@ -13,6 +13,7 @@ use crate::c3::ast::{
     InterfaceDecl, MacroDecl, MacroParam, MacroParamKind, Param, StructDecl, StructMember, TopDecl,
     TypeExpr, TypeExprKind, TypedefDecl, VarDecl,
 };
+use crate::c3::span::Span;
 use crate::c3::token::TokenKind;
 
 pub(crate) fn is_valid_const_name(s: &str) -> bool {
@@ -20,6 +21,42 @@ pub(crate) fn is_valid_const_name(s: &str) -> bool {
 }
 
 impl Parser {
+    /// C3 identifies types, constants and ordinary names by their case.
+    /// Keep the lexer's classification through the declaration site, even
+    /// when the name is never used.
+    fn expect_type_decl_name(&mut self, kind: &str) -> (String, Span) {
+        let span = self.peek().span;
+        match self.peek_kind() {
+            TokenKind::TypeIdent(_) => {}
+            TokenKind::ConstIdent(_) => {
+                self.err(span, format!("Names of {kind}s cannot be all uppercase."));
+            }
+            TokenKind::Ident(_) => {
+                self.err(
+                    span,
+                    format!("Names of {kind}s must start with an uppercase letter."),
+                );
+            }
+            token if token.as_ident_str().is_some() => {
+                self.err(span, format!("Expected the name of the {kind}."));
+            }
+            _ => {}
+        }
+        self.expect_any_ident("type name")
+    }
+
+    fn expect_constant_decl_name(&mut self, kind: &str) -> (String, Span) {
+        if !matches!(self.peek_kind(), TokenKind::ConstIdent(_))
+            && self.peek_kind().as_ident_str().is_some()
+        {
+            self.err(
+                self.peek().span,
+                format!("Names of {kind}s must be all uppercase."),
+            );
+        }
+        self.expect_any_ident(kind)
+    }
+
     fn take_doc_contracts(&mut self) -> (Option<Box<DocContractSpec>>, Vec<String>) {
         let mut spec = DocContractSpec::default();
         let mut ref_params = Vec::new();
@@ -248,7 +285,7 @@ impl Parser {
     ) -> FnDecl {
         let start = self.expect(&TokenKind::Fn, "`fn`");
         let ret = self.parse_type();
-        let (receiver_type, name) = self.parse_fn_name_and_receiver();
+        let (receiver_type, name) = self.parse_callable_name(false);
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -324,17 +361,46 @@ impl Parser {
         }
     }
 
-    fn parse_fn_name_and_receiver(&mut self) -> (Option<TypeExpr>, String) {
-        // Method syntax: `Type.method_name` (e.g., `Point.len`, `int[].sum`, `List{int}.push`).
-        if self.looks_like_method_receiver() {
-            let recv = self.parse_type();
+    fn parse_callable_name(&mut self, is_macro: bool) -> (Option<TypeExpr>, String) {
+        let receiver = self.looks_like_method_receiver().then(|| {
+            let ty = self.parse_type();
             self.expect(&TokenKind::Dot, "`.`");
-            let (name, _) = self.expect_any_ident("method name");
-            (Some(recv), name)
-        } else {
-            let (name, _) = self.expect_any_ident("function name");
-            (None, name)
+            ty
+        });
+        let span = self.peek().span;
+        let is_at = is_macro && matches!(self.peek_kind(), TokenKind::AtIdent(_));
+        match self.peek_kind() {
+            TokenKind::Ident(name) if name != "_" => {}
+            _ if is_at => {}
+            TokenKind::TypeIdent(_) if receiver.is_none() => {
+                self.err(span, "A function name must start with lower case, as names starting with upper case are reserved for types.");
+            }
+            TokenKind::ConstIdent(_)
+            | TokenKind::AtTypeIdent(_)
+            | TokenKind::AtConstIdent(_)
+            | TokenKind::Ident(_)
+                if receiver.is_none() =>
+            {
+                self.err(span, "A type name was expected here.");
+            }
+            _ if self.peek_kind().as_ident_str().is_some() => {
+                self.err(
+                    span,
+                    if is_macro {
+                        "Expected a macro name here, e.g. '@someName' or 'someName'."
+                    } else {
+                        "Expected a function name here, e.g. 'someName'."
+                    },
+                );
+            }
+            _ => {}
         }
+        let (name, _) = self.expect_any_ident(if is_macro {
+            "macro name"
+        } else {
+            "function name"
+        });
+        (receiver, if is_at { format!("@{name}") } else { name })
     }
 
     fn looks_like_method_receiver(&self) -> bool {
@@ -543,17 +609,7 @@ impl Parser {
         } else {
             None
         };
-        let (receiver_type, name) = if self.looks_like_method_receiver() {
-            let recv = self.parse_type();
-            self.expect(&TokenKind::Dot, "`.`");
-            let is_at = matches!(self.peek_kind(), TokenKind::AtIdent(_));
-            let (n, _) = self.expect_any_ident("macro name");
-            (Some(recv), if is_at { format!("@{n}") } else { n })
-        } else {
-            let is_at = matches!(self.peek_kind(), TokenKind::AtIdent(_));
-            let (n, _) = self.expect_any_ident("macro name");
-            (None, if is_at { format!("@{n}") } else { n })
-        };
+        let (receiver_type, name) = self.parse_callable_name(true);
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -896,7 +952,8 @@ impl Parser {
             self.validate_non_callable_contracts(spec, true);
         }
         let start = self.bump().span;
-        let (name, name_span) = self.expect_any_ident("struct name");
+        let (name, name_span) =
+            self.expect_type_decl_name(if is_union { "union" } else { "struct" });
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -1014,7 +1071,7 @@ impl Parser {
 
     fn parse_enum_decl(&mut self, is_constset: bool) -> EnumDecl {
         let start = self.bump().span; // `enum`, `constdef`, or `constset`
-        let (name, _) = self.expect_any_ident("enum name");
+        let (name, _) = self.expect_type_decl_name(if is_constset { "constset" } else { "enum" });
         let mut interfaces = Vec::new();
         if self.eat(&TokenKind::LParen) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
@@ -1059,7 +1116,7 @@ impl Parser {
                     break;
                 }
                 let vstart = self.peek().span;
-                let (vname, _) = self.expect_any_ident("enum variant");
+                let (vname, _) = self.expect_constant_decl_name("enum constant");
                 let vattrs = self.parse_attributes();
                 for va in &vattrs {
                     if matches!(va.name.as_str(), "local" | "private" | "public") {
@@ -1133,7 +1190,7 @@ impl Parser {
 
     fn parse_bitstruct_decl(&mut self) -> BitstructDecl {
         let start = self.expect(&TokenKind::Bitstruct, "`bitstruct`");
-        let (name, name_span) = self.expect_any_ident("bitstruct name");
+        let (name, name_span) = self.expect_type_decl_name("bitstruct");
         let mut interfaces = Vec::new();
         if self.eat(&TokenKind::LParen) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
@@ -1217,7 +1274,7 @@ impl Parser {
                 if *self.peek_kind() == TokenKind::RBrace {
                     break;
                 }
-                let (name, sp) = self.expect_any_ident("fault name");
+                let (name, sp) = self.expect_constant_decl_name("fault");
                 if !seen.insert(name.clone()) {
                     self.err(
                         sp,
@@ -1238,7 +1295,7 @@ impl Parser {
         } else {
             loop {
                 self.eat_member_docs_no_constraints();
-                let (name, sp) = self.expect_any_ident("fault name");
+                let (name, sp) = self.expect_constant_decl_name("fault");
                 if !seen.insert(name.clone()) {
                     self.err(
                         sp,
@@ -1386,7 +1443,7 @@ impl Parser {
 
     fn parse_typedef_decl(&mut self) -> TypedefDecl {
         let start = self.expect(&TokenKind::Typedef, "`typedef`");
-        let (name, _) = self.expect_any_ident("typedef name");
+        let (name, _) = self.expect_type_decl_name("distinct type");
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -1433,7 +1490,7 @@ impl Parser {
 
     fn parse_interface_decl(&mut self) -> InterfaceDecl {
         let start = self.expect(&TokenKind::Interface, "`interface`");
-        let (name, _) = self.expect_any_ident("interface name");
+        let (name, _) = self.expect_type_decl_name("interface");
         let generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {

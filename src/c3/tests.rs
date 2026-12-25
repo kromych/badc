@@ -2764,6 +2764,76 @@ fn declaration_cycles_are_recursive_definitions() {
 }
 
 #[test]
+fn declaration_names_observe_their_lexical_class() {
+    for (decl, kind) in [
+        ("enum NAME { X }", "enum"),
+        ("struct NAME { int x; }", "struct"),
+        ("union NAME { int x; }", "union"),
+        ("bitstruct NAME : int { int x : 0..3; }", "bitstruct"),
+        ("typedef NAME = int;", "distinct type"),
+        ("interface NAME { fn void f(); }", "interface"),
+        ("constset NAME : int { X = 1 }", "constset"),
+        ("constdef NAME : int { X = 1 }", "constset"),
+    ] {
+        for (name, reason) in [
+            ("ABC", "cannot be all uppercase"),
+            ("_abc", "must start with an uppercase letter"),
+        ] {
+            let src = decl.replace("NAME", name);
+            let errors = analyze(&src).expect_err(&src);
+            assert_eq!(
+                errors[0].message,
+                format!("Names of {kind}s {reason}."),
+                "{src}"
+            );
+        }
+        for name in ["Abc", "_Abc"] {
+            let src = decl.replace("NAME", name);
+            analyze(&src).expect(&src);
+        }
+    }
+    for (src, message) in [
+        ("faultdef abc;", "Names of faults must be all uppercase."),
+        (
+            "faultdef ABC, Abc;",
+            "Names of faults must be all uppercase.",
+        ),
+        (
+            "enum Abc { X, x }",
+            "Names of enum constants must be all uppercase.",
+        ),
+        (
+            "constset Abc : int { X = 1, Yy = 2 }",
+            "Names of enum constants must be all uppercase.",
+        ),
+        (
+            "fn void __() {}",
+            "An identifier may not consist of only '_' characters.",
+        ),
+        (
+            "fn void Foo() {}",
+            "A function name must start with lower case",
+        ),
+        ("fn void FOO() {}", "A type name was expected here."),
+        (
+            "macro void Foo() {}",
+            "A function name must start with lower case",
+        ),
+        (
+            "struct Foo { int x; } fn void Foo.Bar(&self) {}",
+            "Expected a function name here",
+        ),
+        (
+            "struct Foo { int x; } macro void Foo.Bar(&self) {}",
+            "Expected a macro name here",
+        ),
+    ] {
+        let errors = analyze(src).expect_err(src);
+        assert!(errors[0].message.starts_with(message), "{src}: {errors:?}");
+    }
+}
+
+#[test]
 fn shared_variable_declarations_and_reserved_size_type() {
     for (src, message) in [
         ("int a = 1, b;", "Expected ';'"),
@@ -6766,7 +6836,7 @@ fn depth_limits_layout_checks_and_slice_vector_edges() {
     for bad in [
         deep_parens.as_str(),
         deep_blocks.as_str(),
-        "typedef A = B; typedef B = A; fn int main() => 0;",
+        "typedef Aa = Bb; typedef Bb = Aa; fn int main() => 0;",
         "alias foo = bar; alias bar = foo; fn int main() { foo(); return 0; }",
         r#"const String LOOP = "$expand(LOOP);"; fn int main() { $expand(LOOP); return 0; }"#,
         "struct Rec <N> { Rec{N + 1}* next; } fn int main() { Rec{0} r; (void)r; return 0; }",
@@ -6783,7 +6853,7 @@ fn depth_limits_layout_checks_and_slice_vector_edges() {
         "fn int[<2>] f(int[<2>] a, int[<3>] b) => a + b;",
         "fn bool f(int[] a, double[] b) => a == b;",
         // Incompatible slice assignment rejected
-        "struct S { int x; } fn void f(int[] a, S[] b) { a[0..1] = b[0..1]; }",
+        "struct Ss { int x; } fn void f(int[] a, Ss[] b) { a[0..1] = b[0..1]; }",
         // Post-if optional narrowing invalidated when else reassigns
         "faultdef E; fn int f(int a) { int? x = a; if (catch x) { return 1; } else { x = E~; } return x; }",
     ] {
@@ -7108,11 +7178,11 @@ fn malformed_literals_and_declarations_are_refused() {
         "fn int main() { char c = ''; return (int)c; }",
         "fn int main() { ulong c = '123456789'; return (int)c; }",
         // Multi-field recursive struct (no u64 overflow)
-        "struct S { int x; S a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t; } fn void main() { S v; }",
+        "struct Ss { int x; Ss a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t; } fn void main() { Ss v; }",
         // Cyclic generic fn alias & cyclic/optional typedefs
         "module foo; alias a = foo::a{int}; fn void main() { var x = a; }",
-        "typedef A = A[2]; fn void main() { A x; }",
-        "typedef A = int?; fn void main() { A x; }",
+        "typedef Aa = Aa[2]; fn void main() { Aa x; }",
+        "typedef Aa = int?; fn void main() { Aa x; }",
         // Oversized CT array & splat (no multi-GiB OOM)
         "fn void main() { char[1073741824] $x; }",
         "fn void main() { int[] s = { ...((int*)null)[:0x1000000000] }; }",
@@ -7122,7 +7192,7 @@ fn malformed_literals_and_declarations_are_refused() {
         "faultdef E; fn int f(int? opt) { while (true) { int x = opt ?? break; } } fn int main() => f(E~);",
         "fn int f(bool c) { do { if (c) continue; return 42; } while (false); } fn int main() => f(true);",
         // `[in]` / `[out]` contract bypasses
-        "struct S { int x; } <* @param [out] p *> fn void wr(int* p) { *p = 1; } <* @param [in] s *> fn void bad(S* s) { wr(&s.x); } fn void main() {}",
+        "<* @param [out] p *> fn void wr(int* p) { *p = 1; } <* @param [in] s *> fn void bad(int* s) { wr(s); } fn void main() {}",
         "<* @param [out] p *> fn int bad(int* p) { return *(p + 1); } fn void main() {}",
         "<* @param [in] s *> fn void bad(int[] s) { s[0..1][0] = 1; } fn void main() {}",
         // Circular local init inside `&(...)`

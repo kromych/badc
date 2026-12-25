@@ -222,6 +222,12 @@ impl<'a> Lexer<'a> {
                 ),
             );
         }
+        if text.len() > 1 && text.bytes().all(|b| b == b'_') {
+            self.err(
+                start,
+                "An identifier may not consist of only '_' characters.",
+            );
+        }
         let kind = keyword_of(text).unwrap_or_else(|| classify_plain_ident(text));
         Token {
             kind,

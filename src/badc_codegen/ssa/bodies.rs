@@ -116,9 +116,11 @@ impl core::ops::DerefMut for Bodies {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SsaBodies(pub(crate) Vec<FunctionSsa>);
 
-/// A prebuilt direct call carries an entry pc or a flat library index.
-/// Resolve the names once, before any pass can reuse the caller's slots.
-fn mark_returns_twice(program: &Program, funcs: &mut [FunctionSsa]) {
+/// Resolve calls and stack switches before any pass can reuse frame slots.
+/// A function pointer can reach a different body through memory or an
+/// argument. Once a returns-twice address is taken, conservatively guard
+/// indirect callers throughout the unit, including earlier bodies.
+pub(super) fn mark_returns_twice(program: &Program, target: Target, funcs: &mut [FunctionSsa]) {
     use crate::badc_codegen::ir::returns_twice_fn_name;
     use crate::badc_codegen::symbol::SymbolClass;
 
@@ -141,28 +143,75 @@ fn mark_returns_twice(program: &Program, funcs: &mut [FunctionSsa]) {
         .collect();
     for s in &program.symbols {
         if s.is_returns_twice_callee() {
-            if s.is_fun_entity() && s.val > 0 {
+            if s.is_fun_entity() && (s.val > 0 || s.val == 0 && s.defined_here) {
                 entries.insert(s.val as usize);
+                // C inline definitions use a separate import for their address.
+                if let Some(pc) = s.inline_addr_pc {
+                    entries.insert(pc as usize);
+                }
             } else if s.class == SymbolClass::Sys as i64 {
                 bindings.insert(s.val);
             }
         }
     }
-    for f in funcs {
-        f.has_returns_twice_call |= f.extern_call_refs.iter().any(|&(_, sym)| {
-            program
-                .symbols
-                .get(sym as usize)
-                .is_some_and(Symbol::is_returns_twice_callee)
-        });
-        if f.has_returns_twice_call || (entries.is_empty() && bindings.is_empty()) {
-            continue;
+    for &(pc, binding) in &program.sys_trampolines {
+        if bindings.contains(&binding) {
+            entries.insert(pc as usize);
         }
-        f.has_returns_twice_call = f.insts.iter().any(|inst| match inst {
-            Inst::Call { target_pc, .. } => entries.contains(target_pc),
-            Inst::CallExt { binding_idx, .. } => bindings.contains(binding_idx),
-            _ => false,
-        });
+    }
+    if !entries.is_empty() {
+        for (alias, pc) in super::shadow::alias_import_bindings(program) {
+            if entries.contains(&pc) {
+                entries.insert(alias);
+            }
+        }
+    }
+    let mut taken = program
+        .code_relocs
+        .iter()
+        .chain(&program.tls_code_relocs)
+        .any(|r| entries.contains(&(r.target_ent_pc as usize)));
+    let returns_twice = |&(_, sym): &(u32, u32)| {
+        program
+            .symbols
+            .get(sym as usize)
+            .is_some_and(Symbol::is_returns_twice_callee)
+    };
+    let mut indirect = Vec::new();
+    for (index, f) in funcs.iter_mut().enumerate() {
+        f.has_returns_twice_call |= f.extern_call_refs.iter().any(returns_twice);
+        taken |= f.extern_imm_code_refs.iter().any(returns_twice);
+        let mut calls_indirectly = false;
+        for (site, inst) in f.insts.iter().enumerate() {
+            // Entry zero can be a real definition or an unresolved symbol
+            // reference. The latter was checked by symbol above.
+            let resolved = |pc: usize, refs: &[(u32, u32)]| {
+                entries.contains(&pc) && (pc != 0 || !refs.iter().any(|&(v, _)| v as usize == site))
+            };
+            match inst {
+                Inst::Call { target_pc, .. } => {
+                    f.has_returns_twice_call |= resolved(*target_pc, &f.extern_call_refs)
+                }
+                Inst::CallExt { binding_idx, .. } => {
+                    f.has_returns_twice_call |= bindings.contains(binding_idx)
+                }
+                Inst::ImmCode(pc) => taken |= resolved(*pc, &f.extern_imm_code_refs),
+                Inst::ImmExtCode(binding) => taken |= bindings.contains(binding),
+                Inst::CallIndirect { .. } => calls_indirectly = true,
+                // has_sp_asm already guards templates naming sp. A clobber
+                // can move it without any mention in the template.
+                Inst::InlineAsm { asm, .. } => f.has_returns_twice_call |= asm.clobbers_sp(target),
+                _ => {}
+            }
+        }
+        if calls_indirectly && !f.has_returns_twice_call {
+            indirect.push(index);
+        }
+    }
+    if taken {
+        for index in indirect {
+            funcs[index].has_returns_twice_call = true;
+        }
     }
 }
 
@@ -198,7 +247,7 @@ impl FunctionBodies for SsaBodies {
 
     fn lower(
         &self,
-        program: &Program,
+        _: &Program,
         _: BodyOptions,
         reachable: &BTreeSet<usize>,
     ) -> (Vec<FunctionSsa>, Vec<(usize, C5Error)>) {
@@ -208,7 +257,6 @@ impl FunctionBodies for SsaBodies {
             .cloned()
             .collect();
         out.sort_by_key(|f| f.ent_pc);
-        mark_returns_twice(program, &mut out);
         (out, Vec::new())
     }
 
@@ -314,6 +362,105 @@ mod tests {
 
     fn walked_names(src: &str, target: Target) -> alloc::vec::Vec<alloc::string::String> {
         lowered(src, target).expect("walk")
+    }
+
+    #[test]
+    fn returns_twice_only_guards_indirect_calls_when_the_address_is_taken() {
+        let target = Target::LinuxX64;
+        for (decl, expr, indirect, direct) in [
+            ("int save(void);", "invoke(ordinary)", false, false),
+            ("int save(void);", "save() + invoke(ordinary)", false, true),
+            ("int save(void);", "invoke(save)", true, false),
+            (
+                "int save(void) { return 0; }",
+                "invoke(ordinary)",
+                false,
+                false,
+            ),
+            (
+                "inline int save(void) { return 0; }",
+                "invoke(save)",
+                true,
+                false,
+            ),
+            (
+                "int save(void); int (*fp)(void) = save;",
+                "invoke(fp)",
+                true,
+                false,
+            ),
+            (
+                "int save(void); _Thread_local int (*fp)(void) = save;",
+                "invoke(fp)",
+                true,
+                false,
+            ),
+        ] {
+            let src = alloc::format!(
+                "__attribute__((returns_twice)) {decl}\n\
+                 int ordinary(void) {{ return 0; }}\n\
+                 int invoke(int (*fn)(void)) {{ return fn(); }}\n\
+                 int main(void) {{ return {expr}; }}"
+            );
+            let program = Compiler::with_target(src, target)
+                .compile()
+                .expect("compile");
+            let funcs = produce_ssa_funcs(&program, target, false, true).expect("walk");
+            let invoke = funcs.iter().find(|f| f.name == "invoke").unwrap();
+            assert_eq!(invoke.has_returns_twice_call, indirect, "{decl} {expr}");
+            let main = funcs.iter().find(|f| f.name == "main").unwrap();
+            assert_eq!(main.has_returns_twice_call, direct, "{decl} {expr}");
+        }
+    }
+
+    #[cfg(feature = "modula2")]
+    #[test]
+    fn returns_twice_guards_a_modula2_procedure_parameter() {
+        let target = Target::LinuxX64;
+        let program = crate::m2::compile_with_options(
+            "MODULE Jump;
+             FROM SYSTEM IMPORT ADDRESS, ADR;
+             FROM libc IMPORT setjmp;
+             TYPE Save = PROCEDURE(ADDRESS): INTEGER;
+             VAR fn: Save; env: ARRAY [0..511] OF CHAR;
+             PROCEDURE Invoke(f: Save; p: ADDRESS): INTEGER;
+             BEGIN RETURN f(p) END Invoke;
+             BEGIN fn := setjmp; HALT(Invoke(fn, ADR(env))) END Jump.",
+            crate::m2::CompileOptions::for_target(target),
+        )
+        .expect("compile");
+        let funcs = produce_ssa_funcs(&program, target, false, true).expect("walk");
+        let invoke = funcs
+            .iter()
+            .find(|f| {
+                f.insts
+                    .iter()
+                    .any(|i| matches!(i, super::Inst::CallIndirect { .. }))
+            })
+            .expect("indirect call");
+        assert!(invoke.has_returns_twice_call);
+    }
+
+    #[cfg(feature = "inline-asm")]
+    #[test]
+    fn returns_twice_guard_includes_stack_pointer_clobbers_without_sp_in_the_template() {
+        for (target, template, reg, guarded) in [
+            (Target::LinuxX64, "nop", "rsp", true),
+            (Target::LinuxAarch64, "nop", "sp", true),
+            (Target::LinuxAarch64, "nop", "x4", false),
+            (Target::LinuxX64, "mov %%rdx, %%rsp", "rdx", false),
+        ] {
+            let src = alloc::format!(
+                r#"int main(void) {{ __asm__ volatile("{template}" ::: "{reg}"); return 0; }}"#
+            );
+            let program = Compiler::with_target(src, target)
+                .compile()
+                .expect("compile");
+            let funcs = produce_ssa_funcs(&program, target, false, true).expect("walk");
+            let main = funcs.iter().find(|f| f.name == "main").unwrap();
+            assert_eq!(main.has_sp_asm(), template.contains("rsp"));
+            assert_eq!(main.has_returns_twice_call, guarded, "{target:?} {reg}");
+        }
     }
 
     #[cfg(feature = "inline-asm")]

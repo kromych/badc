@@ -144,6 +144,7 @@ pub(crate) fn produce_ssa_funcs_on(
         );
     }
     funcs.retain(|f| live.contains(&f.ent_pc));
+    super::bodies::mark_returns_twice(program, target, &mut funcs);
     #[cfg(feature = "codegen_test")]
     measure_dead_data(&funcs, graph);
     Ok(order_by_section(funcs, program))

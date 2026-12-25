@@ -779,6 +779,16 @@ fn function_sanitizer_compares_untagged_member_declarations() {
         ),
         ("_Alignas(0) int a;", "int a;", true),
         ("int a __attribute__((aligned(16)));", "int a;", true),
+        ("int a[3];", "int a[4];", false),
+        ("int a[2][3];", "int a[3][2];", false),
+        ("int a[0];", "int a[1];", false),
+        ("int n, a[3];", "int n, a[4];", false),
+        ("int n, a[3];", "int n, a[3];", true),
+        ("int n, a[3];", "int n, a[];", true),
+        ("int n, a[];", "int n, a[4];", true),
+        ("int n, a[][2];", "int n, a[4][3];", false),
+        ("int n, a[][2];", "int n, a[4][2];", true),
+        ("int a[2], b[];", "int a[4], b[];", false),
     ];
     let (mut declarations, mut definitions) = (String::new(), String::new());
     let mut main = String::from("int main(void) {\n");
@@ -822,6 +832,42 @@ fn function_sanitizer_compares_untagged_member_declarations() {
             .map(|r| r.split_once(':').unwrap().0.parse().unwrap())
             .collect();
         assert_eq!(lines, expected, "{opt}: {got:?}");
+    }
+}
+
+#[test]
+fn function_sanitizer_reads_array_bounds_in_jit_and_interpreter() {
+    let dir = TempDir::new("badc-sanitize-function-bounds");
+    let src = dir.join("overflow.c");
+    std::fs::write(
+        &src,
+        "typedef struct { int n, a[3]; } T;
+typedef struct { int n, a[4]; } U;
+typedef struct { int n, a[]; } F;
+void take(T *p) {}
+int main(void) {
+    void (*p)(U *) = (void (*)(U *))take;
+    void (*q)(F *) = (void (*)(F *))take;
+    p(0);
+    q(0);
+    return 0;
+}
+",
+    )
+    .unwrap();
+    for mode in ["--jit", "--interp"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .args(["-q", "-w", "-fsanitize=function", mode])
+            .arg(&src)
+            .output()
+            .expect("run badc");
+        assert!(o.status.success(), "{mode}: {o:?}");
+        let got = reports(&o);
+        assert_eq!(got.len(), 1, "{mode}: {got:?}");
+        assert!(
+            got[0].starts_with("8:5: runtime error: call to function"),
+            "{got:?}"
+        );
     }
 }
 

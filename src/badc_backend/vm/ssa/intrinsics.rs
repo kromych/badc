@@ -79,7 +79,7 @@ pub(super) fn run_intrinsic(
         C5Error::Runtime(format!("vm_ssa: unknown Intrinsic discriminant {kind}"))
     })?;
     match intr {
-        Intrinsic::FunctionPrefix => Err(C5Error::Runtime(
+        Intrinsic::FunctionPrefix | Intrinsic::FunctionBounds => Err(C5Error::Runtime(
             "vm_ssa: FunctionPrefix is answered where the program is in reach".to_string(),
         )),
         Intrinsic::CycleCounter => Err(C5Error::Runtime(

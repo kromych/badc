@@ -99,7 +99,9 @@ fn function_patchable_entries(program: &Program) -> alloc::collections::BTreeMap
 }
 
 /// The `-fsanitize=function` type hash per defined function.
-fn function_type_hashes(program: &Program) -> alloc::collections::BTreeMap<&str, u32> {
+fn function_type_hashes(
+    program: &Program,
+) -> alloc::collections::BTreeMap<&str, crate::badc_codegen::op::FunctionTypeHash> {
     use crate::c5::token::Token;
     (program.symbols.iter())
         .filter(|s| s.class == Token::Fun as i64 && s.defined_here)

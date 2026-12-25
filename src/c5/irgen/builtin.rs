@@ -573,14 +573,26 @@ impl<'a> Walker<'a> {
                 b.branch_zero(value, join, read);
                 b.switch_to(read);
                 let prefix = b.intrinsic(Intrinsic::FunctionPrefix as i64, alloc::vec![value]);
-                let signature = b.binop_imm(BinOp::And, prefix, i64::from(u32::MAX));
-                let signature_imm = b.imm(i64::from(FUNCTION_PREFIX_SIGNATURE));
-                let prefixed = b.binop(BinOp::Eq, signature, signature_imm);
-                let wanted = u64::from(hash) << 32 | u64::from(FUNCTION_PREFIX_SIGNATURE);
-                let wanted = b.imm(wanted as i64);
-                let differs = b.binop(BinOp::Ne, prefix, wanted);
+                // The low bit of the signature signals an extra word. Its
+                // bounds can be checked only when both types are complete.
+                let base = b.binop_imm(BinOp::And, prefix, !1);
+                let signature = b.binop_imm(BinOp::And, base, i64::from(u32::MAX));
+                let prefixed =
+                    b.binop_imm(BinOp::Eq, signature, i64::from(FUNCTION_PREFIX_SIGNATURE));
+                let differs = b.binop_imm(BinOp::Ne, base, hash.prefix() & !1);
                 let flag = b.binop(BinOp::And, prefixed, differs);
                 self.report_failed_check(b, check.check, flag, &[value]);
+                if let Some(bounds) = hash.bounds {
+                    // Read past the standard prefix only after an exact
+                    // match of both the extended signature and base class.
+                    let extra = b.new_block();
+                    let matched = b.binop_imm(BinOp::Eq, prefix, hash.prefix());
+                    b.branch_zero(matched, join, extra);
+                    b.switch_to(extra);
+                    let got = b.intrinsic(Intrinsic::FunctionBounds as i64, alloc::vec![value]);
+                    let differs = b.binop_imm(BinOp::Ne, got, i64::from(bounds));
+                    self.report_failed_check(b, check.check, differs, &[value]);
+                }
                 b.jmp(join);
                 b.switch_to(join);
                 return;

@@ -671,12 +671,14 @@ fn place_entry<B: LowerTarget>(
     // Under `-fsanitize=function` the 8 bytes ahead of the symbol hold
     // the signature and the type hash, unless no-ops take them.
     let prefix = func_ssa.type_hash.filter(|_| entry.nops_before == 0);
-    b.align_entry(st, align, if prefix.is_some() { 8 } else { 0 });
+    let lead = prefix.map_or(0, |h| if h.bounds.is_some() { 16 } else { 8 });
+    b.align_entry(st, align, lead);
     if let Some(hash) = prefix {
-        st.text_data_ranges.push((st.code.len(), 8));
-        let signature = crate::badc_codegen::op::FUNCTION_PREFIX_SIGNATURE;
-        st.code.extend_from_slice(&signature.to_le_bytes());
-        st.code.extend_from_slice(&hash.to_le_bytes());
+        st.text_data_ranges.push((st.code.len(), lead));
+        if let Some(bounds) = hash.bounds {
+            st.code.extend_from_slice(&u64::from(bounds).to_le_bytes());
+        }
+        st.code.extend_from_slice(&hash.prefix().to_le_bytes());
     }
     if entry.nops_before + entry.nops_after > 0 {
         st.patchable_entries.push(EntryArea {

@@ -146,7 +146,7 @@ pub(super) fn emit_intrinsic(
         // x18, so it holds the value the OS put there.
         I::PlatformRegister => emit_frame_register(code, dst, frame, Reg(18), "PlatformRegister"),
         I::ReturnAddress => emit_return_address(code, args, dst, alloc, frame, scratch),
-        I::FunctionPrefix => {
+        I::FunctionPrefix | I::FunctionBounds => {
             let (rd, [target]) = (int_or_spill_scratch(dst, scratch), args) else {
                 return fail("FunctionPrefix: expected 1 arg");
             };
@@ -157,7 +157,12 @@ pub(super) fn emit_intrinsic(
             else {
                 return fail("FunctionPrefix: target not int reg / spill");
             };
-            emit(code, super::encode::enc_ldur(rd, r, -8));
+            let disp = if intrinsic == I::FunctionPrefix {
+                -8
+            } else {
+                -16
+            };
+            emit(code, super::encode::enc_ldur(rd, r, disp));
             store_spilled_int(code, frame, dst, rd);
             Ok(())
         }
@@ -227,7 +232,8 @@ pub(super) fn intrinsic_keeps_frame(
         | I::SveSt1H
         | I::SveSt1W
         | I::SveSt1D
-        | I::FunctionPrefix => false,
+        | I::FunctionPrefix
+        | I::FunctionBounds => false,
         // The AAPCS64 `va_list` forms borrow a register around a push / pop;
         // the cursor forms are loads and stores.
         I::VaArg | I::VaCopy => abi.aarch64_host_variadic(),

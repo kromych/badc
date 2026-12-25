@@ -697,13 +697,31 @@ impl Compiler {
     /// parameters, or `None` for a type without a prototype: FNV-1a over the
     /// type's compatibility class, so types compatible across translation
     /// units hash alike (C17 6.2.7p1, 6.7.6.3p15).
-    pub(super) fn function_type_hash(&self, ret: i64, f: &FnType) -> Option<u32> {
-        use crate::badc_codegen::types::TypeText;
+    pub(super) fn function_type_hash(
+        &self,
+        ret: i64,
+        f: &FnType,
+    ) -> Option<crate::badc_codegen::op::FunctionTypeHash> {
+        use crate::badc_codegen::types::TypeClass;
         if !f.params.prototyped {
             return None;
         }
-        let open = core::cell::RefCell::new(alloc::vec::Vec::new());
-        let how = TypeText::Class(&open);
+        let mut context = TypeClass::default();
+        let class = self.function_class_hash(ret, f, &context);
+        let bounds = (context.has_bounds.get() && !context.incomplete.get()).then(|| {
+            context.include_bounds = true;
+            self.function_class_hash(ret, f, &context)
+        });
+        Some(crate::badc_codegen::op::FunctionTypeHash { class, bounds })
+    }
+
+    fn function_class_hash(
+        &self,
+        ret: i64,
+        f: &FnType,
+        context: &crate::badc_codegen::types::TypeClass,
+    ) -> u32 {
+        let how = crate::badc_codegen::types::TypeText::Class(context);
         let class = |t: i64, leads: Option<(&FnType, i64)>| match leads {
             Some((g, depth)) => self.quals.fn_type_text_as(t, g, depth, &self.structs, how),
             None => self.quals.type_text(t, &self.structs, how),
@@ -722,7 +740,7 @@ impl Compiler {
         }
         text.push_str(if f.params.variadic { ",...)" } else { ")" });
         let fnv = |h: u32, &c: &u8| (h ^ u32::from(c)).wrapping_mul(0x0100_0193);
-        Some(text.as_bytes().iter().fold(0x811c_9dc5u32, fnv))
+        text.as_bytes().iter().fold(0x811c_9dc5u32, fnv)
     }
 
     /// Check argument `number` (1-based), node `arg` beginning at `at`, of a

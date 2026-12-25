@@ -732,7 +732,9 @@ fn the_function_check_prefixes_each_prototyped_definition() {
                int g(int a, int b) { return a - b; }\n\
                long w(long a, long b) { return a; }\n\
                __attribute__((patchable_function_entry(2,1))) int p(int a, int b) { return a; }\n\
-               int k(a, b) int a, b; { return a; }\n";
+               int k(a, b) int a, b; { return a; }\n\
+               typedef struct { int n, a[3]; } T; void fixed(T *t) {}\n\
+               typedef struct { int n, a[]; } F; void flexible(F *f) {}\n";
     let sanitize = Sanitize {
         enabled: SanitizerCheck::Function.bit(),
         ..Sanitize::default()
@@ -768,6 +770,10 @@ fn the_function_check_prefixes_each_prototyped_definition() {
         assert_eq!(f, g, "{target:?}: compatible types hash alike");
         assert_eq!(w.0, signature, "{target:?}");
         assert_ne!(w.1, f.1, "{target:?}");
+        let (fixed, flexible) = (ahead("fixed"), ahead("flexible"));
+        assert_eq!(fixed.0, crate::badc_codegen::op::FUNCTION_BOUNDS_SIGNATURE);
+        assert_eq!(flexible.0, signature);
+        assert_eq!(fixed.1, flexible.1, "same shape with the outer bound open");
         for name in ["p", "k"] {
             assert_ne!(ahead(name).0, signature, "{target:?} `{name}`");
         }

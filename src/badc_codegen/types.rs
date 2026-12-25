@@ -845,6 +845,17 @@ impl QualifierTable {
     }
 }
 
+/// Expansion state for a cross-unit type. The last field of a structure
+/// may have a flexible outer bound in another unit. A first pass leaves it
+/// open, a second includes it only where the type supplies all such bounds.
+#[derive(Default)]
+pub(crate) struct TypeClass {
+    open: core::cell::RefCell<alloc::vec::Vec<usize>>,
+    pub include_bounds: bool,
+    pub has_bounds: core::cell::Cell<bool>,
+    pub incomplete: core::cell::Cell<bool>,
+}
+
 /// What the text of a type states: its C spelling, or its compatibility
 /// class (C17 6.2.7p1, 6.7.6.3p15), which every type compatible with it
 /// shares, declared in the same translation unit or another. A class holds
@@ -854,7 +865,7 @@ pub(crate) enum TypeText<'a> {
     Spelling,
     /// The address type for a C prototype compatibility probe.
     Prototype,
-    Class(&'a core::cell::RefCell<alloc::vec::Vec<usize>>),
+    Class(&'a TypeClass),
 }
 
 impl QualifierTable {
@@ -881,7 +892,7 @@ impl QualifierTable {
         &self,
         ty: i64,
         structs: &[StructDef],
-        open: &core::cell::RefCell<alloc::vec::Vec<usize>>,
+        context: &TypeClass,
     ) -> alloc::string::String {
         let ty = without_enum(ty);
         let bare = strip_unsigned(ty);
@@ -894,38 +905,55 @@ impl QualifierTable {
         let (id, depth) = (struct_id_of(bare), struct_ptr_depth(bare) as usize);
         if s.is_array {
             let f = &s.fields[0];
-            let elem = self.type_class(f.ty, structs, open);
+            let elem = self.type_class(f.ty, structs, context);
             let dims = "[]".repeat(f.array_dims.len().max(1));
             return alloc::format!("{elem} ({}){dims}", self.ptr_suffix(ty, depth));
         }
         if !(s.is_anonymous || s.name.is_empty()) || s.is_enum || s.is_vector {
             return self.format_type(ty, structs);
         }
-        let cycle = open.borrow().iter().position(|&o| o == id);
+        let cycle = context.open.borrow().iter().position(|&o| o == id);
         let body = if let Some(k) = cycle {
             alloc::format!("^{k}")
         } else {
-            open.borrow_mut().push(id);
+            context.open.borrow_mut().push(id);
             let mut members: alloc::vec::Vec<alloc::string::String> = s
                 .fields
                 .iter()
-                .map(|f| {
+                .enumerate()
+                .map(|(i, f)| {
                     let ty = match f.fn_ptr_indirection {
-                        0 => self.type_class(f.ty, structs, open),
+                        0 => self.type_class(f.ty, structs, context),
                         d => self.fn_type_text_as(
                             f.ty,
                             &f.fn_type,
                             d,
                             structs,
-                            TypeText::Class(open),
+                            TypeText::Class(context),
                         ),
                     };
-                    let dims = match f.array_dims.len() {
-                        0 | 1 => usize::from(f.array_size != 0),
-                        n => n,
-                    };
-                    let mut member =
-                        alloc::format!("{}:{ty}{}:{}", f.name, "[]".repeat(dims), f.bit_width);
+                    let mut member = alloc::format!("{}:{ty}", f.name);
+                    if f.array_size != 0 {
+                        let outer = f.array_dims.first().copied().unwrap_or(f.array_size);
+                        // Only a trailing array with a named predecessor
+                        // can be flexible (C17 6.7.2.1p18).
+                        let flexible = !s.is_union && i > 0 && i + 1 == s.fields.len();
+                        if flexible {
+                            context.has_bounds.set(true);
+                            if outer <= 0 && !f.zero_len {
+                                context.incomplete.set(true);
+                            }
+                        }
+                        if flexible && !context.include_bounds {
+                            member.push_str("[]");
+                        } else {
+                            member.push_str(&alloc::format!("[{}]", outer.max(0)));
+                        }
+                        for d in f.array_dims.iter().skip(1) {
+                            member.push_str(&alloc::format!("[{d}]"));
+                        }
+                    }
+                    member.push_str(&alloc::format!(":{}", f.bit_width));
                     if f.alignas != 0 {
                         member.push_str(&alloc::format!(":alignas({})", f.alignas));
                     }
@@ -937,7 +965,7 @@ impl QualifierTable {
                         .map(|b| alloc::format!("@{}:{}", b.before, b.width)),
                 )
                 .collect();
-            open.borrow_mut().pop();
+            context.open.borrow_mut().pop();
             if s.is_union {
                 members.sort();
             }
@@ -2618,7 +2646,7 @@ mod ty_tag {
             untagged(2, "b", int),
             untagged(3, "next", next),
         ];
-        let open = core::cell::RefCell::new(alloc::vec::Vec::new());
+        let open = TypeClass::default();
         let class = |id| {
             quals.type_text(
                 add_ptr_level(struct_ty_for(id)),

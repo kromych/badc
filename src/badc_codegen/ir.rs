@@ -2471,7 +2471,7 @@ pub(crate) struct FunctionSsa {
     pub patchable_entry: Option<(u32, u32)>,
     /// The `-fsanitize=function` hash of the function's type, written with
     /// its signature ahead of the entry ([`crate::badc_codegen::op::Intrinsic::FunctionPrefix`]).
-    pub type_hash: Option<u32>,
+    pub type_hash: Option<crate::badc_codegen::op::FunctionTypeHash>,
     /// `__attribute__((no_instrument_function))`: no profiling call.
     pub no_instrument: bool,
     /// `__attribute__((no_stack_protector))`: no canary.

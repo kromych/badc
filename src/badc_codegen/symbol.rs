@@ -197,7 +197,7 @@ pub(crate) struct Symbol {
 
     /// The `-fsanitize=function` hash of a defined function's type, which
     /// its entry carries ([`crate::badc_codegen::ir::FunctionSsa::type_hash`]).
-    pub function_type_hash: Option<u32>,
+    pub function_type_hash: Option<crate::badc_codegen::op::FunctionTypeHash>,
 
     /// `nonnull` on any declaration of the function or a parameter:
     /// `(parameter number, (file, line, column))`, 0 for every pointer

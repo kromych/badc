@@ -1264,9 +1264,7 @@ fn function_prefix(prog: &Program<'_>, raw: i64) -> i64 {
     let hash = function_at(prog, raw)
         .ok()
         .and_then(|i| prog.funcs[i].type_hash);
-    hash.map_or(0, |h| {
-        (u64::from(h) << 32 | u64::from(crate::badc_codegen::op::FUNCTION_PREFIX_SIGNATURE)) as i64
-    })
+    hash.map_or(0, |h| h.prefix())
 }
 
 /// Hand a call its SVE arguments as the callee reads either form of one:
@@ -1900,6 +1898,16 @@ pub(super) fn run_inst<H: Host>(
         {
             let raw = args.first().map_or(0, |&a| frame.regs[a as usize]);
             frame.regs[v as usize] = function_prefix(prog, raw);
+            return Ok(());
+        }
+        Inst::Intrinsic { kind, args }
+            if *kind == crate::badc_codegen::op::Intrinsic::FunctionBounds as i64 =>
+        {
+            let raw = args.first().map_or(0, |&a| frame.regs[a as usize]);
+            frame.regs[v as usize] = function_at(prog, raw)
+                .ok()
+                .and_then(|i| prog.funcs[i].type_hash?.bounds)
+                .map_or(0, i64::from);
             return Ok(());
         }
         // Counted from 1, so that like the processors' counters it never

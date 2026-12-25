@@ -197,12 +197,18 @@ fn count_operands(func: &FunctionSsa) -> Vec<u32> {
 /// reads such an aggregate's parts at the call, in its own `parts`, which
 /// name the `AggParts` operands in argument order: a pass that places reads
 /// by position takes the call as their reader, and one that points a read
-/// elsewhere points both lists ([`redirect_reads`]).
-pub(crate) fn bundle_callers(func: &FunctionSsa) -> crate::hash::HashMap<ValueId, ValueId> {
+/// elsewhere points both lists ([`redirect_reads`]). A bundle shared by
+/// distinct calls has no unique owner and cannot be redirected independently.
+pub(crate) fn bundle_callers(func: &FunctionSsa) -> crate::hash::HashMap<ValueId, Option<ValueId>> {
     let mut out = crate::hash::HashMap::default();
     for (c, inst) in func.insts.iter().enumerate() {
         if let Some(call) = inst.call_operands() {
-            out.extend(call.bundles(&func.insts).map(|a| (a, c as ValueId)));
+            for a in call.bundles(&func.insts) {
+                let owner = out.entry(a).or_insert(Some(c as ValueId));
+                if *owner != Some(c as ValueId) {
+                    *owner = None;
+                }
+            }
         }
     }
     out
@@ -223,19 +229,6 @@ pub(crate) fn redirect_reads(
     for a in bundles {
         func.insts[a as usize].for_each_operand_mut(f);
     }
-}
-
-/// The instruction a definition of `v` read by `reader` goes ahead of:
-/// for a call, its first `AggParts` argument naming `v`.
-pub(crate) fn read_point(func: &FunctionSsa, reader: ValueId, v: ValueId) -> ValueId {
-    let Some(call) = func.insts[reader as usize].call_operands() else {
-        return reader;
-    };
-    let names = |a: &ValueId| matches!(&func.insts[*a as usize], Inst::AggParts { parts, .. } if parts.contains(&v));
-    call.bundles(&func.insts)
-        .filter(names)
-        .min()
-        .unwrap_or(reader)
 }
 
 /// Invoke `f` for each operand `ValueId` referenced by `inst`, for the

@@ -1906,8 +1906,8 @@ impl LiveOut {
     }
 }
 
-/// The words of scalar interference matrix [`coalesce`] builds, 32 MiB:
-/// 16,384 slots. A function of more colors its slots by their spans.
+/// Limit the scalar interference matrix in [`coalesce_with_parameters`]
+/// to 32 MiB (16,384 slots). Larger functions use span-based coloring.
 const MATRIX_MAX: usize = 1 << 22;
 
 /// Run `f` with this thread coloring every function's scalar slots by

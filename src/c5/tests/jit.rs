@@ -532,6 +532,16 @@ fn jit_exit_native_optimized(src: &str, args: &[&str]) -> i32 {
     .unwrap_or_else(|e| panic!("{name}: jit_run_with_options failed: {e:?}"))
 }
 
+/// Exercise every optimization level present in this build.
+#[cfg(any(feature = "headers", target_arch = "aarch64"))]
+fn jit_options() -> impl IntoIterator<Item = NativeOptions> {
+    [
+        NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
+        NativeOptions::new().with_optimize(),
+    ]
+}
+
 /// The JIT walks a unit's ASTs into SSA once: the bodies its data-liveness
 /// probe builds are the ones it lowers, moved to the packed data layout, as
 /// in the native lowering. The data a dropped function alone names is
@@ -545,11 +555,7 @@ fn the_jit_builds_a_units_ssa_once() {
     let program = Compiler::new(super::with_prelude(src))
         .compile()
         .expect("compile failed");
-    for opts in [
-        NativeOptions::new(),
-        #[cfg(feature = "optimizer")]
-        NativeOptions::new().with_optimize(),
-    ] {
+    for opts in jit_options() {
         let before = crate::badc_codegen::ssa::thread_state::work().ssa_builds;
         let exit = beside_others(src, || {
             jit_run_with_options(&program, &["once".to_string()], opts, &mut |_| {})
@@ -2964,11 +2970,7 @@ fn a_block_scope_declaration_reaches_a_binding_made_later() {
                #include <stdlib.h>\n\
                int main(void) { return called() == 42 && taken()(\"7\") == 7 ? 0 : 1; }\n";
     let program = Compiler::new(src.into()).compile().expect("compile");
-    for opts in [
-        NativeOptions::default(),
-        #[cfg(feature = "optimizer")]
-        NativeOptions::new().with_optimize(),
-    ] {
+    for opts in jit_options() {
         let got = jit_run_with_options(&program, &[], opts, &mut |_| {});
         assert_eq!(got.expect("run"), 0);
     }
@@ -3528,11 +3530,7 @@ fn staged_indirect_call_target_reaches_its_callee() {
         .compile()
         .expect("compile failed");
     let fixed_regs = super::fixture_fixed_regs(NAME, crate::Target::host());
-    for opts in [
-        NativeOptions::new(),
-        #[cfg(feature = "optimizer")]
-        NativeOptions::new().with_optimize(),
-    ] {
+    for opts in jit_options() {
         let optimize = opts.optimize;
         let opts = NativeOptions { fixed_regs, ..opts };
         let exit = jit_run_with_options(&program, &[], opts, &mut |_| {})

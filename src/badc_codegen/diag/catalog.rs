@@ -132,7 +132,7 @@ catalog! {
         "an assembler name on a declaration that has no symbol to rename";
     2010, "shadowed-binding", [], Warning, Controllable,
         [DEFAULT], Live,
-        "a `#pragma binding` for a name an earlier binding already claimed";
+        "a `#pragma binding` or Modula-2 enumerator hidden by an earlier binding of the same name";
     2011, "implicit-int", ["C4431"], Error, Controllable,
         [DEFAULT], Live,
         "a declaration or type name with no type specifier, whose type defaults to `int`";

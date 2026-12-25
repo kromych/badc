@@ -268,10 +268,19 @@ impl Analyzer {
 
     pub(super) fn verify_declared_interfaces(&mut self) {
         let decls = core::mem::take(&mut self.struct_interfaces);
-        for (mname, stid, ifaces, span) in decls {
+        let saved_mod = core::mem::take(&mut self.cur_mod);
+        let saved_unit = self.cur_unit_idx;
+        for (mname, unit, stid, ifaces, span) in decls {
+            // Name lookup and every span in the list belong to its declaration.
             self.cur_mod = mname;
+            self.cur_unit_idx = unit;
             for te in ifaces {
+                let mark = self.errors.len();
                 let itid = self.resolve_type(&te);
+                if self.errors.len() > mark {
+                    // The recovery type cannot diagnose the interface claim.
+                    continue;
+                }
                 if self.types.is_interface(itid) {
                     if let Err(msg) = self.type_implements_interface(stid, itid) {
                         self.err(span, msg);
@@ -286,6 +295,8 @@ impl Analyzer {
                 }
             }
         }
+        self.cur_mod = saved_mod;
+        self.cur_unit_idx = saved_unit;
     }
 
     fn insert_mod_type(
@@ -339,8 +350,13 @@ impl Analyzer {
         );
         self.insert_mod_type(mname, s.name.clone(), tid, &s.attrs, &sec.attrs);
         if !s.interfaces.is_empty() {
-            self.struct_interfaces
-                .push((String::from(mname), tid, s.interfaces.clone(), s.span));
+            self.struct_interfaces.push((
+                String::from(mname),
+                self.cur_unit_idx,
+                tid,
+                s.interfaces.clone(),
+                s.span,
+            ));
         }
         self.layout_decls.insert(
             tid,
@@ -575,6 +591,7 @@ impl Analyzer {
                     if !bs.interfaces.is_empty() {
                         self.struct_interfaces.push((
                             String::from(mname),
+                            self.cur_unit_idx,
                             placeholder,
                             bs.interfaces.clone(),
                             bs.span,
@@ -1054,6 +1071,7 @@ impl Analyzer {
         if !td.interfaces.is_empty() {
             self.struct_interfaces.push((
                 String::from(module),
+                self.cur_unit_idx,
                 tid,
                 td.interfaces.clone(),
                 td.span,

@@ -444,7 +444,7 @@ pub(crate) struct Analyzer {
     pub(crate) const_aggregates_open: bool,
     pub(crate) pending_interfaces: Vec<(String, usize, TypeId, InterfaceDecl)>,
     pub(crate) pending_ct_asserts: Vec<PendingCtAssert>,
-    pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
+    pub(crate) struct_interfaces: Vec<(String, usize, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
     pub(crate) pending_ct_echos: Vec<(String, usize, super::ast::Expr, Span)>,
     pub(crate) pending_ct_expands: Vec<PendingCtExpand>,

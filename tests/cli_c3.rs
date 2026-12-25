@@ -23,6 +23,32 @@ fn exe_path(dir: &std::path::Path, stem: &str) -> PathBuf {
 }
 
 #[test]
+fn c3_interface_diagnostics_belong_to_the_declaring_file() {
+    let dir = TempDir::new("badc-c3-interface-context");
+    let src = dir.join("claims.c3");
+    for (name, message) in [
+        ("Printable", "`s::Printable` is not an interface"),
+        ("Missing", "unknown type `Missing`"),
+    ] {
+        let decl = format!("struct Sx ({name}) {{ int y; }}");
+        std::fs::write(
+            &src,
+            format!("module s;\nstruct Printable {{ int x; }}\n{decl}\n"),
+        )
+        .unwrap();
+        let out = badc().arg("-fsyntax-only").arg(&src).output().unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(&format!("claims.c3:3:12: error: {message}")),
+            "{err}"
+        );
+        assert!(err.contains(&decl), "{err}");
+        assert_eq!(err.matches("error:").count(), 1, "{err}");
+    }
+}
+
+#[test]
 fn c3_native_exe_o0_and_opt() {
     let dir = TempDir::new("badc-cli-c3-native");
     let src = dir.join("prog.c3");

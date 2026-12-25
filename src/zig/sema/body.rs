@@ -1892,7 +1892,17 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 }
                 let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
+                let known = self
+                    .constant_operand(&idx_raw)
+                    .and_then(|v| usize::try_from(v.val.as_int()?).ok());
                 let mut idx = self.coerce_value(index, idx_raw, TypeId::USIZE);
+                if let Some(i) = known
+                    && !self
+                        .sema
+                        .check_array_index(self.file, self.expr_span(index), b.ty, i)
+                {
+                    return self.void_expr(span);
+                }
                 // A comptime-known lane index is the constant that addresses
                 // the lane as a place.
                 if matches!(self.sema.types.get(b.ty), TypeKind::Vector(_))

@@ -185,6 +185,33 @@ impl EvalFrame {
 }
 
 impl Sema {
+    pub(super) fn check_array_index(
+        &mut self,
+        file: FileId,
+        at: Span,
+        base: TypeId,
+        idx: usize,
+    ) -> bool {
+        let ty = match self.types.get(base) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+            _ => base,
+        };
+        let TypeKind::Array(a) = self.types.get(ty) else {
+            return true;
+        };
+        if in_bounds(idx, a.len, a.sentinel) {
+            return true;
+        }
+        let extra = if a.sentinel.is_some() {
+            " +1 (sentinel)"
+        } else {
+            ""
+        };
+        let msg = format!("index {idx} outside array of length {}{extra}", a.len);
+        self.err(file, at, msg);
+        false
+    }
+
     /// A type, and a length, alignment or sentinel in one, is comptime anywhere.
     pub(crate) fn eval_type_expr(
         &mut self,
@@ -972,6 +999,10 @@ impl Sema {
                 let Some(idx) = idx_val.as_usize() else {
                     return EvalFlow::Err;
                 };
+                let at = self.files[file.0 as usize].ast.expr(index).span;
+                if !self.check_array_index(file, at, base_val.ty, idx) {
+                    return EvalFlow::Err;
+                }
                 self.eval_comptime_index(file, span, base_val, idx)
             }
             ExprKind::Slice {

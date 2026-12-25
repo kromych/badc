@@ -764,3 +764,21 @@ fn sized_arithmetic_keeps_runtime_and_wrapping_operations() {
     analyze_source("comptime { if (@divExact(-6.0, 2.0) != -3.0) @compileError(\"division\"); }")
         .expect("exact quotient");
 }
+
+#[test]
+fn known_array_indices_are_checked_before_lowering() {
+    for src in [
+        "export fn f() void { const a = [_]u8{1,2,3}; const i: usize = 5; _ = a[i]; }",
+        "export fn f() void { var a: [3]u8 = undefined; const i: u8 = 5; a[i] = 1; }",
+        "comptime { const a = [_]u8{1, 2, 3}; _ = a[5]; }",
+        "comptime { var a: [3]u8 = undefined; a[5] = 1; }",
+    ] {
+        let errs = analyze_source(src).expect_err(src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("index 5 outside array of length 3")),
+            "{src}: {errs:?}"
+        );
+    }
+    analyze_source("export fn f(a: *[3:0]u8) u8 { return a[3]; }").expect("sentinel");
+}

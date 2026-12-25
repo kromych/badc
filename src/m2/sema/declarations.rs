@@ -5,7 +5,7 @@ use super::{
     DeclKind, DefBindingMode, ErrorKind, ExprId, ExprKind, FieldList, FormalType, GlobalVar,
     LocalId, LocalVar, M2TypeId, M2TypeKind, ParamId, ParamSig, ParamVar, ProcBody, ProcCtx,
     ProcDecl, ProcHeading, ProcId, ProcSig, Selector, Sema, Span, StaticLinkSource, String, Sym,
-    TypeId, TypeKind, TypedProc, TypedStmt, TypedStmtKind, Vec, fold, format,
+    TypeId, TypeKind, TypedProc, TypedStmt, TypedStmtKind, Vec, format,
 };
 
 impl Sema {
@@ -67,10 +67,10 @@ impl Sema {
         unit: &CompilationUnit,
         id: TypeId,
         pending_types: &BTreeSet<String>,
-        pending_consts: &BTreeSet<String>,
+        pending_values: &BTreeSet<String>,
     ) -> bool {
         Self::visit_type_names(unit, id, &mut |n, type_only| {
-            pending_types.contains(n) || (!type_only && pending_consts.contains(n))
+            pending_types.contains(n) || (!type_only && pending_values.contains(n))
         })
     }
 
@@ -319,7 +319,7 @@ impl Sema {
         let mut const_decls: Vec<(DeclId, bool)> = Vec::new();
         let mut proc_consts: Vec<DeclId> = Vec::new();
         let mut pending_types: BTreeSet<String> = BTreeSet::new();
-        let mut pending_consts: BTreeSet<String> = BTreeSet::new();
+        let mut pending_values: BTreeSet<String> = BTreeSet::new();
         let mut local_proc_names: BTreeSet<String> = BTreeSet::new();
         let mut local_mod_names: BTreeSet<String> = BTreeSet::new();
         let mut has_local_mods = false;
@@ -328,6 +328,10 @@ impl Sema {
             match &unit.decl(did).kind {
                 DeclKind::Proc(pd) => {
                     local_proc_names.insert(pd.heading.name.name.clone());
+                    pending_values.insert(pd.heading.name.name.clone());
+                }
+                DeclKind::Var(vd) => {
+                    pending_values.extend(vd.vars.iter().map(|v| v.name.name.clone()));
                 }
                 DeclKind::LocalModule(lm) => {
                     has_local_mods = true;
@@ -365,10 +369,10 @@ impl Sema {
                         }
                         _ => false,
                     };
+                    pending_values.insert(cd.name.name.clone());
                     if is_proc_alias {
                         proc_consts.push(did);
                     } else {
-                        pending_consts.insert(cd.name.name.clone());
                         const_decls.push((did, false));
                     }
                 }
@@ -402,7 +406,7 @@ impl Sema {
             &mut type_decls,
             &mut const_decls,
             &mut pending_types,
-            &mut pending_consts,
+            &mut pending_values,
             &mut defined_tids,
             is_def,
         );
@@ -411,14 +415,18 @@ impl Sema {
         let mut done_vars: BTreeSet<u32> = BTreeSet::new();
         let mut done_procs: BTreeSet<u32> = BTreeSet::new();
 
-        if has_local_mods {
-            // Register non-dependent VARs and PROCEDURE headings first so local
-            // modules can IMPORT them from the enclosing scope.
+        if has_local_mods || const_decls.iter().any(|(_, done)| !done) {
+            // A constant may inspect a variable's type or name a procedure
+            // inside a constructor. Bind those names before checking it, as
+            // for imports of the enclosing scope by local modules.
             for &did in decls {
                 if let DeclKind::Var(vd) = &unit.decl(did).kind
-                    && !Self::type_uses_pending(unit, vd.ty, &pending_types, &pending_consts)
+                    && !Self::type_uses_pending(unit, vd.ty, &pending_types, &pending_values)
                 {
                     self.register_var_decl(unit, vd, in_proc, exported);
+                    for v in &vd.vars {
+                        pending_values.remove(&v.name.name);
+                    }
                     done_vars.insert(did.0);
                 }
             }
@@ -436,6 +444,7 @@ impl Sema {
                             .is_some_and(|r| pending_types.contains(&r.parts[0].name));
                     if !uses_pend {
                         self.register_proc_heading(unit, pd, is_def, exported, def_items);
+                        pending_values.remove(&pd.heading.name.name);
                         done_procs.insert(did.0);
                     }
                 }
@@ -453,7 +462,7 @@ impl Sema {
                 &mut type_decls,
                 &mut const_decls,
                 &mut pending_types,
-                &mut pending_consts,
+                &mut pending_values,
                 &mut defined_tids,
                 is_def,
             );
@@ -492,15 +501,6 @@ impl Sema {
             self.compute_layout(tid, &mut visiting, span);
         }
 
-        for (did, done) in &mut const_decls {
-            if !*done && let DeclKind::Const(cd) = &unit.decl(*did).kind {
-                let (val, ty) = self.const_value(unit, cd.value);
-                self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
-                pending_consts.remove(&cd.name.name);
-                *done = true;
-            }
-        }
-
         for &did in decls {
             if !done_vars.contains(&did.0)
                 && let DeclKind::Var(vd) = &unit.decl(did).kind
@@ -526,6 +526,12 @@ impl Sema {
                 self.define(cd.name.name.clone(), sym, cd.name.span);
             }
         }
+        for (did, done) in const_decls {
+            if !done && let DeclKind::Const(cd) = &unit.decl(did).kind {
+                let (val, ty) = self.const_value(unit, cd.value);
+                self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -535,7 +541,7 @@ impl Sema {
         type_decls: &mut [(DeclId, bool)],
         const_decls: &mut [(DeclId, bool)],
         pending_types: &mut BTreeSet<String>,
-        pending_consts: &mut BTreeSet<String>,
+        pending_values: &mut BTreeSet<String>,
         defined_tids: &mut Vec<(M2TypeId, Span)>,
         is_def: bool,
     ) {
@@ -572,7 +578,7 @@ impl Sema {
         for (i, &(did, is_type, _)) in order.iter().enumerate() {
             let mut used: BTreeSet<String> = BTreeSet::new();
             let mut note = |n: &str, type_only: bool| {
-                if pending_types.contains(n) || (!type_only && pending_consts.contains(n)) {
+                if pending_types.contains(n) || (!type_only && pending_values.contains(n)) {
                     used.insert(String::from(n));
                 }
                 false
@@ -617,7 +623,7 @@ impl Sema {
                 DeclKind::Const(cd) => {
                     let (val, ty) = self.const_value(unit, cd.value);
                     self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
-                    pending_consts.remove(&cd.name.name);
+                    pending_values.remove(&cd.name.name);
                     const_decls[slot].1 = true;
                 }
                 _ => {}
@@ -917,18 +923,7 @@ impl Sema {
         let e = self.check_expr(unit, id, Some(ps.ty));
         let e = self.coerce(e, ps.ty);
         self.forming_constant -= 1;
-        match self.fold(&e) {
-            Ok(v) => Ok(Some(v)),
-            Err(fold::NoConst::Reported) => Err(()),
-            Err(fold::NoConst::Operand) => {
-                self.error(
-                    ErrorKind::Semantic,
-                    e.span,
-                    "expression is not a compile-time constant",
-                );
-                Err(())
-            }
-        }
+        self.fold_required(&e).map(Some)
     }
 
     fn sigs_match(&self, a: &ProcSig, b: &ProcSig) -> bool {

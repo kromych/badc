@@ -22,6 +22,8 @@ use crate::m2::types::{M2TypeId, M2TypeKind, RealWidth};
 pub(super) enum NoConst {
     /// An operand is not a constant.
     Operand,
+    /// An address must be resolved when the program is linked or run.
+    Address(Span),
     /// The value is an error, already reported.
     Reported,
 }
@@ -75,9 +77,25 @@ impl Sema {
         }
         match self.fold(&e) {
             Ok(v) => self.const_to_expr(v, e.ty, e.span, e.line),
-            Err(NoConst::Operand) => e,
+            Err(NoConst::Operand | NoConst::Address(_)) => e,
             Err(NoConst::Reported) => self.error_expr(e.span, e.line),
         }
+    }
+
+    /// Require a constant, with the location of a non-constant address
+    /// even when it occurs inside a structured constructor.
+    pub(super) fn fold_required(&mut self, e: &TypedExpr) -> Result<ConstVal, ()> {
+        let (span, msg) = match self.fold(e) {
+            Ok(v) => return Ok(v),
+            Err(NoConst::Reported) => return Err(()),
+            Err(NoConst::Operand) => (e.span, "expression is not a compile-time constant"),
+            Err(NoConst::Address(at)) => (
+                at,
+                "a variable or procedure address is not a compile-time constant",
+            ),
+        };
+        self.error(ErrorKind::Semantic, span, msg);
+        Err(())
     }
 
     /// The value of `e` when every operand is a constant.
@@ -96,6 +114,9 @@ impl Sema {
             TypedExprKind::Char(c) => Ok(ConstVal::Char(*c)),
             TypedExprKind::Bool(b) => Ok(ConstVal::Bool(*b)),
             TypedExprKind::Nil => Ok(ConstVal::Nil),
+            TypedExprKind::AddrOf(_)
+            | TypedExprKind::ProcAddr(_)
+            | TypedExprKind::ForeignProcAddr(_) => Err(NoConst::Address(span)),
             TypedExprKind::String(s) => Ok(ConstVal::String(s.clone())),
             TypedExprKind::ConstAggregate(bytes) => Ok(self.aggregate_const(bytes, e.ty)),
             TypedExprKind::Unary { op, operand } => {

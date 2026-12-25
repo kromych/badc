@@ -4,7 +4,7 @@ use super::{
     BTreeMap, BTreeSet, CompilationUnit, ConstVal, ConstructorElement, ErrorKind, ExprId, ExprKind,
     FieldList, IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, QualIdent, RecordField, Sema,
     Span, String, Sym, TypeId, TypeKind, TypedExpr, TypedExprKind, VariantArm, VariantPart, Vec,
-    fold, format, short_string_char,
+    format, short_string_char,
 };
 
 impl Sema {
@@ -779,20 +779,12 @@ impl Sema {
         self.forming_constant += 1;
         let e = self.check_expr(unit, id, None);
         self.forming_constant -= 1;
-        match self.fold(&e) {
+        match self.fold_required(&e) {
             Ok(v) if self.unhosted_full.get(&self.types.base_type(e.ty)) == Some(&e.ty) => {
                 (v, self.types.ty_int_lit)
             }
             Ok(v) => (v, e.ty),
-            Err(fold::NoConst::Reported) => (ConstVal::Int(0), self.types.ty_error),
-            Err(fold::NoConst::Operand) => {
-                self.error(
-                    ErrorKind::Semantic,
-                    e.span,
-                    "expression is not a compile-time constant",
-                );
-                (ConstVal::Int(0), self.types.ty_error)
-            }
+            Err(()) => (ConstVal::Int(0), self.types.ty_error),
         }
     }
 

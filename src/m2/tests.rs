@@ -2294,3 +2294,49 @@ fn unused_record_fields_cannot_be_selected_even_through_with() {
         check("r.c := 'x'; WITH r DO c := p^.c END").expect("unmarked fields");
     }
 }
+
+#[test]
+fn constants_bind_variable_and_procedure_names_before_folding() {
+    for (decl, at) in [
+        (
+            "FROM SYSTEM IMPORT ADR; VAR z: INTEGER; CONST pz = ADR(z);",
+            "ADR(z)",
+        ),
+        (
+            "TYPE T = ARRAY [0..1] OF PROC; PROCEDURE P0; END P0; PROCEDURE P1; END P1; CONST hook = P1; table = T{P0, P1};",
+            "P0",
+        ),
+        (
+            "TYPE T = RECORD f: PROC END; PROCEDURE P; END P; CONST alias = P; handler = T{alias};",
+            "alias",
+        ),
+        (
+            "FROM SYSTEM IMPORT ADR; PROCEDURE P; VAR x: INTEGER; CONST p = ADR(x); END P;",
+            "ADR(x)",
+        ),
+    ] {
+        let src = format!("MODULE M; {decl} END M.");
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(decl);
+        assert_eq!(errs.len(), 1, "{decl}: {errs:?}");
+        assert_eq!(errs[0].kind, ErrorKind::Semantic);
+        assert!(
+            errs[0]
+                .message
+                .contains("address is not a compile-time constant")
+        );
+        assert_eq!(errs[0].span.slice(&src), at);
+    }
+    for decl in [
+        "PROCEDURE P; END P; CONST alias = P; BEGIN alias",
+        "CONST n = width + 1; width = SIZE(x); VAR x: INTEGER; a: ARRAY [0..n] OF CHAR;",
+    ] {
+        let src = format!("MODULE M; {decl} END M.");
+        analyze_unit(&parse_ok(&src)).expect(decl);
+    }
+    let unit = parse_ok("MODULE M; FROM SYSTEM IMPORT ADR; CONST p = ADR(missing); END M.");
+    assert!(
+        analyze_unit(&unit).expect_err("missing")[0]
+            .message
+            .contains("undeclared identifier")
+    );
+}

@@ -674,7 +674,13 @@ impl<'a> FnAnalyzer<'a> {
             _ => a,
         };
         let to_result = rounds && target_ty.is_some();
-        if name != "abs" && !(self.sema).check_float_math_operand(self.file, at, a.ty, to_result) {
+        let valid = match name {
+            "abs" => self.sema.check_numeric_operand(self.file, at, name, a.ty),
+            _ => self
+                .sema
+                .check_float_math_operand(self.file, at, a.ty, to_result),
+        };
+        if !valid {
             return self.void_expr(span);
         }
         // A comptime-known operand gives a comptime-known result.
@@ -1083,6 +1089,12 @@ impl<'a> FnAnalyzer<'a> {
                 // A comptime-known operand, scalar or vector, bounds the result.
                 let mut ops: Vec<(TypeId, Option<ComptimeVal>)> = Vec::with_capacity(args.len());
                 for (&ae, h) in args.iter().zip(&hargs) {
+                    if !self
+                        .sema
+                        .check_numeric_operand(self.file, self.expr_span(ae), name, h.ty)
+                    {
+                        return self.void_expr(span);
+                    }
                     let known = match h.kind {
                         HirExprKind::Int(_) | HirExprKind::WideInt(_) => literal_val(&h.kind),
                         _ => self.try_eval_comptime(ae, None).map(|c| c.val),
@@ -1160,39 +1172,20 @@ impl<'a> FnAnalyzer<'a> {
                 let c = self.coerce_value(args[3], c0, ty);
                 (HirBuiltinOp::MulAdd, ty, vec![a, b, c])
             }
-            "clz" | "ctz" | "popCount" => {
+            "clz" | "ctz" | "popCount" | "bitReverse" | "byteSwap" => {
                 let a = self.check_expr(args[0], None);
-                let aty = a.ty;
-                if !(self.sema).check_int_or_vector(self.file, self.expr_span(args[0]), aty) {
+                let at = self.expr_span(args[0]);
+                let Some(rty) = self.sema.bit_builtin_type(self.file, at, name, a.ty) else {
                     return self.void_expr(span);
-                }
-                let (elem, len) = match self.sema.types.get(aty) {
-                    TypeKind::Vector(v) => (v.child, Some(v.len)),
-                    _ => (aty, None),
                 };
-                let bits = self.sema.bit_size_of(elem).clamp(1, 128) as u16;
-                let log_bits = (16 - bits.leading_zeros()).max(1) as u16;
-                let rty = self.sema.types.intern_int(false, log_bits);
-                let rty = len.map_or(rty, |n| self.sema.types.intern_vector(n, rty));
                 let op = match name {
                     "clz" => HirBuiltinOp::Clz,
                     "ctz" => HirBuiltinOp::Ctz,
-                    _ => HirBuiltinOp::PopCount,
+                    "popCount" => HirBuiltinOp::PopCount,
+                    "bitReverse" => HirBuiltinOp::BitReverse,
+                    _ => HirBuiltinOp::ByteSwap,
                 };
                 (op, rty, vec![a])
-            }
-            "bitReverse" | "byteSwap" => {
-                let a = self.check_expr(args[0], None);
-                let aty = a.ty;
-                if !(self.sema).check_int_or_vector(self.file, self.expr_span(args[0]), aty) {
-                    return self.void_expr(span);
-                }
-                let op = if name == "bitReverse" {
-                    HirBuiltinOp::BitReverse
-                } else {
-                    HirBuiltinOp::ByteSwap
-                };
-                (op, aty, vec![a])
             }
             "divExact" | "divFloor" | "divCeil" | "divTrunc" | "mod" | "rem" => {
                 // Zig gives the operands no result type: they resolve as peers.

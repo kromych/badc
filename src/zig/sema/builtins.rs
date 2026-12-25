@@ -50,6 +50,58 @@ impl Sema {
         }
     }
 
+    pub(super) fn bit_builtin_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        ty: TypeId,
+    ) -> Option<TypeId> {
+        if !self.check_int_or_vector(file, span, ty) {
+            return None;
+        }
+        let elem = self.types.scalar_type(ty);
+        let (_, bits) = self.types.int_info(elem)?;
+        if name == "byteSwap" && bits % 8 != 0 {
+            let tn = self.types.type_name(elem);
+            let msg = format!(
+                "@byteSwap requires the number of bits to be evenly divisible by 8, but {tn} has {bits} bits"
+            );
+            self.err(file, span, msg);
+            return None;
+        }
+        if !matches!(name, "popCount" | "clz" | "ctz") {
+            return Some(ty);
+        }
+        let ret = self
+            .types
+            .intern_int(false, 16 - bits.leading_zeros() as u16);
+        Some(match self.types.get(ty) {
+            TypeKind::Vector(v) => self.types.intern_vector(v.len, ret),
+            _ => ret,
+        })
+    }
+
+    pub(super) fn check_numeric_operand(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        ty: TypeId,
+    ) -> bool {
+        let scalar = self.types.scalar_type(ty);
+        if self.types.is_int(scalar) || self.types.is_float(scalar) {
+            return true;
+        }
+        let expected = match name {
+            "abs" => "integer, float, or vector of either integers or floats",
+            _ => "number",
+        };
+        let found = self.types.type_name(ty);
+        self.err(file, span, format!("expected {expected}, found `{found}`"));
+        false
+    }
+
     /// The destination the cast builtin `name` takes from its result type
     /// `ty`, as Zig's `resolveDestType`: an error union gives its payload
     /// and an optional its child, as far as the builtin's rule removes them.
@@ -1088,12 +1140,20 @@ impl Sema {
                 let mut vals = Vec::with_capacity(args.len());
                 for &a in args {
                     let at = self.files[file.0 as usize].ast.expr(a).span;
-                    vals.push((self.arg_val(file, cid, frame, a, None)?, at));
+                    let v = self.arg_val(file, cid, frame, a, None)?;
+                    if !self.check_numeric_operand(file, at, name, v.ty) {
+                        return None;
+                    }
+                    vals.push((v, at));
                 }
                 self.comptime_min_max(file, span, &vals, is_max)
             }
             "abs" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                if !self.check_numeric_operand(file, at, name, v.ty) {
+                    return None;
+                }
                 self.comptime_abs(v)
             }
             "sqrt" | "sin" | "cos" | "tan" | "exp" | "exp2" | "log" | "log2" | "log10"
@@ -1167,47 +1227,22 @@ impl Sema {
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let at = self.files[file.0 as usize].ast.expr(args[0]).span;
-                if !self.check_int_or_vector(file, at, v.ty) {
-                    return None;
-                }
-                let (elem_ty, len) = match self.types.get(v.ty) {
-                    TypeKind::Vector(vt) => (vt.child, Some(vt.len)),
-                    _ => (v.ty, None),
-                };
+                let rty = self.bit_builtin_type(file, at, name, v.ty)?;
+                let elem_ty = self.types.scalar_type(v.ty);
+                let elem_rty = self.types.scalar_type(rty);
                 let (_, bits) = self.types.int_info(elem_ty)?;
-                if name == "byteSwap" && bits % 8 != 0 {
-                    let tn = self.types.type_name(elem_ty);
-                    let msg =
-                        format!("`@byteSwap` of `{tn}`: its bits are not a whole number of bytes");
-                    self.err(file, span, msg);
-                    return None;
-                }
-                let elem_rty = if matches!(name, "popCount" | "clz" | "ctz") {
-                    self.types
-                        .intern_int(false, 16 - bits.leading_zeros() as u16)
-                } else {
-                    elem_ty
+                let one = |x: &ComptimeVal| {
+                    let r = bit_builtin(name, &int_value(&self.types, x, elem_ty)?, bits);
+                    int_of_type(&self.types, &r, elem_rty, true)
                 };
-                let one = |t: &Self, x: &ComptimeVal| {
-                    let r = bit_builtin(name, &int_value(&t.types, x, elem_ty)?, bits);
-                    int_of_type(&t.types, &r, elem_rty, true)
-                };
-                if v.val.holds_runtime() {
-                    let rty = len.map_or(elem_rty, |n| self.types.intern_vector(n, elem_rty));
-                    return Some(TypedComptime::new(rty, ComptimeVal::RuntimeValue));
-                }
-                match (len, &v.val) {
-                    (Some(n), ComptimeVal::Vector(es)) => {
-                        let out = es
-                            .iter()
-                            .map(|e| one(self, e))
-                            .collect::<Option<Vec<_>>>()?;
-                        let rty = self.types.intern_vector(n, elem_rty);
-                        Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
+                let val = match &v.val {
+                    val if val.holds_runtime() => ComptimeVal::RuntimeValue,
+                    ComptimeVal::Vector(es) => {
+                        ComptimeVal::Vector(es.iter().map(one).collect::<Option<Vec<_>>>()?)
                     }
-                    (None, val) => Some(TypedComptime::new(elem_rty, one(self, val)?)),
-                    _ => None,
-                }
+                    val => one(val)?,
+                };
+                Some(TypedComptime::new(rty, val))
             }
             "shlExact" | "shrExact" => {
                 let a = self.arg_val(file, cid, frame, *args.first()?, None)?;

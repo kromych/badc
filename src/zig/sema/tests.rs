@@ -582,3 +582,57 @@ fn a_union_behind_a_pointer_is_resolved_at_its_load() {
         );
     }
 }
+
+#[test]
+fn numeric_builtins_check_both_known_and_runtime_operands() {
+    for (ty, value, call, want) in [
+        ("u12", "1", "@byteSwap(x)", "evenly divisible by 8"),
+        (
+            "@Vector(2, u12)",
+            "@splat(1)",
+            "@byteSwap(x)",
+            "evenly divisible by 8",
+        ),
+        (
+            "bool",
+            "true",
+            "@bitReverse(x)",
+            "expected integer or vector",
+        ),
+        ("bool", "true", "@clz(x)", "expected integer or vector"),
+        (
+            "*const u8",
+            "&@as(u8, 1)",
+            "@ctz(x)",
+            "expected integer or vector",
+        ),
+        ("f32", "1.0", "@popCount(x)", "expected integer or vector"),
+        (
+            "f32",
+            "1.0",
+            "@addWithOverflow(x,x)",
+            "expected vector of integers",
+        ),
+        ("u8", "4", "@sqrt(x)", "expected vector of floats"),
+        ("bool", "true", "@abs(x)", "expected integer, float"),
+        ("bool", "true", "@min(x, false)", "expected number"),
+        ("bool", "true", "@max(false, x)", "expected number"),
+        (
+            "@Vector(2, bool)",
+            "@splat(true)",
+            "@abs(x)",
+            "expected integer, float",
+        ),
+    ] {
+        for src in [
+            format!("comptime {{ const x: {ty} = {value}; _ = {call}; }}"),
+            format!("fn f(x: {ty}) void {{ _ = {call}; }} export fn g() void {{ f({value}); }}"),
+        ] {
+            let errs = analyze_source(&src).expect_err(&src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(want)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+}

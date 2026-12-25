@@ -5,10 +5,10 @@
 // bundled example travels by name: #ex=<id>&l=<lang>, with the settings that
 // differ from the example's own.
 
-import { exampleBase } from "./example_edits.js";
+import { exampleBase, linkedExampleEdits } from "./example_edits.js";
 import { LANGUAGES } from "./highlight.js";
 import { MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
-import { fitsSavedProject, openExampleProject, projectSources, sanitizeFilename, sanitizeProjectName } from "./projects.js";
+import { fitsSavedProject, openExampleProject, sanitizeFilename, sanitizeProjectName } from "./projects.js";
 import { BINARY_KINDS, EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible, loadExampleVariant } from "./starters.js";
 
 export const VALID_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
@@ -109,7 +109,7 @@ export async function encodeShareHash(state) {
   const payload = {};
   const hasMultiFiles = Array.isArray(state.files) && state.files.length > 1;
   if (state.base) {
-    const { example } = projectSources(state);
+    const example = linkedExampleEdits(state.base, state.files);
     checkSharedEdits(example);
     payload.example = example;
     payload.a = state.activeFile;

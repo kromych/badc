@@ -368,11 +368,11 @@ itself, and uses what the page does and also:
 
 * `site/limits.js` has the limits the page, the module and the MCP server
   share. A compile takes at most 4 MiB of source in 512 files. A link carries
-  up to 256 KiB in 32 files. For large examples only the changed files count
-  toward the link limit. Local saves of those edits use the browser's remaining
-  storage quota. A run is stopped after 20 s unless Settings or the MCP server set another limit,
-  from 1 to 120 s. In the page the limit starts anew at each frame, so it
-  bounds the time a graphics program takes for one frame and not its run.
+  up to 256 KiB in 32 files. For large examples it omits unchanged files and
+  the matching start and end of each edited file. Local saves keep the full
+  changed files within the browser's remaining storage quota. A run stops
+  after 20 s unless Settings or the MCP server set another limit, from 1 to
+  120 s. In the page this limit applies to each frame of a graphics program.
 * While the canvas has the focus, Tab, the arrows, Page Up, Page Down, Space
   and F1 to F10 go to the program and not to the browser. Escape goes to the
   program and leaves the canvas, from where Tab goes on as on any page; the

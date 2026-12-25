@@ -67,6 +67,12 @@ try {
     const badLink = "#v1u=" + Buffer.from(JSON.stringify(raw)).toString("base64url");
     assert.equal((await decodeShareHash(badLink)).ok, false);
   };
+  const fragment = { name: "part0.zig", content: "x", keep: [1, 2] };
+  await invalid([fragment, fragment]);
+  await invalid([{ ...fragment, name: "unknown.zig" }]);
+  for (const keep of [[-1, 1], [1.5, 0], [2, 2, 2], [1, original[0].content.length]]) {
+    await invalid([{ ...fragment, keep }]);
+  }
   await invalid([original.length]);
   await invalid([0, 0]);
   await invalid([0, { name: "../a", content: "bad path" }]);
@@ -76,6 +82,19 @@ try {
   }), /edits exceed/);
   const tooBig = { example: { ...record.example, entries: [{ name: "big", content: "x".repeat(MAX_PROJECT_BYTES + 1) }] } };
   assert.equal((await parseProjectJson(JSON.stringify(tooBig))).ok, false);
+
+  const repeat = "a".repeat(MAX_SAVED_BYTES);
+  const large = [{ name: "main.c", content: `// ${repeat}\u{1f600}${repeat}` }];
+  example.variants.c = { files: large };
+  const base = exampleBase(example, exampleVariant(example, "c", target), target);
+  const textBefore = large[0].content;
+  for (const content of [textBefore + "x", textBefore.slice(1), textBefore.replace("\u{1f600}", "\u{1f601}")]) {
+    const files = [{ name: "main.c", content }];
+    const share = await encodeShareHash({ base, files });
+    assert.ok(share.length < 1000);
+    assert.deepEqual((await decodeShareHash(share)).state.files, files);
+    assert.equal(JSON.parse(serializeProjectJson({ base, files })).example.entries[0].content, content);
+  }
 
   original[4].content += "changed";
   assert.match((await decodeShareHash(hash)).reason, /different version/);

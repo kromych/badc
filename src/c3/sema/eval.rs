@@ -1111,8 +1111,9 @@ impl Analyzer {
         if let Some((t, done)) = self.enum_layout_progress
             && t == self.types.unwrap_distinct(et)
             && idx >= done
+            && self.enum_forward_read.get().is_none()
         {
-            self.enum_forward_read.set(true);
+            self.enum_forward_read.set(Some(idx));
         }
     }
 

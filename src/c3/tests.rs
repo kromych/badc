@@ -7824,3 +7824,27 @@ fn an_interface_method_needs_a_receiver_to_supply_a_value() {
     }
     analyze(&format!("{decl} alias Op = $Typeof(Ifc.f); fn int test(Ifc x) {{ $assert $defined(Ifc.f); return x.f(); }}")).expect("type query and call through a receiver");
 }
+
+#[test]
+fn constset_reads_diagnose_the_value_once_in_declaration_order() {
+    let forward = "Unable to properly resolve constset value, this can sometimes happen in recursive definitions.";
+    let recursive = "Recursive resolution of expression.";
+    for (members, value, msg) in [
+        ("X = Y, Z = 1, Y = X", "Y", forward),
+        ("P = 1, Q = R, R = 5", "R", forward),
+        ("X = X", "X", recursive),
+        ("X = Foo.X + 1", "Foo.X + 1", recursive),
+        ("X = Foo.Y + 1, Y = Foo.X", "Foo.Y + 1", forward),
+    ] {
+        let src = format!("constdef Foo : int {{ {members} }}");
+        let errors = analyze(&src).expect_err(&src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        let err = &errors[0];
+        assert_eq!(err.message, msg, "{src}");
+        assert_eq!(&src[err.span.start as usize..err.span.end as usize], value);
+        assert_eq!(
+            err.span.start as usize,
+            src.find(&format!("= {value}")).unwrap() + 2
+        );
+    }
+}

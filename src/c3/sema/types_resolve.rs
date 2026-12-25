@@ -1180,7 +1180,7 @@ impl Analyzer {
         if !self.require_layout(backing) {
             return;
         }
-        self.validate_enum_decl_rules(tid, decl, backing);
+        self.validate_enum_decl_rules(decl, backing);
         let assoc_fields: Vec<(String, TypeId)> = decl
             .assoc_params
             .iter()
@@ -1206,15 +1206,21 @@ impl Analyzer {
         // A checked constset value names earlier members only, as in c3c.
         let in_order = final_ && decl.is_constset;
         let saved_progress = self.enum_layout_progress;
+        let saved_read = self.enum_forward_read.take();
         for (idx, v) in decl.variants.iter().enumerate() {
             if in_order {
                 self.enum_layout_progress = Some((tid, idx));
-                self.enum_forward_read.set(false);
+                self.enum_forward_read.set(None);
             }
             let value = v.value.as_ref().and_then(|ve| {
                 let value = self.enum_const_value(ve, backing, final_, member_rule);
-                if in_order && self.enum_forward_read.get() {
-                    self.err(ve.span, FORWARD);
+                if in_order && let Some(read) = self.enum_forward_read.get() {
+                    let msg = if read == idx {
+                        "Recursive resolution of expression."
+                    } else {
+                        FORWARD
+                    };
+                    self.err(ve.span, msg);
                     return None;
                 }
                 value
@@ -1279,6 +1285,7 @@ impl Analyzer {
             });
         }
         self.enum_layout_progress = saved_progress;
+        self.enum_forward_read.set(saved_read);
         let etags = self.collect_tag_attrs(&decl.attrs);
         if !etags.is_empty() {
             self.type_tags.insert(tid, etags);

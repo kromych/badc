@@ -474,8 +474,8 @@ pub(crate) struct Analyzer {
     pub(crate) provisional_enums: Vec<ProvisionalEnum>,
     /// The enum laid out with checked values, and its members done.
     pub(crate) enum_layout_progress: Option<(TypeId, usize)>,
-    /// Set when a member of that enum not yet done is read.
-    pub(crate) enum_forward_read: core::cell::Cell<bool>,
+    /// Index of the first member read before its value was available.
+    pub(crate) enum_forward_read: core::cell::Cell<Option<usize>>,
     pub(crate) entry_fn: Option<FnId>,
     pub(crate) entry_kind: EntryKind,
     pub(crate) errors: Vec<C3Error>,
@@ -808,7 +808,7 @@ impl Analyzer {
             pending_enums: Vec::new(),
             provisional_enums: Vec::new(),
             enum_layout_progress: None,
-            enum_forward_read: core::cell::Cell::new(false),
+            enum_forward_read: core::cell::Cell::new(None),
             entry_fn: None,
             entry_kind: EntryKind::None,
             errors: Vec::new(),

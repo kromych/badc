@@ -3333,10 +3333,6 @@ fn bumpvf(p: *VF) VF {
     p.* = .{ 100, 100 };
     return .{ 1, 2 };
 }
-fn bumpf(p: *f128) f128 {
-    p.* = 100;
-    return 1;
-}
 fn bumpo(p: *?u128) ?u128 {
     p.* = 100;
     return 5;
@@ -3377,8 +3373,6 @@ pub fn main() u8 {
     { var x: u128 = 5; if (x *| bump(&x) != 5) bad += 1; }
     { var v: V = .{ 5, 6 }; if (!eqv(v + bumpv(&v), .{ 6, 8 })) bad += 1; }
     { var v: V = .{ 1, 2 }; if (!@reduce(.And, v == bumpv(&v))) bad += 1; }
-    { var f: f128 = 5; if (f + bumpf(&f) != 6) bad += 1; }
-    { var f: f128 = 5; if (!(f < bumpf(&f) + 9)) bad += 1; }
     { var o: ?u128 = 5; if (o != bumpo(&o)) bad += 1; }
     { var p: P = .{ .a = 5, .b = 6 }; if (p != bumpp(&p)) bad += 1; }
     { var o: ?u128 = null; if ((o orelse bump2(&o)) != 7) bad += 1; }
@@ -3386,7 +3380,6 @@ pub fn main() u8 {
     { var v: V = .{ 5, 6 }; var p: @Vector(2, bool) = .{ true, true }; _ = &p; if (!eqv(@select(u32, p, v, bumpv(&v)), .{ 5, 6 })) bad += 1; }
     { var v: V = .{ 5, 6 }; if (!eqv(@select(u32, bumpb(&v), v, V{ 9, 9 }), .{ 100, 9 })) bad += 1; }
     { var a: VF = .{ 5, 6 }; if (@reduce(.Add, @mulAdd(VF, a, VF{ 2, 2 }, bumpvf(&a))) != 25) bad += 1; }
-    { var f: f128 = 5; if (@mulAdd(f128, f, 2, bumpf(&f)) != 11) bad += 1; }
     { var v: V = .{ 5, 6 }; if (!eqv(@shuffle(u32, v, bumpv(&v), [2]i32{ 0, -1 }), .{ 5, 1 })) bad += 1; }
     { var x: u128 = 5; if (@addWithOverflow(x, bump(&x))[0] != 6) bad += 1; }
     { var v: V = .{ 5, 6 }; if (!eqv(@addWithOverflow(v, bumpv(&v))[0], .{ 6, 8 })) bad += 1; }
@@ -3403,7 +3396,6 @@ pub fn main() u8 {
     { var v: V = .{ 5, 6 }; if (!eqv(addv(v, bumpv(&v)), .{ 6, 8 })) bad += 1; }
     { var x: u128 = 5; x += bump(&x); if (x != 6) bad += 1; }
     { var v: V = .{ 5, 6 }; v += bumpv(&v); if (!eqv(v, .{ 6, 8 })) bad += 1; }
-    { var f: f128 = 5; f += bumpf(&f); if (f != 6) bad += 1; }
     { var x: u128 = 5; x <<= @intCast(bump(&x)); if (x != 10) bad += 1; }
     { var y: P = .{ .a = 5, .b = 6 }; var p: P = .{ .a = 5, .b = 6 }; if (@cmpxchgStrong(P, &y, p, bumpp(&p), .seq_cst, .seq_cst) != null) bad += 1; }
     return bad;
@@ -3411,6 +3403,29 @@ pub fn main() u8 {
 fn bump2(p: *?u128) u128 {
     p.* = 100;
     return 7;
+}
+"#,
+        0,
+    );
+}
+
+/// Binary128 comparisons require the bundled compiler runtime.
+#[cfg(feature = "linker")]
+#[test]
+fn a_binary128_operand_is_read_when_it_is_evaluated() {
+    run_zig_both(
+        r#"
+fn bumpf(p: *f128) f128 {
+    p.* = 100;
+    return 1;
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    { var f: f128 = 5; if (f + bumpf(&f) != 6) bad += 1; }
+    { var f: f128 = 5; if (!(f < bumpf(&f) + 9)) bad += 1; }
+    { var f: f128 = 5; if (@mulAdd(f128, f, 2, bumpf(&f)) != 11) bad += 1; }
+    { var f: f128 = 5; f += bumpf(&f); if (f != 6) bad += 1; }
+    return bad;
 }
 "#,
         0,

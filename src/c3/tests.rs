@@ -4826,6 +4826,7 @@ fn sysclock_reads_the_processors_counter() {
     #[cfg(feature = "std")]
     for opts in [
         crate::NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
         crate::NativeOptions::new().with_optimize(),
     ] {
         let prog = compile_source(src).expect("compiles");
@@ -4944,6 +4945,7 @@ fn narrow_call_results_are_extended() {
 /// `$$get_rounding_mode` and `$$set_rounding_mode` pass the C library's
 /// fegetround and fesetround the FE_* values the bundled <fenv.h> defines
 /// for the target.
+#[cfg(feature = "headers")]
 #[test]
 fn rounding_modes_are_the_bundled_fenv_values() {
     use crate::badc_codegen::target::Target;

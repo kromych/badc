@@ -65,7 +65,7 @@ struct MemberBase {
     anon_aggregate_inner_id: Option<usize>,
     group_align: usize,
     /// `_Alignas` among the specifiers, which no bit-field may carry.
-    group_alignas: bool,
+    group_alignas: i64,
     /// `packed` among the specifiers, which packs every declarator.
     group_packed: bool,
     base_spelling: crate::badc_codegen::symbol::DeclSpelling,
@@ -342,7 +342,7 @@ impl Compiler {
                     let what = super::decl_base::ImplicitInt::Declarator(usize::MAX);
                     self.report_implicit_int(what, self.site())?;
                 }
-                if group_alignas {
+                if group_alignas > 0 {
                     return Err(self.compile_err(
                         Code::INVALID_DECLARATION,
                         "alignment specified for an unnamed bit-field",
@@ -406,7 +406,7 @@ impl Compiler {
                     ));
                 }
                 // C11 6.7.5p2.
-                if group_alignas || self.pending.attrs.alignas > 0 {
+                if group_alignas > 0 || self.pending.attrs.alignas > 0 {
                     let name = self.symbols[id_idx].name.clone();
                     return Err(self.compile_err(
                         Code::INVALID_DECLARATION,
@@ -425,6 +425,7 @@ impl Compiler {
             self.deprecate_tag(struct_id, &name, deprecated);
             self.settle_deprecated(None);
             let field_packed = core::mem::take(&mut self.pending.attrs.packed);
+            let alignas = group_alignas.max(self.pending.attrs.alignas) as u32;
             let m_align = self.take_member_align()?;
             // Alignment for this declarator only (a comma-list peer
             // without its own attribute keeps the group alignment).
@@ -557,6 +558,7 @@ impl Compiler {
                 fn_type: field_fn_type,
                 anon_union_group: 0,
                 anon_struct_group: 0,
+                alignas,
                 explicit_align: placement.required as u32,
                 type_align: if bit_width > 0 {
                     type_align_override as u32
@@ -963,7 +965,7 @@ impl Compiler {
         // alignment of every member of the group; a per-declarator one adds
         // to it at placement.
         let mut group_align: usize = 0;
-        let mut group_alignas = false;
+        let mut group_alignas = 0;
         let mut group_packed = false;
         // C99 6.7.2p2 admits the qualifiers in any order, so a leading
         // `volatile int x;` folds like the trailing spelling.
@@ -972,7 +974,7 @@ impl Compiler {
         while is_decl_modifier(self.lex.tk) {
             if self.lex.tk == Token::Attribute {
                 group_packed |= self.skip_attribute_specifiers()?;
-                group_alignas |= self.pending.attrs.alignas > 0;
+                group_alignas = group_alignas.max(self.pending.attrs.alignas);
                 let m_align = self.take_member_align()?;
                 if m_align > 0 {
                     group_align = group_align.max(m_align as usize);
@@ -1089,7 +1091,7 @@ impl Compiler {
         let (saw_int_mod, trailing_quals) =
             self.consume_trailing_decl_modifiers(&mut mods, None)?;
         group_packed |= core::mem::take(&mut self.pending.attrs.packed);
-        group_alignas |= self.pending.attrs.alignas > 0;
+        group_alignas = group_alignas.max(self.pending.attrs.alignas);
         group_align = group_align.max(self.take_member_align()?.max(0) as usize);
         if saw_int_mod {
             if field_base_tok == Token::Int {
@@ -1296,6 +1298,7 @@ impl Compiler {
                 fn_type: inner_field.fn_type,
                 anon_union_group: union_group,
                 anon_struct_group: struct_group,
+                alignas: inner_field.alignas,
                 explicit_align: inner_field.explicit_align,
                 type_align: inner_field.type_align,
                 align: inner_field.align,

@@ -924,7 +924,12 @@ impl QualifierTable {
                         0 | 1 => usize::from(f.array_size != 0),
                         n => n,
                     };
-                    alloc::format!("{}:{ty}{}:{}", f.name, "[]".repeat(dims), f.bit_width)
+                    let mut member =
+                        alloc::format!("{}:{ty}{}:{}", f.name, "[]".repeat(dims), f.bit_width);
+                    if f.alignas != 0 {
+                        member.push_str(&alloc::format!(":alignas({})", f.alignas));
+                    }
+                    member
                 })
                 .chain(
                     s.anon_bitfields
@@ -2195,6 +2200,10 @@ pub struct StructField {
     /// { { 1, 2 } }`). Zero for a regular field and for anonymous-union
     /// members, which the `anon_union_group` path handles.
     pub anon_struct_group: u32,
+    /// Strictest C alignment specifier on the member, or zero. Separate
+    /// from the requirements of the layout and GNU alignment attributes
+    /// for cross-unit type compatibility (C17 6.2.7p1).
+    pub alignas: u32,
     /// Alignment requested for this field by an explicit
     /// `__attribute__((aligned(N)))` / `_Alignas(N)`, or 0 when the
     /// field sits at its type's natural alignment. `packed` drops a
@@ -2248,6 +2257,7 @@ impl StructField {
             fn_type: crate::badc_codegen::symbol::FnType::default(),
             anon_union_group: 0,
             anon_struct_group: 0,
+            alignas: 0,
             explicit_align: 0,
             type_align: 0,
             align: 8,

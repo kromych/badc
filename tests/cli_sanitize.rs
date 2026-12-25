@@ -758,6 +758,73 @@ fn a_call_across_units_through_a_compatible_untagged_type_is_not_reported() {
     }
 }
 
+/// Exercise member compatibility independently of the layout actually
+/// chosen for each unit. The callbacks never dereference the argument.
+#[test]
+fn function_sanitizer_compares_untagged_member_declarations() {
+    use std::fmt::Write;
+    let dir = TempDir::new("badc-sanitize-member-types");
+    let (caller, defs) = (dir.join("overflow.c"), dir.join("defs.c"));
+    let cases = [
+        ("_Alignas(16) int a;", "int a;", false),
+        (
+            "_Alignas(16) int a, b;",
+            "_Alignas(16) int a; int b;",
+            false,
+        ),
+        (
+            "_Alignas(16) int a;",
+            "_Alignas(8) _Alignas(16) int a;",
+            true,
+        ),
+        ("_Alignas(0) int a;", "int a;", true),
+        ("int a __attribute__((aligned(16)));", "int a;", true),
+    ];
+    let (mut declarations, mut definitions) = (String::new(), String::new());
+    let mut main = String::from("int main(void) {\n");
+    let mut expected = Vec::new();
+    for (i, (left, right, compatible)) in cases.iter().enumerate() {
+        writeln!(
+            declarations,
+            "typedef struct {{ {left} }} T{i}; void f{i}(T{i} *);"
+        )
+        .unwrap();
+        writeln!(
+            definitions,
+            "typedef struct {{ {right} }} T{i}; void f{i}(T{i} *p) {{}}"
+        )
+        .unwrap();
+        writeln!(main, "void (*p{i})(T{i} *) = f{i}; p{i}(0);").unwrap();
+        if !compatible {
+            expected.push(cases.len() + i + 2);
+        }
+    }
+    std::fs::write(&caller, declarations + &main + "return 0; }\n").unwrap();
+    std::fs::write(&defs, definitions).unwrap();
+    for opt in ["-O0", "-O"] {
+        let exe = dir.join(format!("members{opt}"));
+        let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .args(["-q", "-w", "-fsanitize=function", opt, "-o"])
+            .arg(&exe)
+            .args([&caller, &defs])
+            .output()
+            .expect("run badc");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let o = run(&exe, &[]);
+        assert!(o.status.success(), "{opt}: {o:?}");
+        let got = reports(&o);
+        let lines: Vec<usize> = got
+            .iter()
+            .map(|r| r.split_once(':').unwrap().0.parse().unwrap())
+            .collect();
+        assert_eq!(lines, expected, "{opt}: {got:?}");
+    }
+}
+
 const PLACED: &str = "#include <stddef.h>
 #include <limits.h>
 #include \"h.h\"

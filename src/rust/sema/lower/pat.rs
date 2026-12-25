@@ -1,7 +1,7 @@
 //! Patterns, and the places that they take apart.
 
-use super::super::const_eval::ConstVal;
 use super::super::typeck::capture::{binds_mut, positions};
+use super::super::value::ConstVal;
 use super::place::{Outer, as_value};
 use super::*;
 
@@ -469,7 +469,7 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Res<HirPat> {
         if let Some((cv, _)) = self.constant(key, span)? {
-            return self.sema.const_val_to_pat(&cv, ty, span);
+            return self.sema.const_pat(&cv, ty, span);
         }
         let variant_idx = self.variant(key, span)? as usize;
         let kind = match self.sema.types.get(ty) {
@@ -524,10 +524,7 @@ impl Lowerer<'_> {
         let mut end = |e: Option<&Expr>| -> Res<Option<ConstVal>> {
             let Some(e) = e else { return Ok(None) };
             let value = self.expr_to(e, ty)?;
-            match self.sema.eval_hir_const(&value) {
-                Some(cv) => Ok(Some(cv)),
-                None => self.err(e.span, "the end of the range is not a constant"),
-            }
+            self.sema.interpret(&[], &value).map(Some)
         };
         let (lo, hi) = (end(lo)?, end(hi)?);
         // A range without an end includes the largest value.

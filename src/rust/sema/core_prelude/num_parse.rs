@@ -1,5 +1,4 @@
 /// Conversions of text to numbers.
-#[cfg(badc_next)]
 mod __num_parse {
     use crate::num::{IntErrorKind, ParseFloatError, ParseIntError};
     use crate::option::Option::{None, Some};

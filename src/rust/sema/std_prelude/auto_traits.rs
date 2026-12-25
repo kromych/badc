@@ -1,6 +1,5 @@
 /// The impls of the auto traits for types with raw pointers, cells, and parts that do not tell
 /// whether the traits hold.
-#[cfg(badc_next)]
 mod __auto_traits {
     use crate::cell::{Cell, OnceCell, RefCell, UnsafeCell};
     use crate::marker::{PhantomPinned, Send, Sync, Unpin};

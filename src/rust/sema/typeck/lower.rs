@@ -380,20 +380,10 @@ impl<'a> Lower<'a> {
             }
             _ => {}
         }
-        if crate::rust::next() {
-            let c = self.sema.type_const(e, ty, &self.scope)?;
-            return match self.holes {
-                Some(_) => self.sema.evaluated(c),
-                None => Ok(c),
-            };
-        }
-        let self_ty = self.scope.self_ty;
-        let self_ty = self_ty.and_then(|t| self.sema.type_id_of(t).ok());
-        let mod_id = self.scope.mod_id;
-        let value = self.sema.eval_const_expr(e, Some(ty), mod_id, self_ty)?;
-        match value.0.as_i128() {
-            Some(v) => Ok(Const::Value(v)),
-            None => self.err(e.span, String::from("the constant is not an integer")),
+        let c = self.sema.type_const(e, ty, &self.scope)?;
+        match self.holes {
+            Some(_) => self.sema.evaluated(c),
+            None => Ok(c),
         }
     }
 
@@ -460,10 +450,6 @@ impl<'a> Lower<'a> {
                 let ty = self.sema.alias(gid)?;
                 Ok(self.sema.tys.subst(ty, &args))
             }
-            GenericTypeKind::OpaqueAlias(te) => self.err(
-                te.span,
-                String::from("an opaque type alias is not supported here"),
-            ),
             _ => Ok(self.sema.tys.adt(AdtId::Generic(gid), args)),
         }
     }

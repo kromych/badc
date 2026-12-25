@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use hashbrown::HashMap;
 
 use super::super::lower::ObjectLayout;
-use super::super::{FnId, PendingFn, Sema, TraitId};
+use super::super::{FnId, Sema, TraitId};
 use super::body::RevealOpaque;
 use super::defs::*;
 use super::select::*;
@@ -238,46 +238,6 @@ impl Sema {
         })
     }
 
-    /// The function with this declaration, as one whose body is to be checked.
-    pub(crate) fn pending_of(&self, def: Def) -> Option<PendingFn> {
-        let own = |block: &ImplBlock, item: u32| match &block.items[item as usize].kind {
-            ItemKind::Fn(f) => Some(FnDecl::clone(f)),
-            _ => None,
-        };
-        let (mod_id, decl) = match def {
-            Def::Free(g) => {
-                let t = &self.generic_fns[g.0 as usize];
-                (t.mod_id, t.decl.clone())
-            }
-            Def::Inherent(i, k) => {
-                let t = &self.generic_impls[i];
-                (t.mod_id, own(&t.block, k)?)
-            }
-            Def::ImplItem(i, k) => {
-                let t = &self.trait_impls[i];
-                (t.mod_id, own(&t.block, k)?)
-            }
-            Def::Trait(t, k) => {
-                let t = &self.traits[t.0 as usize];
-                match &t.decl.items[k as usize] {
-                    TraitItem::Fn(f) => (t.mod_id, f.clone()),
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        };
-        Some(PendingFn {
-            mod_id,
-            self_ty: None,
-            impl_trait_id: None,
-            fn_id: FnId(0),
-            decl,
-            subst: None,
-            enclosing_generics: Vec::new(),
-            instance: None,
-        })
-    }
-
     /// What provides the items of `tr`, whose arguments are concrete.
     pub(crate) fn provider(&mut self, tr: &TraitRef) -> Res<Provider> {
         if let Some(p) = self.defs.instances.providers.get(tr) {
@@ -311,6 +271,19 @@ impl Sema {
         let providers = &mut self.defs.instances.providers;
         providers.insert(tr.clone(), found.clone());
         Ok(found)
+    }
+
+    /// Whether clones of values of the type are copies of them.
+    pub(crate) fn clones_trivially(&mut self, ty: TypeId) -> bool {
+        let args: Args = Rc::new([Arg::Ty(self.ty_of(ty))]);
+        let holds = self.in_instance(|cx| {
+            let marker = cx.lang.trivial_clone;
+            Ok(marker.is_some_and(|trait_id| {
+                let goal = Pred::Trait(TraitRef { trait_id, args });
+                cx.holds(&goal, 0) == Holds::Yes
+            }))
+        });
+        holds == Ok(true)
     }
 
     /// The impls of the trait for the struct, enum, or union `ty`, whatever its arguments are.

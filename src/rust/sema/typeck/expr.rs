@@ -8,11 +8,13 @@ use core::borrow::Borrow;
 use super::body::*;
 use super::coerce::{Derefs, Join};
 use super::defs::*;
+use super::fields::OwnField;
 use super::fields::Rest;
 use super::infer::VarKind;
 use super::select::{Answer, Callable};
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::types::IntKind;
 
 /// Whether `e` is `..`.
@@ -219,7 +221,7 @@ impl Checker<'_> {
             }
             ExprKind::Call { callee, args } => self.call(callee, args, exp),
             ExprKind::MethodCall(m) => self.method_call(key, m, exp),
-            ExprKind::Field { base, field } => self.field(key, base, field),
+            ExprKind::Field { base, field } => self.field(e, base, field),
             ExprKind::Index { base, index } => self.index(e, base, index),
             ExprKind::Tuple(es) => {
                 let wanted = match exp.only_has() {
@@ -355,9 +357,10 @@ impl Checker<'_> {
                 self.builtin_operator(BinOpKind::Eq, l, r, ret, false)?;
                 Ok(self.sema.tys.unit)
             }
-            ExprKind::OffsetOf { ty, .. } => {
+            ExprKind::OffsetOf { ty, fields } => {
                 let of = self.lower_ty(ty)?;
-                self.out.offsets.insert(expr_key(e), of);
+                let path = self.field_path(of, fields)?;
+                self.out.offsets.insert(expr_key(e), (of, path));
                 Ok(self.sema.tys.usize())
             }
             ExprKind::NakedAsm(a) => {
@@ -820,55 +823,33 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn field(&mut self, key: Key, base: &Expr, field: &FieldName) -> Res<Ty> {
+    /// The field `field` of `base`, which the expression `e` names at its end.
+    fn field(&mut self, e: &Expr, base: &Expr, field: &FieldName) -> Res<Ty> {
         let ty = self.expr(base, Expect::None)?;
-        let name = match field {
-            FieldName::Named(n) => n.clone(),
-            FieldName::Index(i) => alloc::format!("{i}"),
-        };
-        if name == "await" {
+        if matches!(field, FieldName::Named(n) if n == "await") {
             let into = self.core_trait("future", "IntoFuture")?;
             let goal = self.trait_goal(into, alloc::vec![ty]);
             self.require(goal, 0);
             return Ok(self.assoc_type(into, "Output", alloc::vec![ty]));
         }
         let ty = self.known(ty)?;
-        let symbol = self.sema.tys.symbol(&name);
+        let mut private = None;
         let mut steps = Derefs::new(ty);
         while let Some((n, t)) = steps.next(self) {
-            match self.kind(t) {
-                TyKind::Tuple(ts) => {
-                    if let FieldName::Index(i) = field
-                        && let Some(&t) = ts.get(*i as usize)
-                    {
-                        self.out.fields.insert(key, (*i, n));
-                        return Ok(t);
-                    }
+            match self.own_field(t, field)? {
+                OwnField::Yes(i, t) => {
+                    self.out.fields.insert(expr_key(e), (i, n));
+                    return Ok(t);
                 }
-                TyKind::Adt(id, args) => {
-                    let info = self.sema.adt_info(id)?;
-                    if info.kind == AdtKind::Enum {
-                        continue;
-                    }
-                    let Some(v) = info.variants.first() else {
-                        continue;
-                    };
-                    let use_mod = self.mod_id();
-                    let found = v.fields.iter().position(|f| {
-                        f.name == symbol
-                            && self.sema.is_vis_accessible(&f.vis, info.mod_id, use_mod)
-                    });
-                    if let Some(i) = found {
-                        self.out.fields.insert(key, (i as u32, n));
-                        let t = self.sema.tys.subst(v.fields[i].ty, &args);
-                        return Ok(self.normalize(t));
-                    }
-                }
-                _ => {}
+                OwnField::Private(message) => private = private.or(Some(message)),
+                OwnField::No => {}
             }
         }
-        let ty = self.show(ty);
-        self.err(alloc::format!("no field `{name}` on type `{ty}`"))
+        let at = e.span.end_of(field.to_string().len());
+        match private {
+            Some(message) => Err(RustError::new(Phase::Sema, at, message)),
+            None => self.no_field(ty, field, at),
+        }
     }
 
     fn struct_literal(&mut self, e: &Expr, s: &StructLitExpr, exp: Expect) -> Res<Ty> {

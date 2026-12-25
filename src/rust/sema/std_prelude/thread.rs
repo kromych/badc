@@ -1,5 +1,4 @@
 /// Threads, and the values that every thread has for itself.
-#[cfg(badc_next)]
 pub mod thread {
     use crate::__lock::Parker;
     use crate::any::Any;

@@ -31,6 +31,7 @@ pub(crate) struct Lang {
     pub sized: Option<TraitId>,
     pub copy: Option<TraitId>,
     pub clone: Option<TraitId>,
+    pub trivial_clone: Option<TraitId>,
     pub future: Option<TraitId>,
     pub into_iterator: Option<TraitId>,
     pub deref: Option<TraitId>,
@@ -132,6 +133,7 @@ impl Lang {
             sized: get("marker", "Sized"),
             copy: get("marker", "Copy"),
             clone: get("clone", "Clone"),
+            trivial_clone: get("clone", "TrivialClone"),
             future: get("future", "Future"),
             into_iterator: get("iter", "IntoIterator"),
             deref: get("ops", "Deref"),
@@ -1133,22 +1135,20 @@ impl<'a> Cx<'a> {
     /// The impls for types that no impl can name.
     fn structural_impl(&mut self, tr: &TraitRef, ty: Ty) -> Answer<Selection> {
         let id = Some(tr.trait_id);
+        let clones = id == self.lang.clone || id == self.lang.trivial_clone;
         let nested = match self.kind(ty) {
             // The end of the body tells what the closure captures.
             TyKind::Closure(i, _)
-                if (id == self.lang.clone || id == self.lang.copy)
-                    && self.closures.contains_key(&i) =>
+                if (clones || id == self.lang.copy) && self.closures.contains_key(&i) =>
             {
                 return Answer::Maybe;
             }
-            TyKind::Closure(i, args) if id == self.lang.clone => {
+            TyKind::Closure(i, args) if clones => {
                 let captured = self.captured(i, &args);
                 self.each(tr.trait_id, &captured)
             }
-            TyKind::FnDef(..) | TyKind::FnPtr(_) | TyKind::Never if id == self.lang.clone => {
-                Vec::new()
-            }
-            TyKind::Tuple(ts) if id == self.lang.clone => self.each(tr.trait_id, &ts),
+            TyKind::FnDef(..) | TyKind::FnPtr(_) | TyKind::Never if clones => Vec::new(),
+            TyKind::Tuple(ts) if clones => self.each(tr.trait_id, &ts),
             TyKind::Coroutine(..) if id == self.lang.future => Vec::new(),
             // A function item has the impls of its pointer type.
             TyKind::FnDef(..) => {

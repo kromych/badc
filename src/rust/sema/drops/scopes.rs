@@ -130,10 +130,7 @@ impl Sema {
         f.locals = drops.locals;
         if let (Some(meta), Some(awaits)) = (&mut f.async_meta, drops.awaits) {
             meta.await_points = awaits;
-            meta.unresumed = Some(HirBlock {
-                stmts: unresumed,
-                ..HirBlock::empty(f.span)
-            });
+            meta.unresumed.stmts = unresumed;
         }
         Ok(())
     }
@@ -979,9 +976,7 @@ impl Drops<'_> {
         let in_box = boxed(self.sema, e).is_some();
         match &mut e.kind {
             HirExprKind::Local(_) | HirExprKind::Global(_) => Ok(()),
-            HirExprKind::Field {
-                base, field_idx, ..
-            } => {
+            HirExprKind::Field { base, field_idx } => {
                 let step = Step::Field(*field_idx);
                 self.root(base, moved.within(step), out)
             }

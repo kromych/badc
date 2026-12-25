@@ -22,7 +22,6 @@ mod scan;
 mod stringify;
 #[cfg(test)]
 mod tests;
-mod tree_macros;
 mod ty;
 
 use alloc::borrow::Cow;
@@ -461,17 +460,14 @@ impl<'a> Parser<'a> {
         let context = self.bump().context;
         let contexts = self.env.contexts.borrow();
         Some(match contexts.crate_of(context) {
-            Some(name) if self.env.crate_name != Some(name) => match super::next() {
-                true => alloc::vec![names::crate_root(name)],
-                false => alloc::vec![String::new(), name.into()],
-            },
+            Some(name) if self.env.crate_name != Some(name) => alloc::vec![names::crate_root(name)],
             _ => alloc::vec!["crate".into()],
         })
     }
 
     /// Whether absolute paths and those of imports at `span` start at the root of the crate.
     fn starts_at_root(&self, span: Span) -> bool {
-        super::next() && self.env.sources.edition(span) == Edition::E2015
+        self.env.sources.edition(span) == Edition::E2015
     }
 
     /// Takes the `::` of an absolute path and returns the segment that stands for its root.

@@ -2,10 +2,10 @@
 
 use super::super::PendingGlobalAsm;
 use super::super::asm::Asm;
-use super::super::const_eval::ConstVal;
 use super::super::typeck::body::{BodyDecl, Value};
 use super::super::typeck::defs::{Scope, Sig};
 use super::super::typeck::ty::TyKind;
+use super::super::value::ConstVal;
 use super::*;
 
 /// The values and places of an operand, before the code runs.
@@ -101,11 +101,7 @@ impl Lowerer<'_> {
                 }
                 (AsmOperandKind::Const(e), _) => {
                     let value = self.expr(e)?;
-                    let (is_int, value) = (
-                        self.sema.types.int_kind(value.ty).is_some(),
-                        self.sema.eval_hir_const(&value),
-                    );
-                    let (true, Some(ConstVal::Int(v))) = (is_int, value) else {
+                    let ConstVal::Int(v) = self.sema.interpret(&[], &value)? else {
                         return self.err(o.span, "a `const` operand must be an integer constant");
                     };
                     asm.constant(&o.name, v);
@@ -193,8 +189,17 @@ impl Lowerer<'_> {
 }
 
 impl Sema {
+    pub(in super::super) fn lower_global_asms(&mut self) {
+        for item in core::mem::take(&mut self.pending_global_asms) {
+            match self.lower_file_asm(&item) {
+                Ok(asm) => self.file_asm.push(asm),
+                Err(e) => self.errors.push(e.or_at(item.span)),
+            }
+        }
+    }
+
     /// The code of a `global_asm!` item.
-    pub(in super::super) fn lower_file_asm(&mut self, item: &PendingGlobalAsm) -> Res<HirNakedAsm> {
+    fn lower_file_asm(&mut self, item: &PendingGlobalAsm) -> Res<HirNakedAsm> {
         let asm = Rc::new(Expr {
             kind: ExprKind::NakedAsm(Box::new(item.asm.clone())),
             span: item.span,

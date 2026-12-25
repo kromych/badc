@@ -1,30 +1,23 @@
 //! Module item collection, `use` import resolution, and top-level signature,
 //! layout, constant, and static declaration passes.
 
-use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::rc::Rc;
-use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use super::declare::Role;
 use super::generics::*;
 use super::resolve::{
-    attr_str, extract_link_attrs, extract_link_lib_and_kind, fn_head, has_attr, is_test_attr,
-    link_name, normalize_extern_link_name, normalize_link_section, type_expr_has_impl_trait,
+    attr_str, extract_link_attrs, extract_link_lib_and_kind, has_attr, link_name,
+    normalize_extern_link_name, normalize_link_section,
 };
 use super::scope::{TypeName, ValueName};
 use super::typeck::defs::Def;
-use super::{
-    ExternFnSig, FnSig, ModuleScope, PendingConst, PendingExternFn, PendingFn, PendingGlobalAsm,
-    PendingImpl, PendingStatic, PendingTypeAlias, PendingUse, Sema,
-};
+use super::{ExternFnSig, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};
 use crate::rust::ast::*;
-use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
 use crate::rust::names;
-use crate::rust::span::{Origin, Span};
+use crate::rust::span::Origin;
 use crate::rust::types::*;
 
 impl Sema {
@@ -69,166 +62,26 @@ impl Sema {
                     let TypeAliasDecl {
                         name, generics, ty, ..
                     } = __ta.as_ref();
-                    // Resolve TAIT (`pub type Foo<T> = Outer<impl Trait>;`) using any same-module
-                    // `#[define_opaque(Foo)]` function's concrete return constructor type args.
-                    let is_guessed = !crate::rust::next() && super::type_expr_has_impl_trait(ty);
-                    let (eff_ty, is_opaque_tait) = if is_guessed {
-                        fn replace_first_impl_trait(te: &TypeExpr, repl: &TypeExpr) -> TypeExpr {
-                            match &te.kind {
-                                TypeExprKind::ImplTrait(_) | TypeExprKind::ImplFn(_) => {
-                                    repl.clone()
-                                }
-                                TypeExprKind::Path { segs, args } => TypeExpr {
-                                    kind: TypeExprKind::Path {
-                                        segs: segs.clone(),
-                                        args: args
-                                            .iter()
-                                            .map(|ga| match ga {
-                                                GenericArg::Type(t) => GenericArg::Type(
-                                                    replace_first_impl_trait(t, repl),
-                                                ),
-                                                GenericArg::Const(e) => {
-                                                    GenericArg::Const(e.clone())
-                                                }
-                                            })
-                                            .collect(),
-                                    },
-                                    span: te.span,
-                                },
-                                TypeExprKind::Ref { mutable, inner } => TypeExpr {
-                                    kind: TypeExprKind::Ref {
-                                        mutable: *mutable,
-                                        inner: alloc::boxed::Box::new(replace_first_impl_trait(
-                                            inner, repl,
-                                        )),
-                                    },
-                                    span: te.span,
-                                },
-                                TypeExprKind::Tuple(es) => TypeExpr {
-                                    kind: TypeExprKind::Tuple(
-                                        es.iter()
-                                            .map(|e| replace_first_impl_trait(e, repl))
-                                            .collect(),
-                                    ),
-                                    span: te.span,
-                                },
-                                _ => te.clone(),
-                            }
-                        }
-                        fn find_define_opaque_arg(
-                            items: &[Item],
-                            alias_name: &str,
-                            alias_ty: &TypeExpr,
-                        ) -> Option<TypeExpr> {
-                            let outer_last = match &alias_ty.kind {
-                                TypeExprKind::Path { segs, args } if args.len() == 1 => {
-                                    segs.last().map(String::as_str)
-                                }
-                                _ => None,
-                            };
-                            for it in items {
-                                let ItemKind::Fn(f) = &it.kind else {
-                                    continue;
-                                };
-                                let defines = it.attrs.iter().any(|a| {
-                                    a.path.last().map(String::as_str) == Some("define_opaque")
-                                        && match &a.args {
-                                            AttrArgs::List(ms) => ms
-                                                .iter()
-                                                .any(|m| matches!(m, AttrMeta::Word(w) if w == alias_name)),
-                                            AttrArgs::Raw(r) => {
-                                                r.split(',').any(|s| s.trim() == alias_name)
-                                            }
-                                            _ => false,
-                                        }
-                                });
-                                if !defines {
-                                    continue;
-                                }
-                                let Some(body) = &f.body else {
-                                    continue;
-                                };
-                                if let Some(tail) = body.tail.as_deref()
-                                    && let ExprKind::StructLit(__sl) = &tail.kind
-                                    && let StructLitExpr { path, ty_args, .. } = __sl.as_ref()
-                                    && outer_last.is_some()
-                                    && path.last().map(String::as_str) == outer_last
-                                    && let Some(GenericArg::Type(concrete_te)) = ty_args.first()
-                                {
-                                    return Some(concrete_te.clone());
-                                }
-                                for st in &body.stmts {
-                                    if let StmtKind::Let(__ls) = &st.kind
-                                        && let LetStmt { ty: Some(lte), .. } = __ls.as_ref()
-                                        && let TypeExprKind::Path { segs, args } = &lte.kind
-                                        && outer_last.is_some()
-                                        && segs.last().map(String::as_str) == outer_last
-                                        && let Some(GenericArg::Type(concrete_te)) = args.first()
-                                    {
-                                        return Some(concrete_te.clone());
-                                    }
-                                }
-                            }
-                            None
-                        }
-                        if let Some(repl) = find_define_opaque_arg(items, name, ty) {
-                            (replace_first_impl_trait(ty, &repl), true)
-                        } else {
-                            (ty.clone(), false)
-                        }
-                    } else {
-                        (ty.clone(), false)
-                    };
-                    if !generics.is_empty() || crate::rust::next() {
-                        let gid = GenericTypeId(self.generic_types.len() as u32);
-                        let kind = if is_opaque_tait {
-                            GenericTypeKind::OpaqueAlias(eff_ty)
-                        } else {
-                            GenericTypeKind::Alias(eff_ty)
-                        };
-                        self.generic_types
-                            .push(alloc::rc::Rc::new(GenericTypeTemplate {
-                                mod_id,
-                                span: item.span,
-                                name: name.clone(),
-                                generics: generics.clone(),
-                                repr: Repr::default(),
-                                kind,
-                            }));
-                        self.modules[mod_id].generic_types.insert(name.clone(), gid);
-                        let reach = self.reach_of(mod_id, item.vis);
-                        self.declare_name(mod_id, name, TypeName::Alias(gid), reach);
-                        if matches!(item.vis, Vis::Private) {
-                            self.modules[mod_id]
-                                .private_generic_types
-                                .insert(name.clone());
-                        }
-                    } else {
-                        self.pending_aliases.push(PendingTypeAlias {
+                    let gid = GenericTypeId(self.generic_types.len() as u32);
+                    let kind = GenericTypeKind::Alias(ty.clone());
+                    self.generic_types
+                        .push(alloc::rc::Rc::new(GenericTypeTemplate {
                             mod_id,
+                            span: item.span,
                             name: name.clone(),
-                            ty: eff_ty,
-                            is_priv: matches!(item.vis, Vis::Private),
-                        });
-                    }
+                            generics: generics.clone(),
+                            repr: Repr::default(),
+                            kind,
+                        }));
+                    let reach = self.reach_of(mod_id, item.vis);
+                    self.declare_name(mod_id, name, TypeName::Alias(gid), reach);
                 }
                 ItemKind::Const(c) => {
-                    if matches!(item.vis, Vis::Private) {
-                        self.modules[mod_id].private_consts.insert(c.name.clone());
+                    let id = self.constants.declare(mod_id, c);
+                    if c.name != "_" {
+                        let reach = self.reach_of(mod_id, item.vis);
+                        self.declare_name(mod_id, &c.name, ValueName::Const(id), reach);
                     }
-                    if crate::rust::next() {
-                        let id = self.constants.declare(mod_id, c);
-                        if c.name != "_" {
-                            let reach = self.reach_of(mod_id, item.vis);
-                            self.declare_name(mod_id, &c.name, ValueName::Const(id), reach);
-                        }
-                        continue;
-                    }
-                    self.pending_consts.push(PendingConst {
-                        mod_id,
-                        self_ty: None,
-                        decl: c.as_ref().clone(),
-                    });
                 }
                 ItemKind::Static(s) => {
                     let gid = GlobalId(self.globals.len() as u32);
@@ -250,61 +103,26 @@ impl Sema {
                         def,
                         span: s.span,
                     });
-                    self.modules[mod_id]
-                        .statics
-                        .insert(s.name.clone(), (gid, TY_UNIT));
-                    if crate::rust::next() {
-                        let reach = self.reach_of(mod_id, item.vis);
-                        self.declare_name(mod_id, &s.name, ValueName::Static(gid), reach);
-                        self.constants.declare_static(gid, mod_id, s);
-                    } else {
-                        self.pending_statics.push(PendingStatic {
-                            mod_id,
-                            global_id: gid,
-                            decl: s.as_ref().clone(),
-                            is_extern: false,
-                        });
-                    }
+                    let reach = self.reach_of(mod_id, item.vis);
+                    self.declare_name(mod_id, &s.name, ValueName::Static(gid), reach);
+                    self.constants.declare_static(gid, mod_id, s);
                     if has_attr(&item.attrs, "global_allocator") {
                         self.global_allocator_static = Some(gid);
                     }
                 }
                 ItemKind::Fn(f) => {
-                    if !f.generics.is_empty() || crate::rust::next() {
-                        let gid = GenericFnId(self.generic_fns.len() as u32);
-                        self.roles
-                            .extend(self.role_of(mod_id, f, &item.attrs).map(|r| (gid, r)));
-                        self.generic_fns.push(GenericFnTemplate {
-                            mod_id,
-                            name: f.name.clone(),
-                            decl: f.as_ref().clone(),
-                            attrs: item.attrs.clone(),
-                        });
-                        self.modules[mod_id].generic_fns.insert(f.name.clone(), gid);
-                        let reach = self.reach_of(mod_id, item.vis);
-                        let to = ValueName::Fn(Def::Free(gid));
-                        self.declare_name(mod_id, &f.name, to, reach);
-                    } else {
-                        let fid = self.reserve_fn(mod_id, None, f, &item.attrs);
-                        self.modules[mod_id].fns.insert(f.name.clone(), fid);
-                        if has_attr(&item.attrs, "panic_handler") {
-                            self.panic_handler = Some(fid);
-                        }
-                        let is_nested = self.modules[mod_id].is_transparent_scope;
-                        if is_test_attr(&item.attrs) && !is_nested {
-                            let tname = if self.modules[mod_id].path_prefix.is_empty() {
-                                f.name.clone()
-                            } else {
-                                format!("{}::{}", self.modules[mod_id].path_prefix, f.name)
-                            };
-                            self.tests.push(HirTest {
-                                name: tname,
-                                fn_id: fid,
-                                should_panic: has_attr(&item.attrs, "should_panic"),
-                                ignored: has_attr(&item.attrs, "ignore"),
-                            });
-                        }
-                    }
+                    let gid = GenericFnId(self.generic_fns.len() as u32);
+                    self.roles
+                        .extend(self.role_of(mod_id, f, &item.attrs).map(|r| (gid, r)));
+                    self.generic_fns.push(GenericFnTemplate {
+                        mod_id,
+                        name: f.name.clone(),
+                        decl: f.as_ref().clone(),
+                        attrs: item.attrs.clone(),
+                    });
+                    let reach = self.reach_of(mod_id, item.vis);
+                    let to = ValueName::Fn(Def::Free(gid));
+                    self.declare_name(mod_id, &f.name, to, reach);
                 }
                 ItemKind::ExternBlock(eb) => {
                     for pair in extract_link_attrs(&item.attrs) {
@@ -342,22 +160,11 @@ impl Sema {
                                     link_kind,
                                     is_system: self.sources.origin(ef.span) == Origin::Library,
                                 });
-                                self.modules[mod_id].extern_fns.insert(ef.name.clone(), eid);
-                                if crate::rust::next() {
-                                    let reach = self.reach_of(mod_id, eitem.vis);
-                                    let to = ValueName::Fn(Def::Extern(eid));
-                                    self.declare_name(mod_id, &ef.name, to, reach);
-                                    let decl = Rc::new(ef.as_ref().clone());
-                                    self.extern_decls.push((mod_id, decl));
-                                    continue;
-                                }
-                                self.pending_extern_fns.push(PendingExternFn {
-                                    mod_id,
-                                    id: eid,
-                                    decl: ef.as_ref().clone(),
-                                    attrs: eitem.attrs.clone(),
-                                    block_attrs: item.attrs.clone(),
-                                });
+                                let reach = self.reach_of(mod_id, eitem.vis);
+                                let to = ValueName::Fn(Def::Extern(eid));
+                                self.declare_name(mod_id, &ef.name, to, reach);
+                                let decl = Rc::new(ef.as_ref().clone());
+                                self.extern_decls.push((mod_id, decl));
                             }
                             ItemKind::Static(es) => {
                                 let gid = GlobalId(self.globals.len() as u32);
@@ -374,36 +181,14 @@ impl Sema {
                                     def: HirGlobalDef::Extern(link_name),
                                     span: es.span,
                                 });
-                                self.modules[mod_id]
-                                    .statics
-                                    .insert(es.name.clone(), (gid, TY_UNIT));
-                                if crate::rust::next() {
-                                    let reach = self.reach_of(mod_id, eitem.vis);
-                                    let to = ValueName::Static(gid);
-                                    self.declare_name(mod_id, &es.name, to, reach);
-                                    self.constants.declare_static(gid, mod_id, es);
-                                    continue;
-                                }
-                                self.pending_statics.push(PendingStatic {
-                                    mod_id,
-                                    global_id: gid,
-                                    decl: es.as_ref().clone(),
-                                    is_extern: true,
-                                });
+                                let reach = self.reach_of(mod_id, eitem.vis);
+                                let to = ValueName::Static(gid);
+                                self.declare_name(mod_id, &es.name, to, reach);
+                                self.constants.declare_static(gid, mod_id, es);
                             }
                             // TODO: an extern type has no size.
-                            ItemKind::Struct(_) if crate::rust::next() => {
+                            ItemKind::Struct(_) => {
                                 self.declare_adt(mod_id, eitem);
-                            }
-                            ItemKind::Struct(s) => {
-                                let (name, repr) = (s.name.clone(), Repr::default());
-                                let ty_id = self.types.add_struct(name, false, repr, Vec::new());
-                                self.modules[mod_id].types.insert(s.name.clone(), ty_id);
-                                if matches!(eitem.vis, Vis::Private) {
-                                    self.modules[mod_id].private_types.insert(s.name.clone());
-                                } else {
-                                    self.modules[mod_id].private_types.remove(&s.name);
-                                }
                             }
                             _ => {}
                         }
@@ -417,16 +202,10 @@ impl Sema {
                     });
                     let reach = self.reach_of(mod_id, item.vis);
                     self.declare_name(mod_id, &tr.name, TypeName::Trait(tid), reach);
-                    let scope = &mut self.modules[mod_id];
-                    scope.traits.insert(tr.name.clone(), tid);
-                    if matches!(item.vis, Vis::Private) {
-                        scope.private_traits.insert(tr.name.clone());
-                    }
                 }
                 ItemKind::ExternCrate(__ec) => {
                     let ExternCrateDecl { name, alias } = __ec.as_ref();
                     let bind = alias.clone().unwrap_or_else(|| name.clone());
-                    let is_priv = matches!(item.vis, Vis::Private);
                     let std = ["core", "alloc", "std"].contains(&name.as_str());
                     let found = match name.as_str() {
                         "self" => Some(self.modules[mod_id].crate_root),
@@ -435,9 +214,6 @@ impl Sema {
                     let Some(em) = found.or(self.core_mod_id.filter(|_| std)) else {
                         continue;
                     };
-                    if is_priv {
-                        self.modules[mod_id].private_submodules.insert(bind.clone());
-                    }
                     // The library has its own names in every crate.
                     if (found.is_some() || alias.is_some())
                         && mod_id == self.modules[mod_id].crate_root
@@ -447,7 +223,6 @@ impl Sema {
                     }
                     let reach = self.reach_of(mod_id, item.vis);
                     self.declare_name(mod_id, &bind, TypeName::Module(em), reach);
-                    self.modules[mod_id].submodules.insert(bind, em);
                 }
                 ItemKind::Impl(imp) => {
                     for member in &imp.items {
@@ -473,23 +248,12 @@ impl Sema {
                         parent: Some(mod_id),
                         ..Default::default()
                     });
-                    if matches!(item.vis, Vis::Private) {
-                        self.modules[mod_id].private_submodules.insert(name.clone());
-                    }
-                    self.modules[mod_id].submodules.insert(name.clone(), sub_id);
                     let reach = self.reach_of(mod_id, item.vis);
                     self.declare_name(mod_id, name, TypeName::Module(sub_id), reach);
                     self.collect_module_items(sub_id, sub);
                 }
                 ItemKind::Use(tree) => {
                     self.declare_imports(mod_id, tree, item.vis);
-                    if !crate::rust::next() {
-                        self.pending_uses.push(PendingUse {
-                            mod_id,
-                            tree: tree.as_ref().clone(),
-                            is_pub: !matches!(item.vis, Vis::Private),
-                        });
-                    }
                 }
                 ItemKind::GlobalAsm(asm) => {
                     self.pending_global_asms.push(PendingGlobalAsm {
@@ -504,1183 +268,30 @@ impl Sema {
 
     /// What the program needs the function for, if its attributes say so.
     fn role_of(&self, mod_id: usize, f: &FnDecl, attrs: &[Attr]) -> Option<Role> {
-        if !crate::rust::next() {
-            return None;
-        }
         if has_attr(attrs, "panic_handler") {
             return Some(Role::PanicHandler);
         }
         self.test_case(mod_id, f, attrs).map(Role::Test)
     }
 
-    pub(super) fn reserve_fn(
-        &mut self,
-        mod_id: usize,
-        self_ty: Option<TypeId>,
-        f: &FnDecl,
-        attrs: &[Attr],
-    ) -> FnId {
-        let fid = FnId(self.fn_sigs.len() as u32);
-        let prefix = if let Some(st) = self_ty {
-            let tn = self.types.type_name(st);
-            if self.modules[mod_id].path_prefix.is_empty() {
-                tn
-            } else {
-                format!("{}::{tn}", self.modules[mod_id].path_prefix)
-            }
-        } else {
-            self.modules[mod_id].path_prefix.clone()
-        };
-        self.record_fn_attrs(fid, &f.name, attrs);
-        let head = fn_head(&prefix, f, attrs);
-        self.fn_sigs.push(FnSig::new(head, Vec::new(), TY_UNIT));
-        if f.is_const {
-            self.const_fns
-                .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(f.clone())));
-        }
-        if f.ret.as_ref().is_some_and(type_expr_has_impl_trait) {
-            self.rpit_decls
-                .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(f.clone())));
-        }
-        self.pending_fns.push(PendingFn {
-            mod_id,
-            self_ty,
-            impl_trait_id: None,
-            fn_id: fid,
-            decl: f.clone(),
-            subst: None,
-            enclosing_generics: Vec::new(),
-            instance: None,
-        });
-        fid
-    }
-
-    fn is_descendant_mod(&self, mut child: usize, ancestor: usize) -> bool {
-        loop {
-            if child == ancestor {
-                return true;
-            }
-            match self.modules[child].parent {
-                Some(p) => child = p,
-                None => return false,
-            }
-        }
-    }
-
-    /// Binds the names of the imports. One that names another import needs a round after it.
-    pub(super) fn resolve_uses(&mut self) {
-        self.resolve_imports();
-        let uses = core::mem::take(&mut self.pending_uses);
-        let mut prefix = Vec::with_capacity(8);
-        for _ in 0..16 {
-            let mut changed = false;
-            for u in &uses {
-                prefix.clear();
-                self.apply_use_tree(u.mod_id, &mut prefix, &u.tree, u.is_pub, &mut changed);
-            }
-            if !changed {
-                break;
-            }
-        }
-        self.pending_uses = uses;
-    }
-
-    fn apply_use_tree(
-        &mut self,
-        mod_id: usize,
-        prefix: &mut Vec<String>,
-        tree: &UseTree,
-        is_pub: bool,
-        changed: &mut bool,
-    ) {
-        match tree {
-            UseTree::Path { prefix: seg, rest } => {
-                prefix.push(seg.clone());
-                self.apply_use_tree(mod_id, prefix, rest, is_pub, changed);
-                prefix.pop();
-            }
-            UseTree::Group(list) => {
-                for sub in list {
-                    self.apply_use_tree(mod_id, prefix, sub, is_pub, changed);
-                }
-            }
-            UseTree::Glob => {
-                // `use Enum::*;` (concrete or generic) or `use mod_path::*;`
-                if let Some(ty) = self.resolve_type_path(prefix, mod_id, None)
-                    && let Some(variants) = self.plain_variants(ty)
-                {
-                    let dst = &mut self.modules[mod_id];
-                    for (index, name) in variants.into_iter().enumerate() {
-                        if !dst.enum_variants.contains_key(&name) {
-                            dst.enum_variants.insert(name.clone(), (ty, index));
-                            dst.glob_variants.insert(name);
-                            *changed = true;
-                        }
-                    }
-                    return;
-                }
-                if let Some(gid) = self.resolve_generic_type_path(prefix, mod_id)
-                    && let GenericTypeKind::Enum(ed) =
-                        self.generic_types[gid.0 as usize].kind.clone()
-                {
-                    let dst = &mut self.modules[mod_id];
-                    for (vi, v) in ed.variants.iter().enumerate() {
-                        if !dst.generic_enum_variants.contains_key(&v.name) {
-                            dst.generic_enum_variants.insert(v.name.clone(), (gid, vi));
-                            dst.glob_variants.insert(v.name.clone());
-                            *changed = true;
-                        }
-                    }
-                    return;
-                }
-                let glob_target =
-                    if prefix.is_empty() || (prefix.len() == 1 && prefix[0].is_empty()) {
-                        let crate_seg = [String::from("crate")];
-                        self.resolve_module_path(&crate_seg, mod_id)
-                    } else {
-                        self.resolve_module_path(prefix, mod_id)
-                    };
-                if let Some(target_mod) = glob_target
-                    && target_mod != mod_id
-                {
-                    let src_len = self.modules[target_mod].total_exported_len();
-                    if self.glob_sync_lens.get(&(mod_id, target_mod, is_pub)) == Some(&src_len) {
-                        return;
-                    }
-                    let can_see_priv = self.is_descendant_mod(mod_id, target_mod);
-                    let (src, dst) = if target_mod < mod_id {
-                        let (l, r) = self.modules.split_at_mut(mod_id);
-                        (&l[target_mod], &mut r[0])
-                    } else {
-                        let (l, r) = self.modules.split_at_mut(target_mod);
-                        (&r[0], &mut l[mod_id])
-                    };
-                    for (k, &v) in &src.types {
-                        if !can_see_priv && src.private_types.contains(k) {
-                            continue;
-                        }
-                        if !dst.types.contains_key(k) && !dst.explicit_generic_types.contains(k) {
-                            dst.types.insert(k.clone(), v);
-                            dst.glob_types.insert(k.clone());
-                            if !is_pub {
-                                dst.private_types.insert(k.clone());
-                            }
-                            *changed = true;
-                        }
-                    }
-                    for (k, &v) in &src.fns {
-                        if !dst.fns.contains_key(k) {
-                            dst.fns.insert(k.clone(), v);
-                            *changed = true;
-                        }
-                    }
-                    for (k, &v) in &src.extern_fns {
-                        if !dst.extern_fns.contains_key(k) {
-                            dst.extern_fns.insert(k.clone(), v);
-                            *changed = true;
-                        }
-                    }
-                    for (k, v) in &src.consts {
-                        if !can_see_priv && src.private_consts.contains(k) {
-                            continue;
-                        }
-                        if !dst.consts.contains_key(k) {
-                            dst.consts.insert(k.clone(), v.clone());
-                            *changed = true;
-                        }
-                    }
-                    for (k, &v) in &src.statics {
-                        if !dst.statics.contains_key(k) {
-                            dst.statics.insert(k.clone(), v);
-                            *changed = true;
-                        }
-                    }
-                    for (k, &v) in &src.enum_variants {
-                        if !dst.enum_variants.contains_key(k) {
-                            dst.enum_variants.insert(k.clone(), v);
-                            dst.glob_variants.insert(k.clone());
-                            *changed = true;
-                        }
-                    }
-                    for (k, &v) in &src.generic_types {
-                        if !can_see_priv && src.private_generic_types.contains(k) {
-                            continue;
-                        }
-                        if !dst.generic_types.contains_key(k) && !dst.explicit_types.contains(k) {
-                            dst.generic_types.insert(k.clone(), v);
-                            dst.glob_types.insert(k.clone());
-                            if !is_pub {
-                                dst.private_generic_types.insert(k.clone());
-                            }
-                            *changed = true;
-                        }
-                    }
-                    for (k, &v) in &src.generic_fns {
-                        if !dst.generic_fns.contains_key(k) {
-                            dst.generic_fns.insert(k.clone(), v);
-                            *changed = true;
-                        }
-                    }
-                    for (k, &v) in &src.generic_enum_variants {
-                        if !dst.generic_enum_variants.contains_key(k) {
-                            dst.generic_enum_variants.insert(k.clone(), v);
-                            dst.glob_variants.insert(k.clone());
-                            *changed = true;
-                        }
-                    }
-                    for (k, &v) in &src.submodules {
-                        if !can_see_priv && src.private_submodules.contains(k) {
-                            continue;
-                        }
-                        if !dst.submodules.contains_key(k) {
-                            dst.submodules.insert(k.clone(), v);
-                            *changed = true;
-                        }
-                    }
-                    for (k, &v) in &src.traits {
-                        if !can_see_priv && src.private_traits.contains(k) {
-                            continue;
-                        }
-                        if !dst.traits.contains_key(k) {
-                            dst.traits.insert(k.clone(), v);
-                            if !is_pub {
-                                dst.private_traits.insert(k.clone());
-                            }
-                            *changed = true;
-                        }
-                    }
-                    for &(id, is_visible) in &src.unnamed_traits {
-                        if is_visible || can_see_priv {
-                            *changed |= dst.unnamed_traits.insert((id, is_visible && is_pub));
-                        }
-                    }
-                    self.glob_sync_lens
-                        .insert((mod_id, target_mod, is_pub), src_len);
-                }
-            }
-            UseTree::Name { name, alias } => {
-                let pushed = name != "self";
-                if pushed {
-                    prefix.push(name.clone());
-                }
-                let bind_name = match alias {
-                    Some(a) => a.as_str(),
-                    None if name == "self" => {
-                        prefix.last().map(String::as_str).unwrap_or(name.as_str())
-                    }
-                    None => name.as_str(),
-                };
-                if bind_name == "_" {
-                    let full_len = prefix.len();
-                    let last_is_special = full_len >= 2
-                        && ((full_len == 2 && prefix[0].is_empty())
-                            || prefix[full_len - 1] == "self"
-                            || prefix[full_len - 1] == "super");
-                    if full_len >= 2 && !last_is_special {
-                        let parent_segs = &prefix[..full_len - 1];
-                        let last = &prefix[full_len - 1];
-                        if let Some(tm) = self.resolve_module_path(parent_segs, mod_id)
-                            && let Some(v) = self.modules[tm].traits.get(last).copied()
-                        {
-                            let unnamed = &mut self.modules[mod_id].unnamed_traits;
-                            *changed |= unnamed.insert((v, is_pub));
-                        }
-                    }
-                    if pushed {
-                        prefix.pop();
-                    }
-                    return;
-                }
-                let full_len = prefix.len();
-                let last_is_special = full_len >= 2
-                    && ((full_len == 2 && prefix[0].is_empty())
-                        || prefix[full_len - 1] == "self"
-                        || prefix[full_len - 1] == "super");
-                if full_len >= 2 && !last_is_special {
-                    let parent_segs = &prefix[..full_len - 1];
-                    let last = &prefix[full_len - 1];
-                    if let Some(tm) = self.resolve_module_path(parent_segs, mod_id) {
-                        let ty = self.modules[tm].types.get(last).copied();
-                        let gid = self.modules[tm].generic_types.get(last).copied();
-                        let tid = self.modules[tm].traits.get(last).copied();
-                        let fid = self.modules[tm].fns.get(last).copied();
-                        let gfid = self.modules[tm].generic_fns.get(last).copied();
-                        let eid = self.modules[tm].extern_fns.get(last).copied();
-                        let cv = self.modules[tm].consts.get(last).cloned();
-                        let st = self.modules[tm]
-                            .statics
-                            .get(last)
-                            .map(|&(sgid, _)| (sgid, self.globals[sgid.0 as usize].ty));
-                        let ev = self.modules[tm].enum_variants.get(last).copied();
-                        let gev = self.modules[tm].generic_enum_variants.get(last).copied();
-                        let same_crate =
-                            self.modules[tm].crate_root == self.modules[mod_id].crate_root;
-                        let sub_m =
-                            if same_crate || !self.modules[tm].private_submodules.contains(last) {
-                                self.modules[tm].submodules.get(last).copied()
-                            } else {
-                                None
-                            };
-                        let dst = &mut self.modules[mod_id];
-                        if ty.is_some() || gid.is_some() {
-                            dst.glob_types.remove(bind_name);
-                        }
-                        if ev.is_some() || gev.is_some() {
-                            dst.glob_variants.remove(bind_name);
-                        }
-                        if let Some(v) = ty {
-                            if gid.is_none() {
-                                dst.explicit_types.insert(String::from(bind_name));
-                                if dst.generic_types.remove(bind_name).is_some() {
-                                    dst.private_generic_types.remove(bind_name);
-                                    *changed = true;
-                                }
-                            }
-                            if dst.types.get(bind_name) != Some(&v) {
-                                dst.types.insert(String::from(bind_name), v);
-                                if !is_pub {
-                                    dst.private_types.insert(String::from(bind_name));
-                                } else {
-                                    dst.private_types.remove(bind_name);
-                                }
-                                *changed = true;
-                            } else if is_pub && dst.private_types.remove(bind_name) {
-                                *changed = true;
-                            }
-                        }
-                        if let Some(v) = gid {
-                            if ty.is_none() {
-                                dst.explicit_generic_types.insert(String::from(bind_name));
-                                if dst.types.remove(bind_name).is_some() {
-                                    dst.private_types.remove(bind_name);
-                                    *changed = true;
-                                }
-                            }
-                            if dst.generic_types.get(bind_name) != Some(&v) {
-                                dst.generic_types.insert(String::from(bind_name), v);
-                                if !is_pub {
-                                    dst.private_generic_types.insert(String::from(bind_name));
-                                } else {
-                                    dst.private_generic_types.remove(bind_name);
-                                }
-                                *changed = true;
-                            } else if is_pub && dst.private_generic_types.remove(bind_name) {
-                                *changed = true;
-                            }
-                        }
-                        if let Some(v) = tid {
-                            if dst.traits.get(bind_name) != Some(&v) {
-                                dst.traits.insert(String::from(bind_name), v);
-                                if !is_pub {
-                                    dst.private_traits.insert(String::from(bind_name));
-                                } else {
-                                    dst.private_traits.remove(bind_name);
-                                }
-                                *changed = true;
-                            } else if is_pub && dst.private_traits.remove(bind_name) {
-                                *changed = true;
-                            }
-                        }
-                        if let Some(v) = fid
-                            && dst.fns.get(bind_name) != Some(&v)
-                        {
-                            dst.fns.insert(String::from(bind_name), v);
-                            *changed = true;
-                        }
-                        if let Some(v) = gfid
-                            && dst.generic_fns.get(bind_name) != Some(&v)
-                        {
-                            dst.generic_fns.insert(String::from(bind_name), v);
-                            *changed = true;
-                        }
-                        if let Some(v) = eid
-                            && dst.extern_fns.get(bind_name) != Some(&v)
-                        {
-                            dst.extern_fns.insert(String::from(bind_name), v);
-                            if fid.is_none() {
-                                dst.fns.remove(bind_name);
-                            }
-                            if gfid.is_none() {
-                                dst.generic_fns.remove(bind_name);
-                            }
-                            *changed = true;
-                        }
-                        if let Some(v) = cv
-                            && !dst.consts.contains_key(bind_name)
-                        {
-                            dst.consts.insert(String::from(bind_name), v);
-                            *changed = true;
-                        }
-                        if let Some(v) = st
-                            && dst.statics.get(bind_name) != Some(&v)
-                        {
-                            dst.statics.insert(String::from(bind_name), v);
-                            *changed = true;
-                        }
-                        if let Some(v) = ev
-                            && dst.enum_variants.get(bind_name) != Some(&v)
-                        {
-                            dst.enum_variants.insert(String::from(bind_name), v);
-                            *changed = true;
-                        }
-                        if let Some(v) = gev
-                            && dst.generic_enum_variants.get(bind_name) != Some(&v)
-                        {
-                            dst.generic_enum_variants.insert(String::from(bind_name), v);
-                            *changed = true;
-                        }
-                        if let Some(v) = sub_m {
-                            if dst.submodules.get(bind_name) != Some(&v) {
-                                dst.submodules.insert(String::from(bind_name), v);
-                                if !is_pub {
-                                    dst.private_submodules.insert(String::from(bind_name));
-                                } else {
-                                    dst.private_submodules.remove(bind_name);
-                                }
-                                *changed = true;
-                            } else if is_pub && dst.private_submodules.remove(bind_name) {
-                                *changed = true;
-                            }
-                        }
-                    } else {
-                        // Parent path is not a module; check enum/generic-enum variants,
-                        // inherent consts/methods, and `char::*` items.
-                        if let Some(ty) = self.resolve_type_path(parent_segs, mod_id, None) {
-                            if let Some(variants) = self.plain_variants(ty)
-                                && let Some(idx) = variants.iter().position(|v| v == last)
-                                && self.modules[mod_id].enum_variants.get(bind_name)
-                                    != Some(&(ty, idx))
-                            {
-                                let dst = &mut self.modules[mod_id];
-                                dst.enum_variants.insert(String::from(bind_name), (ty, idx));
-                                dst.glob_variants.remove(bind_name);
-                                *changed = true;
-                            }
-                            if let Some(fid) = self.get_inherent_method(ty, last)
-                                && self.modules[mod_id].fns.get(bind_name) != Some(&fid)
-                            {
-                                self.modules[mod_id]
-                                    .fns
-                                    .insert(String::from(bind_name), fid);
-                                *changed = true;
-                            }
-                            let cv = self.get_inherent_const(ty, last).cloned().or_else(|| {
-                                super::resolve::builtin_type_const(&self.types, ty, last)
-                            });
-                            if let Some(cv) = cv
-                                && !self.modules[mod_id].consts.contains_key(bind_name)
-                            {
-                                self.modules[mod_id]
-                                    .consts
-                                    .insert(String::from(bind_name), cv);
-                                *changed = true;
-                            }
-                        }
-                        if let Some(gid) = self.resolve_generic_type_path(parent_segs, mod_id)
-                            && let GenericTypeKind::Enum(ed) =
-                                &self.generic_types[gid.0 as usize].kind
-                            && let Some(idx) = ed.variants.iter().position(|v| v.name == *last)
-                            && self.modules[mod_id].generic_enum_variants.get(bind_name)
-                                != Some(&(gid, idx))
-                        {
-                            let dst = &mut self.modules[mod_id];
-                            dst.generic_enum_variants
-                                .insert(String::from(bind_name), (gid, idx));
-                            dst.glob_variants.remove(bind_name);
-                            *changed = true;
-                        }
-                        if full_len == 2
-                            && prefix[0] == "char"
-                            && let Some(cm) = self.core_mod_id
-                            && let Some(&cmod) = self.modules[cm].submodules.get("char")
-                        {
-                            if let Some(&fid) = self.modules[cmod].fns.get(last)
-                                && self.modules[mod_id].fns.get(bind_name) != Some(&fid)
-                            {
-                                self.modules[mod_id]
-                                    .fns
-                                    .insert(String::from(bind_name), fid);
-                                *changed = true;
-                            }
-                            if let Some(cv) = self.modules[cmod].consts.get(last).cloned()
-                                && !self.modules[mod_id].consts.contains_key(bind_name)
-                            {
-                                self.modules[mod_id]
-                                    .consts
-                                    .insert(String::from(bind_name), cv);
-                                *changed = true;
-                            }
-                        }
-                    }
-                } else {
-                    let croot = self.modules[mod_id].crate_root;
-                    let croot_hit = full_len == 1
-                        && croot != mod_id
-                        && !matches!(prefix[0].as_str(), "" | "self" | "super" | "crate");
-                    let ty = croot_hit
-                        .then(|| self.modules[croot].types.get(&prefix[0]).copied())
-                        .flatten()
-                        .or_else(|| self.resolve_type_path(prefix, mod_id, None));
-                    if let Some(ty) = ty
-                        && self.modules[mod_id].types.get(bind_name) != Some(&ty)
-                    {
-                        self.modules[mod_id]
-                            .types
-                            .insert(String::from(bind_name), ty);
-                        *changed = true;
-                    }
-                    let gid = croot_hit
-                        .then(|| self.modules[croot].generic_types.get(&prefix[0]).copied())
-                        .flatten()
-                        .or_else(|| self.resolve_generic_type_path(prefix, mod_id));
-                    if let Some(gid) = gid
-                        && self.modules[mod_id].generic_types.get(bind_name) != Some(&gid)
-                    {
-                        self.modules[mod_id]
-                            .generic_types
-                            .insert(String::from(bind_name), gid);
-                        *changed = true;
-                    }
-                    let tid = croot_hit
-                        .then(|| self.modules[croot].traits.get(&prefix[0]).copied())
-                        .flatten()
-                        .or_else(|| self.resolve_trait_path(prefix, mod_id));
-                    if let Some(tid) = tid
-                        && self.modules[mod_id].traits.get(bind_name) != Some(&tid)
-                    {
-                        self.modules[mod_id]
-                            .traits
-                            .insert(String::from(bind_name), tid);
-                        *changed = true;
-                    }
-                    if let Some(fid) = self.resolve_fn_path(prefix, mod_id, None)
-                        && self.modules[mod_id].fns.get(bind_name) != Some(&fid)
-                    {
-                        self.modules[mod_id]
-                            .fns
-                            .insert(String::from(bind_name), fid);
-                        *changed = true;
-                    }
-                    if let Some(gfid) = self.resolve_generic_fn_path(prefix, mod_id)
-                        && self.modules[mod_id].generic_fns.get(bind_name) != Some(&gfid)
-                    {
-                        self.modules[mod_id]
-                            .generic_fns
-                            .insert(String::from(bind_name), gfid);
-                        *changed = true;
-                    }
-                    if let Some(eid) = self.resolve_extern_fn_path(prefix, mod_id)
-                        && self.modules[mod_id].extern_fns.get(bind_name) != Some(&eid)
-                    {
-                        self.modules[mod_id]
-                            .extern_fns
-                            .insert(String::from(bind_name), eid);
-                        *changed = true;
-                    }
-                    if let Some(cv) = self.resolve_const_path(prefix, mod_id, None)
-                        && !self.modules[mod_id].consts.contains_key(bind_name)
-                    {
-                        self.modules[mod_id]
-                            .consts
-                            .insert(String::from(bind_name), cv);
-                        *changed = true;
-                    }
-                    if let Some(st) = self.resolve_static_path(prefix, mod_id)
-                        && self.modules[mod_id].statics.get(bind_name) != Some(&st)
-                    {
-                        self.modules[mod_id]
-                            .statics
-                            .insert(String::from(bind_name), st);
-                        *changed = true;
-                    }
-                    if let Some(ev) = self.resolve_enum_variant_path(prefix, mod_id, None)
-                        && self.modules[mod_id].enum_variants.get(bind_name) != Some(&ev)
-                    {
-                        self.modules[mod_id]
-                            .enum_variants
-                            .insert(String::from(bind_name), ev);
-                        *changed = true;
-                    }
-                    if let Some(gev) = self.resolve_generic_enum_variant_path(prefix, mod_id)
-                        && self.modules[mod_id].generic_enum_variants.get(bind_name) != Some(&gev)
-                    {
-                        self.modules[mod_id]
-                            .generic_enum_variants
-                            .insert(String::from(bind_name), gev);
-                        *changed = true;
-                    }
-                    if let Some(sub_m) = self.resolve_module_path(prefix, mod_id)
-                        && self.modules[mod_id].submodules.get(bind_name) != Some(&sub_m)
-                    {
-                        self.modules[mod_id]
-                            .submodules
-                            .insert(String::from(bind_name), sub_m);
-                        *changed = true;
-                    }
-                }
-                if pushed {
-                    prefix.pop();
-                }
-            }
-        }
-    }
-
-    pub(super) fn resolve_type_aliases_prelim(&mut self) -> bool {
-        fn collect_use_leaf_names(
-            tree: &UseTree,
-            mod_id: usize,
-            modules: &[ModuleScope],
-            out: &mut BTreeSet<(usize, String)>,
-        ) {
-            match tree {
-                UseTree::Path { rest, .. } => collect_use_leaf_names(rest, mod_id, modules, out),
-                UseTree::Group(list) => {
-                    for sub in list {
-                        collect_use_leaf_names(sub, mod_id, modules, out);
-                    }
-                }
-                UseTree::Name { name, alias } => {
-                    let local = alias.as_deref().unwrap_or(name.as_str());
-                    let m = &modules[mod_id];
-                    if !m.types.contains_key(local)
-                        && !m.generic_types.contains_key(local)
-                        && !m.submodules.contains_key(local)
-                        && !m.traits.contains_key(local)
-                        && !m.fns.contains_key(local)
-                        && !m.generic_fns.contains_key(local)
-                        && !m.consts.contains_key(local)
-                        && !m.statics.contains_key(local)
-                    {
-                        out.insert((mod_id, local.to_string()));
-                    }
-                }
-                UseTree::Glob => {}
-            }
-        }
-        let mut remaining = core::mem::take(&mut self.pending_aliases);
-        self.pending_alias_names.clear();
-        for pa in &remaining {
-            self.pending_alias_names
-                .insert((pa.mod_id, pa.name.clone()));
-        }
-        let mut any_progress = false;
-        let mut tried_consts = false;
-        for _ in 0..16 {
-            if remaining.is_empty() {
-                break;
-            }
-            self.pending_use_names.clear();
-            for u in &self.pending_uses {
-                collect_use_leaf_names(
-                    &u.tree,
-                    u.mod_id,
-                    &self.modules,
-                    &mut self.pending_use_names,
-                );
-            }
-            let mut next = Vec::new();
-            let mut progress = false;
-            for pa in remaining {
-                let prev_tait = self.allow_tait;
-                self.allow_tait = true;
-                let res = self.resolve_type(&pa.ty, pa.mod_id, None);
-                self.allow_tait = prev_tait;
-                match res {
-                    Ok(tid) => {
-                        self.pending_alias_names
-                            .remove(&(pa.mod_id, pa.name.clone()));
-                        if pa.is_priv {
-                            self.modules[pa.mod_id]
-                                .private_types
-                                .insert(pa.name.clone());
-                        } else {
-                            self.modules[pa.mod_id].private_types.remove(&pa.name);
-                        }
-                        self.modules[pa.mod_id].types.insert(pa.name, tid);
-                        progress = true;
-                        any_progress = true;
-                    }
-                    Err(_) => next.push(pa),
-                }
-            }
-            remaining = next;
-            if progress {
-                self.pending_use_names.clear();
-                self.resolve_uses();
-            }
-            if !remaining.is_empty() && (!tried_consts || progress) {
-                tried_consts = true;
-                self.pending_use_names.clear();
-                let prev_consts = self.pending_consts.len();
-                let prev_inh = self.inherent_consts.len();
-                self.resolve_impl_consts_prelim();
-                self.resolve_consts_prelim();
-                if self.pending_consts.len() < prev_consts || self.inherent_consts.len() > prev_inh
-                {
-                    progress = true;
-                    any_progress = true;
-                    self.resolve_uses();
-                }
-            }
-            if !progress {
-                break;
-            }
-        }
-        self.pending_use_names.clear();
-        self.pending_aliases = remaining;
-        any_progress
-    }
-
-    pub(super) fn resolve_type_aliases_finalize(&mut self) {
-        let remaining = core::mem::take(&mut self.pending_aliases);
-        self.pending_alias_names.clear();
-        for pa in remaining {
-            let prev_tait = self.allow_tait;
-            self.allow_tait = true;
-            let res = self.resolve_type(&pa.ty, pa.mod_id, None);
-            self.allow_tait = prev_tait;
-            match res {
-                Ok(tid) => {
-                    self.modules[pa.mod_id].types.insert(pa.name, tid);
-                }
-                Err(e) => self.errors.push(e),
-            }
-        }
-    }
-
     pub(super) fn register_trait_impls(&mut self) {
-        let mut remaining = Vec::new();
-        let impls = core::mem::take(&mut self.pending_impls);
-        self.pending_impl_const_fns.clear();
-        self.pending_impl_const_fns_len = 0;
-        for imp in impls {
-            if imp.block.is_negative && !crate::rust::next() {
+        for PendingImpl { mod_id, block } in core::mem::take(&mut self.pending_impls) {
+            let Some((path, _)) = &block.trait_path else {
+                let block = Rc::new(block);
+                self.generic_impls
+                    .push(GenericImplTemplate { mod_id, block });
                 continue;
-            }
-            if let Some((ref tpath, _)) = imp.block.trait_path {
-                let trait_id = self.resolve_trait_path(tpath, imp.mod_id);
-                self.trait_impls.push(TraitImplTemplate {
-                    mod_id: imp.mod_id,
-                    trait_id,
-                    resolved_target: None,
-                    block: alloc::rc::Rc::new(imp.block),
-                    is_derived: false,
-                });
-            } else if !imp.block.generics.is_empty() || crate::rust::next() {
-                // Register generic inherent impls early so associated constants on
-                // monomorphized generic type aliases (e.g. `ri8<-25, 25>::MAX`)
-                // are available during Pass 2 (`resolve_type_aliases`).
-                self.generic_impls.push(GenericImplTemplate {
-                    mod_id: imp.mod_id,
-                    block: alloc::rc::Rc::new(imp.block),
-                });
-            } else {
-                remaining.push(imp);
-            }
+            };
+            let trait_id = self.resolve_trait_path(path, mod_id);
+            self.trait_impls.push(TraitImplTemplate {
+                mod_id,
+                trait_id,
+                resolved_target: None,
+                block: Rc::new(block),
+            });
         }
         self.synthesize_all_derived_impls();
-        // Prioritize specialized (non-default) trait impls ahead of `default` impls.
+        // A specialized impl comes before one with `default`.
         self.trait_impls.sort_by_key(|ti| ti.block.is_default);
-        self.pending_impls = remaining;
-    }
-
-    /// Registers the items of the inherent impls without parameters, the only impls that
-    /// `register_trait_impls` leaves.
-    pub(super) fn resolve_impl_headers(&mut self) {
-        let impls = core::mem::take(&mut self.pending_impls);
-        self.pending_impl_const_fns.clear();
-        self.pending_impl_const_fns_len = 0;
-        for imp in impls {
-            let target_ty = match self.resolve_type(&imp.block.target, imp.mod_id, None) {
-                Ok(t) => t,
-                Err(e) => {
-                    self.errors.push(e);
-                    continue;
-                }
-            };
-            let mut generic_items = Vec::new();
-            for item in &imp.block.items {
-                match &item.kind {
-                    ItemKind::Fn(f) if !f.generics.is_empty() => {
-                        generic_items.push(item.clone());
-                    }
-                    ItemKind::Fn(f) => {
-                        let fid = self.reserve_fn(imp.mod_id, Some(target_ty), f, &item.attrs);
-                        self.inherent_method_vis.insert(fid, (item.vis, imp.mod_id));
-                        self.insert_inherent_method(target_ty, f.name.clone(), fid);
-                    }
-                    ItemKind::Const(c) => {
-                        self.pending_consts.push(PendingConst {
-                            mod_id: imp.mod_id,
-                            self_ty: Some(target_ty),
-                            decl: c.as_ref().clone(),
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            if !generic_items.is_empty() {
-                self.generic_impls.push(GenericImplTemplate {
-                    mod_id: imp.mod_id,
-                    block: alloc::rc::Rc::new(ImplBlock {
-                        is_negative: false,
-                        is_default: false,
-                        generics: Vec::new(),
-                        where_clause: Vec::new(),
-                        where_assoc_bounds: Vec::new(),
-                        where_trait_bounds: Vec::new(),
-                        trait_path: None,
-                        trait_span: Span::DUMMY,
-                        target: imp.block.target,
-                        items: generic_items,
-                        span: imp.block.span,
-                    }),
-                });
-            }
-        }
-    }
-
-    pub(super) fn resolve_fn_sigs(&mut self) {
-        let fns: Vec<(usize, Option<TypeId>, FnId, FnDecl)> = self
-            .pending_fns
-            .iter()
-            .map(|p| (p.mod_id, p.self_ty, p.fn_id, p.decl.clone()))
-            .collect();
-        let mut rpit_ids: Vec<FnId> = Vec::new();
-        for (mod_id, self_ty, fid, decl) in fns {
-            let mut param_tys = Vec::new();
-            let mut self_param = None;
-            for p in decl.params.iter() {
-                match p {
-                    FnParam::SelfParam {
-                        is_ref,
-                        is_mut,
-                        span,
-                    } => {
-                        let Some(st) = self_ty else {
-                            self.errors.push(RustError::new(
-                                Phase::Sema,
-                                *span,
-                                "`self` parameter is only allowed inside an `impl` block",
-                            ));
-                            continue;
-                        };
-                        self_param = Some((*is_ref, *is_mut));
-                        let pty = if *is_ref {
-                            self.types.intern_ref(*is_mut, st)
-                        } else {
-                            st
-                        };
-                        param_tys.push(pty);
-                    }
-                    FnParam::Typed { pat, ty, .. } => {
-                        match self.resolve_type(ty, mod_id, self_ty) {
-                            Ok(pt) => {
-                                if param_tys.is_empty()
-                                    && self_param.is_none()
-                                    && matches!(&pat.kind, PatKind::Ident { name, .. } if name == "self")
-                                    && let Some(st) = self_ty
-                                {
-                                    if pt == st {
-                                        self_param = Some((false, false));
-                                    } else if let TypeKind::Ref { mutable, inner } =
-                                        *self.types.get(pt)
-                                        && inner == st
-                                    {
-                                        self_param = Some((true, mutable));
-                                    }
-                                }
-                                param_tys.push(pt);
-                            }
-                            Err(e) => self.errors.push(e),
-                        }
-                    }
-                }
-            }
-            let (ret_ty, rpit_sig, is_rpit) = match &decl.ret {
-                Some(TypeExpr {
-                    kind: TypeExprKind::ImplFn(fb),
-                    ..
-                }) => {
-                    let mut fp_tys = Vec::with_capacity(fb.params.len());
-                    for fp in &fb.params {
-                        match self.resolve_type(fp, mod_id, self_ty) {
-                            Ok(t) => fp_tys.push(t),
-                            Err(e) => self.errors.push(e),
-                        }
-                    }
-                    let fr_ty = match &fb.ret {
-                        Some(fr) => match self.resolve_type(fr, mod_id, self_ty) {
-                            Ok(t) => t,
-                            Err(e) => {
-                                self.errors.push(e);
-                                TY_UNIT
-                            }
-                        },
-                        None => TY_UNIT,
-                    };
-                    (
-                        TY_UNIT,
-                        Some(RpitFnSig {
-                            params: fp_tys,
-                            ret: fr_ty,
-                        }),
-                        true,
-                    )
-                }
-                Some(rt) if type_expr_has_impl_trait(rt) => (TY_UNIT, None, true),
-                Some(rt) => match self.resolve_type(rt, mod_id, self_ty) {
-                    Ok(t) => (t, None, false),
-                    Err(e) => {
-                        self.errors.push(e);
-                        (TY_UNIT, None, false)
-                    }
-                },
-                None => (TY_UNIT, None, false),
-            };
-            if self.is_tracked(fid) {
-                param_tys.push(self.location_ref());
-            }
-            let sig = &mut self.fn_sigs[fid.0 as usize];
-            sig.self_param = self_param;
-            sig.params = param_tys;
-            sig.ret = ret_ty;
-            sig.rpit_sig = rpit_sig;
-            sig.is_rpit = is_rpit;
-            sig.needs_rpit_body = is_rpit && !crate::rust::next();
-            if sig.needs_rpit_body {
-                rpit_ids.push(fid);
-            }
-        }
-        if !rpit_ids.is_empty() {
-            let all = core::mem::take(&mut self.pending_fns);
-            for pf in all {
-                if rpit_ids.contains(&pf.fn_id) {
-                    self.pending_rpit_fns.insert(pf.fn_id, pf);
-                } else {
-                    self.pending_fns.push(pf);
-                }
-            }
-        }
-
-        let ext_fns = core::mem::take(&mut self.pending_extern_fns);
-        for ef in ext_fns {
-            let mut param_tys = Vec::new();
-            for p in ef.decl.params.iter() {
-                if let FnParam::Typed { ty, .. } = p {
-                    match self.resolve_type(ty, ef.mod_id, None) {
-                        Ok(pt) => param_tys.push(pt),
-                        Err(e) => self.errors.push(e),
-                    }
-                }
-            }
-            let ret_ty = match &ef.decl.ret {
-                Some(rt) => match self.resolve_type(rt, ef.mod_id, None) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        self.errors.push(e);
-                        TY_UNIT
-                    }
-                },
-                None => TY_UNIT,
-            };
-            let sig = &mut self.extern_fns[ef.id.0 as usize];
-            sig.params = param_tys;
-            sig.ret = ret_ty;
-            let _ = (ef.attrs, ef.block_attrs);
-        }
-    }
-
-    pub(super) fn resolve_impl_consts_prelim(&mut self) {
-        let mut candidates: Vec<(usize, TypeId, ConstDecl)> = Vec::new();
-        let n = self.pending_impls.len();
-        for idx in 0..n {
-            if self.pending_impls[idx].block.trait_path.is_some()
-                || !self.pending_impls[idx].block.generics.is_empty()
-            {
-                continue;
-            }
-            let imp_mod = self.pending_impls[idx].mod_id;
-            let imp_target = self.pending_impls[idx].block.target.clone();
-            let Ok(target_ty) = self.resolve_type(&imp_target, imp_mod, None) else {
-                continue;
-            };
-            for sub in &self.pending_impls[idx].block.items {
-                if let ItemKind::Const(c) = &sub.kind {
-                    candidates.push((imp_mod, target_ty, c.as_ref().clone()));
-                }
-            }
-        }
-        for _ in 0..4 {
-            let mut progress = false;
-            let mut next = Vec::new();
-            for (mod_id, target_ty, decl) in candidates {
-                let Ok(ty) = self.resolve_type(&decl.ty, mod_id, Some(target_ty)) else {
-                    next.push((mod_id, target_ty, decl));
-                    continue;
-                };
-                if !self.types.lay_out(ty) {
-                    next.push((mod_id, target_ty, decl));
-                    continue;
-                }
-                match self.eval_const_expr(&decl.init, Some(ty), mod_id, Some(target_ty)) {
-                    Ok((cv, _)) => {
-                        self.insert_inherent_const(target_ty, decl.name, (cv, ty));
-                        progress = true;
-                    }
-                    Err(_) => next.push((mod_id, target_ty, decl)),
-                }
-            }
-            candidates = next;
-            if !progress || candidates.is_empty() {
-                break;
-            }
-        }
-    }
-
-    pub(super) fn resolve_consts_prelim(&mut self) {
-        self.sync_generic_impl_index();
-        let mut remaining = core::mem::take(&mut self.pending_consts);
-        for _ in 0..4 {
-            if remaining.is_empty() {
-                break;
-            }
-            let mut next = Vec::new();
-            let mut progress = false;
-            for pc in remaining {
-                let Ok(ty) = self.resolve_type(&pc.decl.ty, pc.mod_id, pc.self_ty) else {
-                    next.push(pc);
-                    continue;
-                };
-                if !self.types.lay_out(ty) {
-                    next.push(pc);
-                    continue;
-                }
-                match self.eval_const_expr(&pc.decl.init, Some(ty), pc.mod_id, pc.self_ty) {
-                    Ok((cv, _)) => {
-                        if let Some(st) = pc.self_ty {
-                            self.insert_inherent_const(st, pc.decl.name.clone(), (cv, ty));
-                        } else {
-                            self.modules[pc.mod_id]
-                                .consts
-                                .insert(pc.decl.name.clone(), (cv, ty));
-                        }
-                        progress = true;
-                    }
-                    Err(_) => next.push(pc),
-                }
-            }
-            remaining = next;
-            if !progress {
-                break;
-            }
-        }
-        self.pending_consts = remaining;
-    }
-
-    pub(super) fn resolve_consts(&mut self) {
-        let mut remaining = core::mem::take(&mut self.pending_consts);
-        for _ in 0..8 {
-            if remaining.is_empty() {
-                break;
-            }
-            let mut next = Vec::new();
-            let mut progress = false;
-            for pc in remaining {
-                let ty = match self.resolve_type(&pc.decl.ty, pc.mod_id, pc.self_ty) {
-                    Ok(t) => t,
-                    Err(_) => {
-                        next.push(pc);
-                        continue;
-                    }
-                };
-                match self.eval_const_expr(&pc.decl.init, Some(ty), pc.mod_id, pc.self_ty) {
-                    Ok((cv, _)) => {
-                        if let Some(st) = pc.self_ty {
-                            self.insert_inherent_const(st, pc.decl.name.clone(), (cv, ty));
-                        } else {
-                            self.modules[pc.mod_id]
-                                .consts
-                                .insert(pc.decl.name.clone(), (cv, ty));
-                        }
-                        progress = true;
-                    }
-                    Err(_) => next.push(pc),
-                }
-            }
-            remaining = next;
-            if !progress {
-                break;
-            }
-            self.resolve_uses();
-        }
-        for pc in remaining {
-            match self.resolve_type(&pc.decl.ty, pc.mod_id, pc.self_ty) {
-                Ok(ty) => {
-                    if let Err(e) =
-                        self.eval_const_expr(&pc.decl.init, Some(ty), pc.mod_id, pc.self_ty)
-                    {
-                        self.errors.push(e);
-                    }
-                }
-                Err(e) => self.errors.push(e),
-            }
-        }
-    }
-
-    pub(super) fn resolve_statics(&mut self) {
-        let statics = core::mem::take(&mut self.pending_statics);
-        // Pass 1: resolve and register all static types so mutual/forward `&STATIC` refs resolve.
-        let mut resolved: Vec<(PendingStatic, TypeId)> = Vec::with_capacity(statics.len());
-        for ps in statics {
-            let ty = match self.resolve_type(&ps.decl.ty, ps.mod_id, None) {
-                Ok(t) => t,
-                Err(e) => {
-                    self.errors.push(e);
-                    continue;
-                }
-            };
-            self.modules[ps.mod_id]
-                .statics
-                .insert(ps.decl.name.clone(), (ps.global_id, ty));
-            self.globals[ps.global_id.0 as usize].ty = ty;
-            if !ps.is_extern {
-                resolved.push((ps, ty));
-            }
-        }
-        // An initializer can read a static that follows it.
-        let mut remaining = resolved;
-        while !remaining.is_empty() {
-            let mut next_rem = Vec::new();
-            let mut progressed = false;
-            for (ps, ty) in remaining {
-                let Some(init_expr) = &ps.decl.init else {
-                    continue;
-                };
-                match self.eval_const_expr(init_expr, Some(ty), ps.mod_id, None) {
-                    Ok((cv, _)) => {
-                        self.static_vals.insert(ps.global_id, cv.clone());
-                        let sz = self.types.size_of(ty) as usize;
-                        let mut bytes = vec![0u8; sz];
-                        let mut relocs = Vec::new();
-                        cv.encode(&self.types, ty, 0, &mut bytes, &mut relocs);
-                        if let Some(init) = self.globals[ps.global_id.0 as usize].init_mut() {
-                            *init = HirGlobalInit::of(bytes, relocs);
-                        }
-                        progressed = true;
-                    }
-                    Err(e) => {
-                        next_rem.push((ps, ty, e));
-                    }
-                }
-            }
-            if !progressed {
-                for (_, _, e) in next_rem {
-                    self.errors.push(e);
-                }
-                break;
-            }
-            remaining = next_rem.into_iter().map(|(ps, ty, _)| (ps, ty)).collect();
-        }
     }
 }

@@ -3,7 +3,6 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use super::super::builtin_methods::BuiltinClass;
 use super::super::scope::ValueName;
 use super::super::{Sema, TraitId};
 use super::body::*;
@@ -13,7 +12,6 @@ use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::span::{Edition, Origin, Span};
-use crate::rust::types::{FloatKind, IntKind, int_type};
 
 /// An associated item that a name can mean.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,13 +110,6 @@ impl Sema {
         };
         is_receiver.then_some(def)
     }
-
-    pub(crate) fn core_module(&self, name: &str) -> Option<usize> {
-        self.modules[self.core_mod_id?]
-            .submodules
-            .get(name)
-            .copied()
-    }
 }
 
 impl Checker<'_> {
@@ -153,14 +144,6 @@ impl Checker<'_> {
                 add(Candidate::Impl(idx, item));
             }
         }
-        // The compiler's own methods come first: the library declares some of them as well, by
-        // calling them.
-        if let Some(class) = builtin_class(&kind)
-            && let Some((class, item)) = self.sema.builtin_item(class, name)
-        {
-            add(Candidate::Fn(Def::Builtin(class, item)));
-            return;
-        }
         if let Some(def) = self.sema.library_method(&kind, name) {
             add(Candidate::Fn(def));
         }
@@ -189,24 +172,13 @@ impl Checker<'_> {
                 let def = self.sema.def_id(*d);
                 let info = self.sema.def_info(def).ok()?;
                 let args = self.fresh_args(&info.generics);
-                let of = match (mode, d) {
-                    (Mode::Method, _) if !info.sig.has_self && matches!(d, Def::Builtin(..)) => {
-                        return None;
-                    }
-                    (Mode::Path, Def::Builtin(..)) => args[0].ty()?,
-                    _ => {
-                        let first = self.sema.tys.subst(*info.sig.params.first()?, &args);
-                        match mode {
-                            Mode::Path => self.receiver_target(first),
-                            Mode::Method => first,
-                        }
-                    }
+                let first = self.sema.tys.subst(*info.sig.params.first()?, &args);
+                let of = match mode {
+                    Mode::Path => self.receiver_target(first),
+                    Mode::Method => first,
                 };
                 if !self.unify(of, ty) {
                     return None;
-                }
-                if let Def::Builtin(class, _) = d {
-                    self.bind_class(*class, &args)?;
                 }
                 Some(Assoc { def, args })
             }
@@ -351,32 +323,6 @@ impl Checker<'_> {
             }
         }
         Some(Assoc { def, args })
-    }
-
-    /// Binds the parameters of a class of primitive types after `Self`, which is known.
-    fn bind_class(&mut self, class: BuiltinClass, args: &[Arg]) -> Option<()> {
-        let kind = self.kind(args[0].ty()?);
-        let is_class = |c: BuiltinClass| {
-            c == class || (c, class) == (BuiltinClass::MutPtr, BuiltinClass::ConstPtr)
-        };
-        if !builtin_class(&kind).is_some_and(is_class) {
-            return None;
-        }
-        let value = match kind {
-            TyKind::Int(k) => {
-                let id = int_type(k);
-                Arg::Const(Const::Value(self.sema.types.size_of(id).into()))
-            }
-            TyKind::Float(FloatKind::F32) => Arg::Ty(self.sema.tys.int(IntKind::U32)),
-            TyKind::Float(_) => Arg::Ty(self.sema.tys.int(IntKind::U64)),
-            TyKind::Ptr(_, t) | TyKind::Slice(t) => Arg::Ty(t),
-            _ => return Some(()),
-        };
-        let given = [*args.get(1)?];
-        self.cx
-            .infer
-            .unify_args(&mut self.cx.sema.tys, &given, &[value])
-            .then_some(())
     }
 
     /// The one candidate that applies to `ty`.
@@ -638,16 +584,4 @@ impl Checker<'_> {
             (None, GenericArg::Const(_)) => return self.err("expected a type argument"),
         })
     }
-}
-
-fn builtin_class(kind: &TyKind) -> Option<BuiltinClass> {
-    Some(match kind {
-        TyKind::Int(_) => BuiltinClass::Int,
-        TyKind::Float(_) => BuiltinClass::Float,
-        TyKind::Ptr(true, _) => BuiltinClass::MutPtr,
-        TyKind::Ptr(false, _) => BuiltinClass::ConstPtr,
-        TyKind::Slice(_) => BuiltinClass::Slice,
-        TyKind::Str => BuiltinClass::Str,
-        _ => return None,
-    })
 }

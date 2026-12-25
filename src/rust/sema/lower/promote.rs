@@ -13,16 +13,9 @@ impl Sema {
     /// the value of the temporary is a constant.
     pub(super) fn promoted(&mut self, place: &HirExpr) -> Option<HirExpr> {
         let kind = match &place.kind {
-            HirExprKind::Field {
-                base,
-                field_idx,
-                offset,
-                is_packed,
-            } => HirExprKind::Field {
+            HirExprKind::Field { base, field_idx } => HirExprKind::Field {
                 base: Box::new(self.promoted(base)?),
                 field_idx: *field_idx,
-                offset: *offset,
-                is_packed: *is_packed,
             },
             HirExprKind::Index { base, index } if self.is_array(base.ty) => HirExprKind::Index {
                 base: Box::new(self.promoted(base)?),
@@ -42,9 +35,7 @@ impl Sema {
             return None;
         }
         self.demand_layout(e.ty, e.span).ok()?;
-        // An expression that fails does so when the program evaluates it.
-        let (bytes, relocs) = self.interpret_shareable(e).ok()??;
-        Some(self.promoted_global(e.ty, HirGlobalInit::of(bytes, relocs), e.span))
+        self.promoted_static(e)
     }
 
     /// Whether `e` has the same value each time and does nothing else. Of the functions only
@@ -63,10 +54,11 @@ impl Sema {
             | K::ByteStrLit(_)
             | K::FnRef(_)
             | K::ExternFnRef(_)
-            | K::ConstBytes(_) => true,
-            K::SizeOf(ty) | K::AlignOf(ty) => {
-                self.async_layouts_finalized || !self.type_contains_async_future(*ty)
-            }
+            | K::ConstBytes(_)
+            | K::SizeOf(_)
+            | K::AlignOf(_) => true,
+            // A constant whose value is not final.
+            K::Global(id) => self.constants.is_late(*id) && !self.is_static(*id),
             K::Unary {
                 op: UnaryOp::AddrOf,
                 expr,

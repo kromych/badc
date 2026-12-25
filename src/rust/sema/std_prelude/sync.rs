@@ -1,5 +1,4 @@
 /// The types of `std::sync` that wait for other threads.
-#[cfg(badc_next)]
 pub(crate) mod __sync {
     use crate::__lock;
     use crate::__lock::Outcome;

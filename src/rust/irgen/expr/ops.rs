@@ -1266,19 +1266,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let meta = self.b.load(maddr, LoadKind::I64);
                 Some((data, meta))
             }
-            HirExprKind::Field { base, offset, .. } => {
+            HirExprKind::Field { base, field_idx } => {
                 let (data, meta) = self.eval_fat_place_ptr(base)?;
-                let base_pack = match self.types().get(base.ty) {
-                    TypeKind::Struct(st) => st.repr.packed.map(|p| u64::from(p.max(1))),
-                    _ => None,
-                };
-                let new_data = if *offset == 0 {
+                let base_pack = self.types().packed_align(base.ty);
+                let offset = self.types().field_offset(base.ty, *field_idx);
+                let new_data = if offset == 0 {
                     data
                 } else if base_pack != Some(1) && self.types().unsized_tail_is_dyn(expr.ty) {
-                    let aligned_off = self.align_up_dyn_offset(*offset, meta, base_pack);
+                    let aligned_off = self.align_up_dyn_offset(offset, meta, base_pack);
                     self.b.binop(BinOp::Add, data, aligned_off)
                 } else {
-                    self.b.binop_imm(BinOp::Add, data, *offset as i64)
+                    self.b.binop_imm(BinOp::Add, data, offset as i64)
                 };
                 Some((new_data, meta))
             }

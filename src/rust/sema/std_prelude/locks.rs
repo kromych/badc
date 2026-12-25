@@ -1,5 +1,4 @@
 /// Locks that are words for which threads wait.
-#[cfg(badc_next)]
 pub(crate) mod __lock {
     use crate::__futex::{wait, wake, wake_all};
     use crate::cell::Cell;

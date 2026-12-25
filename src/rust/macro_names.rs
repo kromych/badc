@@ -702,10 +702,7 @@ impl MacroNames {
     ) -> Option<MacroRef> {
         let found = self.lookup(at, text, path, &mut Search::new(kind))?;
         let rules = match found {
-            // TODO: remove the condition with the old checker, which has macros of its own.
-            MacroRef::Std(name, MacroKind::Bang) if super::next() || name == "thread_local" => {
-                self.std_rules.get(name)
-            }
+            MacroRef::Std(name, MacroKind::Bang) => self.std_rules.get(name),
             _ => None,
         };
         Some(rules.map_or(found, |def| MacroRef::Rules(Rc::clone(def))))
@@ -851,14 +848,6 @@ impl MacroNames {
         prelude_macro(name, search.kind)
     }
 
-    /// What `name` means at the root of the crate, for the default checker without editions.
-    fn old_root(&self, at: ModId, name: &str, search: &mut Search) -> Option<Scope> {
-        match super::next() {
-            true => None,
-            false => self.child_scope(self.root(at), name, at, search),
-        }
-    }
-
     /// The module or crate that `path` names in `at`.
     fn scope(&self, at: ModId, path: &[String], search: &mut Search) -> Option<Scope> {
         let (first, mut rest) = path.split_first()?;
@@ -867,8 +856,7 @@ impl MacroNames {
             "" => {
                 let (name, after) = rest.split_first()?;
                 rest = after;
-                self.krate(at, name)
-                    .or_else(|| self.old_root(at, name, search))?
+                self.krate(at, name)?
             }
             names::ROOT => {
                 let (name, after) = rest.split_first()?;
@@ -883,8 +871,7 @@ impl MacroNames {
             "super" => Scope::Module(self.module(at).parent?),
             name => self
                 .lexical_child(at, name, search)
-                .or_else(|| self.krate(at, name))
-                .or_else(|| self.old_root(at, name, search))?,
+                .or_else(|| self.krate(at, name))?,
         };
         for seg in rest {
             cur = match cur {
@@ -1345,8 +1332,7 @@ mod tests {
         names.declare(m, "x", MacroRef::Rules(def("x")), Vis::PubCrate);
         let path = alloc::format!("{}::m::x", crate::rust::names::ROOT);
         assert_eq!(found(&names, n, &path).as_deref(), Some("x"));
-        let is_found = !crate::rust::next();
-        assert_eq!(found(&names, n, "::m::x").is_some(), is_found);
-        assert_eq!(found(&names, n, "m::x").is_some(), is_found);
+        assert!(found(&names, n, "::m::x").is_none());
+        assert!(found(&names, n, "m::x").is_none());
     }
 }

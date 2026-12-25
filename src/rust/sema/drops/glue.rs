@@ -235,8 +235,6 @@ impl Sema {
                         span,
                     }),
                     field_idx: 0,
-                    offset: 0,
-                    is_packed: false,
                 },
                 ty: fat_ptr_ty,
                 span,
@@ -493,7 +491,7 @@ impl Sema {
         }
 
         // Step 1: call `<ty as Drop>::drop(&mut *ptr)` if `ty` implements `Drop`.
-        if let Some(drop_fn) = self.resolve_drop_impl_fn(ty, span)? {
+        if let Some(drop_fn) = self.resolve_drop_impl_fn(ty)? {
             let ref_ty = self.types.intern_ref(true, ty);
             stmts.push(HirStmt::Expr {
                 expr: HirExpr {
@@ -543,8 +541,6 @@ impl Sema {
                                 kind: HirExprKind::Field {
                                     base: Box::new(deref_ptr()),
                                     field_idx: idx,
-                                    offset: fi.offset,
-                                    is_packed: packed,
                                 },
                                 ty: fi.ty,
                                 span,
@@ -634,8 +630,6 @@ impl Sema {
                                 kind: HirExprKind::Field {
                                     base: Box::new(deref_ptr()),
                                     field_idx: idx,
-                                    offset: tt.offsets[idx],
-                                    is_packed: false,
                                 },
                                 ty: et,
                                 span,

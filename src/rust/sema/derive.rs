@@ -357,32 +357,6 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
     }
 }
 
-fn variant_wildcard_pat(v: &VariantDecl) -> Pat {
-    match &v.kind {
-        StructKind::Unit => Pat {
-            kind: PatKind::path(vec![String::from("Self"), v.name.clone()]),
-            span: D,
-        },
-        StructKind::Tuple(_) => Pat {
-            kind: PatKind::tuple_struct(
-                vec![String::from("Self"), v.name.clone()],
-                Vec::new(),
-                Some(0),
-            ),
-            span: D,
-        },
-        StructKind::Named(_) => Pat {
-            kind: PatKind::Struct(Box::new(StructPat {
-                path: vec![String::from("Self"), v.name.clone()],
-                ty_args: Vec::new(),
-                fields: Vec::new(),
-                rest: true,
-            })),
-            span: D,
-        },
-    }
-}
-
 /// The type of the last field may be unsized, so that a reference to it cannot become
 /// `&dyn Debug`, but a reference to the reference can.
 fn sized(field: Expr, is_last: bool) -> Expr {
@@ -885,77 +859,13 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
     acc
 }
 
-fn enum_repr_int_name(attrs: &[Attr]) -> &'static str {
-    match super::parse_repr_attrs(attrs).int_tag {
-        Some(crate::rust::types::IntKind::I8) => "i8",
-        Some(crate::rust::types::IntKind::I16) => "i16",
-        Some(crate::rust::types::IntKind::I32) => "i32",
-        Some(crate::rust::types::IntKind::I64) => "i64",
-        Some(crate::rust::types::IntKind::I128) => "i128",
-        Some(crate::rust::types::IntKind::Isize) => "isize",
-        Some(crate::rust::types::IntKind::U8) => "u8",
-        Some(crate::rust::types::IntKind::U16) => "u16",
-        Some(crate::rust::types::IntKind::U32) => "u32",
-        Some(crate::rust::types::IntKind::U64) => "u64",
-        Some(crate::rust::types::IntKind::U128) => "u128",
-        Some(crate::rust::types::IntKind::Usize) => "usize",
-        None => "isize",
-    }
-}
-
 /// The discriminant of the enum behind the reference `scrutinee`.
-fn variant_disc_expr(scrutinee: &str, e: &EnumDecl, attrs: &[Attr]) -> Expr {
-    if crate::rust::next() {
-        let function = path_expr(&["core", "intrinsics", "discriminant_value"]);
-        return call_expr(function, vec![path_expr(&[scrutinee])]);
-    }
-    let is_c_like = e
-        .variants
-        .iter()
-        .all(|v| matches!(v.kind, StructKind::Unit));
-    if is_c_like {
-        let repr_ty = enum_repr_int_name(attrs);
-        return Expr {
-            kind: ExprKind::Cast {
-                expr: Box::new(Expr {
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::Deref,
-                        expr: Box::new(path_expr(&[scrutinee])),
-                    },
-                    span: D,
-                }),
-                ty: Box::new(path_ty(&[repr_ty])),
-            },
-            span: D,
-        };
-    }
-    let arms = e
-        .variants
-        .iter()
-        .enumerate()
-        .map(|(idx, v)| MatchArm {
-            pat: variant_wildcard_pat(v),
-            guard: None,
-            body: Expr {
-                kind: ExprKind::IntLit {
-                    value: IntLitVal::new(idx as u128),
-                    suffix: Some(crate::rust::token::IntSuffix::Usize),
-                },
-                span: D,
-            },
-            span: D,
-        })
-        .collect();
-    Expr {
-        kind: ExprKind::Match {
-            scrutinee: Box::new(path_expr(&[scrutinee])),
-            arms,
-        },
-        span: D,
-    }
+fn variant_disc_expr(scrutinee: &str) -> Expr {
+    let function = path_expr(&["core", "intrinsics", "discriminant_value"]);
+    call_expr(function, vec![path_expr(&[scrutinee])])
 }
 
-fn build_ord_body(decl: &DeriveDecl, attrs: &[Attr], is_partial: bool) -> Block {
+fn build_ord_body(decl: &DeriveDecl, is_partial: bool) -> Block {
     match decl {
         DeriveDecl::Struct(s) => {
             let pairs = match &s.kind {
@@ -1004,8 +914,8 @@ fn build_ord_body(decl: &DeriveDecl, attrs: &[Attr], is_partial: bool) -> Block 
                 });
             }
             if e.variants.len() > 1 {
-                let d1 = variant_disc_expr("self", e, attrs);
-                let d2 = variant_disc_expr("other", e, attrs);
+                let d1 = variant_disc_expr("self");
+                let d2 = variant_disc_expr("other");
                 let cmp_disc = if is_partial {
                     call_expr(
                         path_expr(&["core", "cmp", "PartialOrd", "partial_cmp"]),
@@ -1075,30 +985,9 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
         }
         DeriveDecl::Enum(e) => {
             let mut arms = Vec::with_capacity(e.variants.len());
-            for (idx, v) in e.variants.iter().enumerate() {
+            for v in &e.variants {
                 let (pat, binds) = variant_pat(v, "h");
-                let mut stmts = Vec::with_capacity(binds.len() + 1);
-                if e.variants.len() > 1 && !crate::rust::next() {
-                    stmts.push(Stmt {
-                        kind: StmtKind::Expr {
-                            expr: call_expr(
-                                path_expr(&["core", "hash", "Hasher", "write_usize"]),
-                                vec![
-                                    path_expr(&["$state"]),
-                                    Expr {
-                                        kind: ExprKind::IntLit {
-                                            value: IntLitVal::new(idx as u128),
-                                            suffix: Some(crate::rust::token::IntSuffix::Usize),
-                                        },
-                                        span: D,
-                                    },
-                                ],
-                            ),
-                            has_semi: true,
-                        },
-                        span: D,
-                    });
-                }
+                let mut stmts = Vec::with_capacity(binds.len());
                 for (_, b) in &binds {
                     stmts.push(hash_field(path_expr(&[b])));
                 }
@@ -1118,7 +1007,7 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
             }
             // The value of the discriminant, in its type, comes first.
             let mut first = Vec::new();
-            if e.variants.len() > 1 && crate::rust::next() {
+            if e.variants.len() > 1 {
                 let function = path_expr(&["core", "intrinsics", "discriminant_value"]);
                 let value = call_expr(function, vec![path_expr(&["self"])]);
                 first.push(hash_field(ref_expr(value)));
@@ -1222,7 +1111,7 @@ impl Sema {
     fn derive_impl(
         &mut self,
         pd: &PendingDerive,
-        header: &Header,
+        original: &Header,
         (module, name): (&str, &str),
         method: Option<&str>,
     ) {
@@ -1236,7 +1125,7 @@ impl Sema {
         };
         let is_union = matches!(decl, DeriveDecl::Union(_));
         // A `Copy` type without type parameters is cloned by copying it.
-        let by_copy = is_union || has_derive(&pd.attrs, "Copy") && !header.has_type_params();
+        let by_copy = is_union || has_derive(&pd.attrs, "Copy") && !original.has_type_params();
         let this = || {
             let expr = Box::new(path_expr(&["self"]));
             let op = UnaryOp::Deref;
@@ -1263,17 +1152,19 @@ impl Sema {
             "Clone" => Some(build_clone_body(decl)),
             "Debug" => Some(build_debug_body(decl)),
             "PartialEq" => Some(build_partial_eq_body(decl)),
-            "PartialOrd" => Some(build_ord_body(decl, &pd.attrs, true)),
-            "Ord" => Some(build_ord_body(decl, &pd.attrs, false)),
+            "PartialOrd" => Some(build_ord_body(decl, true)),
+            "Ord" => Some(build_ord_body(decl, false)),
             _ => Some(build_hash_body(decl)),
         };
         let path = |module: &str, name: &str| -> Vec<String> { names::library(&[module, name]) };
         let own = path(module, name);
         let header = match name {
             // The default variant of an enum has no fields.
-            "Default" if matches!(decl, DeriveDecl::Enum(_)) => header.bounded(&[]),
-            "Clone" if is_union => header.bounded(&[own.clone(), path("marker", "Copy")]),
-            _ => header.bounded(core::slice::from_ref(&own)),
+            "Default" if matches!(decl, DeriveDecl::Enum(_)) => original.bounded(&[]),
+            "Clone" | "TrivialClone" if is_union => {
+                original.bounded(&[path("clone", "Clone"), path("marker", "Copy")])
+            }
+            _ => original.bounded(core::slice::from_ref(&own)),
         };
         let items = method.zip(body).map(|(method, body)| {
             let (params, ret) = signature(method);
@@ -1325,6 +1216,9 @@ impl Sema {
                 span: D,
             }
         });
+        if name == "Clone" && by_copy {
+            self.derive_impl(pd, original, ("clone", "TrivialClone"), None);
+        }
         self.trait_impls.push(TraitImplTemplate {
             mod_id: pd.mod_id,
             trait_id: Some(trait_id),
@@ -1342,7 +1236,6 @@ impl Sema {
                 items: items.into_iter().collect(),
                 span: D,
             }),
-            is_derived: true,
         });
     }
 }

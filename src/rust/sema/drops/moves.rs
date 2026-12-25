@@ -69,9 +69,11 @@ pub(super) fn boxed<'e>(sema: &Sema, e: &'e HirExpr) -> Option<&'e HirExpr> {
             op: UnaryOp::Deref,
             expr,
         } => match &expr.kind {
-            HirExprKind::Field {
-                base, field_idx: 0, ..
-            } if sema.box_inner_ty(base.ty) == Some(e.ty) => Some(base),
+            HirExprKind::Field { base, field_idx: 0 }
+                if sema.box_inner_ty(base.ty) == Some(e.ty) =>
+            {
+                Some(base)
+            }
             _ => None,
         },
         _ => None,
@@ -87,9 +89,7 @@ pub(super) fn path(sema: &Sema, e: &HirExpr) -> Option<Path> {
                 steps.reverse();
                 return Some((*id, steps));
             }
-            HirExprKind::Field {
-                base, field_idx, ..
-            } => {
+            HirExprKind::Field { base, field_idx } => {
                 steps.push(Step::Field(*field_idx));
                 base
             }

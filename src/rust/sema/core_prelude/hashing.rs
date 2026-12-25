@@ -1,5 +1,4 @@
 // Hashing: the traits, SipHash, and the impls for the types of the language and of `alloc`.
-#[cfg(badc_next)]
 pub mod hash {
     use crate::__random;
     use crate::boxed::Box;

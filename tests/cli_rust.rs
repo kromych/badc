@@ -2730,10 +2730,7 @@ fn main() -> std::process::ExitCode {
         "macos-aarch64",
     ] {
         let mut command = badc();
-        // TODO: remove the variable when the new type checker is the default.
-        command
-            .env("BADC_RUST_NEXT", "1")
-            .env("BADC_TEST_VARIABLE", "a value");
+        command.env("BADC_TEST_VARIABLE", "a value");
         command.args(["--target", target, "--interp"]).arg(&src);
         command.args(["a b", "c\"d\\", ""]);
         command.stdin(std::process::Stdio::piped());
@@ -2777,8 +2774,6 @@ fn main() {
         (&["-O", "--rust-debug-assertions"][..], true),
     ] {
         let mut command = badc();
-        // TODO: remove the variable when the new type checker is the default.
-        command.env("BADC_RUST_NEXT", "1");
         let out = command
             .args(flags)
             .arg("--interp")

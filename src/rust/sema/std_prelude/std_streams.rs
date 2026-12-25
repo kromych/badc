@@ -1,5 +1,4 @@
 /// The standard streams as the system has them, and pipes.
-#[cfg(badc_next)]
 pub(crate) mod __std_streams {
     #[cfg(unix)]
     pub use self::unix::*;

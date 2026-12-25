@@ -1,12 +1,15 @@
 //! The fields that struct literals, struct patterns, and assignments to struct literals name.
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::body::*;
 use super::defs::*;
 use super::ty::*;
+use crate::rust::ast::FieldName;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
 
 /// What follows the fields of a struct literal.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,7 +21,73 @@ pub(super) enum Rest {
     Base,
 }
 
+/// What a type itself has under the name of a field.
+pub(super) enum OwnField {
+    /// The index and the type of the field.
+    Yes(u32, Ty),
+    /// The message about a field that cannot be used here.
+    Private(String),
+    No,
+}
+
 impl Checker<'_> {
+    /// The field `field` of the type `ty`, not of what it dereferences to.
+    pub(super) fn own_field(&mut self, ty: Ty, field: &FieldName) -> Res<OwnField> {
+        let (id, args) = match self.kind(ty) {
+            TyKind::Adt(id, args) => (id, args),
+            TyKind::Tuple(ts) => {
+                let FieldName::Index(i) = field else {
+                    return Ok(OwnField::No);
+                };
+                let ty = ts.get(*i as usize);
+                return Ok(ty.map_or(OwnField::No, |&t| OwnField::Yes(*i, t)));
+            }
+            _ => return Ok(OwnField::No),
+        };
+        let info = self.sema.adt_info(id)?;
+        let variant = info.variants.first();
+        let Some(v) = variant.filter(|_| info.kind != AdtKind::Enum) else {
+            return Ok(OwnField::No);
+        };
+        let name = field.to_string();
+        let symbol = self.sema.tys.symbol(&name);
+        let Some(i) = v.fields.iter().position(|f| f.name == symbol) else {
+            return Ok(OwnField::No);
+        };
+        if self.is_private(&info, &v.fields[i]) {
+            let owner = self.owner_of_fields(&Variant { adt: id, index: 0 }, &info);
+            let message = format!("field `{name}` of {owner} is private");
+            return Ok(OwnField::Private(message));
+        }
+        let ty = self.sema.tys.subst(v.fields[i].ty, &args);
+        Ok(OwnField::Yes(i as u32, self.normalize(ty)))
+    }
+
+    pub(super) fn no_field<T>(&mut self, ty: Ty, field: &FieldName, at: Span) -> Res<T> {
+        let ty = self.show(ty);
+        let message = format!("no field `{field}` on type `{ty}`");
+        Err(RustError::new(Phase::Sema, at, message))
+    }
+
+    /// The indices of the fields that `offset_of!` names, each in the type of the one before.
+    pub(super) fn field_path(&mut self, mut ty: Ty, fields: &[(FieldName, Span)]) -> Res<Vec<u32>> {
+        let mut path = Vec::with_capacity(fields.len());
+        for (field, at) in fields {
+            ty = self.known(ty)?;
+            match self.own_field(ty, field)? {
+                OwnField::Yes(i, t) => {
+                    path.push(i);
+                    ty = t;
+                }
+                OwnField::Private(message) => {
+                    return Err(RustError::new(Phase::Sema, *at, message));
+                }
+                OwnField::No => return self.no_field(ty, field, *at),
+            }
+        }
+        Ok(path)
+    }
+
     /// Finds the fields `names` in the literal of a variant. `ty` is the type of the literal.
     pub(super) fn literal_fields(
         &mut self,

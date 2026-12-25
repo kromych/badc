@@ -50,10 +50,7 @@ impl Sema {
     }
 
     fn is_own(&self, id: AdtId) -> bool {
-        let is_alias = |kind: &GenericTypeKind| {
-            use GenericTypeKind::{Alias, OpaqueAlias};
-            matches!(kind, Alias(_) | OpaqueAlias(_))
-        };
+        let is_alias = |kind: &GenericTypeKind| matches!(kind, GenericTypeKind::Alias(_));
         let is_own = |mod_id: usize| self.modules[mod_id].crate_root == 0;
         let decl = self.adt_decl(id);
         decl.is_ok_and(|d| is_own(d.mod_id) && !is_alias(&d.kind))

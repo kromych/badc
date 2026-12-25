@@ -66,6 +66,7 @@ pub mod clone {
     impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9);
     impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10);
     impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10, L: 11);
+    unsafe impl<T: TrivialClone, const N: usize> TrivialClone for [T; N] {}
     impl<T: Clone, const N: usize> Clone for [T; N] {
         fn clone(&self) -> [T; N] {
             let mut out = crate::mem::MaybeUninit::<[T; N]>::uninit();
@@ -97,12 +98,6 @@ pub mod default {
         () = (); bool = false; char = '\0'; f32 = 0.0; f64 = 0.0;
         i8 = 0; i16 = 0; i32 = 0; i64 = 0; i128 = 0; isize = 0;
         u8 = 0; u16 = 0; u32 = 0; u64 = 0; u128 = 0; usize = 0;
-    }
-    #[cfg(not(badc_next))]
-    impl<T: Default, const N: usize> Default for [T; N] {
-        fn default() -> [T; N] {
-            crate::array::from_fn(|_| T::default())
-        }
     }
     const impl Default for &str { fn default() -> &str { "" } }
     const impl<T> Default for &[T] { fn default() -> &[T] { &[] } }

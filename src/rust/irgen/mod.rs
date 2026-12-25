@@ -22,7 +22,7 @@ use crate::c5::CODE_BASE;
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::{CallConv, Target};
 use crate::c5::compiler::types::UNSIGNED_BIT;
-use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
+use crate::c5::ir::{AggDesc, ArgWidths, FpMask, FunctionSsa, LoadKind, StoreKind};
 use crate::c5::preprocessor::{Binding, DylibSpec};
 use crate::c5::program::{
     CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, Program, VariableInfo,
@@ -41,8 +41,6 @@ use self::dwarf::DwarfBuilder;
 #[derive(Debug, Clone)]
 pub struct LowerOptions {
     pub runtime_checks: bool,
-    /// The entry runs the tests of the old checker.
-    pub test_mode: bool,
     pub freestanding: bool,
     pub no_fp_regs: bool,
     pub debug_info: bool,
@@ -52,7 +50,6 @@ impl Default for LowerOptions {
     fn default() -> Self {
         Self {
             runtime_checks: true,
-            test_mode: false,
             freestanding: false,
             no_fp_regs: false,
             debug_info: true,
@@ -60,12 +57,8 @@ impl Default for LowerOptions {
     }
 }
 
-pub fn prune_unreachable_bodies(
-    hir: &mut HirProgram,
-    test_mode: bool,
-    freestanding: bool,
-) -> (usize, usize) {
-    let reach = compute_reachability(hir, test_mode, freestanding);
+pub fn prune_unreachable_bodies(hir: &mut HirProgram, freestanding: bool) -> (usize, usize) {
+    let reach = compute_reachability(hir, freestanding);
     let mut kept = 0usize;
     let total = hir.fns.len();
     for f in &mut hir.fns {
@@ -117,7 +110,7 @@ pub fn lower_to_program_consuming(
     target: Target,
     opts: LowerOptions,
 ) -> Program {
-    let reach = compute_reachability(hir, opts.test_mode, opts.freestanding);
+    let reach = compute_reachability(hir, opts.freestanding);
     for g in &mut hir.globals {
         if !reach.globals[g.id.0 as usize]
             && let Some(init) = g.init_mut()
@@ -220,7 +213,6 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) hir: &'a HirProgram,
     pub(crate) target: Target,
     pub(crate) runtime_checks: bool,
-    pub(crate) test_mode: bool,
     pub(crate) freestanding: bool,
     pub(crate) no_fp_regs: bool,
     pub(crate) debug_info: bool,
@@ -285,7 +277,7 @@ pub(crate) struct ModuleIrGen<'a> {
 
 impl<'a> ModuleIrGen<'a> {
     fn new(hir: &'a HirProgram, target: Target, opts: LowerOptions) -> Self {
-        let reach = compute_reachability(hir, opts.test_mode, opts.freestanding);
+        let reach = compute_reachability(hir, opts.freestanding);
         Self::new_with_reachability(hir, target, opts, reach)
     }
 
@@ -304,7 +296,6 @@ impl<'a> ModuleIrGen<'a> {
             hir,
             target,
             runtime_checks: opts.runtime_checks,
-            test_mode: opts.test_mode,
             freestanding: opts.freestanding,
             no_fp_regs: opts.no_fp_regs,
             debug_info: opts.debug_info,
@@ -744,8 +735,9 @@ impl<'a> ModuleIrGen<'a> {
             let word_count = 3 + vt.methods.len() + vt.super_vtables.len();
             let mut bytes = vec![0u8; word_count * 8];
             // Header: [drop_fn, size, align]
-            bytes[8..16].copy_from_slice(&vt.size.to_le_bytes());
-            bytes[16..24].copy_from_slice(&vt.align.to_le_bytes());
+            let types = &self.hir.types;
+            bytes[8..16].copy_from_slice(&types.size_of(vt.ty).to_le_bytes());
+            bytes[16..24].copy_from_slice(&types.align_of(vt.ty).to_le_bytes());
             let has_relocs = vt.drop_fn.is_some()
                 || vt.methods.iter().any(Option::is_some)
                 || vt.super_vtables.iter().any(Option::is_some);
@@ -1101,10 +1093,6 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn emit_entry_wrapper(&mut self) {
-        if self.test_mode && !crate::rust::next() {
-            self.emit_test_runner();
-            return;
-        }
         let Some(entry_fid) = self.hir.entry_fn else {
             return;
         };
@@ -1165,571 +1153,6 @@ impl<'a> ModuleIrGen<'a> {
             let addr = b.imm_data(off);
             b.store(addr, p1, StoreKind::I64);
         }
-    }
-
-    fn emit_test_runner(&mut self) {
-        let wrapper_pc = self.alloc_ent_pc();
-        self.entry_pc = wrapper_pc;
-        let mut sym = make_symbol(String::from("main"), Token::Id as i64);
-        sym.class = Token::Fun as i64;
-        sym.val = wrapper_pc as i64;
-        sym.defined_here = true;
-        sym.linkage = Linkage::External;
-        self.symbols.push(sym);
-
-        let printf_bind = self.ensure_c_binding("printf");
-        let fflush_bind = self.ensure_c_binding("fflush");
-        let strcmp_bind = self.ensure_c_binding("strcmp");
-        let strstr_bind = self.ensure_c_binding("strstr");
-
-        let tests: Vec<(String, FnId, bool, bool)> = self
-            .hir
-            .tests
-            .iter()
-            .map(|t| (t.name.clone(), t.fn_id, t.should_panic, t.ignored))
-            .collect();
-
-        let use_fork = !self.target.is_windows() && tests.iter().any(|t| t.2 && !t.3);
-        let fork_binds = if use_fork {
-            Some((
-                self.ensure_c_binding("fork"),
-                self.ensure_c_binding("waitpid"),
-                self.ensure_c_binding("_exit"),
-            ))
-        } else {
-            None
-        };
-        let use_win_spawn = self.target.is_windows() && tests.iter().any(|t| t.2 && !t.3);
-        let win_spawn_binds = if use_win_spawn {
-            Some((
-                self.ensure_c_binding("GetModuleFileNameA"),
-                self.ensure_c_binding("CreateProcessA"),
-                self.ensure_c_binding("WaitForSingleObject"),
-                self.ensure_c_binding("GetExitCodeProcess"),
-                self.ensure_c_binding("CloseHandle"),
-                self.ensure_c_binding("sprintf"),
-                self.ensure_c_binding("memset"),
-            ))
-        } else {
-            None
-        };
-
-        let mut b = SsaBuilder::new(wrapper_pc, 2, false);
-        b.set_name(String::from("main"));
-        let mut widths = ArgWidths::default();
-        widths.set(0, 4);
-        widths.set(1, 8);
-        b.set_param_widths(widths);
-        b.set_ret_type_tag(Ty::Int as i64, self.target);
-        self.emit_capture_argc_argv(&mut b);
-
-        let ok_fmt = self.intern_bytes(b"test %s ... ok\n", true);
-        let ok_panic_fmt = self.intern_bytes(b"test %s - should panic ... ok\n", true);
-        let ign_fmt = self.intern_bytes(b"test %s ... ignored\n", true);
-        let fail_fmt = self.intern_bytes(b"test %s ... FAILED\n", true);
-        let fail_panic_fmt = self.intern_bytes(b"test %s - should panic ... FAILED\n", true);
-        let sum_fmt = self.intern_bytes(b"test result: ok. %lld passed\n", true);
-        let exact_flag_off = self.intern_bytes(b"--exact", true);
-        let sp_flag_off = if use_win_spawn {
-            self.intern_bytes(b"--__badc_sp", true)
-        } else {
-            0
-        };
-        let sp_cmd_fmt = if use_win_spawn {
-            self.intern_bytes(b"\"%s\" --__badc_sp %s", true)
-        } else {
-            0
-        };
-
-        let argc_slot = b.alloc_synthetic_local();
-        let argv_slot = b.alloc_synthetic_local();
-        let filter_slot = b.alloc_synthetic_local();
-        let exact_slot = b.alloc_synthetic_local();
-        let passed_slot = b.alloc_synthetic_local();
-        let idx_slot = b.alloc_synthetic_local();
-        let sp_child_slot = if use_win_spawn {
-            Some(b.alloc_synthetic_local())
-        } else {
-            None
-        };
-
-        let p_argc = b.param_ref(0, LoadKind::I32);
-        let p_argc64 = b.extend(p_argc, LoadKind::I32);
-        b.store_local(argc_slot, p_argc64, StoreKind::I64);
-        let p_argv = b.param_ref(1, LoadKind::I64);
-        b.store_local(argv_slot, p_argv, StoreKind::I64);
-        let init0 = b.imm(0);
-        b.store_local(filter_slot, init0, StoreKind::I64);
-        b.store_local(exact_slot, init0, StoreKind::I64);
-        b.store_local(passed_slot, init0, StoreKind::I64);
-        if let Some(sps) = sp_child_slot {
-            b.store_local(sps, init0, StoreKind::I64);
-        }
-        let init1 = b.imm(1);
-        b.store_local(idx_slot, init1, StoreKind::I64);
-
-        let bb_arg_hdr = b.new_block();
-        let bb_arg_body = b.new_block();
-        let bb_arg_exact = b.new_block();
-        let bb_arg_nonexact = b.new_block();
-        let bb_arg_set_filter = b.new_block();
-        let bb_arg_step = b.new_block();
-        let bb_arg_done = b.new_block();
-
-        if let Some(sps) = sp_child_slot {
-            let bb_sp_chk = b.new_block();
-            let bb_sp_set = b.new_block();
-            let ac0 = b.load_local(argc_slot, LoadKind::I64);
-            let ge3 = b.binop_imm(BinOp::Ge, ac0, 3);
-            b.branch_nonzero(ge3, bb_sp_chk, bb_arg_hdr);
-
-            b.switch_to(bb_sp_chk);
-            let av0 = b.load_local(argv_slot, LoadKind::I64);
-            let a1_ptr = b.binop_imm(BinOp::Add, av0, 8);
-            let a1 = b.load(a1_ptr, LoadKind::I64);
-            let sp_lit = b.imm_data(sp_flag_off);
-            let mut spw = ArgWidths::default();
-            spw.set(0, 8);
-            spw.set(1, 8);
-            let sp_cmp = b.call_ext(strcmp_bind, vec![a1, sp_lit], FpMask::EMPTY, false);
-            b.set_call_arg_widths(sp_cmp, spw);
-            let sp_cmp32 = b.extend(sp_cmp, LoadKind::I32);
-            let is_sp = b.binop_imm(BinOp::Eq, sp_cmp32, 0);
-            b.branch_nonzero(is_sp, bb_sp_set, bb_arg_hdr);
-
-            b.switch_to(bb_sp_set);
-            let av1 = b.load_local(argv_slot, LoadKind::I64);
-            let a2_ptr = b.binop_imm(BinOp::Add, av1, 16);
-            let a2 = b.load(a2_ptr, LoadKind::I64);
-            b.store_local(sps, a2, StoreKind::I64);
-            b.jmp(bb_arg_done);
-        } else {
-            b.jmp(bb_arg_hdr);
-        }
-
-        b.switch_to(bb_arg_hdr);
-        let cur_idx = b.load_local(idx_slot, LoadKind::I64);
-        let cur_argc = b.load_local(argc_slot, LoadKind::I64);
-        let has_more = b.binop(BinOp::Lt, cur_idx, cur_argc);
-        b.branch_nonzero(has_more, bb_arg_body, bb_arg_done);
-
-        b.switch_to(bb_arg_body);
-        let cur_argv = b.load_local(argv_slot, LoadKind::I64);
-        let idx_b = b.load_local(idx_slot, LoadKind::I64);
-        let byte_off = b.binop_imm(BinOp::Shl, idx_b, 3);
-        let arg_elem_ptr = b.binop(BinOp::Add, cur_argv, byte_off);
-        let arg_ptr = b.load(arg_elem_ptr, LoadKind::I64);
-        let exact_lit = b.imm_data(exact_flag_off);
-        let mut cw2 = ArgWidths::default();
-        cw2.set(0, 8);
-        cw2.set(1, 8);
-        let cmp_ex = b.call_ext(strcmp_bind, vec![arg_ptr, exact_lit], FpMask::EMPTY, false);
-        b.set_call_arg_widths(cmp_ex, cw2);
-        let cmp_ex32 = b.extend(cmp_ex, LoadKind::I32);
-        let is_exact_arg = b.binop_imm(BinOp::Eq, cmp_ex32, 0);
-        b.branch_nonzero(is_exact_arg, bb_arg_exact, bb_arg_nonexact);
-
-        b.switch_to(bb_arg_exact);
-        let one_v = b.imm(1);
-        b.store_local(exact_slot, one_v, StoreKind::I64);
-        b.jmp(bb_arg_step);
-
-        b.switch_to(bb_arg_nonexact);
-        let cur_flt = b.load_local(filter_slot, LoadKind::I64);
-        let flt_unset = b.binop_imm(BinOp::Eq, cur_flt, 0);
-        let first_ch = b.load(arg_ptr, LoadKind::U8);
-        let not_dash = b.binop_imm(BinOp::Ne, first_ch, b'-' as i64);
-        let take_flt = b.binop(BinOp::And, flt_unset, not_dash);
-        b.branch_nonzero(take_flt, bb_arg_set_filter, bb_arg_step);
-
-        b.switch_to(bb_arg_set_filter);
-        b.store_local(filter_slot, arg_ptr, StoreKind::I64);
-        b.jmp(bb_arg_step);
-
-        b.switch_to(bb_arg_step);
-        let cur_idx2 = b.load_local(idx_slot, LoadKind::I64);
-        let next_idx = b.binop_imm(BinOp::Add, cur_idx2, 1);
-        b.store_local(idx_slot, next_idx, StoreKind::I64);
-        b.jmp(bb_arg_hdr);
-
-        b.switch_to(bb_arg_done);
-
-        let emit_print_and_flush = |b: &mut SsaBuilder, fmt_off: i64, name_off: i64| {
-            let f_ptr = b.imm_data(fmt_off);
-            let n_ptr = b.imm_data(name_off);
-            let mut w = ArgWidths::default();
-            w.set(0, 8);
-            w.set(1, 8);
-            let c = b.call_ext(printf_bind, vec![f_ptr, n_ptr], FpMask::EMPTY, false);
-            b.set_call_arg_widths(c, w);
-            b.set_call_variadic(c, 1);
-            let zero = b.imm(0);
-            let mut fw = ArgWidths::default();
-            fw.set(0, 8);
-            let cf = b.call_ext(fflush_bind, vec![zero], FpMask::EMPTY, false);
-            b.set_call_arg_widths(cf, fw);
-        };
-
-        for (tname, fid, should_panic, ignored) in tests {
-            let name_off = self.intern_bytes(tname.as_bytes(), true);
-            let bb_chk_flt = b.new_block();
-            let bb_chk_exact = b.new_block();
-            let bb_chk_sub = b.new_block();
-            let bb_run = b.new_block();
-            let bb_after = b.new_block();
-
-            if let Some(sps) = sp_child_slot {
-                let bb_normal_flt = b.new_block();
-                let sp_v = b.load_local(sps, LoadKind::I64);
-                let in_sp = b.binop_imm(BinOp::Ne, sp_v, 0);
-                if should_panic && !ignored {
-                    let bb_sp_match = b.new_block();
-                    let bb_sp_exec = b.new_block();
-                    b.branch_nonzero(in_sp, bb_sp_match, bb_normal_flt);
-
-                    b.switch_to(bb_sp_match);
-                    let tn_sp = b.imm_data(name_off);
-                    let sp_v2 = b.load_local(sps, LoadKind::I64);
-                    let mut w2 = ArgWidths::default();
-                    w2.set(0, 8);
-                    w2.set(1, 8);
-                    let cmp_sp = b.call_ext(strcmp_bind, vec![tn_sp, sp_v2], FpMask::EMPTY, false);
-                    b.set_call_arg_widths(cmp_sp, w2);
-                    let cmp_sp32 = b.extend(cmp_sp, LoadKind::I32);
-                    let sp_ok = b.binop_imm(BinOp::Eq, cmp_sp32, 0);
-                    b.branch_nonzero(sp_ok, bb_sp_exec, bb_after);
-
-                    b.switch_to(bb_sp_exec);
-                    let tpc_sp = self.fn_ent_pcs[&fid];
-                    let abi_sp = self.fn_abis[&fid].clone();
-                    let ret_ty_sp = self
-                        .hir
-                        .fns
-                        .iter()
-                        .find(|f| f.id == fid)
-                        .map(|f| f.ret)
-                        .unwrap_or(TY_UNIT);
-                    let mut sp_args = Vec::new();
-                    let mut sp_widths = ArgWidths::default();
-                    if abi_sp.ret_abi.is_out_ptr() {
-                        let sz = self.hir.types.size_of(ret_ty_sp).max(1) as i64;
-                        let al = self.hir.types.align_of(ret_ty_sp).max(1) as i64;
-                        let slot = b.alloc_synthetic_struct(sz, al);
-                        sp_args.push(b.local_addr(slot));
-                        sp_widths.set(0, 8);
-                    }
-                    let fc = sp_args.len();
-                    let cv = b.call(
-                        tpc_sp,
-                        sp_args,
-                        fc,
-                        abi_sp.ret_is_fp,
-                        abi_sp.fp_mask,
-                        CallConv::Target,
-                    );
-                    b.set_call_arg_widths(cv, sp_widths);
-                    let zret = b.imm(0);
-                    b.return_(zret);
-                } else {
-                    b.branch_nonzero(in_sp, bb_after, bb_normal_flt);
-                }
-                b.switch_to(bb_normal_flt);
-            }
-
-            let flt_v = b.load_local(filter_slot, LoadKind::I64);
-            let has_flt = b.binop_imm(BinOp::Ne, flt_v, 0);
-            b.branch_nonzero(has_flt, bb_chk_flt, bb_run);
-
-            b.switch_to(bb_chk_flt);
-            let ex_v = b.load_local(exact_slot, LoadKind::I64);
-            b.branch_nonzero(ex_v, bb_chk_exact, bb_chk_sub);
-
-            b.switch_to(bb_chk_exact);
-            let tn_ptr1 = b.imm_data(name_off);
-            let flt_v1 = b.load_local(filter_slot, LoadKind::I64);
-            let mut w2 = ArgWidths::default();
-            w2.set(0, 8);
-            w2.set(1, 8);
-            let ceq = b.call_ext(strcmp_bind, vec![tn_ptr1, flt_v1], FpMask::EMPTY, false);
-            b.set_call_arg_widths(ceq, w2);
-            let ceq32 = b.extend(ceq, LoadKind::I32);
-            let exact_ok = b.binop_imm(BinOp::Eq, ceq32, 0);
-            b.branch_nonzero(exact_ok, bb_run, bb_after);
-
-            b.switch_to(bb_chk_sub);
-            let tn_ptr2 = b.imm_data(name_off);
-            let flt_v2 = b.load_local(filter_slot, LoadKind::I64);
-            let sub_p = b.call_ext(strstr_bind, vec![tn_ptr2, flt_v2], FpMask::EMPTY, false);
-            b.set_call_arg_widths(sub_p, w2);
-            let sub_ok = b.binop_imm(BinOp::Ne, sub_p, 0);
-            b.branch_nonzero(sub_ok, bb_run, bb_after);
-
-            b.switch_to(bb_run);
-            if ignored {
-                emit_print_and_flush(&mut b, ign_fmt, name_off);
-                b.jmp(bb_after);
-                b.switch_to(bb_after);
-                continue;
-            }
-            let cur_p = b.load_local(passed_slot, LoadKind::I64);
-            let inc_p = b.binop_imm(BinOp::Add, cur_p, 1);
-            b.store_local(passed_slot, inc_p, StoreKind::I64);
-
-            let tpc = self.fn_ent_pcs[&fid];
-            let abi = self.fn_abis[&fid].clone();
-            let ret_ty = self
-                .hir
-                .fns
-                .iter()
-                .find(|f| f.id == fid)
-                .map(|f| f.ret)
-                .unwrap_or(TY_UNIT);
-            // A test that returns a value is called through `lang_start`.
-            let emit_test_call = |b: &mut SsaBuilder| -> Option<ValueId> {
-                let status = b.call(tpc, Vec::new(), 0, false, abi.fp_mask, CallConv::Target);
-                (ret_ty != TY_UNIT).then_some(status)
-            };
-
-            if should_panic && let Some((fork_bind, waitpid_bind, exit_bind)) = fork_binds {
-                let zero = b.imm(0);
-                let mut fw = ArgWidths::default();
-                fw.set(0, 8);
-                let cf = b.call_ext(fflush_bind, vec![zero], FpMask::EMPTY, false);
-                b.set_call_arg_widths(cf, fw);
-
-                let pid = b.call_ext(fork_bind, Vec::new(), FpMask::EMPTY, false);
-                let is_child = b.binop_imm(BinOp::Eq, pid, 0);
-                let bb_child = b.new_block();
-                let bb_parent = b.new_block();
-                let bb_ok = b.new_block();
-                let bb_fail = b.new_block();
-                b.branch_nonzero(is_child, bb_child, bb_parent);
-
-                b.switch_to(bb_child);
-                let _ = emit_test_call(&mut b);
-                let z0 = b.imm(0);
-                let mut ew = ArgWidths::default();
-                ew.set(0, 4);
-                let ce = b.call_ext(exit_bind, vec![z0], FpMask::EMPTY, false);
-                b.set_call_arg_widths(ce, ew);
-                let r0 = b.imm(0);
-                b.return_(r0);
-
-                b.switch_to(bb_parent);
-                let status_slot = b.alloc_synthetic_local();
-                let sz0 = b.imm(0);
-                b.store_local(status_slot, sz0, StoreKind::I32);
-                let st_addr = b.local_addr(status_slot);
-                let opt0 = b.imm(0);
-                let mut ww = ArgWidths::default();
-                ww.set(0, 4);
-                ww.set(1, 8);
-                ww.set(2, 4);
-                let cw = b.call_ext(waitpid_bind, vec![pid, st_addr, opt0], FpMask::EMPTY, false);
-                b.set_call_arg_widths(cw, ww);
-                let status = b.load_local(status_slot, LoadKind::I32);
-                let did_panic = b.binop_imm(BinOp::Ne, status, 0);
-                b.branch_nonzero(did_panic, bb_ok, bb_fail);
-
-                b.switch_to(bb_fail);
-                emit_print_and_flush(&mut b, fail_panic_fmt, name_off);
-                let one = b.imm(1);
-                b.return_(one);
-
-                b.switch_to(bb_ok);
-                emit_print_and_flush(&mut b, ok_panic_fmt, name_off);
-                b.jmp(bb_after);
-
-                b.switch_to(bb_after);
-                continue;
-            }
-
-            if should_panic
-                && let Some((
-                    get_mod_bind,
-                    create_proc_bind,
-                    wait_bind,
-                    get_exit_bind,
-                    close_bind,
-                    sprintf_bind,
-                    memset_bind,
-                )) = win_spawn_binds
-            {
-                let zero = b.imm(0);
-                let mut fw = ArgWidths::default();
-                fw.set(0, 8);
-                let cf = b.call_ext(fflush_bind, vec![zero], FpMask::EMPTY, false);
-                b.set_call_arg_widths(cf, fw);
-
-                let exe_slot = b.alloc_synthetic_struct(512, 8);
-                let cmd_slot = b.alloc_synthetic_struct(1024, 8);
-                let si_slot = b.alloc_synthetic_struct(104, 8);
-                let pi_slot = b.alloc_synthetic_struct(24, 8);
-                let code_slot = b.alloc_synthetic_local();
-
-                let exe_addr = b.local_addr(exe_slot);
-                let mut gmw = ArgWidths::default();
-                gmw.set(0, 8);
-                gmw.set(1, 8);
-                gmw.set(2, 4);
-                let z0 = b.imm(0);
-                let sz512 = b.imm(512);
-                let gm = b.call_ext(
-                    get_mod_bind,
-                    vec![z0, exe_addr, sz512],
-                    FpMask::EMPTY,
-                    false,
-                );
-                b.set_call_arg_widths(gm, gmw);
-
-                let cmd_addr = b.local_addr(cmd_slot);
-                let fmt_p = b.imm_data(sp_cmd_fmt);
-                let exe_addr2 = b.local_addr(exe_slot);
-                let tn_p = b.imm_data(name_off);
-                let mut sw = ArgWidths::default();
-                sw.set(0, 8);
-                sw.set(1, 8);
-                sw.set(2, 8);
-                sw.set(3, 8);
-                let spc = b.call_ext(
-                    sprintf_bind,
-                    vec![cmd_addr, fmt_p, exe_addr2, tn_p],
-                    FpMask::EMPTY,
-                    false,
-                );
-                b.set_call_arg_widths(spc, sw);
-                b.set_call_variadic(spc, 2);
-
-                let mut mw = ArgWidths::default();
-                mw.set(0, 8);
-                mw.set(1, 4);
-                mw.set(2, 8);
-                let si_addr = b.local_addr(si_slot);
-                let z1 = b.imm(0);
-                let sz104 = b.imm(104);
-                let ms1 = b.call_ext(memset_bind, vec![si_addr, z1, sz104], FpMask::EMPTY, false);
-                b.set_call_arg_widths(ms1, mw);
-                let si_addr2 = b.local_addr(si_slot);
-                let cb104 = b.imm(104);
-                b.store(si_addr2, cb104, StoreKind::I32);
-
-                let pi_addr = b.local_addr(pi_slot);
-                let z2 = b.imm(0);
-                let sz24 = b.imm(24);
-                let ms2 = b.call_ext(memset_bind, vec![pi_addr, z2, sz24], FpMask::EMPTY, false);
-                b.set_call_arg_widths(ms2, mw);
-
-                let z3 = b.imm(0);
-                b.store_local(code_slot, z3, StoreKind::I32);
-
-                let exe_addr3 = b.local_addr(exe_slot);
-                let cmd_addr2 = b.local_addr(cmd_slot);
-                let si_addr3 = b.local_addr(si_slot);
-                let pi_addr2 = b.local_addr(pi_slot);
-                let z_p = b.imm(0);
-                let z_i = b.imm(0);
-                let mut cpw = ArgWidths::default();
-                cpw.set(0, 8);
-                cpw.set(1, 8);
-                cpw.set(2, 8);
-                cpw.set(3, 8);
-                cpw.set(4, 4);
-                cpw.set(5, 4);
-                cpw.set(6, 8);
-                cpw.set(7, 8);
-                cpw.set(8, 8);
-                cpw.set(9, 8);
-                let cp_ok = b.call_ext(
-                    create_proc_bind,
-                    vec![
-                        exe_addr3, cmd_addr2, z_p, z_p, z_i, z_i, z_p, z_p, si_addr3, pi_addr2,
-                    ],
-                    FpMask::EMPTY,
-                    false,
-                );
-                b.set_call_arg_widths(cp_ok, cpw);
-                let cp_ok32 = b.extend(cp_ok, LoadKind::I32);
-                let spawned = b.binop_imm(BinOp::Ne, cp_ok32, 0);
-
-                let bb_wait = b.new_block();
-                let bb_ok = b.new_block();
-                let bb_fail = b.new_block();
-                b.branch_nonzero(spawned, bb_wait, bb_fail);
-
-                b.switch_to(bb_wait);
-                let pi_p = b.local_addr(pi_slot);
-                let hproc = b.load(pi_p, LoadKind::I64);
-                let pi_t = b.binop_imm(BinOp::Add, pi_p, 8);
-                let hthread = b.load(pi_t, LoadKind::I64);
-                let inf = b.imm(-1);
-                let mut ww = ArgWidths::default();
-                ww.set(0, 8);
-                ww.set(1, 4);
-                let wcall = b.call_ext(wait_bind, vec![hproc, inf], FpMask::EMPTY, false);
-                b.set_call_arg_widths(wcall, ww);
-
-                let code_addr = b.local_addr(code_slot);
-                let mut ew = ArgWidths::default();
-                ew.set(0, 8);
-                ew.set(1, 8);
-                let ge = b.call_ext(get_exit_bind, vec![hproc, code_addr], FpMask::EMPTY, false);
-                b.set_call_arg_widths(ge, ew);
-
-                let mut clw = ArgWidths::default();
-                clw.set(0, 8);
-                let cl1 = b.call_ext(close_bind, vec![hthread], FpMask::EMPTY, false);
-                b.set_call_arg_widths(cl1, clw);
-                let cl2 = b.call_ext(close_bind, vec![hproc], FpMask::EMPTY, false);
-                b.set_call_arg_widths(cl2, clw);
-
-                let exit_code = b.load_local(code_slot, LoadKind::I32);
-                let did_panic = b.binop_imm(BinOp::Ne, exit_code, 0);
-                b.branch_nonzero(did_panic, bb_ok, bb_fail);
-
-                b.switch_to(bb_fail);
-                emit_print_and_flush(&mut b, fail_panic_fmt, name_off);
-                let one = b.imm(1);
-                b.return_(one);
-
-                b.switch_to(bb_ok);
-                emit_print_and_flush(&mut b, ok_panic_fmt, name_off);
-                b.jmp(bb_after);
-
-                b.switch_to(bb_after);
-                continue;
-            }
-
-            if let Some(is_err) = emit_test_call(&mut b) {
-                let bb_fail = b.new_block();
-                let bb_ok = b.new_block();
-                b.branch_nonzero(is_err, bb_fail, bb_ok);
-
-                b.switch_to(bb_fail);
-                emit_print_and_flush(&mut b, fail_fmt, name_off);
-                let one = b.imm(1);
-                b.return_(one);
-
-                b.switch_to(bb_ok);
-            }
-            emit_print_and_flush(&mut b, ok_fmt, name_off);
-            b.jmp(bb_after);
-            b.switch_to(bb_after);
-        }
-
-        let tot_v = b.load_local(passed_slot, LoadKind::I64);
-        let s_ptr = b.imm_data(sum_fmt);
-        let mut sw = ArgWidths::default();
-        sw.set(0, 8);
-        sw.set(1, 8);
-        let cs = b.call_ext(printf_bind, vec![s_ptr, tot_v], FpMask::EMPTY, false);
-        b.set_call_arg_widths(cs, sw);
-        b.set_call_variadic(cs, 1);
-
-        let z = b.imm(0);
-        b.return_(z);
-        b.place_region_members();
-        b.set_end_pc(wrapper_pc + 1);
-        self.ssa_funcs.push(b.finish());
     }
 
     fn finish(mut self) -> Program {
@@ -2411,7 +1834,7 @@ impl ReachState<'_> {
     }
 }
 
-fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -> Reachability {
+fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
     let mut st = ReachState {
         hir,
         overflow_checks: false,
@@ -2431,11 +1854,6 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -
     if let Some(ef) = hir.entry_fn {
         st.mark_fn(ef);
     }
-    if test_mode {
-        for t in &hir.tests {
-            st.mark_fn(t.fn_id);
-        }
-    }
     if let Some(ph) = hir.panic_handler {
         st.mark_fn(ph);
     }
@@ -2454,8 +1872,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -
             st.mark_glo(gid);
         }
     }
-    let is_lib =
-        hir.entry_fn.is_none() && !test_mode && !freestanding && hir.panic_handler.is_none();
+    let is_lib = hir.entry_fn.is_none() && !freestanding && hir.panic_handler.is_none();
     for f in &hir.fns {
         if f.head.link_name.is_exported() || (is_lib && !is_builtin(f.span)) {
             st.mark_fn(f.id);

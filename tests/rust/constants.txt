@@ -364,3 +364,91 @@ fn main() { println!("{} {}", (R::NOOP.f)(0).n, R::NOOP.n); println!("{} {}", (R
 3 3
 4
 5
+== tables behind references that need the size of a future
+
+use std::future::Future;
+use std::hint::black_box;
+use std::pin::{pin, Pin};
+use std::task::{Context, Poll, Waker};
+
+struct Table {
+    call: fn(u32) -> u32,
+    size: usize,
+    offsets: [usize; 2],
+    inner: &'static [usize],
+}
+struct Helper<T>(T);
+impl<T> Helper<T> {
+    const SIZE: usize = size_of::<T>();
+    const NEXT: usize = Self::SIZE.next_multiple_of(16);
+    const TABLE: &'static Table = &Table {
+        call: |n| n + 3,
+        size: Self::SIZE,
+        offsets: [Self::NEXT, 5],
+        inner: &[Self::SIZE, 9],
+    };
+}
+fn table<T>(_: &T) -> &'static Table {
+    &Table {
+        call: |n| n * 2,
+        size: Helper::<T>::SIZE,
+        offsets: [Helper::<T>::NEXT, align_of::<T>()],
+        inner: &[size_of::<T>(), 7, Helper::<T>::NEXT],
+    }
+}
+fn size_ref<T>(_: &T) -> &'static usize {
+    &size_of::<T>()
+}
+struct Twice(bool);
+impl Future for Twice {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        self.0 = !self.0;
+        if self.0 { Poll::Pending } else { Poll::Ready(()) }
+    }
+}
+async fn waits<const N: usize>() -> u8 {
+    let x = black_box([3u8; N]);
+    Twice(false).await;
+    x[N / 2]
+}
+#[inline(never)]
+fn clobber(n: u64) -> u64 {
+    let a = black_box([n; 512]);
+    a.iter().sum()
+}
+fn check<T: Future>(f: T) {
+    let (t, c, s) = (table(&f), Helper::<T>::TABLE, size_ref(&f));
+    clobber(u64::MAX / 1024);
+    let size = size_of_val(&f);
+    println!("{} {} {}", (t.call)(4), t.size == size, t.offsets == [size.next_multiple_of(16), align_of::<T>()]);
+    println!("{:?} {}", t.inner[1], t.inner[0] == size && t.inner[2] == t.offsets[0]);
+    println!("{} {} {:?} {}", (c.call)(4), c.size == size, c.offsets[1], c.inner == [size, 9]);
+    println!("{} {}", *s == size, size > 0);
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut polls = 1;
+    while f.as_mut().poll(&mut cx).is_pending() { polls += 1; }
+    println!("{polls}");
+}
+fn main() {
+    check(waits::<100>());
+    check(async { waits::<33>().await + waits::<1>().await });
+    check(std::future::ready(1u16));
+}
+-- prints
+8 true true
+7 true
+7 true 5 true
+true true
+2
+8 true true
+7 true
+7 true 5 true
+true true
+3
+8 true true
+7 true
+7 true 5 true
+true true
+1

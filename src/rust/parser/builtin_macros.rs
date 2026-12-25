@@ -70,11 +70,10 @@ impl Parser<'_> {
         args: Vec<Token>,
         span: Span,
     ) -> Result<Expr, RustError> {
-        let is_next = crate::rust::next();
         let error = |message| Err(RustError::new(Phase::Macro, span, message));
         let source = self.env.sources.find(span.start).map(|(_, source)| source);
         let kind = match name {
-            "format_args" | "const_format_args" | "format_args_nl" if is_next => {
+            "format_args" | "const_format_args" | "format_args_nl" => {
                 return self.format_args(args, span, name == "format_args_nl");
             }
             "stringify" => ExprKind::StrLit(stringify(&args)),
@@ -141,12 +140,7 @@ impl Parser<'_> {
             }
             "offset_of" => self.parse_offset_of(args)?,
             "iter" => self.parse_iter_closure(args, span)?,
-            _ => {
-                if !is_next && let Some(tree) = self.eval_tree_macro(name, args, span)? {
-                    return Ok(tree);
-                }
-                return error(format!("`{name}!` is not an expression"));
-            }
+            _ => return error(format!("`{name}!` is not an expression")),
         };
         Ok(Expr { kind, span })
     }
@@ -183,18 +177,21 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         loop {
             let token = sub.bump();
+            let at = token.span;
             match token.kind {
-                TokenKind::Ident(name) => fields.push(FieldName::Named(name)),
-                TokenKind::IntLit { value, .. } => fields.push(FieldName::Index(value as u32)),
+                TokenKind::Ident(name) => fields.push((FieldName::Named(name), at)),
+                TokenKind::IntLit { value, .. } => {
+                    fields.push((FieldName::Index(value as u32), at));
+                }
                 // `0.1` is one token.
                 TokenKind::FloatLit { raw, .. } => {
-                    let index = |part: &str| part.parse().ok().map(FieldName::Index);
+                    let index = |part: &str| Some((FieldName::Index(part.parse().ok()?), at));
                     fields.extend(raw.split('.').filter_map(index));
                 }
                 other => {
                     let found = other.to_source_string();
                     let message = format!("expected the name of a field, found `{found}`");
-                    return Err(RustError::new(Phase::Macro, token.span, message));
+                    return Err(RustError::new(Phase::Macro, at, message));
                 }
             }
             if !sub.eat(&TokenKind::Dot) {

@@ -335,8 +335,8 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         ir.fail(Check::AsyncResumed, &[]);
         ir.terminated = false;
         ir.b.switch_to(bb_start);
-        if let Some(drops) = f.async_meta.as_ref().and_then(|m| m.unresumed.as_ref()) {
-            ir.emit_cancel(None, drops);
+        if let Some(meta) = &f.async_meta {
+            ir.emit_cancel(None, &meta.unresumed);
         }
     }
     let body_val = ir.eval_block(&f.body);
@@ -732,6 +732,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if slot < 0 {
             self.addr_slot_origin.insert(addr, slot);
         }
+        addr
+    }
+
+    /// The address of a field of the value at `base`.
+    fn field_addr(&mut self, base: ValueId, offset: u64) -> ValueId {
+        if offset == 0 {
+            return base;
+        }
+        let addr = self.b.binop_imm(BinOp::Add, base, offset as i64);
+        self.propagate_slot_origin(addr, base);
         addr
     }
 
@@ -1341,32 +1351,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 (self.as_scalar(ptr, inner.ty), false)
             }
-            HirExprKind::Field {
-                base,
-                offset,
-                is_packed,
-                ..
-            } => {
-                let base_pack = match self.types().get(base.ty) {
-                    TypeKind::Struct(st) => st.repr.packed.map(|p| u64::from(p.max(1))),
-                    _ => None,
-                };
+            HirExprKind::Field { base, field_idx } => {
+                let base_pack = self.types().packed_align(base.ty);
+                let offset = self.types().field_offset(base.ty, *field_idx);
                 if base_pack != Some(1)
-                    && *offset != 0
+                    && offset != 0
                     && self.types().unsized_tail_is_dyn(expr.ty)
                     && let Some((data, _meta)) = self.eval_fat_place_ptr(expr)
                 {
-                    return (data, *is_packed);
+                    return (data, base_pack.is_some());
                 }
                 let (baddr, bpacked) = self.eval_lvalue_addr_impl(base, mutable);
-                let addr = if *offset == 0 {
-                    baddr
-                } else {
-                    let a = self.b.binop_imm(BinOp::Add, baddr, *offset as i64);
-                    self.propagate_slot_origin(a, baddr);
-                    a
-                };
-                (addr, *is_packed || bpacked)
+                let addr = self.field_addr(baddr, offset);
+                (addr, base_pack.is_some() || bpacked)
             }
             HirExprKind::UnionField { base, .. } => self.eval_lvalue_addr_impl(base, mutable),
             HirExprKind::Index { base, index } => {
@@ -2192,21 +2189,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::ArrayRepeat { value, len } => {
                 self.eval_array_repeat(value, *len, ty, None)
             }
-            HirExprKind::Field {
-                base,
-                offset,
-                is_packed,
-                ..
-            } => {
+            HirExprKind::Field { base, field_idx } => {
                 let (baddr, bpacked) = self.eval_lvalue_addr(base);
-                let addr = if *offset == 0 {
-                    baddr
-                } else {
-                    let a = self.b.binop_imm(BinOp::Add, baddr, *offset as i64);
-                    self.propagate_slot_origin(a, baddr);
-                    a
-                };
-                self.load_irval_from_addr(addr, ty, *is_packed || bpacked)
+                let addr = self.field_addr(baddr, self.types().field_offset(base.ty, *field_idx));
+                let is_packed = self.types().packed_align(base.ty).is_some();
+                self.load_irval_from_addr(addr, ty, is_packed || bpacked)
             }
             HirExprKind::UnionField { base, .. } => {
                 let (baddr, bpacked) = self.eval_lvalue_addr(base);
@@ -2655,7 +2642,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let Some(meta) = self.f.async_meta.as_ref() else {
                     return IrVal::Void;
                 };
-                let can_cancel = meta.unresumed.is_some();
                 let sp = self.async_self_ptr.expect("async self ptr");
                 let await_off = meta.await_storage_offset as i64;
                 let cx_local = meta.cx_local;
@@ -2697,9 +2683,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 } else {
                     self.b.binop_imm(BinOp::Add, sp, await_off)
                 };
-                if can_cancel {
-                    self.emit_cancel(ap_drop_fn.map(|f| (await_ptr, f)), cancel);
-                }
+                self.emit_cancel(ap_drop_fn.map(|f| (await_ptr, f)), cancel);
                 let cx_arg = HirExpr {
                     kind: HirExprKind::Local(cx_local),
                     ty: cx_ty,

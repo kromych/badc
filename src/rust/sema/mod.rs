@@ -4,30 +4,24 @@
 mod adt;
 mod asm;
 mod async_lower;
-mod body;
-mod builtin_methods;
-mod closures;
 mod collect;
-mod const_eval;
 mod constant;
 pub(crate) mod core_prelude;
 mod declare;
 mod derive;
 mod drops;
 mod duplicates;
-mod entry;
-pub(crate) mod exhaustiveness;
 pub(crate) mod generics;
-pub(crate) mod infer_cx;
 mod interpret;
 mod lower;
-mod promote;
+mod reach;
+mod requests;
 mod resolve;
 pub(crate) mod scope;
 pub(crate) mod std_prelude;
 mod testing;
-mod track_caller;
 mod typeck;
+mod value;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
@@ -46,13 +40,10 @@ use super::span::{Origin, SourceMap, Span};
 use super::types::*;
 use super::{CfgContext, CrateGraph, MacroNames, ParseEnv};
 
-use const_eval::ConstVal;
 use derive::PendingDerive;
 use generics::*;
-use resolve::{has_attr, intrinsic_of, parse_repr_attrs};
-pub(crate) use resolve::{
-    has_derive, has_derive_const, strip_impl_trait_to_infer, type_expr_has_impl_trait,
-};
+use resolve::{has_attr, intrinsic_of};
+pub(crate) use resolve::{has_derive, has_derive_const, type_expr_has_impl_trait};
 
 #[derive(Debug, Clone)]
 pub struct SemaConfig {
@@ -77,24 +68,16 @@ impl Default for SemaConfig {
 #[derive(Debug, Clone)]
 pub(crate) struct FnSig {
     pub head: Rc<FnHead>,
-    pub self_param: Option<(bool /*is_ref*/, bool /*is_mut*/)>,
     pub params: Vec<TypeId>,
     pub ret: TypeId,
-    pub rpit_sig: Option<RpitFnSig>,
-    pub is_rpit: bool,
-    pub needs_rpit_body: bool,
 }
 
 impl FnSig {
     pub fn new(head: FnHead, params: Vec<TypeId>, ret: TypeId) -> Self {
         Self {
             head: Rc::new(head),
-            self_param: None,
             params,
             ret,
-            rpit_sig: None,
-            is_rpit: false,
-            needs_rpit_body: false,
         }
     }
 
@@ -146,101 +129,8 @@ pub(crate) struct ModuleScope {
     pub path_prefix: String,
     pub crate_root: usize,
     pub parent: Option<usize>,
-    /// The other tables are those of the old type checker.
     pub names: scope::Names,
     pub is_transparent_scope: bool,
-    pub submodules: HashMap<String, usize>,
-    pub types: HashMap<String, TypeId>,
-    pub consts: HashMap<String, (ConstVal, TypeId)>,
-    pub statics: HashMap<String, (GlobalId, TypeId)>,
-    pub fns: HashMap<String, FnId>,
-    pub extern_fns: HashMap<String, ExternFnId>,
-    pub enum_variants: HashMap<String, (TypeId, usize)>,
-    pub generic_types: HashMap<String, GenericTypeId>,
-    pub generic_fns: HashMap<String, GenericFnId>,
-    pub generic_enum_variants: HashMap<String, (GenericTypeId, usize)>,
-    pub traits: HashMap<String, TraitId>,
-    /// The traits that `use Trait as _` imports, and whether other modules can import them.
-    pub unnamed_traits: HashSet<(TraitId, bool)>,
-    pub private_consts: HashSet<String>,
-    pub private_submodules: HashSet<String>,
-    pub private_types: HashSet<String>,
-    pub private_generic_types: HashSet<String>,
-    pub private_traits: HashSet<String>,
-    pub explicit_types: HashSet<String>,
-    pub explicit_generic_types: HashSet<String>,
-    /// The types and the variants that only glob imports provide. Other names take precedence.
-    pub glob_types: HashSet<String>,
-    pub glob_variants: HashSet<String>,
-}
-
-impl ModuleScope {
-    #[inline]
-    pub(crate) fn total_exported_len(&self) -> usize {
-        self.types.len()
-            + self.fns.len()
-            + self.extern_fns.len()
-            + self.consts.len()
-            + self.statics.len()
-            + self.enum_variants.len()
-            + self.generic_types.len()
-            + self.generic_fns.len()
-            + self.generic_enum_variants.len()
-            + self.submodules.len()
-            + self.traits.len()
-            + self.unnamed_traits.len()
-    }
-
-    /// The traits that the module declares or imports.
-    pub(crate) fn trait_ids(&self) -> impl Iterator<Item = TraitId> {
-        let unnamed = self.unnamed_traits.iter().map(|&(id, _)| id);
-        self.traits.values().copied().chain(unnamed)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingTypeAlias {
-    mod_id: usize,
-    name: String,
-    ty: TypeExpr,
-    is_priv: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingConst {
-    mod_id: usize,
-    self_ty: Option<TypeId>,
-    decl: ConstDecl,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingStatic {
-    mod_id: usize,
-    global_id: GlobalId,
-    decl: StaticDecl,
-    is_extern: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PendingFn {
-    pub(super) mod_id: usize,
-    pub(super) self_ty: Option<TypeId>,
-    pub(super) impl_trait_id: Option<TraitId>,
-    pub(super) fn_id: FnId,
-    pub(super) decl: FnDecl,
-    pub(super) subst: Option<SubstEnv>,
-    pub(super) enclosing_generics: Vec<GenericParam>,
-    /// The item and the concrete arguments that the function is an instance of.
-    pub(super) instance: Option<(typeck::defs::DefId, typeck::ty::Args)>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingExternFn {
-    mod_id: usize,
-    id: ExternFnId,
-    decl: FnDecl,
-    attrs: Vec<Attr>,
-    block_attrs: Vec<Attr>,
 }
 
 #[derive(Debug, Clone)]
@@ -254,175 +144,6 @@ pub(super) struct PendingGlobalAsm {
 pub(super) struct PendingImpl {
     mod_id: usize,
     block: ImplBlock,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingUse {
-    mod_id: usize,
-    tree: UseTree,
-    is_pub: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ImplTargetHead {
-    Concrete(TypeId),
-    Generic(GenericTypeId),
-    Ref,
-    Ptr,
-    Slice,
-    Array,
-    Tuple(usize),
-    FnPtr,
-    DynTrait,
-    Unresolved,
-    Blanket,
-}
-
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) struct TypeNameRef<'a>(pub TypeId, pub &'a str);
-
-impl hashbrown::Equivalent<(TypeId, String)> for TypeNameRef<'_> {
-    #[inline]
-    fn equivalent(&self, key: &(TypeId, String)) -> bool {
-        self.0 == key.0 && self.1 == key.1.as_str()
-    }
-}
-
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) struct GidNameRef<'a>(pub GenericTypeId, pub &'a str);
-
-impl hashbrown::Equivalent<(GenericTypeId, String)> for GidNameRef<'_> {
-    #[inline]
-    fn equivalent(&self, key: &(GenericTypeId, String)) -> bool {
-        self.0 == key.0 && self.1 == key.1.as_str()
-    }
-}
-
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) struct NameHeadRef<'a>(pub &'a str, pub ImplTargetHead);
-
-impl hashbrown::Equivalent<(String, ImplTargetHead)> for NameHeadRef<'_> {
-    #[inline]
-    fn equivalent(&self, key: &(String, ImplTargetHead)) -> bool {
-        self.1 == key.1 && self.0 == key.0.as_str()
-    }
-}
-
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) struct TraitMethodKeyRef<'a>(
-    pub TypeId,
-    pub &'a str,
-    pub Option<TraitId>,
-    pub &'a [TypeId],
-    pub bool,
-);
-
-impl hashbrown::Equivalent<TraitMethodCacheKey> for TraitMethodKeyRef<'_> {
-    #[inline]
-    fn equivalent(&self, key: &TraitMethodCacheKey) -> bool {
-        self.0 == key.0
-            && self.2 == key.2
-            && self.4 == key.4
-            && self.1 == key.1.as_str()
-            && self.3 == key.3.as_slice()
-    }
-}
-
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) struct AssocTypeKeyRef<'a>(
-    pub TypeId,
-    pub Option<TraitId>,
-    pub &'a [TypeId],
-    pub &'a str,
-);
-
-impl hashbrown::Equivalent<AssocTypeKey> for AssocTypeKeyRef<'_> {
-    #[inline]
-    fn equivalent(&self, key: &AssocTypeKey) -> bool {
-        self.0 == key.0 && self.1 == key.1 && self.3 == key.3.as_str() && self.2 == key.2.as_slice()
-    }
-}
-
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) struct TypeTraitArgsRef<'a>(pub TypeId, pub TraitId, pub &'a [TypeId]);
-
-impl hashbrown::Equivalent<(TypeId, TraitId, Vec<TypeId>)> for TypeTraitArgsRef<'_> {
-    #[inline]
-    fn equivalent(&self, key: &(TypeId, TraitId, Vec<TypeId>)) -> bool {
-        self.0 == key.0 && self.1 == key.1 && self.2 == key.2.as_slice()
-    }
-}
-
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) struct LocalTraitMethodRef<'a>(pub TypeId, pub TraitId, pub &'a str);
-
-impl hashbrown::Equivalent<(TypeId, TraitId, String)> for LocalTraitMethodRef<'_> {
-    #[inline]
-    fn equivalent(&self, key: &(TypeId, TraitId, String)) -> bool {
-        self.0 == key.0 && self.1 == key.1 && self.2 == key.2.as_str()
-    }
-}
-
-pub(crate) type TraitImplMethodBuckets = (Vec<usize>, Vec<usize>, Vec<usize>);
-pub(crate) type AssocTypeKey = (TypeId, Option<TraitId>, Vec<TypeId>, String);
-pub(crate) type AssocTypeCache = (usize, HashMap<AssocTypeKey, Option<TypeId>>);
-pub(crate) type AssocConstCache =
-    BTreeMap<(TypeId, usize, String, Vec<TypeId>), (ConstVal, TypeId)>;
-pub(crate) type GenericMethodCache = (
-    usize,
-    HashMap<(TypeId, String), Option<(usize, SubstEnv, usize)>>,
-);
-pub(crate) type TraitMethodCacheKey = (TypeId, String, Option<TraitId>, Vec<TypeId>, bool);
-pub(crate) type TraitMethodCache = (
-    usize,
-    HashMap<TraitMethodCacheKey, Option<(usize, SubstEnv)>>,
-);
-pub(crate) type TypeImplsTraitCache = (usize, HashMap<(TypeId, TraitId, Vec<TypeId>), bool>);
-pub(crate) type TypeImplsTraitNoArgsCache = (usize, HashMap<(TypeId, TraitId), bool>);
-
-pub(crate) struct DeferredAsyncConst {
-    pub(crate) gid: GlobalId,
-    pub(crate) expr: Expr,
-    pub(crate) ty: TypeId,
-    pub(crate) mod_id: usize,
-    pub(crate) self_ty: Option<TypeId>,
-    pub(crate) subst: Option<SubstEnv>,
-}
-
-#[derive(Default)]
-pub(crate) struct CoreIds {
-    pub(crate) string_ty: Option<TypeId>,
-    pub(crate) vec_gid: Option<GenericTypeId>,
-    pub(crate) option_gid: Option<GenericTypeId>,
-    pub(crate) result_gid: Option<GenericTypeId>,
-    pub(crate) borrow: Option<TraitId>,
-    pub(crate) borrow_mut: Option<TraitId>,
-    pub(crate) clone: Option<TraitId>,
-    pub(crate) partial_eq: Option<TraitId>,
-    pub(crate) from: Option<TraitId>,
-    pub(crate) into: Option<TraitId>,
-    pub(crate) try_from: Option<TraitId>,
-    pub(crate) try_into: Option<TraitId>,
-    pub(crate) as_ref: Option<TraitId>,
-    pub(crate) as_mut: Option<TraitId>,
-    pub(crate) default: Option<TraitId>,
-    pub(crate) debug: Option<TraitId>,
-    pub(crate) pointer: Option<TraitId>,
-    pub(crate) future: Option<TraitId>,
-    pub(crate) into_future: Option<TraitId>,
-    pub(crate) io_write: Option<TraitId>,
-    pub(crate) extend: Option<TraitId>,
-    pub(crate) from_iterator: Option<TraitId>,
-    pub(crate) into_iterator: Option<TraitId>,
-    pub(crate) iterator: Option<TraitId>,
-    pub(crate) deref: Option<TraitId>,
-    pub(crate) deref_mut: Option<TraitId>,
-    pub(crate) fn_trait: Option<TraitId>,
-    pub(crate) fn_mut: Option<TraitId>,
-    pub(crate) fn_once: Option<TraitId>,
-    pub(crate) index: Option<TraitId>,
-    pub(crate) index_mut: Option<TraitId>,
-    pub(crate) from_str: Option<TraitId>,
 }
 
 /// The functions whose bodies are lowered. None is there twice.
@@ -475,22 +196,14 @@ pub(crate) struct Sema {
     intrinsic_fns: BTreeMap<FnId, String>,
     pub(crate) extern_fns: Vec<ExternFnSig>,
     pub(crate) globals: Vec<HirGlobal>,
-    pub(crate) inherent_methods: HashMap<(TypeId, String), FnId>,
-    pub(crate) inherent_method_vis: HashMap<FnId, (Vis, usize)>,
-    pub(crate) inherent_methods_by_name: HashMap<String, Vec<(TypeId, FnId)>>,
-    pub(crate) inherent_consts: HashMap<(TypeId, String), (ConstVal, TypeId)>,
-    pub(crate) inherent_consts_by_gid: HashMap<(GenericTypeId, String), Option<TypeId>>,
     pub(crate) entry_fn: Option<FnId>,
-    pub(crate) tests: Vec<HirTest>,
     pub(crate) native_links: Vec<(String, Option<String>)>,
     pub(crate) errors: Vec<RustError>,
     #[cfg(feature = "std")]
     stats_start: Option<std::time::Instant>,
 
     pub(crate) core_mod_id: Option<usize>,
-    builtin_method_decls: Option<Rc<Vec<Rc<TraitDecl>>>>,
     pub(crate) prelude_mod_id: Option<usize>,
-    pub(crate) core_ids: CoreIds,
     /// By the root modules.
     crates: HashMap<usize, Rc<CrateInfo>>,
     pub(crate) extern_crates: HashMap<String, usize>,
@@ -498,79 +211,22 @@ pub(crate) struct Sema {
     pub(crate) extern_names: HashMap<usize, ExternNames>,
     pub(crate) has_extern_std: bool,
     pub(crate) has_extern_alloc: bool,
-    pub(crate) glob_sync_lens: HashMap<(usize, usize, bool), usize>,
     pub(crate) traits: Vec<TraitTemplate>,
-    pub(crate) traits_by_method_name: HashMap<String, Vec<(usize, usize)>>,
-    pub(crate) traits_by_const_name: HashMap<String, Vec<TraitId>>,
-    pub(crate) traits_index_len: usize,
     pub(crate) trait_impls: Vec<TraitImplTemplate>,
-    pub(crate) trait_impl_method_index: HashMap<String, TraitImplMethodBuckets>,
-    pub(crate) trait_impl_concrete_methods: HashMap<(TypeId, String), Vec<usize>>,
-    pub(crate) trait_impl_method_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
-    pub(crate) trait_impl_by_generic_target: HashMap<(GenericTypeId, String), Vec<usize>>,
-    pub(crate) trait_impl_const_index: HashMap<String, (Vec<usize>, Vec<usize>)>,
-    pub(crate) trait_impl_const_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
-    pub(crate) trait_impl_assoc_type_index: HashMap<String, (Vec<usize>, Vec<usize>)>,
-    pub(crate) trait_impl_assoc_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
-    pub(crate) trait_impls_by_trait: HashMap<TraitId, Vec<usize>>,
-    pub(crate) trait_impls_by_trait_head: HashMap<(TraitId, ImplTargetHead), Vec<usize>>,
-    /// The impls for concrete types, by the head of the type without its arguments.
-    pub(crate) trait_concrete_impls_by_shape: HashMap<(TraitId, ImplTargetHead), Vec<usize>>,
-    pub(crate) trait_fn_bound_blanket_impls: HashMap<TraitId, Vec<usize>>,
-    pub(crate) trait_fn_bound_blanket_by_method: HashMap<String, Vec<usize>>,
-    pub(crate) trait_impl_index_len: usize,
-    pub(crate) trait_impl_method_cache: TraitMethodCache,
-    pub(crate) type_impls_trait_cache: TypeImplsTraitCache,
-    pub(crate) type_impls_trait_cache_noargs: TypeImplsTraitNoArgsCache,
-    pub(crate) trait_impl_active: Vec<(TypeId, TraitId, Vec<TypeId>)>,
-    pub(crate) trait_impl_active_noargs: Vec<(TypeId, TraitId)>,
-    pub(crate) trait_depth_limit_hit: bool,
-    pub(crate) trait_cycle_hit: bool,
-    pub(crate) assoc_type_active: Vec<(TypeId, usize, String)>,
-    pub(crate) deduce_assoc_depth: u32,
-    pub(crate) assoc_type_cache: AssocTypeCache,
-    pub(crate) assoc_const_active: Vec<(TypeId, usize, String, Vec<TypeId>)>,
-    pub(crate) assoc_const_cache: AssocConstCache,
-    pub(crate) const_fns: BTreeMap<FnId, (usize, Option<TypeId>, Rc<FnDecl>)>,
-    pub(crate) const_fn_substs: BTreeMap<FnId, SubstEnv>,
-    pub(crate) const_env: Vec<BTreeMap<String, (ConstVal, TypeId)>>,
-    pub(crate) const_untyped_arrays: BTreeSet<(usize, String)>,
-    pub(crate) const_fn_ret_ty: Vec<TypeId>,
-    pub(crate) const_eval_depth: u32,
     pub(crate) const_eval_touched_async: bool,
     pub(crate) async_layouts_finalized: bool,
-    pub(crate) deferred_async_consts: Vec<DeferredAsyncConst>,
-    pub(crate) deferred_async_const_cache: BTreeMap<(TypeId, String), GlobalId>,
-    pub(crate) static_vals: BTreeMap<GlobalId, ConstVal>,
     /// The scope of the items of a block, by the scope around the block.
     pub(crate) block_mods: HashMap<(usize, BlockId), usize>,
-    pub(crate) derived_partial_eq: BTreeSet<TypeId>,
-    pub(crate) tait_types: HashSet<TypeId>,
-    /// The default values of fields by the variant that declares them, and their modules.
-    pub(crate) allow_tait: bool,
     pub(crate) pending_derives: Vec<PendingDerive>,
 
     pub(crate) generic_types: Vec<alloc::rc::Rc<GenericTypeTemplate>>,
     pub(crate) generic_fns: Vec<GenericFnTemplate>,
     pub(crate) generic_impls: Vec<GenericImplTemplate>,
-    pub(crate) generic_impl_method_index: HashMap<String, Vec<(usize, usize)>>,
-    pub(crate) generic_impl_by_gid_method: HashMap<(GenericTypeId, String), Vec<(usize, usize)>>,
-    pub(crate) generic_impls_by_gid: HashMap<GenericTypeId, Vec<usize>>,
-    pub(crate) generic_impl_const_index: HashMap<String, Vec<(usize, usize)>>,
-    pub(crate) generic_impl_const_cache: HashMap<(TypeId, String), (ConstVal, TypeId)>,
-    pub(crate) generic_impl_index_len: usize,
-    pub(crate) generic_impl_method_cache: GenericMethodCache,
     pub(crate) mono_types: HashMap<(GenericTypeId, Vec<MonoArg>), TypeId>,
     pub(crate) mono_type_origin: HashMap<TypeId, (GenericTypeId, Vec<MonoArg>)>,
-    pub(crate) opaque_alias_underlying: HashMap<TypeId, TypeId>,
-    pub(crate) fn_ret_assoc_bounds: HashMap<FnId, (TypeId, Vec<TraitId>, Vec<TraitId>)>,
-    pub(crate) mono_fns: HashMap<(MonoFnKey, Vec<MonoArg>), FnId>,
-    pub(crate) mono_worklist: VecDeque<PendingFn>,
-    pub(crate) discarded_pending_fns: BTreeMap<FnId, PendingFn>,
-    pub(crate) pending_rpit_fns: BTreeMap<FnId, PendingFn>,
+    pub(crate) requests: requests::Requests,
     pub(crate) completed_hir_fns: Completed,
     pub(crate) closures: BTreeMap<TypeId, ClosureInfo>,
-    pub(crate) fn_def_zst_types: BTreeMap<FnId, TypeId>,
     /// The types and items of the body checker.
     pub(crate) tys: typeck::ty::TyTable,
     pub(crate) defs: typeck::defs::DefTable,
@@ -579,24 +235,13 @@ pub(crate) struct Sema {
     pub(crate) plain_types: HashMap<TypeId, alloc::rc::Rc<GenericTypeTemplate>>,
     /// The types with the attribute `non_exhaustive`.
     pub(crate) non_exhaustive: HashSet<typeck::ty::AdtId>,
-    /// The heads of the functions without generics whose return type has an `impl Trait`.
-    pub(crate) rpit_decls: HashMap<FnId, (usize, Option<TypeId>, alloc::rc::Rc<FnDecl>)>,
-    pub(crate) next_closure_id: usize,
     pub(crate) async_futures: BTreeMap<TypeId, async_lower::AsyncFutureInfo>,
-    pub(crate) async_cancel_drops:
-        BTreeMap<FnId, BTreeMap<LocalId, drops::elaborate::LocalDropInfo>>,
-    pub(crate) subst_stack: Vec<SubstEnv>,
     pub(crate) vtables: Vec<HirVtable>,
-    pub(crate) vtable_concrete_tys: Vec<TypeId>,
-    pub(crate) pruned_vtables_keep: Option<Vec<bool>>,
+    /// How many there were when it became known which of them the program refers to, and those.
+    pub(crate) used_vtables: Option<(usize, reach::Bits)>,
     pub(crate) vtable_cache: HashMap<(TypeId, TypeId), VtableId>,
-    pub(crate) vtable_in_progress: BTreeSet<(TypeId, TypeId)>,
-    pub(crate) fn_ptr_vtable_shims: BTreeMap<(TypeId, bool), FnId>,
-    pub(crate) ctor_fn_cache: HashMap<(TypeId, Option<usize>), FnId>,
     pub(crate) drop_trait_id: Option<TraitId>,
-    pub(crate) local_trait_impl_methods: HashMap<(TypeId, TraitId, String), FnId>,
     pub(crate) needs_drop_cache: HashMap<TypeId, bool>,
-    pub(crate) bitwise_clone_cache: HashMap<TypeId, bool>,
     pub(crate) drop_glue_cache: HashMap<TypeId, FnId>,
     pub(crate) drop_glue_fn_ids: HashSet<FnId>,
     pub(crate) layouts_resolved: bool,
@@ -609,22 +254,10 @@ pub(crate) struct Sema {
     /// The declarations of the extern functions, by their ids.
     pub(crate) extern_decls: Vec<(usize, Rc<FnDecl>)>,
     roles: Vec<(generics::GenericFnId, declare::Role)>,
-    pending_aliases: Vec<PendingTypeAlias>,
-    pub(super) pending_alias_names: BTreeSet<(usize, String)>,
-    pub(super) pending_use_names: BTreeSet<(usize, String)>,
-    pending_consts: Vec<PendingConst>,
-    pending_statics: Vec<PendingStatic>,
-    pending_fns: Vec<PendingFn>,
-    pending_extern_fns: Vec<PendingExternFn>,
     pending_impls: Vec<PendingImpl>,
-    pending_impl_const_fns: HashMap<String, Vec<usize>>,
-    pending_impl_const_fns_len: usize,
     /// The traits that declare a function or a constant of the name.
     pub(crate) traits_by_item: HashMap<String, Vec<TraitId>>,
-    pub(crate) traits_by_assoc_type: HashMap<String, Vec<TraitId>>,
     traits_item_index_len: usize,
-    mod_in_scope_traits_cache: HashMap<usize, (usize, usize, alloc::rc::Rc<HashSet<TraitId>>)>,
-    pending_uses: Vec<PendingUse>,
     imports: Vec<scope::Import>,
     pending_global_asms: Vec<PendingGlobalAsm>,
     pub(crate) panic_handler: Option<FnId>,
@@ -638,18 +271,9 @@ pub(crate) struct Sema {
     next_label_id: u32,
 }
 
-struct SemaReachResult {
-    visited_fns: Vec<bool>,
-    visited_tys: Vec<bool>,
-    visited_vtables: Vec<bool>,
-    visited_globals: Vec<bool>,
-    resurrected: Vec<FnId>,
-    rpits: Vec<FnId>,
-}
-
 /// Checks the crates of `graph` and lowers the functions that the first one needs.
 pub fn analyze(graph: CrateGraph, config: SemaConfig) -> Result<HirProgram, Vec<RustError>> {
-    let mut sema = Sema::new(Rc::clone(&graph.sources), config);
+    let sema = Sema::new(Rc::clone(&graph.sources), config);
     sema.run(graph).map_err(|mut errors| {
         let mut seen = HashSet::new();
         errors.retain(|e| seen.insert(e.clone()));
@@ -670,13 +294,7 @@ impl Sema {
             intrinsic_fns: BTreeMap::new(),
             extern_fns: Vec::new(),
             globals: Vec::new(),
-            inherent_methods: HashMap::new(),
-            inherent_method_vis: HashMap::new(),
-            inherent_methods_by_name: HashMap::new(),
-            inherent_consts: HashMap::new(),
-            inherent_consts_by_gid: HashMap::new(),
             entry_fn: None,
-            tests: Vec::new(),
             native_links: Vec::new(),
             errors: Vec::new(),
             #[cfg(feature = "std")]
@@ -684,104 +302,37 @@ impl Sema {
                 .is_some()
                 .then(std::time::Instant::now),
             core_mod_id: None,
-            builtin_method_decls: None,
             prelude_mod_id: None,
-            core_ids: CoreIds::default(),
             crates: HashMap::new(),
             extern_crates: HashMap::new(),
             extern_names: HashMap::new(),
             has_extern_std: false,
             has_extern_alloc: false,
-            glob_sync_lens: HashMap::new(),
             traits: Vec::new(),
-            traits_by_method_name: HashMap::new(),
-            traits_by_const_name: HashMap::new(),
-            traits_index_len: 0,
             trait_impls: Vec::new(),
-            trait_impl_method_index: HashMap::new(),
-            trait_impl_concrete_methods: HashMap::new(),
-            trait_impl_method_by_head: HashMap::new(),
-            trait_impl_by_generic_target: HashMap::new(),
-            trait_impl_const_index: HashMap::new(),
-            trait_impl_const_by_head: HashMap::new(),
-            trait_impl_assoc_type_index: HashMap::new(),
-            trait_impl_assoc_by_head: HashMap::new(),
-            trait_impls_by_trait: HashMap::new(),
-            trait_impls_by_trait_head: HashMap::new(),
-            trait_concrete_impls_by_shape: HashMap::new(),
-            trait_fn_bound_blanket_impls: HashMap::new(),
-            trait_fn_bound_blanket_by_method: HashMap::new(),
-            trait_impl_index_len: 0,
-            trait_impl_method_cache: (0, HashMap::new()),
-            type_impls_trait_cache: (0, HashMap::new()),
-            type_impls_trait_cache_noargs: (0, HashMap::new()),
-            trait_impl_active: Vec::new(),
-            trait_impl_active_noargs: Vec::new(),
-            trait_depth_limit_hit: false,
-            trait_cycle_hit: false,
-            assoc_type_active: Vec::new(),
-            deduce_assoc_depth: 0,
-            assoc_type_cache: (0, HashMap::new()),
-            assoc_const_active: Vec::new(),
-            assoc_const_cache: BTreeMap::new(),
-            const_fns: BTreeMap::new(),
-            const_fn_substs: BTreeMap::new(),
-            const_env: Vec::new(),
-            const_untyped_arrays: BTreeSet::new(),
-            const_fn_ret_ty: Vec::new(),
-            const_eval_depth: 0,
             const_eval_touched_async: false,
             async_layouts_finalized: false,
-            deferred_async_consts: Vec::new(),
-            deferred_async_const_cache: BTreeMap::new(),
-            static_vals: BTreeMap::new(),
             block_mods: HashMap::new(),
-            derived_partial_eq: BTreeSet::new(),
-            tait_types: HashSet::new(),
-            allow_tait: false,
             pending_derives: Vec::new(),
             generic_types: Vec::new(),
             generic_fns: Vec::new(),
             generic_impls: Vec::new(),
-            generic_impl_method_index: HashMap::new(),
-            generic_impl_by_gid_method: HashMap::new(),
-            generic_impls_by_gid: HashMap::new(),
-            generic_impl_const_index: HashMap::new(),
-            generic_impl_const_cache: HashMap::new(),
-            generic_impl_index_len: 0,
-            generic_impl_method_cache: (0, HashMap::new()),
             mono_types: HashMap::new(),
             mono_type_origin: HashMap::new(),
-            opaque_alias_underlying: HashMap::new(),
-            fn_ret_assoc_bounds: HashMap::new(),
-            mono_fns: HashMap::new(),
-            mono_worklist: VecDeque::new(),
-            discarded_pending_fns: BTreeMap::new(),
-            pending_rpit_fns: BTreeMap::new(),
+            requests: requests::Requests::default(),
             completed_hir_fns: Completed::default(),
             closures: BTreeMap::new(),
-            fn_def_zst_types: BTreeMap::new(),
             tys: typeck::ty::TyTable::new(),
             defs: typeck::defs::DefTable::default(),
             bodies: typeck::owner::Bodies::default(),
             plain_types: HashMap::new(),
             non_exhaustive: HashSet::new(),
-            rpit_decls: HashMap::new(),
-            next_closure_id: 0,
             async_futures: BTreeMap::new(),
-            async_cancel_drops: BTreeMap::new(),
-            subst_stack: Vec::new(),
             vtables: Vec::new(),
-            vtable_concrete_tys: Vec::new(),
-            pruned_vtables_keep: None,
+            used_vtables: None,
             vtable_cache: HashMap::new(),
-            vtable_in_progress: BTreeSet::new(),
-            fn_ptr_vtable_shims: BTreeMap::new(),
-            ctor_fn_cache: HashMap::new(),
             drop_trait_id: None,
-            local_trait_impl_methods: HashMap::new(),
             needs_drop_cache: HashMap::new(),
-            bitwise_clone_cache: HashMap::new(),
             drop_glue_cache: HashMap::new(),
             drop_glue_fn_ids: HashSet::new(),
             layouts_resolved: false,
@@ -790,21 +341,9 @@ impl Sema {
             discriminants: HashMap::new(),
             extern_decls: Vec::new(),
             roles: Vec::new(),
-            pending_aliases: Vec::new(),
-            pending_alias_names: BTreeSet::new(),
-            pending_use_names: BTreeSet::new(),
-            pending_consts: Vec::new(),
-            pending_statics: Vec::new(),
-            pending_fns: Vec::new(),
-            pending_extern_fns: Vec::new(),
             pending_impls: Vec::new(),
-            pending_impl_const_fns: HashMap::new(),
-            pending_impl_const_fns_len: 0,
             traits_by_item: HashMap::new(),
-            traits_by_assoc_type: HashMap::new(),
             traits_item_index_len: 0,
-            mod_in_scope_traits_cache: HashMap::new(),
-            pending_uses: Vec::new(),
             imports: Vec::new(),
             pending_global_asms: Vec::new(),
             panic_handler: None,
@@ -825,170 +364,27 @@ impl Sema {
     }
 
     #[inline]
-    pub(crate) fn get_inherent_method(&self, ty: TypeId, name: &str) -> Option<FnId> {
-        self.inherent_methods.get(&TypeNameRef(ty, name)).copied()
-    }
-
-    #[inline]
-    pub(crate) fn get_inherent_const(&self, ty: TypeId, name: &str) -> Option<&(ConstVal, TypeId)> {
-        self.inherent_consts.get(&TypeNameRef(ty, name))
-    }
-
-    #[inline]
     pub(crate) fn sync_trait_item_indices(&mut self) {
         if self.traits.len() < self.traits_item_index_len {
             self.traits_by_item.clear();
-            self.traits_by_assoc_type.clear();
             self.traits_item_index_len = 0;
-            self.mod_in_scope_traits_cache.clear();
         }
         while self.traits_item_index_len < self.traits.len() {
             let idx = self.traits_item_index_len;
             self.traits_item_index_len += 1;
             let tid = TraitId(idx as u32);
             for it in &self.traits[idx].decl.items {
-                let (index, name) = match it {
-                    TraitItem::Fn(f) => (&mut self.traits_by_item, &f.name),
-                    TraitItem::Const { name, .. } => (&mut self.traits_by_item, name),
-                    TraitItem::Type { name, .. } => (&mut self.traits_by_assoc_type, name),
+                let name = match it {
+                    TraitItem::Fn(f) => &f.name,
+                    TraitItem::Const { name, .. } => name,
+                    TraitItem::Type { .. } => continue,
                 };
-                let list = index.entry(name.clone()).or_default();
+                let list = self.traits_by_item.entry(name.clone()).or_default();
                 if !list.contains(&tid) {
                     list.push(tid);
                 }
             }
         }
-    }
-
-    /// Returns all traits directly visible in `mod_id`, walking outward through
-    /// transparent lexical block modules to the enclosing real module.
-    pub(crate) fn local_scope_traits(&self, mod_id: usize) -> Vec<TraitId> {
-        let mut out = Vec::new();
-        let mut cur = mod_id;
-        loop {
-            for tid in self.modules[cur].trait_ids() {
-                if !out.contains(&tid) {
-                    out.push(tid);
-                }
-            }
-            if !self.modules[cur].is_transparent_scope {
-                break;
-            }
-            match self.modules[cur].parent {
-                Some(p) => cur = p,
-                None => break,
-            }
-        }
-        out
-    }
-
-    pub(crate) fn mod_in_scope_traits(&mut self, mod_id: usize) -> alloc::rc::Rc<HashSet<TraitId>> {
-        let mut base = mod_id;
-        let mut extra_tids: Vec<TraitId> = Vec::new();
-        while self.modules[base].is_transparent_scope {
-            for tid in self.modules[base].trait_ids() {
-                if !extra_tids.contains(&tid) {
-                    extra_tids.push(tid);
-                }
-            }
-            if let Some(p) = self.modules[base].parent {
-                base = p;
-            } else {
-                break;
-            }
-        }
-        let traits_len = self.modules[base].traits.len();
-        let prelude_len = self
-            .prelude_mod_id
-            .map_or(0, |pmid| self.modules[pmid].traits.len());
-        let base_set = if let Some((clen, plen, cached)) = self.mod_in_scope_traits_cache.get(&base)
-            && *clen == traits_len
-            && *plen == prelude_len
-        {
-            alloc::rc::Rc::clone(cached)
-        } else {
-            let mut set = HashSet::new();
-            let mut seeds: Vec<TraitId> = self.modules[base].trait_ids().collect();
-            if let Some(pmid) = self.prelude_mod_id {
-                seeds.extend(self.modules[pmid].trait_ids());
-            }
-            for tid in seeds {
-                for stid in self.collect_supertraits(tid) {
-                    set.insert(stid);
-                }
-            }
-            let rc = alloc::rc::Rc::new(set);
-            self.mod_in_scope_traits_cache
-                .insert(base, (traits_len, prelude_len, alloc::rc::Rc::clone(&rc)));
-            rc
-        };
-        if extra_tids.is_empty() {
-            return base_set;
-        }
-        let mut merged = (*base_set).clone();
-        for tid in extra_tids {
-            for stid in self.collect_supertraits(tid) {
-                merged.insert(stid);
-            }
-        }
-        alloc::rc::Rc::new(merged)
-    }
-
-    pub(crate) fn sync_pending_impl_const_fns(&mut self) {
-        if self.pending_impls.len() < self.pending_impl_const_fns_len {
-            self.pending_impl_const_fns.clear();
-            self.pending_impl_const_fns_len = 0;
-        }
-        while self.pending_impl_const_fns_len < self.pending_impls.len() {
-            let pi = self.pending_impl_const_fns_len;
-            self.pending_impl_const_fns_len += 1;
-            let block = &self.pending_impls[pi].block;
-            if block.trait_path.is_some() || !block.generics.is_empty() {
-                continue;
-            }
-            for it in &block.items {
-                if let ItemKind::Fn(f) = &it.kind
-                    && f.is_const
-                {
-                    self.pending_impl_const_fns
-                        .entry(f.name.clone())
-                        .or_default()
-                        .push(pi);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn insert_inherent_const(
-        &mut self,
-        ty: TypeId,
-        name: String,
-        val: (ConstVal, TypeId),
-    ) {
-        if let Some(&(gid, _)) = self.mono_type_origin.get(&ty) {
-            match self.inherent_consts_by_gid.get_mut(&GidNameRef(gid, &name)) {
-                Some(slot) => {
-                    if *slot != Some(ty) {
-                        *slot = None;
-                    }
-                }
-                None => {
-                    self.inherent_consts_by_gid
-                        .insert((gid, name.clone()), Some(ty));
-                }
-            }
-        }
-        self.inherent_consts.insert((ty, name), val);
-    }
-
-    #[inline]
-    pub(crate) fn lookup_unique_gid_inherent_const(
-        &self,
-        gid: GenericTypeId,
-        name: &str,
-    ) -> Option<(ConstVal, TypeId)> {
-        let cty = (*self.inherent_consts_by_gid.get(&GidNameRef(gid, name))?)?;
-        self.inherent_consts.get(&TypeNameRef(cty, name)).cloned()
     }
 
     pub(crate) fn enclosing_non_transparent_mod(&self, mut mod_id: usize) -> usize {
@@ -1029,98 +425,19 @@ impl Sema {
         }
     }
 
-    pub(crate) fn is_inherent_method_visible(&self, fid: FnId, use_mod: usize) -> bool {
-        match self.inherent_method_vis.get(&fid) {
-            Some((vis, def_mod)) => self.is_vis_accessible(vis, *def_mod, use_mod),
-            None => true,
-        }
-    }
-
-    pub(crate) fn insert_inherent_method(&mut self, ty: TypeId, name: String, fid: FnId) {
-        let prev = self.inherent_methods.insert((ty, name.clone()), fid);
-        let list = self.inherent_methods_by_name.entry(name).or_default();
-        if prev.is_some()
-            && let Some(entry) = list.iter_mut().find(|(t, _)| *t == ty)
-        {
-            entry.1 = fid;
-            return;
-        }
-        list.push((ty, fid));
-    }
-
-    pub(crate) fn sync_traits_method_index(&mut self) {
-        let cur_len = self.traits.len();
-        if self.traits_index_len == cur_len {
-            return;
-        }
-        if self.traits_index_len > cur_len {
-            self.traits_by_method_name.clear();
-            self.traits_by_const_name.clear();
-            self.traits_index_len = 0;
-        }
-        for ti in self.traits_index_len..cur_len {
-            let tid = TraitId(ti as u32);
-            for (ii, it) in self.traits[ti].decl.items.iter().enumerate() {
-                match it {
-                    TraitItem::Fn(f) => {
-                        self.traits_by_method_name
-                            .entry(f.name.clone())
-                            .or_default()
-                            .push((ti, ii));
-                    }
-                    TraitItem::Const { name, .. } => {
-                        let list = self.traits_by_const_name.entry(name.clone()).or_default();
-                        if list.last() != Some(&tid) {
-                            list.push(tid);
-                        }
-                    }
-                    TraitItem::Type { .. } => {}
-                }
-            }
-        }
-        self.traits_index_len = cur_len;
-    }
-
-    pub(crate) fn unwrap_generic_type_alias(&self, mut gid: GenericTypeId) -> GenericTypeId {
-        for _ in 0..8 {
-            let tpl = &self.generic_types[gid.0 as usize];
-            if let GenericTypeKind::Alias(TypeExpr {
-                kind: TypeExprKind::Path { segs, .. },
-                ..
-            }) = &tpl.kind
-                && let Some(next_gid) = self.resolve_generic_type_path(segs, tpl.mod_id)
-                && next_gid != gid
-            {
-                gid = next_gid;
-                continue;
-            }
-            break;
-        }
-        gid
-    }
-
     /// Reports the time and the table sizes after a phase when `BADC_RUST_STATS` is set.
     #[cfg(feature = "std")]
     fn log_phase(&self, name: &str) {
         if let Some(t0) = self.stats_start {
             let rss_mib = current_rss_mib();
             std::eprintln!(
-                "rust-sema-phase: {name} t={:.1}ms rss={rss_mib}MiB mods={} types={} traits={} timpls={} gimpls={} gfns={} pfns={} mono_fns={} hir_fns={} caches={}/{}/{}/{}/{}",
+                "rust-sema-phase: {name} t={:.1}ms rss={rss_mib}MiB mods={} types={} traits={} impls={} fns={}",
                 t0.elapsed().as_secs_f64() * 1000.0,
                 self.modules.len(),
                 self.types.len(),
                 self.traits.len(),
-                self.trait_impls.len(),
-                self.generic_impls.len(),
-                self.generic_fns.len(),
-                self.pending_fns.len(),
-                self.mono_fns.len(),
+                self.trait_impls.len() + self.generic_impls.len(),
                 self.completed_hir_fns.len(),
-                self.trait_impl_method_cache.1.len(),
-                self.generic_impl_method_cache.1.len(),
-                self.type_impls_trait_cache_noargs.1.len(),
-                self.type_impls_trait_cache.1.len(),
-                self.assoc_type_cache.1.len(),
             );
         }
     }
@@ -1128,160 +445,61 @@ impl Sema {
     #[cfg(not(feature = "std"))]
     fn log_phase(&self, _name: &str) {}
 
-    fn run(&mut self, graph: CrateGraph) -> Result<HirProgram, Vec<RustError>> {
+    /// The errors so far, if there are any.
+    fn no_errors(&mut self) -> Result<(), Vec<RustError>> {
+        match self.errors.is_empty() {
+            true => Ok(()),
+            false => Err(core::mem::take(&mut self.errors)),
+        }
+    }
+
+    fn run(mut self, graph: CrateGraph) -> Result<HirProgram, Vec<RustError>> {
         self.declare_items(graph)?;
         if std::env::var_os("BADC_RUST_TYPECK").is_some_and(|v| v == "all") {
             self.check_all_bodies();
         }
-        if super::next() {
-            let errors = self.check_own_bodies();
-            if !errors.is_empty() {
-                return Err(errors);
-            }
+        let errors = self.check_own_bodies();
+        if !errors.is_empty() {
+            return Err(errors);
         }
-
-        // Pass 8: type-check primary-crate and root concrete bodies eagerly; defer
-        // non-exported `<core>`/`<std>`/`--extern` concrete bodies to demand-driven
-        // resurrection so unused dependency code is never type-checked or monomorphized.
-        let pending_fns = core::mem::take(&mut self.pending_fns);
-        let mut eager_pending = Vec::new();
-        for pf in pending_fns {
-            let is_primary = self.modules[pf.mod_id].crate_root == 0;
-            let is_root = is_primary
-                || self.checks.values().any(|&id| id == pf.fn_id)
-                || self.entry_fn == Some(pf.fn_id)
-                || self.panic_handler == Some(pf.fn_id)
-                || self.tests.iter().any(|t| t.fn_id == pf.fn_id)
-                || self
-                    .global_allocator
-                    .is_some_and(|ga| ga.alloc_fn == pf.fn_id || ga.dealloc_fn == pf.fn_id)
-                || self
-                    .file_asm
-                    .iter()
-                    .any(|ga| ga.sym_fns.contains(&pf.fn_id))
-                || self.fn_sigs[pf.fn_id.0 as usize]
-                    .head
-                    .link_name
-                    .is_exported();
-            if is_root {
-                eager_pending.push(pf);
-            } else {
-                self.discarded_pending_fns.insert(pf.fn_id, pf);
-            }
-        }
-        for pf in eager_pending {
-            self.check_pending_fn(pf);
-        }
-        self.log_phase("pending_fns");
+        self.log_phase("bodies");
+        self.lower_program();
+        self.no_errors()?;
+        self.log_phase("lowered");
+        maybe_trim_heap();
+        self.prune().map_err(|e| vec![e])?;
+        self.no_errors()?;
+        self.elaborate_all_drops().map_err(|e| vec![e])?;
+        self.no_errors()?;
         loop {
-            self.drain_mono_and_rpit();
-            if !self.resurrect_all_reachable_discarded_fns() {
+            let done = self.completed_hir_fns.len();
+            self.finalize_all_async_fns().map_err(|e| vec![e])?;
+            self.no_errors()?;
+            // The futures and their destructors can need more functions.
+            let needs_more = !self.requests.is_empty()
+                || self.request_reached()
+                || self.completed_hir_fns.len() > done;
+            if !needs_more {
+                break;
+            }
+            self.elaborate_pending_drops_from(done)
+                .map_err(|e| vec![e])?;
+            self.no_errors()?;
+            let new = &self.completed_hir_fns[done..];
+            if new.iter().all(|f| f.async_meta.is_none()) {
                 break;
             }
         }
-        self.log_phase("mono");
-
-        if !self.errors.is_empty() {
-            return Err(core::mem::take(&mut self.errors));
-        }
-
-        // Release heavy lookup caches before drop elaboration and async finalization.
-        self.clear_lookup_caches();
-        maybe_trim_heap();
-        self.log_phase("post_mono_trim");
-
-        // Pass 8.2: for non-library builds (binaries/tests/freestanding), compute exact
-        // reachability (including drop glue for all reachable types) and prune unreachable
-        // HIR bodies and vtables before async flattening, drop elaboration, and track_caller
-        // rewriting so dead dependency functions never inflate memory or compile time.
-        if let Err(e) = self.prune_pre_drop_unreachable() {
-            self.errors.push(e);
-        }
-        if !self.errors.is_empty() {
-            return Err(core::mem::take(&mut self.errors));
-        }
-
-        // Pass 8.5: flatten nested `.await` points in async coroutine bodies before drop elaboration.
-        if !crate::rust::next() {
-            self.flatten_all_async_awaits();
-        }
-
-        // Pass 9: synthesize `Drop` glue and elaborate automatic scope-exit drops & drop flags.
-        if let Err(e) = self.elaborate_all_drops() {
-            self.errors.push(e);
-        }
-        if !self.errors.is_empty() {
-            return Err(core::mem::take(&mut self.errors));
-        }
-
-        // Pass 9.5: finalize async State layouts (fixed-point), vtable sizes, and cancellation Drops,
-        // iterating if drop elaboration or resurrection instantiates additional async functions.
-        for _ in 0..8 {
-            let pre_async_fin_fns = self.completed_hir_fns.len();
-            if let Err(e) = self.finalize_all_async_fns() {
-                self.errors.push(e);
-            }
-            if !self.errors.is_empty() {
-                return Err(core::mem::take(&mut self.errors));
-            }
-            let has_primary_rpit = self
-                .pending_rpit_fns
-                .values()
-                .any(|pf| self.modules[pf.mod_id].crate_root == 0);
-            if !self.mono_worklist.is_empty()
-                || has_primary_rpit
-                || self.resurrect_all_reachable_discarded_fns()
-                || self.completed_hir_fns.len() > pre_async_fin_fns
-            {
-                if let Err(e) = self.elaborate_pending_drops_from(pre_async_fin_fns) {
-                    self.errors.push(e);
-                }
-                if !self.errors.is_empty() {
-                    return Err(core::mem::take(&mut self.errors));
-                }
-                if self.completed_hir_fns[pre_async_fin_fns..]
-                    .iter()
-                    .any(|f| f.async_meta.is_some())
-                {
-                    continue;
-                }
-            }
-            break;
-        }
-
-        self.flush_discarded_pending_fns();
-        self.log_phase("post_async_drops");
-        let mut hir_fns = self.completed_hir_fns.take();
-        hir_fns.sort_unstable_by_key(|f| f.id.0);
-        if hir_fns.len() < self.fn_sigs.len() {
-            let mut present = vec![false; self.fn_sigs.len()];
-            for f in &hir_fns {
-                present[f.id.0 as usize] = true;
-            }
-            for (idx, &has) in present.iter().enumerate() {
-                if !has {
-                    self.push_discarded_hir_fn(FnId(idx as u32), Span::DUMMY);
-                }
-            }
-            hir_fns.extend(self.completed_hir_fns.take());
-            hir_fns.sort_unstable_by_key(|f| f.id.0);
-        }
-        // The number of a function is its index.
-        let misplaced = (hir_fns.iter().enumerate()).find(|(i, f)| f.id.0 as usize != *i);
-        if let Some((i, f)) = misplaced {
-            panic!("`{}` ({}) is in place {i}", f.symbol(), f.id.0);
-        }
-
-        let mut tracked = BTreeSet::new();
-        if crate::rust::next() {
-            tracked = core::mem::take(&mut self.track_caller_fns);
-        } else {
-            self.rewrite_track_caller_calls(&mut hir_fns);
-        }
+        self.log_phase("destructors and futures");
+        let hir_fns = self.all_functions();
         let location_ty = self.location_ty();
-        self.log_phase("post_track_caller");
-
-        let extern_fns: Vec<HirExternFn> = core::mem::take(&mut self.extern_fns)
+        let asked_early = self.types.take_asked_early();
+        let asked_early = asked_early.map(|ty| self.types.type_name(ty));
+        if let Some(name) = asked_early {
+            let msg = format!("internal error: the size of `{name}` was used before it was known");
+            return Err(vec![RustError::new(Phase::Sema, Span::DUMMY, msg)]);
+        }
+        let extern_fns: Vec<HirExternFn> = (self.extern_fns)
             .into_iter()
             .map(|e| HirExternFn {
                 id: e.id,
@@ -1305,58 +523,25 @@ impl Sema {
             })
             .map(|f| f.id)
             .collect();
-        self.release_sema_tables();
-        maybe_trim_heap();
-        self.log_phase("done");
-
-        if let Some(ty) = self.types.take_asked_early() {
-            let name = self.types.type_name(ty);
-            let msg = format!("internal error: the size of `{name}` was used before it was known");
-            return Err(vec![RustError::new(Phase::Sema, Span::DUMMY, msg)]);
-        }
         Ok(HirProgram {
-            types: core::mem::take(&mut self.types),
+            types: self.types,
             fns: hir_fns,
             extern_fns,
-            globals: core::mem::take(&mut self.globals),
-            vtables: core::mem::take(&mut self.vtables),
+            globals: self.globals,
+            vtables: self.vtables,
             entry_fn: self.entry_fn,
             panic_handler: self.panic_handler,
             global_allocator: self.global_allocator,
-            file_asm: core::mem::take(&mut self.file_asm),
-            tests: core::mem::take(&mut self.tests),
-            sources: Rc::clone(&self.sources),
+            file_asm: self.file_asm,
+            sources: self.sources,
             overflow_checked,
-            checks: core::mem::take(&mut self.checks),
+            checks: self.checks,
             args: self.args,
             try_unwind: self.try_unwind,
             location_ty,
-            tracked,
-            native_links: core::mem::take(&mut self.native_links),
+            tracked: self.track_caller_fns,
+            native_links: self.native_links,
         })
-    }
-
-    /// Finds the functions of `core::panicking` that report the failures of operators.
-    /// Finds the items of the library that the start of a program and the test runner use.
-    fn find_runtime(&mut self) {
-        let statics = self.core_module("env").map(|m| &self.modules[m].statics);
-        self.args = statics.and_then(|s| {
-            let id = |name: &str| s.get(name).map(|&(id, _)| id);
-            Some([id("$badc_rs_argc")?, id("$badc_rs_argv")?])
-        });
-        let fns = self.core_module("panic").map(|m| &self.modules[m].fns);
-        self.try_unwind = fns.and_then(|f| f.get("$badc_try_unwind").copied());
-    }
-
-    fn find_checks(&mut self) {
-        let Some(m) = self.core_module("panicking") else {
-            return;
-        };
-        for check in Check::ALL {
-            if let Some(&id) = self.modules[m].fns.get(check.function().0) {
-                self.checks.insert(check, id);
-            }
-        }
     }
 
     /// Finds the features and the dependencies of the crates. Without a list the dependencies are
@@ -1482,98 +667,8 @@ impl Sema {
             self.collect_module_items(root, &krate.items);
         }
         self.log_phase("collect");
-        if super::next() {
-            self.declare_program();
-            return match self.errors.is_empty() {
-                true => Ok(()),
-                false => Err(core::mem::take(&mut self.errors)),
-            };
-        }
-
-        // Pass 1: resolve `use` imports (iterative fixed-point for chained uses).
-        self.resolve_uses();
-        self.populate_core_ids();
-
-        // Pass 1b: register the trait impls, derived ones included, before any type is
-        // resolved, because types may contain projections.
-        self.register_trait_impls();
-
-        // Pass 1c: resolve simple type aliases before evaluating prelim consts so
-        // module-local type aliases (e.g. `type HRESULT = i32;`) shadow ancestor
-        // imports when const types are resolved.
-        self.resolve_type_aliases_prelim();
-
-        // Pass 2: preliminarily evaluate simple module-level `const` items (e.g.
-        // `const ALPHABET_LEN: usize = 64`) so `[T; CONST]` works in struct layouts,
-        // plus any remaining type aliases that depended on those consts.
-        self.resolve_impl_consts_prelim();
-        self.resolve_consts_prelim();
-        self.resolve_uses();
-        if !self.pending_aliases.is_empty() {
-            self.resolve_type_aliases_prelim();
-            self.resolve_impl_consts_prelim();
-            self.resolve_consts_prelim();
-            self.resolve_uses();
-        }
-        self.log_phase("pass1-2");
-
-        // Pass 3: resolve struct, union, and enum layouts (iterative to support
-        // structs/enums containing other value structs/enums in any declaration order).
-        self.resolve_declared_types();
-        self.log_phase("layouts");
-        self.layouts_resolved = true;
-        let mut endless = self.check_recursive_types();
-        if endless.is_empty() {
-            endless.extend(self.check_circles().err());
-        }
-        if !endless.is_empty() {
-            self.errors.extend(endless);
-            return Err(core::mem::take(&mut self.errors));
-        }
-        self.assoc_type_cache.1.clear();
-
-        // Re-run `use` imports now that enum variants are populated (for `use Color::*;`).
-        self.resolve_uses();
-
-        // Pass 4: resolve `impl` targets and register inherent & trait methods/consts.
-        self.resolve_impl_headers();
-        self.resolve_concrete_trait_impl_targets();
-        self.log_phase("impl_headers");
-
-        // Pass 4b: preliminarily evaluate inherent associated consts (e.g.
-        // `Group::WIDTH = size_of::<Self>()`) before Pass 5 resolves fn signatures.
-        self.resolve_consts_prelim();
-        self.resolve_uses();
-
-        // Pass 5: resolve function & extern function signatures.
-        self.resolve_fn_sigs();
-        self.log_phase("fn_sigs");
-
-        // Pass 6: evaluate `const` items (iterative for consts referencing consts).
-        self.resolve_consts();
-
-        // Re-run `use` imports so imported `const` values propagate.
-        self.resolve_uses();
-        self.log_phase("consts");
-
-        // Pass 7: resolve and evaluate `static` items.
-        self.resolve_statics();
-
-        // Re-run `use` imports so imported `static` items get their resolved types.
-        self.resolve_uses();
-        self.log_phase("statics");
-        self.declare_entry();
-        self.find_checks();
-        self.find_runtime();
-
-        // Lower module-level `core::arch::global_asm!` items after consts/statics/fns resolve.
-        self.lower_global_asms();
-        self.resolve_global_allocator();
-
-        if !self.errors.is_empty() {
-            return Err(core::mem::take(&mut self.errors));
-        }
-        Ok(())
+        self.declare_program();
+        self.no_errors()
     }
 
     /// Records the attributes of a function that change how its calls or body are compiled.
@@ -1615,49 +710,6 @@ impl Sema {
         walk(self, ty, 0)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn register_deferred_async_const(
-        &mut self,
-        cache_key: Option<(TypeId, String)>,
-        provisional: &ConstVal,
-        ty: TypeId,
-        expr: Expr,
-        mod_id: usize,
-        self_ty: Option<TypeId>,
-        subst: Option<SubstEnv>,
-        span: Span,
-    ) -> GlobalId {
-        if let Some(ref key) = cache_key
-            && let Some(&gid) = self.deferred_async_const_cache.get(key)
-        {
-            return gid;
-        }
-        let sz = self.types.size_of(ty) as usize;
-        let mut bytes = vec![0u8; sz.max(1)];
-        let mut relocs = Vec::new();
-        provisional.encode(&self.types, ty, 0, &mut bytes, &mut relocs);
-        let gid = GlobalId(self.globals.len() as u32);
-        self.globals.push(HirGlobal::constant(
-            gid,
-            "async_const",
-            ty,
-            HirGlobalInit::Bytes { bytes, relocs },
-            span,
-        ));
-        if let Some(key) = cache_key {
-            self.deferred_async_const_cache.insert(key, gid);
-        }
-        self.deferred_async_consts.push(DeferredAsyncConst {
-            gid,
-            expr,
-            ty,
-            mod_id,
-            self_ty,
-            subst,
-        });
-        gid
-    }
-
     /// The function `id` with this body. The rest is in its signature.
     pub(crate) fn hir_fn(
         &self,
@@ -1689,666 +741,6 @@ impl Sema {
         self.completed_hir_fns.push(f);
     }
 
-    pub(crate) fn push_discarded_hir_fn(&mut self, fid: FnId, span: Span) {
-        let sig = &self.fn_sigs[fid.0 as usize];
-        let mut params = Vec::with_capacity(sig.params.len());
-        let mut locals = Vec::with_capacity(sig.params.len());
-        for (i, &pty) in sig.params.iter().enumerate() {
-            let lid = LocalId(i as u32);
-            params.push(lid);
-            locals.push(HirLocal {
-                id: lid,
-                name: LocalName::temp("p"),
-                ty: pty,
-                is_mut: false,
-                is_param: true,
-                lives: Lives::Block,
-                span,
-            });
-        }
-        self.add_body(
-            fid,
-            params,
-            locals,
-            HirBlock {
-                stmts: Vec::new(),
-                tail: Some(Box::new(HirExpr {
-                    kind: HirExprKind::Panic(Box::new(HirPanic {
-                        fmt: Some(format!(
-                            "unreachable discarded mono fn: {} (id={})",
-                            sig.head.name, fid.0
-                        )),
-                        args: Vec::new(),
-                    })),
-                    ty: TY_NEVER,
-                    span,
-                })),
-                ty: TY_NEVER,
-                span,
-            },
-            span,
-        );
-    }
-
-    pub(crate) fn discard_mono_worklist_from(&mut self, wl_snap: usize) {
-        if self.mono_worklist.len() <= wl_snap {
-            return;
-        }
-        let dropped: Vec<PendingFn> = self.mono_worklist.drain(wl_snap..).collect();
-        let dropped_ids: alloc::collections::BTreeSet<FnId> =
-            dropped.iter().map(|pf| pf.fn_id).collect();
-        self.mono_fns.retain(|_, fid| !dropped_ids.contains(fid));
-        self.drop_glue_cache
-            .retain(|_, fid| !dropped_ids.contains(fid));
-        self.ctor_fn_cache
-            .retain(|_, fid| !dropped_ids.contains(fid));
-        self.fn_ptr_vtable_shims
-            .retain(|_, fid| !dropped_ids.contains(fid));
-        self.local_trait_impl_methods
-            .retain(|_, fid| !dropped_ids.contains(fid));
-        for fid in &dropped_ids {
-            self.pending_rpit_fns.remove(fid);
-        }
-        let vtables = &self.vtables;
-        self.vtable_cache.retain(|_, vid| {
-            let Some(vt) = vtables.get(vid.0 as usize) else {
-                return false;
-            };
-            let drop_bad = vt.drop_fn.is_some_and(|f| dropped_ids.contains(&f));
-            let method_bad = vt
-                .methods
-                .iter()
-                .any(|m| m.is_some_and(|f| dropped_ids.contains(&f)));
-            !drop_bad && !method_bad
-        });
-        for pf in dropped {
-            self.discarded_pending_fns.insert(pf.fn_id, pf);
-        }
-    }
-
-    pub(crate) fn flush_discarded_pending_fns(&mut self) {
-        let remaining = core::mem::take(&mut self.discarded_pending_fns);
-        for (_, pf) in remaining {
-            self.push_discarded_hir_fn(pf.fn_id, pf.decl.span);
-        }
-    }
-
-    /// Re-enqueue any previously discarded monomorphized functions that are
-    /// transitively reachable from the surviving pass-2 HIR of a rechecked
-    /// block (for example via closures or async futures reused across passes).
-    pub(crate) fn resurrect_discarded_fns_in_block(
-        &mut self,
-        stmts: &[HirStmt],
-        tail: Option<&HirExpr>,
-    ) {
-        let _ = self.resurrect_discarded_fns_inner(Some((stmts, tail)));
-    }
-
-    /// Re-enqueue any previously discarded monomorphized functions that remain
-    /// transitively reachable from completed HIR functions, globals, vtables,
-    /// or closures before flushing genuinely unreachable discards.
-    pub(crate) fn resurrect_all_reachable_discarded_fns(&mut self) -> bool {
-        self.resurrect_discarded_fns_inner(None)
-    }
-
-    fn resurrect_discarded_fns_inner(
-        &mut self,
-        block: Option<(&[HirStmt], Option<&HirExpr>)>,
-    ) -> bool {
-        if self.discarded_pending_fns.is_empty()
-            && self.pending_rpit_fns.is_empty()
-            && self.constants.closures.is_empty()
-        {
-            return false;
-        }
-        let reach = self.compute_sema_reachability(block, true, &[]);
-        self.apply_resurrected(reach.resurrected, reach.rpits)
-    }
-
-    fn apply_resurrected(&mut self, to_resurrect: Vec<FnId>, rpit_to_check: Vec<FnId>) -> bool {
-        let mut any = !to_resurrect.is_empty();
-        for fid in to_resurrect {
-            if let Some(pf) = self.discarded_pending_fns.remove(&fid) {
-                self.mono_worklist.push_back(pf);
-            } else if let Err(e) = self.lower_waiting_closures(fid) {
-                self.errors.push(e);
-            }
-        }
-        for fid in rpit_to_check {
-            if self.pending_rpit_fns.contains_key(&fid) {
-                any = true;
-                if let Err(e) = self.ensure_rpit_fn_checked(fid) {
-                    self.pending_rpit_fns.remove(&fid);
-                    self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
-                    self.errors.push(e);
-                }
-            }
-        }
-        any
-    }
-
-    fn drain_mono_worklist_for_prune(&mut self) -> bool {
-        let mut ran = false;
-        while let Some(pf) = self.mono_worklist.pop_front() {
-            ran = true;
-            self.check_pending_fn(pf);
-        }
-        ran
-    }
-
-    fn prune_pre_drop_unreachable(&mut self) -> Result<(), RustError> {
-        let is_lib = self.entry_fn.is_none()
-            && !self.config.test_mode
-            && !self.config.freestanding
-            && self.panic_handler.is_none();
-        if is_lib {
-            return Ok(());
-        }
-        let mut extra_roots: Vec<FnId> = self.checks.values().copied().collect();
-        if let Some(core_mid) = self.core_mod_id
-            && let Some(&panic_mid) = self.modules[core_mid].submodules.get("panic")
-        {
-            if let Some(&loc_ty) = self.modules[panic_mid].types.get("Location")
-                && let Some(cf) = self.get_inherent_method(loc_ty, "caller")
-            {
-                extra_roots.push(cf);
-            }
-            if let Some(&sf) = self.modules[panic_mid].fns.get("$badc_caller_loc_swap") {
-                extra_roots.push(sf);
-            }
-            if let Some(&gf) = self.modules[panic_mid].fns.get("$badc_caller_loc_get") {
-                extra_roots.push(gf);
-            }
-        }
-        let mut processed_drop_tys = vec![false; self.types.len()];
-        let final_reach = loop {
-            let reach = self.compute_sema_reachability(None, false, &extra_roots);
-            let mut progress = self.apply_resurrected(reach.resurrected, reach.rpits);
-            if self.drain_mono_worklist_for_prune() {
-                progress = true;
-            }
-            if processed_drop_tys.len() < self.types.len() {
-                processed_drop_tys.resize(self.types.len(), false);
-            }
-            let pre_extra = extra_roots.len();
-            for (ty_idx, &is_reached) in reach.visited_tys.iter().enumerate() {
-                if !is_reached || processed_drop_tys[ty_idx] {
-                    continue;
-                }
-                processed_drop_tys[ty_idx] = true;
-                let tid = TypeId(ty_idx as u32);
-                if self.type_needs_drop(tid)
-                    && let Some(df) = self.get_or_create_drop_glue(tid, Span::DUMMY)?
-                {
-                    extra_roots.push(df);
-                }
-            }
-            if extra_roots.len() > pre_extra {
-                progress = true;
-            }
-            if self.drain_mono_worklist_for_prune() {
-                progress = true;
-            }
-            if !self.errors.is_empty() || !progress {
-                break (
-                    reach.visited_fns,
-                    reach.visited_vtables,
-                    reach.visited_globals,
-                );
-            }
-        };
-        if !self.errors.is_empty() {
-            return Ok(());
-        }
-        let (visited_fns, visited_vtables, visited_globals) = final_reach;
-        let total_fns = self.completed_hir_fns.len();
-        let mut kept_fns = 0usize;
-        let is_visited = |f: &HirFn| visited_fns.get(f.id.0 as usize) == Some(&true);
-        if crate::rust::next() {
-            // A constant that is evaluated again can call one of them, which is lowered again.
-            self.completed_hir_fns.retain(is_visited);
-            kept_fns = self.completed_hir_fns.len();
-        } else {
-            for hf in self.completed_hir_fns.iter_mut() {
-                if is_visited(hf) {
-                    kept_fns += 1;
-                } else {
-                    hf.body.stmts = Vec::new();
-                    hf.body.tail = None;
-                    hf.locals = Vec::new();
-                    hf.async_meta = None;
-                }
-            }
-        }
-        // A constant that is evaluated again can read data that only constants use.
-        let is_read = self.has_late_constants();
-        for (gid, g) in self.globals.iter_mut().enumerate().filter(|_| !is_read) {
-            if !visited_globals.get(gid).copied().unwrap_or(false)
-                && let Some(init) = g.init_mut()
-            {
-                *init = HirGlobalInit::Missing;
-            }
-        }
-        let total_vts = self.vtables.len();
-        let kept_vts = visited_vtables.iter().filter(|&&b| b).count();
-        self.pruned_vtables_keep = Some(visited_vtables);
-        self.clear_lookup_caches();
-        maybe_trim_heap();
-        #[cfg(feature = "std")]
-        if let Some(t0) = self.stats_start {
-            std::eprintln!(
-                "rust-sema-phase: pre_drop_prune t={:.1}ms rss={}MiB kept_fns={kept_fns}/{total_fns} kept_vts={kept_vts}/{total_vts}",
-                t0.elapsed().as_secs_f64() * 1000.0,
-                current_rss_mib(),
-            );
-        }
-        #[cfg(not(feature = "std"))]
-        let _ = (kept_fns, total_fns, kept_vts, total_vts);
-        Ok(())
-    }
-
-    fn compute_sema_reachability(
-        &mut self,
-        block: Option<(&[HirStmt], Option<&HirExpr>)>,
-        include_all_completed: bool,
-        extra_fn_roots: &[FnId],
-    ) -> SemaReachResult {
-        let future_tid = self.core_future_trait_id();
-        let drop_tid = self.drop_trait_id();
-
-        struct Resurrector<'a> {
-            sema: &'a Sema,
-            future_tid: Option<TraitId>,
-            drop_tid: Option<TraitId>,
-            visited_tys: Vec<bool>,
-            visited_vtables: Vec<bool>,
-            visited_globals: Vec<bool>,
-            visited_fns: Vec<bool>,
-            fn_queue: VecDeque<FnId>,
-        }
-
-        impl<'a> Resurrector<'a> {
-            #[inline]
-            fn mark(bits: &mut Vec<bool>, idx: usize) -> bool {
-                if idx >= bits.len() {
-                    bits.resize(idx + 1, false);
-                }
-                if bits[idx] {
-                    false
-                } else {
-                    bits[idx] = true;
-                    true
-                }
-            }
-
-            fn enqueue_fn(&mut self, fid: FnId) {
-                if Self::mark(&mut self.visited_fns, fid.0 as usize) {
-                    self.fn_queue.push_back(fid);
-                }
-            }
-
-            fn visit_type(&mut self, ty: TypeId) {
-                if !Self::mark(&mut self.visited_tys, ty.0 as usize) {
-                    return;
-                }
-                if let Some(cinfo) = self.sema.closures.get(&ty) {
-                    self.enqueue_fn(cinfo.call_fn);
-                    if let Some(p) = cinfo.plain_fn {
-                        self.enqueue_fn(p);
-                    }
-                }
-                if self.sema.async_futures.contains_key(&ty) {
-                    if let Some(ftid) = self.future_tid
-                        && let Some(&fid) = self.sema.local_trait_impl_methods.get(&(
-                            ty,
-                            ftid,
-                            String::from("poll"),
-                        ))
-                    {
-                        self.enqueue_fn(fid);
-                    }
-                    if let Some(dtid) = self.drop_tid
-                        && let Some(&fid) = self.sema.local_trait_impl_methods.get(&(
-                            ty,
-                            dtid,
-                            String::from("drop"),
-                        ))
-                    {
-                        self.enqueue_fn(fid);
-                    }
-                }
-                match self.sema.types.get(ty) {
-                    TypeKind::Ref { inner, .. }
-                    | TypeKind::Ptr { inner, .. }
-                    | TypeKind::Slice(inner)
-                    | TypeKind::Array { elem: inner, .. } => {
-                        let inner = *inner;
-                        self.visit_type(inner);
-                    }
-                    TypeKind::Tuple(tup) => {
-                        let elems = tup.elems.clone();
-                        for e in elems {
-                            self.visit_type(e);
-                        }
-                    }
-                    TypeKind::Struct(st) => {
-                        let fields: Vec<TypeId> = st.fields.iter().map(|f| f.ty).collect();
-                        for fty in fields {
-                            self.visit_type(fty);
-                        }
-                    }
-                    TypeKind::Union(un) => {
-                        let fields: Vec<TypeId> = un.fields.iter().map(|f| f.ty).collect();
-                        for fty in fields {
-                            self.visit_type(fty);
-                        }
-                    }
-                    TypeKind::Enum(en) => {
-                        let fields: Vec<TypeId> = en
-                            .variants
-                            .iter()
-                            .flat_map(|v| v.fields.iter().map(|f| f.ty))
-                            .collect();
-                        for fty in fields {
-                            self.visit_type(fty);
-                        }
-                    }
-                    TypeKind::FnPtr(fp) => {
-                        let params = fp.params.clone();
-                        let ret = fp.ret;
-                        for p in params {
-                            self.visit_type(p);
-                        }
-                        self.visit_type(ret);
-                    }
-                    _ => {}
-                }
-            }
-
-            fn visit_vtable(&mut self, vid: VtableId) {
-                if !Self::mark(&mut self.visited_vtables, vid.0 as usize) {
-                    return;
-                }
-                if let Some(&cty) = self.sema.vtable_concrete_tys.get(vid.0 as usize) {
-                    self.visit_type(cty);
-                }
-                if let Some(vt) = self.sema.vtables.get(vid.0 as usize) {
-                    if let Some(df) = vt.drop_fn {
-                        self.enqueue_fn(df);
-                    }
-                    for &m in &vt.methods {
-                        if let Some(mf) = m {
-                            self.enqueue_fn(mf);
-                        }
-                    }
-                    for &sv in &vt.super_vtables {
-                        if let Some(svid) = sv {
-                            self.visit_vtable(svid);
-                        }
-                    }
-                }
-            }
-
-            fn visit_relocs(&mut self, relocs: &[HirReloc]) {
-                for r in relocs {
-                    match r {
-                        HirReloc::Fn { target, .. } => self.enqueue_fn(*target),
-                        HirReloc::Vtable { target, .. } => self.visit_vtable(*target),
-                        HirReloc::Global { target, .. } => self.visit_global(*target),
-                        HirReloc::Bytes { sub_relocs, .. } => self.visit_relocs(sub_relocs),
-                        HirReloc::ExternFn { .. } => {}
-                    }
-                }
-            }
-
-            fn visit_global(&mut self, gid: GlobalId) {
-                if !Self::mark(&mut self.visited_globals, gid.0 as usize) {
-                    return;
-                }
-                if let Some(g) = self.sema.globals.get(gid.0 as usize) {
-                    self.visit_type(g.ty);
-                    if let Some(HirGlobalInit::Bytes { relocs, .. }) = g.init() {
-                        self.visit_relocs(relocs);
-                    }
-                }
-            }
-
-            fn visit_pat(&mut self, pat: &HirPat) {
-                pat.walk(&mut |p| {
-                    self.visit_type(p.ty);
-                    if let HirPatKind::Overloaded { deref, .. } = p.kind {
-                        self.enqueue_fn(deref);
-                    }
-                });
-            }
-
-            fn visit_part(&mut self, part: HirPart<'_>) {
-                match part {
-                    HirPart::Expr(e) => self.visit_expr(e),
-                    HirPart::Block(b) => self.visit_block(b),
-                    HirPart::Pat(p) => self.visit_pat(p),
-                }
-            }
-
-            fn visit_block(&mut self, blk: &HirBlock) {
-                self.visit_type(blk.ty);
-                blk.each_part(&mut |part| self.visit_part(part));
-            }
-
-            fn visit_expr(&mut self, expr: &HirExpr) {
-                self.visit_type(expr.ty);
-                match &expr.kind {
-                    HirExprKind::SizeOf(t) | HirExprKind::AlignOf(t) => self.visit_type(*t),
-                    HirExprKind::Global(gid) => self.visit_global(*gid),
-                    HirExprKind::FnRef(fid) => self.enqueue_fn(*fid),
-                    HirExprKind::ConstBytes(cb) => self.visit_relocs(&cb.relocs),
-                    HirExprKind::CallDirect { callee, .. } => self.enqueue_fn(*callee),
-                    HirExprKind::UnsizeToDyn { vtable, .. } => self.visit_vtable(*vtable),
-                    HirExprKind::DynMethodCall(dmc) => {
-                        self.visit_type(dmc.self_param_ty);
-                        dmc.param_tys.iter().for_each(|&t| self.visit_type(t));
-                        self.visit_type(dmc.ret_ty);
-                    }
-                    HirExprKind::AtomicOp(ao) => self.visit_type(ao.elem_ty),
-                    HirExprKind::Await(aw) => {
-                        self.visit_type(aw.fut_ty);
-                        self.visit_type(aw.poll_ret_ty);
-                        aw.poll_fn.into_iter().for_each(|f| self.enqueue_fn(f));
-                    }
-                    HirExprKind::NakedAsm(na) => {
-                        na.sym_fns.iter().for_each(|&f| self.enqueue_fn(f));
-                        na.sym_globals.iter().for_each(|&g| self.visit_global(g));
-                    }
-                    HirExprKind::InlineAsm(asm) => {
-                        for op in &asm.operands {
-                            if let HirAsmOperand::Out { ty, .. } | HirAsmOperand::InOut { ty, .. } =
-                                op
-                            {
-                                self.visit_type(*ty);
-                            }
-                        }
-                        asm.sym_fns.iter().for_each(|&f| self.enqueue_fn(f));
-                        asm.sym_globals.iter().for_each(|&g| self.visit_global(g));
-                    }
-                    _ => {}
-                }
-                expr.each_part(&mut |part| self.visit_part(part));
-            }
-        }
-
-        let mut hir_by_id: HashMap<FnId, usize> =
-            HashMap::with_capacity(self.completed_hir_fns.len());
-        for (idx, hf) in self.completed_hir_fns.iter().enumerate() {
-            hir_by_id.insert(hf.id, idx);
-        }
-
-        {
-            let in_primary = |span: Span| self.sources.origin(span) == Origin::Own;
-            let mut r = Resurrector {
-                sema: self,
-                future_tid,
-                drop_tid,
-                visited_tys: vec![false; self.types.len()],
-                visited_vtables: vec![false; self.vtables.len()],
-                visited_globals: vec![false; self.globals.len()],
-                visited_fns: vec![false; self.fn_sigs.len()],
-                fn_queue: VecDeque::new(),
-            };
-            if let Some((stmts, tail)) = block {
-                for s in stmts {
-                    s.each_part(&mut |part| r.visit_part(part));
-                }
-                tail.into_iter().for_each(|e| r.visit_expr(e));
-            } else {
-                if include_all_completed {
-                    for hf in self.completed_hir_fns.iter() {
-                        if !hf.locals.is_empty()
-                            || !hf.body.stmts.is_empty()
-                            || hf.body.tail.is_some()
-                        {
-                            r.enqueue_fn(hf.id);
-                        }
-                    }
-                } else {
-                    for hf in self.completed_hir_fns.iter() {
-                        let is_builtin = || self.sources.origin(hf.span) == Origin::Library;
-                        if hf.head.link_name.is_exported() || is_builtin() {
-                            r.enqueue_fn(hf.id);
-                        }
-                    }
-                }
-                for &fid in extra_fn_roots {
-                    r.enqueue_fn(fid);
-                }
-                if let Some(ef) = self.entry_fn {
-                    r.enqueue_fn(ef);
-                }
-                if let Some(ph) = self.panic_handler {
-                    r.enqueue_fn(ph);
-                }
-                if include_all_completed || self.config.test_mode {
-                    for t in &self.tests {
-                        r.enqueue_fn(t.fn_id);
-                    }
-                }
-                if let Some(ga) = self.global_allocator {
-                    r.visit_global(ga.global);
-                    r.enqueue_fn(ga.alloc_fn);
-                    r.enqueue_fn(ga.dealloc_fn);
-                }
-                for ga in &self.file_asm {
-                    for &fid in &ga.sym_fns {
-                        r.enqueue_fn(fid);
-                    }
-                    for &gid in &ga.sym_globals {
-                        r.visit_global(gid);
-                    }
-                }
-                for (gid, g) in self.globals.iter().enumerate() {
-                    if g.is_root() || (include_all_completed && in_primary(g.span)) {
-                        r.visit_global(GlobalId(gid as u32));
-                    }
-                }
-            }
-            let mut resurrected = Vec::new();
-            let mut rpits = Vec::new();
-            while let Some(fid) = r.fn_queue.pop_front() {
-                if self.discarded_pending_fns.contains_key(&fid)
-                    || self.constants.closures.contains_key(&fid)
-                {
-                    resurrected.push(fid);
-                } else if self.pending_rpit_fns.contains_key(&fid) {
-                    rpits.push(fid);
-                } else if let Some(&idx) = hir_by_id.get(&fid) {
-                    let hf = &self.completed_hir_fns[idx];
-                    r.visit_type(hf.ret);
-                    for &(_, pty) in &hf.params {
-                        r.visit_type(pty);
-                    }
-                    for loc in &hf.locals {
-                        r.visit_type(loc.ty);
-                    }
-                    if let Some(am) = &hf.async_meta {
-                        r.enqueue_fn(am.drop_fn);
-                        r.visit_type(am.state_ty);
-                        r.visit_type(am.poll_enum_ty);
-                        r.visit_type(am.output_ty);
-                        for ap in &am.await_points {
-                            r.visit_type(ap.fut_ty);
-                            if let Some(df) = ap.drop_fn {
-                                r.enqueue_fn(df);
-                            }
-                        }
-                    }
-                    r.visit_block(&hf.body);
-                }
-            }
-            SemaReachResult {
-                visited_fns: r.visited_fns,
-                visited_tys: r.visited_tys,
-                visited_vtables: r.visited_vtables,
-                visited_globals: r.visited_globals,
-                resurrected,
-                rpits,
-            }
-        }
-    }
-
-    /// Checks the body of `pf` and records the function or its error.
-    pub(crate) fn check_pending_fn(&mut self, pf: PendingFn) {
-        match self.check_fn_instance(pf) {
-            Ok(hf) => self.completed_hir_fns.push(hf),
-            Err(e) => self.errors.push(e),
-        }
-    }
-
-    /// Checks the body of `pf` under its substitution. An error names the instance.
-    pub(crate) fn check_fn_instance(&mut self, pf: PendingFn) -> Result<HirFn, RustError> {
-        let span = pf.decl.span;
-        let instance = pf.subst.clone().map(|s| (pf.decl.name.clone(), s));
-        let checked = if let Some(key) = &pf.instance {
-            self.lower_fn(pf.fn_id, key)
-        } else {
-            if let Some((_, s)) = &instance {
-                self.push_subst(s.clone());
-            }
-            let checked = self.check_fn_body(pf);
-            if instance.is_some() {
-                self.pop_subst();
-            }
-            checked
-        };
-        checked.map_err(|e| {
-            let mut e = e.or_at(span);
-            if let Some((name, s)) = &instance {
-                self.attach_mono_err_ctx(&mut e, name, s);
-            }
-            e
-        })
-    }
-
-    /// Names the instance of `fn_name` in which `e` was found: the closure among its type
-    /// arguments by place, or else all of them.
-    fn attach_mono_err_ctx(&self, e: &mut RustError, fn_name: &str, subst: &SubstEnv) {
-        let closure = subst.types.values().find_map(|ty| {
-            let call_fn = self.closures.get(ty)?.call_fn;
-            self.completed_hir_fns.iter().find(|h| h.id == call_fn)
-        });
-        let ctx = match closure {
-            Some(hf) => {
-                let place = self.sources.place(hf.span).unwrap_or_default();
-                format!(" (in `{fn_name}` via {place})")
-            }
-            None if subst.types.is_empty() => return,
-            None => {
-                let args = subst.types.iter();
-                let args = args.map(|(k, &ty)| format!("{k}={}", self.types.type_name(ty)));
-                format!(" (in `{fn_name}`<{}>)", args.collect::<Vec<_>>().join(", "))
-            }
-        };
-        e.message.push_str(&ctx);
-    }
-
     fn load_builtin_core(&mut self) {
         let core_mod = self.modules.len();
         self.modules.push(ModuleScope {
@@ -2367,168 +759,11 @@ impl Sema {
             }
             Err(errors) => self.errors.extend(errors),
         }
-        self.prelude_mod_id = self.modules[core_mod].submodules.get("prelude").copied();
-        if !self.extern_crates.contains_key("proc_macro")
-            && let Some(&pm_mod) = self.modules[core_mod].submodules.get("proc_macro")
-        {
-            self.extern_crates
-                .insert(String::from("proc_macro"), pm_mod);
+        self.prelude_mod_id = self.own_module(core_mod, "prelude");
+        if let Some(m) = self.own_module(core_mod, "proc_macro") {
+            let name = String::from("proc_macro");
+            self.extern_crates.entry(name).or_insert(m);
         }
-        self.populate_core_ids();
-    }
-
-    fn populate_core_ids(&mut self) {
-        let Some(cm) = self.core_mod_id else {
-            return;
-        };
-        let lookup_trait = |submod: &str, name: &str| -> Option<TraitId> {
-            if super::next() {
-                return match self.library_name(submod, name)? {
-                    scope::TypeName::Trait(id) => Some(id),
-                    _ => None,
-                };
-            }
-            let &sm = self.modules[cm].submodules.get(submod)?;
-            self.modules[sm].traits.get(name).copied()
-        };
-        self.core_ids = CoreIds {
-            string_ty: self.modules[cm]
-                .submodules
-                .get("string")
-                .and_then(|&sm| self.modules[sm].types.get("String").copied()),
-            vec_gid: self.modules[cm]
-                .submodules
-                .get("vec")
-                .and_then(|&vm| self.modules[vm].generic_types.get("Vec").copied()),
-            option_gid: self.modules[cm]
-                .submodules
-                .get("option")
-                .and_then(|&om| self.modules[om].generic_types.get("Option").copied()),
-            result_gid: self.modules[cm]
-                .submodules
-                .get("result")
-                .and_then(|&rm| self.modules[rm].generic_types.get("Result").copied()),
-            borrow: lookup_trait("borrow", "Borrow"),
-            borrow_mut: lookup_trait("borrow", "BorrowMut"),
-            clone: lookup_trait("clone", "Clone"),
-            partial_eq: lookup_trait("cmp", "PartialEq"),
-            from: lookup_trait("convert", "From"),
-            into: lookup_trait("convert", "Into"),
-            try_from: lookup_trait("convert", "TryFrom"),
-            try_into: lookup_trait("convert", "TryInto"),
-            as_ref: lookup_trait("convert", "AsRef"),
-            as_mut: lookup_trait("convert", "AsMut"),
-            default: lookup_trait("default", "Default"),
-            debug: lookup_trait("fmt", "Debug"),
-            pointer: lookup_trait("fmt", "Pointer"),
-            future: lookup_trait("future", "Future"),
-            into_future: lookup_trait("future", "IntoFuture"),
-            io_write: lookup_trait("io", "Write"),
-            extend: lookup_trait("iter", "Extend"),
-            from_iterator: lookup_trait("iter", "FromIterator"),
-            into_iterator: lookup_trait("iter", "IntoIterator"),
-            iterator: lookup_trait("iter", "Iterator"),
-            deref: lookup_trait("ops", "Deref"),
-            deref_mut: lookup_trait("ops", "DerefMut"),
-            fn_trait: lookup_trait("ops", "Fn"),
-            fn_mut: lookup_trait("ops", "FnMut"),
-            fn_once: lookup_trait("ops", "FnOnce"),
-            index: lookup_trait("ops", "Index"),
-            index_mut: lookup_trait("ops", "IndexMut"),
-            from_str: lookup_trait("str", "FromStr"),
-        };
-    }
-
-    fn clear_lookup_caches(&mut self) {
-        self.trait_impl_method_cache.1 = HashMap::new();
-        self.generic_impl_method_cache.1 = HashMap::new();
-        self.type_impls_trait_cache.1 = HashMap::new();
-        self.type_impls_trait_cache_noargs.1 = HashMap::new();
-        self.assoc_type_cache.1 = HashMap::new();
-        self.assoc_const_cache = BTreeMap::new();
-        self.generic_impl_const_cache = HashMap::new();
-    }
-
-    fn release_sema_tables(&mut self) {
-        self.clear_lookup_caches();
-        self.modules = Vec::new();
-        self.fn_sigs = Vec::new();
-        self.inherent_methods = HashMap::new();
-        self.inherent_methods_by_name = HashMap::new();
-        self.inherent_consts = HashMap::new();
-        self.inherent_consts_by_gid = HashMap::new();
-        self.traits = Vec::new();
-        self.traits_by_method_name = HashMap::new();
-        self.traits_by_const_name = HashMap::new();
-        self.trait_impls = Vec::new();
-        self.trait_impl_method_index = HashMap::new();
-        self.trait_impl_concrete_methods = HashMap::new();
-        self.trait_impl_method_by_head = HashMap::new();
-        self.trait_impl_by_generic_target = HashMap::new();
-        self.trait_impl_const_index = HashMap::new();
-        self.trait_impl_const_by_head = HashMap::new();
-        self.trait_impl_assoc_type_index = HashMap::new();
-        self.trait_impl_assoc_by_head = HashMap::new();
-        self.trait_impls_by_trait = HashMap::new();
-        self.trait_impls_by_trait_head = HashMap::new();
-        self.trait_concrete_impls_by_shape = HashMap::new();
-        self.trait_fn_bound_blanket_impls = HashMap::new();
-        self.trait_fn_bound_blanket_by_method = HashMap::new();
-        self.generic_types = Vec::new();
-        self.generic_fns = Vec::new();
-        self.generic_impls = Vec::new();
-        self.generic_impl_method_index = HashMap::new();
-        self.generic_impl_by_gid_method = HashMap::new();
-        self.generic_impls_by_gid = HashMap::new();
-        self.generic_impl_const_index = HashMap::new();
-        self.mono_types = HashMap::new();
-        self.mono_type_origin = HashMap::new();
-        self.mono_fns = HashMap::new();
-        self.closures = BTreeMap::new();
-        self.async_futures = BTreeMap::new();
-        self.async_cancel_drops = BTreeMap::new();
-        self.const_fns = BTreeMap::new();
-        self.const_fn_substs = BTreeMap::new();
-        self.vtable_cache = HashMap::new();
-        self.local_trait_impl_methods = HashMap::new();
-        self.needs_drop_cache = HashMap::new();
-        self.bitwise_clone_cache = HashMap::new();
-        self.drop_glue_cache = HashMap::new();
-        self.drop_glue_fn_ids = HashSet::new();
-        self.crates = HashMap::new();
-        self.extern_crates = HashMap::new();
-        self.extern_names = HashMap::new();
-        self.glob_sync_lens = HashMap::new();
-        self.track_caller_fns = BTreeSet::new();
-        self.opaque_alias_underlying = HashMap::new();
-        self.fn_ret_assoc_bounds = HashMap::new();
-        self.mono_worklist = VecDeque::new();
-        self.discarded_pending_fns = BTreeMap::new();
-        self.pending_rpit_fns = BTreeMap::new();
-        self.fn_def_zst_types = BTreeMap::new();
-        self.vtable_concrete_tys = Vec::new();
-        self.vtable_in_progress = BTreeSet::new();
-        self.fn_ptr_vtable_shims = BTreeMap::new();
-        self.ctor_fn_cache = HashMap::new();
-        self.static_vals = BTreeMap::new();
-        self.derived_partial_eq = BTreeSet::new();
-        self.tait_types = HashSet::new();
-        self.deferred_async_consts = Vec::new();
-        self.deferred_async_const_cache = BTreeMap::new();
-        self.pending_derives = Vec::new();
-        self.pending_types = BTreeSet::new();
-        self.constants = constant::Constants::default();
-        self.extern_decls = Vec::new();
-        self.pending_aliases = Vec::new();
-        self.pending_alias_names = BTreeSet::new();
-        self.pending_use_names = BTreeSet::new();
-        self.pending_consts = Vec::new();
-        self.pending_statics = Vec::new();
-        self.pending_fns = Vec::new();
-        self.pending_extern_fns = Vec::new();
-        self.pending_impls = Vec::new();
-        self.pending_uses = Vec::new();
-        self.pending_global_asms = Vec::new();
     }
 }
 
@@ -2655,10 +890,7 @@ fn parse_library(sources: &SourceMap, target: Target) -> Result<Vec<Crate>, Vec<
     let names = RefCell::new(MacroNames::new(sources)?);
     let cfg = CfgContext::for_target(target);
     let mut texts = Vec::new();
-    let names_of_texts: &[&str] = match crate::rust::next() {
-        true => &[SourceMap::CORE, SourceMap::STD],
-        false => &[SourceMap::CORE, SourceMap::ARCH, SourceMap::STD],
-    };
+    let names_of_texts: &[&str] = &[SourceMap::CORE, SourceMap::STD];
     for name in names_of_texts {
         let Some(source) = sources.named(name) else {
             continue;

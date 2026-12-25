@@ -1,5 +1,4 @@
 /// The program that `--test` makes of a crate.
-#[cfg(badc_next)]
 pub mod __testing {
     use crate::any::Any;
     use crate::fs::File;

@@ -224,13 +224,13 @@ impl Lowerer<'_> {
                 let label_id = Some(id);
                 HirExprKind::Block { label_id, block }
             }
-            ExprKind::OffsetOf { fields, .. } => {
+            ExprKind::OffsetOf { .. } => {
                 let types = Rc::clone(&self.types);
-                let of = match types.offsets.get(&expr_key(e)) {
-                    Some(&t) => self.id_of(t)?,
-                    None => return self.err(span, "the type was not checked"),
+                let Some((ty, path)) = types.offsets.get(&expr_key(e)) else {
+                    return self.err(span, "the type was not checked");
                 };
-                HirExprKind::IntLit(i128::from(self.sema.offset_of(of, fields, span)?))
+                let ty = self.id_of(*ty)?;
+                HirExprKind::IntLit(i128::from(self.sema.offset_of(ty, path, span)?))
             }
             ExprKind::Index { .. } => return self.err(span, "an index is a place"),
             ExprKind::InlineAsm(a) => return self.inline_asm(a, span),
@@ -280,7 +280,7 @@ impl Lowerer<'_> {
         let (span, key) = (e.span, expr_key(e));
         let ty = self.ty_of(e)?;
         if let Some((cv, _)) = self.constant(key, span)? {
-            return Ok(self.sema.const_val_to_hir(&cv, ty, span));
+            return Ok(self.sema.const_expr(&cv, ty, span));
         }
         let kind = match types.values.get(&key) {
             Some(Value::ConstParam(i)) => match (self.args[*i as usize], self.kind(ty)) {
@@ -338,7 +338,7 @@ impl Lowerer<'_> {
             // The layouts of `async` blocks are known at run time.
             return self.block_expr(b, ty);
         }
-        Ok(self.sema.const_val_to_hir(&value, ty, span))
+        Ok(self.sema.const_expr(&value, ty, span))
     }
 
     /// The discriminant of the variant that the path `e` names, for a cast to `to`. It does not
@@ -768,7 +768,7 @@ impl Lowerer<'_> {
             let name = &self.sema.struct_fields(ty, variant)[i].name;
             return self.err(span, alloc::format!("missing the field `{name}`"));
         };
-        Ok(self.sema.const_val_to_hir(&value, field_ty, span))
+        Ok(self.sema.const_expr(&value, field_ty, span))
     }
 
     /// The pattern of the variant `name` of the enum `ty`.

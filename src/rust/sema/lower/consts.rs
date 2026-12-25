@@ -1,8 +1,8 @@
 //! The values of constants in the functions that use them.
 
-use super::super::const_eval::ConstVal;
 use super::super::constant::Constant;
 use super::super::typeck::body::Value;
+use super::super::value::ConstVal;
 use super::*;
 
 impl Lowerer<'_> {
@@ -24,6 +24,6 @@ impl Lowerer<'_> {
             return Ok(Some((value, ty)));
         }
         let id = self.sema.defer_constant((*def, args), &value, ty, span);
-        Ok(Some((ConstVal::DeferredGlobal(id), ty)))
+        Ok(Some((ConstVal::Late(id), ty)))
     }
 }

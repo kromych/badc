@@ -1,5 +1,4 @@
 /// Written by scripts/gen_unicode_tables.rs. Each character has six bits of a number.
-#[cfg(badc_next)]
 pub(crate) mod unicode_tables {
     pub(crate) const VERSION: (u8, u8, u8) = (18, 0, 0);
 

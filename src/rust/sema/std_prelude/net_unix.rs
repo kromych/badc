@@ -1,5 +1,5 @@
 /// The sockets of `os::unix::net`.
-#[cfg(all(badc_next, unix))]
+#[cfg(unix)]
 pub mod __unix_net {
     use crate::ffi::{OsStr, c_int};
     use crate::fmt;

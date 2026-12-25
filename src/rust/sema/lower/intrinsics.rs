@@ -48,7 +48,7 @@ impl Lowerer<'_> {
             "size_of" => HirExprKind::SizeOf(ty),
             "align_of" => HirExprKind::AlignOf(ty),
             "needs_drop" => HirExprKind::BoolLit(self.sema.type_needs_drop(ty)),
-            "__is_bitwise_clone" => HirExprKind::BoolLit(self.sema.type_is_bitwise_clone(ty)),
+            "__clones_trivially" => HirExprKind::BoolLit(self.sema.clones_trivially(ty)),
             "type_name" => HirExprKind::StrLit(types.type_name(ty)),
             "type_id" => {
                 let id = hir(HirExprKind::IntLit(i128::from(ty.0)), TY_U64, span);

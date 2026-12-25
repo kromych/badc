@@ -63,7 +63,6 @@ impl Sema {
                 }
                 TraitItem::Fn(f) => (f.name.clone(), f.span),
             },
-            Def::Builtin(class, _) => (alloc::format!("{class:?}"), Span::DUMMY),
             Def::Ctor(..) => (String::from("constructor"), Span::DUMMY),
             Def::Extern(_) | Def::Free(_) => (String::new(), Span::DUMMY),
         }

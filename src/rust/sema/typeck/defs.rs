@@ -8,7 +8,6 @@ use alloc::vec::Vec;
 
 use hashbrown::HashMap;
 
-use super::super::builtin_methods::BuiltinClass;
 use super::super::constant::{ConstId, Queries};
 use super::super::generics::{
     GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg,
@@ -44,8 +43,6 @@ pub(crate) enum Def {
     ImplItem(usize, u32),
     /// One that a trait declares.
     Trait(TraitId, u32),
-    /// A method of a primitive type that the compiler implements.
-    Builtin(BuiltinClass, u32),
     /// The constructor of a struct or of the variant with this index.
     Ctor(AdtId, u32),
 }
@@ -405,10 +402,7 @@ impl Sema {
             TyKind::Adt(AdtId::Plain(id), _) => id,
             TyKind::Adt(AdtId::Generic(gid), args) => {
                 let args = self.mono_args_of(&args)?;
-                match crate::rust::next() {
-                    true => self.adt_instance(gid, args)?,
-                    false => self.instantiate_generic_type_mono(gid, args, Span::DUMMY)?,
-                }
+                self.adt_instance(gid, args)?
             }
             TyKind::FnDef(..) | TyKind::Closure(..) | TyKind::Coroutine(..)
                 if !self
@@ -608,14 +602,6 @@ impl Sema {
                     TraitItem::Const { ty, .. } => self.value_info(&tr.scope, ty),
                     TraitItem::Type { .. } => Err(no_item()),
                 }
-            }
-            Def::Builtin(class, item) => {
-                let (decl, mod_id) = (self.builtin_decl(class), self.core_mod_id.unwrap_or(0));
-                let scope = self.trait_scope(&decl, mod_id, None)?;
-                let TraitItem::Fn(f) = &decl.items[item as usize] else {
-                    return Err(no_item());
-                };
-                self.decl_info(id, f, &scope, mod_id)
             }
             Def::Ctor(adt, variant) => {
                 let info = self.adt_info(adt)?;
@@ -1157,10 +1143,7 @@ impl Sema {
             },
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;
-        if matches!(
-            decl.kind,
-            GenericTypeKind::Alias(_) | GenericTypeKind::OpaqueAlias(_)
-        ) {
+        if matches!(decl.kind, GenericTypeKind::Alias(_)) {
             return Ok(scope);
         }
         let mut scope = Scope::clone(&*scope);

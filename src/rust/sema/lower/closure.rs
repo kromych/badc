@@ -43,9 +43,7 @@ impl Sema {
             return Ok(());
         }
         let f = self.fn_instance(owner, args)?;
-        if let Some(pf) = self.discarded_pending_fns.remove(&f) {
-            self.mono_worklist.push_back(pf);
-        }
+        self.requests.use_function(f);
         Ok(())
     }
 
@@ -158,7 +156,6 @@ impl Sema {
         let drop_fn = FnId(self.fn_sigs.len() as u32);
         let drop_name = alloc::format!("{name}::drop");
         self.fn_sigs.push(FnSig {
-            self_param: Some((true, true)),
             ..FnSig::internal(&drop_name, alloc::vec![this], TY_UNIT)
         });
         self.defs.instances.closures.insert(ty, f);
@@ -174,25 +171,11 @@ impl Sema {
         let dropped = self.hir_fn(drop_fn, alloc::vec![p], locals.0, body, Span::DUMMY);
         self.completed_hir_fns.push(dropped);
         let info = AsyncFutureInfo {
-            output_ty: output,
-            origin: Span::DUMMY,
+            poll: f,
+            drop: drop_fn,
         };
         self.async_futures.insert(state, info);
-        for (t, name, f) in [
-            (self.core_future_trait_id(), "poll", f),
-            (self.drop_trait_id(), "drop", drop_fn),
-        ] {
-            if let Some(t) = t {
-                let key = (state, t, String::from(name));
-                self.local_trait_impl_methods.insert(key, f);
-            }
-        }
         self.needs_drop_cache.insert(state, true);
-        // What was found for the type before it had these functions.
-        self.type_impls_trait_cache.1.retain(|k, _| k.0 != state);
-        let caches = &mut self.type_impls_trait_cache_noargs.1;
-        caches.retain(|k, _| k.0 != state);
-        self.assoc_type_cache.1.retain(|k, _| k.0 != state);
         self.request_owner(id, &args)?;
         Ok(f)
     }
@@ -360,9 +343,7 @@ impl Lowerer<'_> {
             ready_variant_idx: ready,
             pending_variant_idx: pending,
             output_ty: output,
-            capture_drop_flags: Vec::new(),
-            body_drop_flags: Vec::new(),
-            unresumed: None,
+            unresumed: HirBlock::empty(span),
         });
         self.sema.completed_hir_fns.push(hf);
         Ok(unresumed(captures, state, span))

@@ -15,9 +15,7 @@ pub mod marker {
     #[diagnostic::on_unimplemented(message = "the type `{Self}` does not `#[derive(PartialEq)]`")]
     pub trait StructuralPartialEq {}
     /// The type of the discriminants of `Self`. The compiler implements it for every type.
-    #[cfg(badc_next)]
     pub use crate::ops::FnPtr;
-    #[cfg(badc_next)]
     pub trait DiscriminantKind {
         type Discriminant: crate::clone::Clone
             + Copy
@@ -37,6 +35,7 @@ pub mod marker {
     pub auto trait Unpin {}
     pub struct PhantomData<T: ?Sized>;
     impl<T: ?Sized> crate::marker::Copy for PhantomData<T> {}
+    unsafe impl<T: ?Sized> crate::clone::TrivialClone for PhantomData<T> {}
     impl<T: ?Sized> crate::clone::Clone for PhantomData<T> {
         fn clone(&self) -> PhantomData<T> { PhantomData }
     }
@@ -591,7 +590,7 @@ pub mod mem {
         false
     }
     #[rustc_intrinsic]
-    pub const fn __is_bitwise_clone<T>() -> bool {
+    pub const fn __clones_trivially<T>() -> bool {
         false
     }
     #[rustc_intrinsic]
@@ -615,50 +614,41 @@ pub mod mem {
         unsafe { crate::ptr::read_unaligned(src as *const T as *const U) }
     }
 
-    #[cfg(badc_next)]
     pub struct Discriminant<T>(<T as crate::marker::DiscriminantKind>::Discriminant);
 
-    #[cfg(badc_next)]
     impl<T> Copy for Discriminant<T> {}
-    #[cfg(badc_next)]
+    unsafe impl<T> crate::clone::TrivialClone for Discriminant<T> {}
     impl<T> Clone for Discriminant<T> {
         fn clone(&self) -> Self {
             *self
         }
     }
-    #[cfg(badc_next)]
     impl<T> PartialEq for Discriminant<T> {
         fn eq(&self, rhs: &Self) -> bool {
             self.0 == rhs.0
         }
     }
-    #[cfg(badc_next)]
     impl<T> Eq for Discriminant<T> {}
-    #[cfg(badc_next)]
     impl<T> crate::hash::Hash for Discriminant<T> {
         fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
             self.0.hash(state);
         }
     }
-    #[cfg(badc_next)]
     impl<T> crate::fmt::Debug for Discriminant<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
             f.debug_tuple("Discriminant").field(&self.0).finish()
         }
     }
 
-    #[cfg(badc_next)]
     pub const fn discriminant<T>(v: &T) -> Discriminant<T> {
         Discriminant(crate::intrinsics::discriminant_value(v))
     }
 
     /// An alignment, which is a power of two.
-    #[cfg(badc_next)]
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[repr(transparent)]
     pub struct Alignment(crate::num::NonZero<usize>);
 
-    #[cfg(badc_next)]
     impl Alignment {
         pub const MIN: Self = Alignment(crate::num::NonZero::<usize>::MIN);
 
@@ -709,13 +699,11 @@ pub mod mem {
             !(self.0.get() - 1)
         }
     }
-    #[cfg(badc_next)]
     impl crate::fmt::Debug for Alignment {
         fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
             write!(f, "{:?} (1 << {:?})", self.0, self.log2())
         }
     }
-    #[cfg(badc_next)]
     const impl TryFrom<usize> for Alignment {
         type Error = crate::num::TryFromIntError;
         fn try_from(align: usize) -> Result<Alignment, Self::Error> {
@@ -723,39 +711,26 @@ pub mod mem {
             Self::new(align).ok_or(crate::num::TryFromIntError(kind))
         }
     }
-    #[cfg(badc_next)]
     const impl TryFrom<crate::num::NonZero<usize>> for Alignment {
         type Error = crate::num::TryFromIntError;
         fn try_from(align: crate::num::NonZero<usize>) -> Result<Alignment, Self::Error> {
             align.get().try_into()
         }
     }
-    #[cfg(badc_next)]
     const impl From<Alignment> for crate::num::NonZero<usize> {
         fn from(align: Alignment) -> Self {
             align.0
         }
     }
-    #[cfg(badc_next)]
     const impl From<Alignment> for usize {
         fn from(align: Alignment) -> usize {
             align.0.get()
         }
     }
-    #[cfg(badc_next)]
     const impl Default for Alignment {
         fn default() -> Alignment {
             Alignment::MIN
         }
-    }
-
-    #[cfg(not(badc_next))]
-    #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
-    pub struct Discriminant<T>(pub u64, pub crate::marker::PhantomData<T>);
-
-    #[cfg(not(badc_next))]
-    pub const fn discriminant<T>(v: &T) -> Discriminant<T> {
-        Discriminant(crate::intrinsics::discriminant_value(v) as u64, crate::marker::PhantomData)
     }
 
     #[repr(transparent)]
@@ -798,6 +773,7 @@ pub mod mem {
         }
     }
     impl<T: crate::marker::Copy> crate::marker::Copy for ManuallyDrop<T> {}
+    unsafe impl<T: crate::clone::TrivialClone> crate::clone::TrivialClone for ManuallyDrop<T> {}
     impl<T: crate::clone::Clone> crate::clone::Clone for ManuallyDrop<T> {
         #[inline]
         fn clone(&self) -> ManuallyDrop<T> {
@@ -829,6 +805,7 @@ pub mod mem {
         value: T,
     }
     impl<T: crate::marker::Copy> crate::marker::Copy for MaybeUninit<T> {}
+    unsafe impl<T: crate::marker::Copy> crate::clone::TrivialClone for MaybeUninit<T> {}
     impl<T: crate::marker::Copy> crate::clone::Clone for MaybeUninit<T> {
         #[inline]
         fn clone(&self) -> MaybeUninit<T> {
@@ -922,419 +899,6 @@ pub mod mem {
             let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
             let f = unsafe { ManuallyDrop::take(&mut self.f) };
             f(inner);
-        }
-    }
-}
-
-#[cfg(not(badc_next))]
-pub mod ptr {
-    use crate::option::Option;
-
-    pub const fn null<T>() -> *const T {
-        0 as *const T
-    }
-    pub const fn null_mut<T>() -> *mut T {
-        0 as *mut T
-    }
-    pub const fn dangling<T>() -> *const T {
-        crate::mem::align_of::<T>() as *const T
-    }
-    pub const fn dangling_mut<T>() -> *mut T {
-        crate::mem::align_of::<T>() as *mut T
-    }
-    pub const fn without_provenance<T>(addr: usize) -> *const T {
-        addr as *const T
-    }
-    pub const fn without_provenance_mut<T>(addr: usize) -> *mut T {
-        addr as *mut T
-    }
-    pub const fn with_exposed_provenance<T>(addr: usize) -> *const T {
-        addr as *const T
-    }
-    pub const fn with_exposed_provenance_mut<T>(addr: usize) -> *mut T {
-        addr as *mut T
-    }
-    pub const fn from_ref<T>(r: &T) -> *const T {
-        r as *const T
-    }
-    pub const fn from_mut<T>(r: &mut T) -> *mut T {
-        r as *mut T
-    }
-    pub fn hash<T: ?Sized, S: crate::hash::Hasher>(hashee: *const T, state: &mut S) {
-        let a: usize = hashee as *const () as usize;
-        crate::hash::Hash::hash(&a, state);
-    }
-    #[rustc_intrinsic]
-    pub unsafe fn drop_in_place<T: ?Sized>(_to_drop: *mut T) {}
-    #[rustc_intrinsic = "read_via_copy"]
-    #[inline(always)]
-    pub const unsafe fn read<T>(src: *const T) -> T {
-        unsafe { *src }
-    }
-    #[rustc_intrinsic = "write_via_move"]
-    #[inline]
-    pub const unsafe fn write<T>(dst: *mut T, src: T) {
-        unsafe {
-            *(dst as *mut crate::mem::ManuallyDrop<T>) = crate::mem::ManuallyDrop::new(src);
-        }
-    }
-    // TODO: volatile accesses are ordinary ones.
-    #[rustc_intrinsic = "read_via_copy"]
-    pub unsafe fn read_volatile<T>(src: *const T) -> T {
-        unsafe { *src }
-    }
-    #[rustc_intrinsic = "write_via_move"]
-    pub unsafe fn write_volatile<T>(dst: *mut T, src: T) {
-        unsafe {
-            write(dst, src);
-        }
-    }
-    #[rustc_intrinsic = "read_via_copy"]
-    pub const unsafe fn read_unaligned<T>(src: *const T) -> T {
-        unsafe { *src }
-    }
-    #[rustc_intrinsic]
-    pub const unsafe fn write_unaligned<T>(dst: *mut T, src: T) {
-        unsafe {
-            write(dst, src);
-        }
-    }
-    pub unsafe fn swap_nonoverlapping<T>(x: *mut T, y: *mut T, count: usize) {
-        let mut i: usize = 0;
-        while i < count {
-            unsafe {
-                swap(x.add(i), y.add(i));
-            }
-            i += 1;
-        }
-    }
-    pub unsafe fn __copy_from<T>(dst: *mut T, src: *const T, count: usize) {
-        unsafe { copy(src, dst, count); }
-    }
-    pub unsafe fn __copy_from_nonoverlapping<T>(dst: *mut T, src: *const T, count: usize) {
-        unsafe { copy_nonoverlapping(src, dst, count); }
-    }
-    pub fn __align_offset<T>(p: *const T, align: usize) -> usize {
-        if align <= 1 {
-            return 0;
-        }
-        let addr = p as usize;
-        let rem = addr % align;
-        if rem == 0 {
-            return 0;
-        }
-        let needed = align - rem;
-        let sz = crate::mem::size_of::<T>();
-        if sz == 0 {
-            return usize::MAX;
-        }
-        if needed % sz == 0 {
-            needed / sz
-        } else {
-            usize::MAX
-        }
-    }
-    #[rustc_intrinsic]
-    pub const fn slice_from_raw_parts<T>(data: *const T, len: usize) -> *const [T] {
-        unsafe { crate::slice::from_raw_parts(data, len) as *const [T] }
-    }
-    #[rustc_intrinsic = "slice_from_raw_parts"]
-    pub const fn slice_from_raw_parts_mut<T>(data: *mut T, len: usize) -> *mut [T] {
-        unsafe { crate::slice::from_raw_parts_mut(data, len) as *mut [T] }
-    }
-    #[inline]
-    pub const unsafe fn replace<T>(dst: *mut T, src: T) -> T {
-        unsafe {
-            let old = read::<T>(dst);
-            write::<T>(dst, src);
-            old
-        }
-    }
-    #[inline]
-    pub const unsafe fn swap<T>(x: *mut T, y: *mut T) {
-        if x == y || crate::mem::size_of::<T>() == 0 {
-            return;
-        }
-        unsafe {
-            let tmp = crate::mem::ManuallyDrop::new(crate::ptr::read(x));
-            crate::ptr::write::<T>(x, crate::ptr::read(y));
-            crate::ptr::write::<T>(y, crate::mem::ManuallyDrop::into_inner(tmp));
-        }
-    }
-    #[inline]
-    pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
-        let n = count * crate::mem::size_of::<T>();
-        if n > 0 {
-            unsafe {
-                crate::alloc::memcpy(dst as *mut u8, src as *const u8, n);
-            }
-        }
-    }
-    #[inline]
-    pub unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
-        let n = count * crate::mem::size_of::<T>();
-        if n > 0 {
-            unsafe {
-                crate::alloc::memmove(dst as *mut u8, src as *const u8, n);
-            }
-        }
-    }
-    pub unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) {
-        let total = count * crate::mem::size_of::<T>();
-        let p = dst as *mut u8;
-        let mut i: usize = 0;
-        while i < total {
-            unsafe {
-                *p.add(i) = val;
-            }
-            i += 1;
-        }
-    }
-    pub fn eq<T>(a: *const T, b: *const T) -> bool {
-        (a as usize) == (b as usize)
-    }
-    /// A pointer to `data` with the metadata of `like`.
-    pub unsafe fn __with_metadata_of<T: ?Sized>(data: *mut u8, like: *const T) -> *mut T {
-        let mut ptr = like as *mut T;
-        unsafe { *(&raw mut ptr as *mut *mut u8) = data };
-        ptr
-    }
-    pub fn addr_eq<T: ?Sized, U: ?Sized>(a: *const T, b: *const U) -> bool {
-        (a as usize) == (b as usize)
-    }
-
-    #[repr(transparent)]
-    #[rustc_layout_scalar_valid_range_start(1)]
-    pub struct NonNull<T: ?Sized> {
-        pointer: *const T,
-    }
-
-    impl<T: ?Sized, U: ?Sized> crate::ops::CoerceUnsized<NonNull<U>> for NonNull<T>
-    where
-        T: crate::marker::Unsize<U>,
-    {
-    }
-    impl<T: ?Sized> crate::marker::Copy for NonNull<T> {}
-    impl<T: ?Sized> crate::clone::Clone for NonNull<T> {
-        fn clone(&self) -> NonNull<T> { *self }
-    }
-    impl<T: ?Sized> crate::cmp::PartialEq for NonNull<T> {
-        fn eq(&self, other: &NonNull<T>) -> bool {
-            (self.pointer as *const u8 as usize) == (other.pointer as *const u8 as usize)
-        }
-    }
-    impl<T: ?Sized> crate::cmp::Eq for NonNull<T> {}
-    impl<T: ?Sized> crate::cmp::PartialOrd for NonNull<T> {
-        fn partial_cmp(&self, other: &NonNull<T>) -> Option<crate::cmp::Ordering> {
-            Option::Some(crate::cmp::Ord::cmp(self, other))
-        }
-    }
-    impl<T: ?Sized> crate::cmp::Ord for NonNull<T> {
-        fn cmp(&self, other: &NonNull<T>) -> crate::cmp::Ordering {
-            let a = self.pointer as *const u8 as usize;
-            let b = other.pointer as *const u8 as usize;
-            crate::cmp::Ord::cmp(&a, &b)
-        }
-    }
-    impl<T: ?Sized> crate::fmt::Debug for NonNull<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(&(self.pointer as *const u8 as usize), f)
-        }
-    }
-    impl<T: ?Sized> crate::fmt::Pointer for NonNull<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Pointer::fmt(&(self.pointer as *const u8), f)
-        }
-    }
-    impl<T: ?Sized> crate::hash::Hash for NonNull<T> {
-        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-            state.write_usize(self.pointer as *const u8 as usize);
-        }
-    }
-    const impl<T: ?Sized> crate::convert::From<&mut T> for NonNull<T> {
-        fn from(reference: &mut T) -> NonNull<T> {
-            NonNull {
-                pointer: reference as *const T,
-            }
-        }
-    }
-
-    const impl<T: ?Sized> crate::convert::From<&T> for NonNull<T> {
-        fn from(reference: &T) -> NonNull<T> {
-            NonNull {
-                pointer: reference as *const T,
-            }
-        }
-    }
-
-    impl<T> NonNull<T> {
-        #[inline]
-        pub const fn dangling() -> NonNull<T> {
-            NonNull {
-                pointer: crate::mem::align_of::<T>() as *const T,
-            }
-        }
-        #[inline]
-        pub fn align_offset(self, align: usize) -> usize {
-            let addr = self.pointer as usize;
-            let sz = crate::mem::size_of::<T>();
-            let rem = addr & (align - 1);
-            if rem == 0 {
-                return 0;
-            }
-            if sz == 0 {
-                return usize::MAX;
-            }
-            let mut off = align - rem;
-            let mut steps: usize = 0;
-            while steps < align {
-                if off % sz == 0 {
-                    return off / sz;
-                }
-                off += align;
-                steps += 1;
-            }
-            usize::MAX
-        }
-        #[inline]
-        pub const unsafe fn add(self, count: usize) -> NonNull<T> {
-            unsafe {
-                NonNull {
-                    pointer: self.pointer.add(count),
-                }
-            }
-        }
-        #[inline]
-        pub const unsafe fn sub(self, count: usize) -> NonNull<T> {
-            unsafe {
-                NonNull {
-                    pointer: self.pointer.sub(count),
-                }
-            }
-        }
-        #[inline]
-        pub const unsafe fn offset(self, count: isize) -> NonNull<T> {
-            unsafe {
-                NonNull {
-                    pointer: self.pointer.offset(count),
-                }
-            }
-        }
-        #[inline]
-        pub const unsafe fn read(self) -> T {
-            unsafe { crate::ptr::read(self.pointer) }
-        }
-        #[inline]
-        pub const unsafe fn write(self, val: T) {
-            unsafe { crate::ptr::write(self.pointer as *mut T, val) }
-        }
-        #[inline]
-        pub const unsafe fn byte_add(self, count: usize) -> NonNull<T> {
-            NonNull {
-                pointer: (((self.pointer as *const u8) as usize).wrapping_add(count)) as *const u8 as *const T,
-            }
-        }
-        #[inline]
-        pub const unsafe fn byte_sub(self, count: usize) -> NonNull<T> {
-            NonNull {
-                pointer: (((self.pointer as *const u8) as usize).wrapping_sub(count)) as *const u8 as *const T,
-            }
-        }
-        #[inline]
-        pub const unsafe fn byte_offset(self, count: isize) -> NonNull<T> {
-            NonNull {
-                pointer: (((self.pointer as *const u8) as usize).wrapping_add(count as usize)) as *const u8 as *const T,
-            }
-        }
-    }
-
-    impl<T: ?Sized> NonNull<T> {
-        #[inline]
-        pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> {
-            NonNull {
-                pointer: ptr as *const T,
-            }
-        }
-        #[inline]
-        pub const fn new(ptr: *mut T) -> Option<NonNull<T>> {
-            if (ptr as *const u8 as usize) == 0 {
-                Option::None
-            } else {
-                Option::Some(NonNull {
-                    pointer: ptr as *const T,
-                })
-            }
-        }
-        #[inline]
-        pub const fn as_ptr(self) -> *mut T {
-            self.pointer as *mut T
-        }
-        #[inline]
-        pub const unsafe fn as_ref(&self) -> &T {
-            unsafe { &*self.pointer }
-        }
-        #[inline]
-        pub const unsafe fn as_mut(&mut self) -> &mut T {
-            unsafe { &mut *(self.pointer as *mut T) }
-        }
-        #[inline]
-        pub const fn cast<U>(self) -> NonNull<U> {
-            NonNull {
-                pointer: self.pointer as *const U,
-            }
-        }
-        #[inline]
-        pub const fn from_ref(r: &T) -> NonNull<T> {
-            NonNull {
-                pointer: r as *const T,
-            }
-        }
-        #[inline]
-        pub const fn from_mut(r: &mut T) -> NonNull<T> {
-            NonNull {
-                pointer: r as *const T,
-            }
-        }
-        #[inline]
-        pub fn addr(self) -> crate::num::NonZeroUsize {
-            unsafe {
-                crate::num::NonZeroUsize::new_unchecked(self.pointer as *const u8 as usize)
-            }
-        }
-        #[inline]
-        pub fn with_addr(self, addr: crate::num::NonZeroUsize) -> NonNull<T> {
-            NonNull {
-                pointer: self.pointer.with_addr(addr.get()),
-            }
-        }
-        #[inline]
-        pub fn map_addr(
-            self,
-            f: impl crate::ops::FnOnce(crate::num::NonZeroUsize) -> crate::num::NonZeroUsize,
-        ) -> NonNull<T> {
-            self.with_addr(f(self.addr()))
-        }
-    }
-
-    impl<T> NonNull<[T]> {
-        pub const fn slice_from_raw_parts(data: NonNull<T>, len: usize) -> NonNull<[T]> {
-            NonNull {
-                pointer: crate::ptr::slice_from_raw_parts(data.as_ptr() as *const T, len),
-            }
-        }
-        pub const fn len(self) -> usize {
-            self.pointer.len()
-        }
-        pub const fn is_empty(self) -> bool {
-            self.pointer.len() == 0
-        }
-        pub const fn as_non_null_ptr(self) -> NonNull<T> {
-            NonNull {
-                pointer: self.pointer as *const T,
-            }
-        }
-        pub const fn as_mut_ptr(self) -> *mut T {
-            self.pointer as *mut T
         }
     }
 }
@@ -1978,7 +1542,6 @@ pub mod cell {
         state: UnsafeCell<State<T, F>>,
     }
 
-    #[cfg(badc_next)]
     impl<T, F> LazyCell<T, F> {
         pub(crate) const fn __from_value(value: T) -> LazyCell<T, F> {
             LazyCell { state: UnsafeCell::new(State::Init(value)) }
@@ -2264,7 +1827,6 @@ pub mod hint {
 
 pub mod intrinsics {
     /// Whether the primary crate checks the overflow of integers.
-    #[cfg(badc_next)]
     #[rustc_intrinsic]
     pub const fn overflow_checks() -> bool;
     #[inline]
@@ -2363,12 +1925,7 @@ pub mod intrinsics {
     pub const fn wrapping_sub<T: crate::ops::Sub<Output = T>>(x: T, y: T) -> T { x - y }
     #[inline]
     pub const fn wrapping_mul<T: crate::ops::Mul<Output = T>>(x: T, y: T) -> T { x * y }
-    #[inline]
     #[rustc_intrinsic]
-    #[cfg(not(badc_next))]
-    pub const fn discriminant_value<T>(_v: &T) -> isize { 0 }
-    #[rustc_intrinsic]
-    #[cfg(badc_next)]
     pub const fn discriminant_value<T>(
         _v: &T,
     ) -> <T as crate::marker::DiscriminantKind>::Discriminant {

@@ -14,8 +14,8 @@ use alloc::vec::Vec;
 
 use hashbrown::HashMap;
 
-use super::const_eval::{self, ConstVal};
 use super::typeck::defs::Res;
+use super::value::{ConstVal, Data};
 use super::{FnId, GlobalId, Sema};
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::diag::{Phase, RustError};
@@ -141,9 +141,6 @@ enum Callee {
     Panic,
 }
 
-/// The data of a value, and the addresses in it.
-type Data = (Vec<u8>, Vec<HirReloc>);
-
 /// What only some values of a type can have.
 #[derive(Clone, Copy)]
 enum Quality {
@@ -156,11 +153,8 @@ enum Quality {
 impl Sema {
     /// The value of a lowered expression with these variables.
     pub(crate) fn interpret(&mut self, locals: &[HirLocal], e: &HirExpr) -> Res<ConstVal> {
-        let (bytes, relocs) = self.interpret_data(locals, e)?;
-        let types = &self.types;
-        Ok(const_eval::decode_const_val(
-            types, e.ty, 0, &bytes, &relocs,
-        ))
+        let data = self.interpret_data(locals, e)?;
+        Ok(ConstVal::of(&self.types, e.ty, data))
     }
 
     pub(crate) fn interpret_data(&mut self, locals: &[HirLocal], e: &HirExpr) -> Res<Data> {
@@ -410,6 +404,7 @@ impl Machine<'_> {
             return self.fail(span, message);
         }
         self.sema.initialize(id)?;
+        self.sema.const_eval_touched_async |= self.sema.constants.is_late(id);
         let global = &self.sema.globals[id.0 as usize];
         let size = self.size(global.ty);
         let align = self.sema.types.align_of(global.ty);
@@ -446,8 +441,8 @@ impl Machine<'_> {
         }
         Ok(match word {
             0 => function(vtable.drop_fn),
-            1 => Image::number(vtable.size.into(), WORD),
-            2 => Image::number(vtable.align.into(), WORD),
+            1 => Image::number(self.sema.types.size_of(vtable.ty).into(), WORD),
+            2 => Image::number(self.sema.types.align_of(vtable.ty).into(), WORD),
             _ => {
                 let methods = vtable.methods.len();
                 let index = word - 3;
@@ -535,9 +530,9 @@ impl Machine<'_> {
                 op: UnaryOp::Deref,
                 expr,
             } => Place::behind(&self.expr(expr)?),
-            HirExprKind::Field { base, offset, .. } => {
+            HirExprKind::Field { base, field_idx } => {
                 let place = self.place_of(base, true)?;
-                let mut offset = *offset;
+                let mut offset = self.sema.types.field_offset(base.ty, *field_idx);
                 if self.sema.types.unsized_tail_is_dyn(e.ty) {
                     // The field of an object has the alignment of its type.
                     let align = self.meta_word(&place, 2, e.span)?;
@@ -655,8 +650,9 @@ impl Machine<'_> {
                 let memory = self.local(*id);
                 self.memory.get(memory).image.clone()
             }
-            HirExprKind::Field { base, offset, .. } if !base.is_place() => {
-                self.expr(base)?.part(*offset as usize, size)
+            HirExprKind::Field { base, field_idx } if !base.is_place() => {
+                let offset = self.sema.types.field_offset(base.ty, *field_idx);
+                self.expr(base)?.part(offset as usize, size)
             }
             HirExprKind::Global(_)
             | HirExprKind::Field { .. }
@@ -1281,7 +1277,8 @@ impl Machine<'_> {
     }
 
     fn export(&mut self, value: &Image) -> Data {
-        self.memory.export(value, &mut HashMap::new())
+        let (bytes, relocs) = self.memory.export(value, &mut HashMap::new());
+        Data { bytes, relocs }
     }
 
     fn has(&mut self, quality: Quality, ty: TypeId, place: &Place, span: Span) -> Eval<bool> {

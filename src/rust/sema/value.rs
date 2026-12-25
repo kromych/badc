@@ -238,8 +238,7 @@ impl Sema {
                                 let elems = (0..len).map(|i| part(i * stride, *elem));
                                 HirPatKind::Slice(Box::new(HirSlicePat {
                                     prefix: elems.collect::<Res<_>>()?,
-                                    has_rest: false,
-                                    rest_binding: None,
+                                    rest: HirRest::Absent,
                                     suffix: Vec::new(),
                                 }))
                             }

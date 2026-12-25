@@ -534,8 +534,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirPatKind::Slice(sp) => {
                 let HirSlicePat {
                     prefix,
-                    has_rest,
-                    rest_binding,
+                    rest,
                     suffix,
                 } = sp.as_ref();
                 let (data_ptr, len_v, elem_ty) = match self.types().get(ty).clone() {
@@ -597,7 +596,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 let min_len = (prefix.len() + suffix.len()) as i64;
                 if let Some(fb) = fail_bb {
-                    let cmp_op = if *has_rest { BinOp::Uge } else { BinOp::Eq };
+                    let cmp_op = match rest {
+                        HirRest::Absent => BinOp::Eq,
+                        _ => BinOp::Uge,
+                    };
                     let cmp = self.b.binop_imm(cmp_op, len_v, min_len);
                     let bb_ok = self.b.new_block();
                     self.b.branch_nonzero(cmp, bb_ok, fb);
@@ -614,7 +616,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let ev = self.load_irval_from_addr(eaddr, elem_ty, false);
                     self.emit_pat_with_addr(ev, Some(eaddr), elem_ty, pp, fail_bb);
                 }
-                if let Some(rlid) = *rest_binding {
+                if let HirRest::Named {
+                    local: rlid,
+                    by_ref,
+                } = *rest
+                {
                     let pre_bytes = (prefix.len() as i64) * esz;
                     let rptr = if pre_bytes == 0 {
                         data_ptr
@@ -622,7 +628,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         self.b.binop_imm(BinOp::Add, data_ptr, pre_bytes)
                     };
                     let rty = self.f.locals[rlid.0 as usize].ty;
-                    if matches!(self.types().get(rty), TypeKind::Array { .. }) {
+                    if !by_ref {
                         let raddr = self.local_addr_of(rlid);
                         let copy_sz = self.types().size_of(rty) as i64;
                         let copy_al = self.types().align_of(rty).max(1) as u32;

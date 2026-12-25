@@ -1,6 +1,7 @@
 //! Macros that are defined by rules: their definitions, and the choice of the rule for an
 //! invocation.
 
+mod check;
 mod matcher;
 mod transcribe;
 
@@ -17,7 +18,7 @@ use super::hygiene::{Context, Contexts, Hygiene, MacroId};
 use super::lexer;
 use super::span::{Edition, Source, Span};
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
-use matcher::Matcher;
+use matcher::{Outcome, Pattern};
 use transcribe::transcribe;
 
 pub const MAX_MACRO_DEPTH: usize = 256;
@@ -26,11 +27,17 @@ pub const MAX_MACRO_DEPTH: usize = 256;
 pub enum FragSpec {
     Ident,
     Expr,
-    /// An expression other than `_` and `const {}`.
-    Expr2021,
+    /// An expression other than `_` and `const {}`: `expr_2021`, or `expr` in the editions
+    /// before 2024.
+    Expr2021 {
+        is_written: bool,
+    },
     Ty,
     Pat,
-    PatParam,
+    /// A pattern without alternatives: `pat_param`, or `pat` in the editions before 2021.
+    PatParam {
+        is_written: bool,
+    },
     Stmt,
     Block,
     Item,
@@ -48,10 +55,14 @@ impl FragSpec {
         Some(match s {
             "ident" => FragSpec::Ident,
             "expr" if edition >= Edition::E2024 => FragSpec::Expr,
-            "expr" | "expr_2021" => FragSpec::Expr2021,
+            "expr" | "expr_2021" => FragSpec::Expr2021 {
+                is_written: s != "expr",
+            },
             "ty" => FragSpec::Ty,
             "pat" if edition >= Edition::E2021 => FragSpec::Pat,
-            "pat" | "pat_param" => FragSpec::PatParam,
+            "pat" | "pat_param" => FragSpec::PatParam {
+                is_written: s != "pat",
+            },
             "stmt" => FragSpec::Stmt,
             "block" => FragSpec::Block,
             "item" => FragSpec::Item,
@@ -65,13 +76,33 @@ impl FragSpec {
         })
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            FragSpec::Ident => "ident",
+            FragSpec::Expr | FragSpec::Expr2021 { is_written: false } => "expr",
+            FragSpec::Expr2021 { is_written: true } => "expr_2021",
+            FragSpec::Ty => "ty",
+            FragSpec::Pat | FragSpec::PatParam { is_written: false } => "pat",
+            FragSpec::PatParam { is_written: true } => "pat_param",
+            FragSpec::Stmt => "stmt",
+            FragSpec::Block => "block",
+            FragSpec::Item => "item",
+            FragSpec::Literal => "literal",
+            FragSpec::Tt => "tt",
+            FragSpec::Path => "path",
+            FragSpec::Vis => "vis",
+            FragSpec::Meta => "meta",
+            FragSpec::Lifetime => "lifetime",
+        }
+    }
+
     /// The kind of the fragment, unless it is just its tokens.
     pub fn group(self) -> Option<FragGroup> {
         Some(match self {
-            FragSpec::Expr | FragSpec::Expr2021 => FragGroup::Expr,
+            FragSpec::Expr | FragSpec::Expr2021 { .. } => FragGroup::Expr,
             FragSpec::Literal => FragGroup::Literal,
             FragSpec::Ty => FragGroup::Ty,
-            FragSpec::Pat | FragSpec::PatParam => FragGroup::Pat,
+            FragSpec::Pat | FragSpec::PatParam { .. } => FragGroup::Pat,
             FragSpec::Path => FragGroup::Path,
             FragSpec::Block => FragGroup::Block,
             FragSpec::Stmt => FragGroup::Stmt,
@@ -92,17 +123,36 @@ pub enum RepKind {
 
 #[derive(Debug, Clone)]
 pub enum MatcherItem {
-    Token(TokenKind),
-    Group(Delim, Vec<MatcherItem>),
+    Token(Token),
+    Group {
+        open: Token,
+        items: Vec<MatcherItem>,
+        close: Token,
+    },
     MetaVar {
         name: String,
         frag: FragSpec,
+        span: Span,
     },
     Repeat {
         items: Vec<MatcherItem>,
-        sep: Option<TokenKind>,
+        sep: Option<Token>,
         kind: RepKind,
+        span: Span,
     },
+}
+
+/// The names of the metavariables in `items`, with their places.
+fn collect_vars<'a>(items: &'a [MatcherItem], vars: &mut Vec<(&'a String, Span)>) {
+    for item in items {
+        match item {
+            MatcherItem::MetaVar { name, span, .. } => vars.push((name, *span)),
+            MatcherItem::Group { items, .. } | MatcherItem::Repeat { items, .. } => {
+                collect_vars(items, vars);
+            }
+            MatcherItem::Token(_) => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -148,7 +198,7 @@ pub enum RuleKind {
     /// `#[derive(name)]`, declared as `derive() (..) => {..}`.
     Derive,
     /// `#[name(..)]`, declared as `attr(..) (..) => {..}`, with the matcher of the arguments.
-    Attr(Vec<MatcherItem>),
+    Attr(Pattern),
 }
 
 /// What an invocation gives to the macro.
@@ -164,7 +214,7 @@ pub enum Input<'a> {
 #[derive(Debug, Clone)]
 pub struct MacroRule {
     pub kind: RuleKind,
-    pub matcher: Vec<MatcherItem>,
+    pub pattern: Pattern,
     pub template: Vec<TemplateItem>,
 }
 
@@ -189,40 +239,50 @@ impl MacroDef {
 
     /// The expansion of an invocation.
     pub fn expand(&self, input: Input<'_>, site: &Site<'_>) -> Result<Vec<Token>, RustError> {
-        let end = &Token::new(TokenKind::Eof, site.span);
-        let mut matcher = Matcher::new(site.probe);
+        // The token that no rule goes past, and the number of tokens before it.
+        let mut farthest: Option<(Token, usize)> = None;
         for rule in self.rules.iter() {
-            let mut bindings = Bindings::new();
-            let body = match (&rule.kind, input) {
-                (RuleKind::Bang, Input::Bang(args)) => args,
-                (RuleKind::Derive, Input::Derive(item)) => item,
-                (RuleKind::Attr(pattern), Input::Attr(args, item))
-                    if matcher.args(pattern, args, end, &mut bindings) =>
-                {
-                    item
-                }
+            let (args, item) = match (&rule.kind, input) {
+                (RuleKind::Bang, Input::Bang(args)) => (None, args),
+                (RuleKind::Derive, Input::Derive(item)) => (None, item),
+                (RuleKind::Attr(pattern), Input::Attr(args, item)) => (Some((pattern, args)), item),
                 _ => continue,
             };
-            if matcher.args(&rule.matcher, body, end, &mut bindings) {
+            let mut bindings = Some(Bindings::new());
+            for (pattern, tokens) in args.into_iter().chain([(&rule.pattern, item)]) {
+                let Some(found) = &mut bindings else {
+                    break;
+                };
+                let end = tokens.last().map_or(site.span, |t| t.span.end_of(0));
+                let end = Token::new(TokenKind::Eof, end);
+                match pattern.matches(tokens, (&self.name, &end), site.parse)? {
+                    Outcome::Yes(mut more) => found.append(&mut more),
+                    Outcome::No(token, index) => {
+                        if farthest.as_ref().is_none_or(|(_, n)| index > *n) {
+                            farthest = Some((token, index));
+                        }
+                        bindings = None;
+                    }
+                }
+            }
+            if let Some(bindings) = bindings {
                 return transcribe(self, &rule.template, &bindings, site);
             }
         }
-        let Some(token) = matcher.stop() else {
+        let Some((token, _)) = farthest else {
             let message = format!("macro `{}` has no rules for this place", self.name);
             return Err(RustError::new(Phase::Macro, site.span, message));
         };
         let message = match &token.kind {
             TokenKind::Eof => String::from("unexpected end of macro invocation"),
-            TokenKind::FragOpen(group) => format!("no rules expected `{group}` metavariable"),
-            TokenKind::Kw(kw) => format!("no rules expected keyword `{}`", kw.as_str()),
-            kind => format!("no rules expected `{}`", kind.to_source_string()),
+            _ => format!("no rules expected {}", token.description()),
         };
         Err(RustError::new(Phase::Macro, token.span, message))
     }
 }
 
-/// Tells where a fragment of the given kind ends that the tokens start with.
-pub type FragmentProber<'a> = &'a dyn Fn(&[Token], FragSpec) -> Option<Mark>;
+/// Parses a fragment of the given kind at the start of the tokens and tells where it ends.
+pub type FragmentParser<'a> = &'a dyn Fn(&[Token], FragSpec) -> Result<Mark, RustError>;
 
 /// The surroundings of an invocation.
 pub struct Site<'a> {
@@ -233,7 +293,7 @@ pub struct Site<'a> {
     /// The path of the item that a name means at the definition site of a `macro` item.
     pub path_of: &'a dyn Fn(&str) -> Option<Vec<String>>,
     pub contexts: &'a RefCell<Contexts>,
-    pub probe: FragmentProber<'a>,
+    pub parse: FragmentParser<'a>,
 }
 
 fn qualify_macros(template: &mut Vec<TemplateItem>) {
@@ -295,7 +355,7 @@ pub fn parse_macro_rules_body(
             let (args, after_hdr) = slice_balanced(tokens, i + 1, hdr_delim)?;
             kind = match &tokens[i].kind {
                 TokenKind::Ident(s) if s == "derive" => RuleKind::Derive,
-                _ => RuleKind::Attr(parse_matcher(args, edition)?),
+                _ => RuleKind::Attr(parse_pattern(args, edition)?),
             };
             i = after_hdr;
             if i >= tokens.len() {
@@ -313,7 +373,7 @@ pub fn parse_macro_rules_body(
             ));
         };
         let (m_slice, next_i) = slice_balanced(tokens, i, open_delim)?;
-        let matcher = parse_matcher(m_slice, edition)?;
+        let pattern = parse_pattern(m_slice, edition)?;
         i = next_i;
 
         if i >= tokens.len() || tokens[i].kind != TokenKind::FatArrow {
@@ -346,7 +406,7 @@ pub fn parse_macro_rules_body(
 
         rules.push(MacroRule {
             kind,
-            matcher,
+            pattern,
             template,
         });
 
@@ -401,7 +461,7 @@ pub fn parse_decl_macro_single_arm(
     span: Span,
     edition: Edition,
 ) -> Result<MacroDef, RustError> {
-    let matcher = parse_matcher(matcher_tokens, edition)?;
+    let pattern = parse_pattern(matcher_tokens, edition)?;
     let template = parse_template(template_tokens)?;
     Ok(MacroDef {
         id: MacroId::fresh(),
@@ -410,7 +470,7 @@ pub fn parse_decl_macro_single_arm(
         hygiene: Hygiene::Mixed,
         rules: Rc::new(alloc::vec![MacroRule {
             kind: RuleKind::Bang,
-            matcher,
+            pattern,
             template,
         }]),
         span,
@@ -442,6 +502,12 @@ fn slice_balanced(
     ))
 }
 
+fn parse_pattern(tokens: &[Token], edition: Edition) -> Result<Pattern, RustError> {
+    let items = parse_matcher(tokens, edition)?;
+    check::check(&items)?;
+    Ok(Pattern::new(&items))
+}
+
 fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>, RustError> {
     let mut items = Vec::new();
     let mut i = 0;
@@ -454,7 +520,7 @@ fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>,
                     TokenKind::LParen | TokenKind::Ident(_) | TokenKind::Kw(_)
                 )
             {
-                items.push(MatcherItem::Token(TokenKind::Dollar));
+                items.push(MatcherItem::Token(tokens[i].clone()));
                 i += 1;
                 continue;
             }
@@ -462,6 +528,7 @@ fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>,
             if tokens[i].kind == TokenKind::LParen {
                 let (inner, next_i) = slice_balanced(tokens, i, Delim::Paren)?;
                 let sub_items = parse_matcher(inner, edition)?;
+                let span = tokens[i].span.merge(tokens[next_i - 1].span);
                 i = next_i;
                 if i >= tokens.len() {
                     return Err(RustError::new(
@@ -475,6 +542,7 @@ fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>,
                     items: sub_items,
                     sep,
                     kind,
+                    span,
                 });
                 continue;
             }
@@ -495,7 +563,7 @@ fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>,
                 return Err(RustError::new(
                     Phase::Macro,
                     sp,
-                    format!("expected `:` and fragment specifier after `${name}`"),
+                    "missing fragment specifier",
                 ));
             }
             i += 1;
@@ -507,28 +575,33 @@ fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>,
                     return Err(RustError::new(
                         Phase::Macro,
                         sp,
-                        "expected fragment specifier after `:`",
+                        "missing fragment specifier",
                     ));
                 }
             };
             let frag = FragSpec::parse(frag_name, edition).ok_or_else(|| {
                 RustError::new(
                     Phase::Macro,
-                    tokens[i].span,
-                    format!("unknown macro fragment specifier `{frag_name}`"),
+                    dspan.merge(tokens[i].span),
+                    format!("invalid fragment specifier `{frag_name}`"),
                 )
             })?;
             i += 1;
-            items.push(MatcherItem::MetaVar { name, frag });
+            let span = dspan.merge(tokens[i - 1].span);
+            items.push(MatcherItem::MetaVar { name, frag, span });
             continue;
         }
         if let Some(delim) = tokens[i].kind.is_open_delim() {
             let (inner, next_i) = slice_balanced(tokens, i, delim)?;
-            items.push(MatcherItem::Group(delim, parse_matcher(inner, edition)?));
+            items.push(MatcherItem::Group {
+                open: tokens[i].clone(),
+                items: parse_matcher(inner, edition)?,
+                close: tokens[next_i - 1].clone(),
+            });
             i = next_i;
             continue;
         }
-        items.push(MatcherItem::Token(tokens[i].kind.clone()));
+        items.push(MatcherItem::Token(tokens[i].clone()));
         i += 1;
     }
     Ok(items)
@@ -538,12 +611,12 @@ fn parse_rep_op(
     tokens: &[Token],
     i: &mut usize,
     span: Span,
-) -> Result<(Option<TokenKind>, RepKind), RustError> {
+) -> Result<(Option<Token>, RepKind), RustError> {
     if let Some(kind) = token_to_rep_kind(&tokens[*i].kind) {
         *i += 1;
         return Ok((None, kind));
     }
-    let sep = tokens[*i].kind.clone();
+    let sep = tokens[*i].clone();
     *i += 1;
     if *i >= tokens.len() {
         return Err(RustError::new(

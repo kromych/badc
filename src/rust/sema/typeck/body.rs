@@ -249,6 +249,8 @@ pub(super) struct Cast {
     pub from: Ty,
     pub to: Ty,
     pub span: Span,
+    /// The place of `to`.
+    pub target: Span,
 }
 
 pub(crate) struct Checker<'a> {
@@ -374,9 +376,30 @@ impl Checker<'_> {
     pub(super) fn lower_ty(&mut self, te: &TypeExpr) -> Res<Ty> {
         let ty = self.lower_with(|l| l.ty(te))?;
         let outer = core::mem::replace(&mut self.cx.span, te.span);
-        self.well_formed(ty)?;
+        if let Err(error) = self.well_formed(ty) {
+            return Err(self.innermost_error(te, error));
+        }
         self.cx.span = outer;
         Ok(self.normalize(ty))
+    }
+
+    /// The error in the innermost part of `te` that has one; `error` is about the whole type.
+    fn innermost_error(&mut self, te: &TypeExpr, mut error: RustError) -> RustError {
+        let mut parts = Vec::new();
+        te.any(&mut |part| {
+            if let TypePart::Type(t) = part {
+                parts.push(t.clone());
+            }
+            false
+        });
+        for part in parts {
+            self.cx.span = part.span;
+            let ty = self.lower_with(|l| l.ty(&part));
+            if let Err(inner) = ty.and_then(|ty| self.well_formed(ty)) {
+                error = inner;
+            }
+        }
+        error
     }
 
     pub(super) fn lower_with<R>(&mut self, f: impl FnOnce(&mut Lower<'_>) -> Res<R>) -> Res<R> {

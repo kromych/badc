@@ -38,7 +38,7 @@ impl Checker<'_> {
                 let ty = self.out.locals[id.0 as usize].ty;
                 return Ok((Value::Local(id), ty));
             }
-            if let Some(v) = self.const_param(names::written(name)) {
+            if let Some(v) = self.const_param(names::written(name))? {
                 return Ok(v);
             }
             if name == "Self" {
@@ -72,6 +72,9 @@ impl Checker<'_> {
                     if self.call.is_some() && self.has_private_ctor(segs) {
                         let msg = "cannot initialize a tuple struct which contains private fields";
                         return self.err(msg);
+                    }
+                    if name == "_" {
+                        return self.err(super::lower::MISPLACED_HOLE);
                     }
                     let (what, name) = (self.sought(name), names::written(name));
                     return self.err(alloc::format!("cannot find {what} `{name}` in this scope"));
@@ -115,12 +118,17 @@ impl Checker<'_> {
         Ok((Value::Const(def, Args::default()), self.normalize(ty)))
     }
 
-    fn const_param(&mut self, name: &str) -> Option<(Value, Ty)> {
+    fn const_param(&mut self, name: &str) -> Res<Option<(Value, Ty)>> {
         let symbol = self.sema.tys.symbol(name);
         let params = &self.scope.generics.params;
-        let i = params.iter().rposition(|p| p.name == symbol)?;
-        let ty = params[i].konst?;
-        Some((Value::ConstParam(i as u32), ty))
+        let found = params.iter().rposition(|p| p.name == symbol);
+        let Some((i, ty)) = found.and_then(|i| Some((i, params[i].const_ty()?))) else {
+            return Ok(None);
+        };
+        if let Some(why) = self.scope.barred {
+            return self.err(why);
+        }
+        Ok(Some((Value::ConstParam(i as u32), ty)))
     }
 
     /// The item that a path names without the help of a type.
@@ -133,10 +141,8 @@ impl Checker<'_> {
 
     /// Whether the name is `Self` or a type parameter.
     fn names_type(&mut self, name: &str) -> bool {
-        name == "Self"
-            || self
-                .lower_with(|l| Ok(l.find_param(name).is_some()))
-                .unwrap_or(false)
+        let symbol = self.sema.tys.symbol(name);
+        name == "Self" || self.scope.generics.params.iter().any(|p| p.name == symbol)
     }
 
     /// The arguments of `adt` that a path gives, or variables.
@@ -314,6 +320,9 @@ impl Checker<'_> {
             l.in_expr = true;
             l.ty(&TypeExpr { kind, span })
         })?;
+        if !args.is_empty() {
+            self.well_formed(ty)?;
+        }
         Ok(self.normalize(ty))
     }
 

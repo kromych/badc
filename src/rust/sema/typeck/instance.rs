@@ -89,42 +89,8 @@ pub(crate) struct Instances {
     /// The methods that the compiler implements.
     pub(crate) builtins: HashMap<(TraitRef, u32), FnId>,
     pub(crate) objects: HashMap<TypeId, Rc<ObjectLayout>>,
-    /// Whether the methods of traits are in the vtables of objects.
-    dispatchable: HashMap<DefId, bool>,
     /// The call operators in vtables, by whether they consume the callee.
     pub(crate) call_slots: HashMap<(Ty, bool), FnId>,
-}
-
-/// Looks for the type `Self` of a trait in a signature. Its associated types do not count: an
-/// object type states them.
-#[derive(Default)]
-struct OwnType {
-    found: bool,
-    memo: Memo,
-}
-
-impl Folder for OwnType {
-    fn ty(&mut self, table: &mut TyTable, ty: Ty) -> Option<Ty> {
-        let args = match table.kind(ty) {
-            TyKind::Param(0, _) => {
-                self.found = true;
-                return Some(ty);
-            }
-            TyKind::Proj(_, _, args) => Rc::clone(args),
-            _ => return None,
-        };
-        let of_self = matches!(args[0], Arg::Ty(t) if matches!(table.kind(t), TyKind::Param(0, _)));
-        let _: Args = table.fold_args(&args[usize::from(of_self)..], self);
-        Some(ty)
-    }
-
-    fn flags(&self) -> u8 {
-        HAS_PARAM
-    }
-
-    fn memo(&mut self) -> &mut Memo {
-        &mut self.memo
-    }
 }
 
 impl Sema {
@@ -398,34 +364,6 @@ impl Sema {
     fn has_default_body(&self, trait_id: TraitId, item: u32) -> bool {
         let item = &self.traits[trait_id.0 as usize].decl.items[item as usize];
         matches!(item, TraitItem::Fn(f) if f.body.is_some())
-    }
-
-    /// Whether objects of the trait have the method in their vtable.
-    pub(crate) fn is_dispatchable(&mut self, trait_id: TraitId, item: u32) -> Res<bool> {
-        let decl = &self.traits[trait_id.0 as usize].decl.items[item as usize];
-        if !matches!(decl, TraitItem::Fn(f) if f.has_self()) {
-            return Ok(false);
-        }
-        let def = self.def_id(Def::Trait(trait_id, item));
-        if let Some(&known) = self.defs.instances.dispatchable.get(&def) {
-            return Ok(known);
-        }
-        let info = self.def_info(def)?;
-        let of_trait = self.trait_info(trait_id)?.generics.params.len();
-        let sized = self.lang().sized;
-        let is_self = |table: &TyTable, ty: Ty| matches!(table.kind(ty), TyKind::Param(0, _));
-        let needs_size = info.preds.iter().any(|p| {
-            matches!(p, Pred::Trait(t) if Some(t.trait_id) == sized && is_self(&self.tys, t.self_ty()))
-        });
-        let mut own = OwnType::default();
-        for &ty in info.sig.params[1..].iter().chain([&info.sig.ret]) {
-            self.tys.fold(ty, &mut own);
-        }
-        let is_plain = info.generics.params.len() == of_trait && info.opaques.is_empty();
-        let by_value = is_self(&self.tys, info.sig.params[0]);
-        let found = is_plain && !needs_size && !own.found && !by_value;
-        self.defs.instances.dispatchable.insert(def, found);
-        Ok(found)
     }
 
     /// The function or the constant `name` of the trait impl `idx`.

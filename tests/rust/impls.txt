@@ -410,3 +410,55 @@ fn main() {
 }
 -- prints
 b
+== a parameter that an impl does not determine
+trait Tr {}
+struct S;
+impl<T> Tr for S {}
+fn main() {}
+-- error
+3:6 the type parameter `T` is not constrained by the impl trait, self type, or predicates
+== a parameter of an inherent impl that only a bound names
+struct S;
+impl<T: Into<S>> S {
+    fn f() {}
+}
+fn main() {}
+-- error
+2:6 the type parameter `T` is not constrained by the impl trait, self type, or predicates
+== a constant parameter that an impl does not determine
+struct S;
+impl<const N: usize> S {
+    const M: usize = N;
+}
+fn main() {}
+-- error
+2:6 the const parameter `N` is not constrained by the impl trait, self type, or predicates
+== a parameter in an associated type of the type of an impl
+trait Tr {}
+impl<I: Iterator> Tr for <I as Iterator>::Item {}
+fn main() {}
+-- error
+2:6 the type parameter `I` is not constrained by the impl trait, self type, or predicates
+== parameters that associated types determine
+struct Ready<T, F: Fn() -> T>(F);
+impl<T, F: Fn() -> T> Ready<T, F> {
+    fn get(&self) -> T { (self.0)() }
+}
+struct Pairs<I, J> where I: Iterator<Item = J> { iter: I }
+impl<I, A, B> Iterator for Pairs<I, (A, B)> where I: Iterator<Item = (A, B)> {
+    type Item = (B, A);
+    fn next(&mut self) -> Option<(B, A)> { self.iter.next().map(|(a, b)| (b, a)) }
+}
+trait Sum2 { fn sum2(self) -> u32; }
+impl<I, T, const N: usize> Sum2 for I where I: Iterator<Item = [T; N]>, T: Into<u32> {
+    fn sum2(self) -> u32 { self.flat_map(|a| a.into_iter()).map(Into::into).sum() }
+}
+fn main() {
+    println!("{}", Ready(|| 5).get());
+    println!("{:?}", Pairs { iter: [(1, 'a'), (2, 'b')].into_iter() }.collect::<Vec<_>>());
+    println!("{}", [[1u8, 2], [3, 4]].into_iter().sum2());
+}
+-- prints
+5
+[('a', 1), ('b', 2)]
+10

@@ -368,7 +368,7 @@ fn assoc_types_consts_qualified_paths_ops_and_fat_reborrow() {
         r#"
 use core::ops::{BitAnd, BitOr, BitOrAssign, BitXor, Not, Sub, SubAssign};
 
-// Nested `macro_rules!` inside `macro_rules!` (serde pattern).
+// Nested `macro_rules!` inside `macro_rules!`.
 macro_rules! define_helpers {
     () => {
         macro_rules! double_val {
@@ -637,7 +637,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase0_correctness_regressions() {
+fn projections_of_tuples_wide_discriminants_and_by_value_methods() {
     run_rust_both(
         r#"
 #[derive(Copy, Clone)]

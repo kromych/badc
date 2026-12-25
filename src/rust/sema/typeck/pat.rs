@@ -12,6 +12,7 @@ use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::names;
+use crate::rust::span::Edition;
 use crate::rust::types::{FloatKind, IntKind};
 
 /// A variable that a pattern declares.
@@ -82,6 +83,42 @@ impl Checker<'_> {
         Ok((ty, mode))
     }
 
+    /// Declares the variable `name`, written with `ref` or `mut` or without, for a value of the
+    /// type `ty`.
+    fn binding(
+        &mut self,
+        (name, by_ref, is_mut): (&str, bool, bool),
+        ty: Ty,
+        mode: Option<bool>,
+        key: Key,
+        out: &mut Bindings,
+    ) -> Res<()> {
+        match (by_ref, is_mut) {
+            (true, _) => self.no_default_mode(mode, "explicitly borrow")?,
+            (_, true) => self.no_default_mode(mode, "mutably bind by value")?,
+            _ => {}
+        }
+        let bound = match (by_ref, mode) {
+            (true, _) => self.sema.tys.reference(is_mut, ty),
+            (false, Some(m)) if !is_mut => self.sema.tys.reference(m, ty),
+            _ => ty,
+        };
+        let id = self.bind_name(name, bound, key, out);
+        self.out.locals[id.0 as usize].is_mut = is_mut && !by_ref;
+        Ok(())
+    }
+
+    /// Since the edition 2024, a part of a pattern states how it binds only where nothing
+    /// around it has made it bind by reference.
+    fn no_default_mode(&self, mode: Option<bool>, what: &str) -> Res<()> {
+        if mode.is_none() || self.span.edition() < Edition::E2024 {
+            return Ok(());
+        }
+        self.err(alloc::format!(
+            "cannot {what} within an implicitly-borrowing pattern"
+        ))
+    }
+
     /// The target of a smart pointer that patterns look through.
     fn pure_deref(&mut self, ty: Ty) -> Option<Ty> {
         let trait_id = self.cx.lang.deref_pure?;
@@ -112,13 +149,7 @@ impl Checker<'_> {
                 {
                     return self.path_pat(key, p, ty, mode);
                 }
-                let bound = match (by_ref, mode) {
-                    (true, _) => self.sema.tys.reference(*is_mut, ty),
-                    (false, Some(m)) if !is_mut => self.sema.tys.reference(m, ty),
-                    _ => ty,
-                };
-                let id = self.bind_name(name, bound, key, out);
-                self.out.locals[id.0 as usize].is_mut = *is_mut && !by_ref;
+                self.binding((name, *by_ref, *is_mut), ty, mode, key, out)?;
                 match subpat {
                     Some(p) => self.pat(p, ty, mode, out),
                     None => Ok(()),
@@ -219,12 +250,12 @@ impl Checker<'_> {
                 for q in &p.prefix {
                     self.pat(q, elem, mode, out)?;
                 }
-                if let Some(Some(name)) = &p.rest {
-                    let bound = match p.rest_ref.or(mode) {
-                        Some(m) => self.sema.tys.reference(m, rest),
-                        None => rest,
-                    };
-                    self.bind_name(name, bound, key, out);
+                if let Some(written) = &p.rest
+                    && let Some(b) = &written.binding
+                {
+                    self.span = written.span;
+                    let name = (&*b.name, b.by_ref, b.is_mut);
+                    self.binding(name, rest, mode, key, out)?;
                 }
                 for q in &p.suffix {
                     self.pat(q, elem, mode, out)?;
@@ -232,6 +263,7 @@ impl Checker<'_> {
                 Ok(())
             }
             PatKind::Ref { mutable, inner } => {
+                self.no_default_mode(mode, "explicitly dereference")?;
                 let ty = self.structural(ty)?;
                 let target = match self.kind(ty) {
                     TyKind::Ref(m, t) if m == *mutable => t,

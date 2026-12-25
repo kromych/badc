@@ -175,9 +175,8 @@ impl<'a> Cursor<'a> {
         Some((&self.tokens[open + 1..close], &self.tokens[close]))
     }
 
-    /// Moves past a substituted fragment and returns its tokens, if one starts here.
-    pub fn eat_fragment(&mut self) -> Option<&[Token]> {
-        let open = self.mark.index;
+    /// The index of the token that ends the substituted fragment which starts at `open`.
+    fn close_of_fragment(&self, open: usize) -> Option<usize> {
         let mut depth = 0usize;
         let ends = |token: &Token| {
             match token.kind {
@@ -188,7 +187,13 @@ impl<'a> Cursor<'a> {
             depth == 0
         };
         let length = self.tokens.get(open..)?.iter().position(ends)?;
-        let close = (length > 0).then_some(open + length)?;
+        (length > 0).then_some(open + length)
+    }
+
+    /// Moves past a substituted fragment and returns its tokens, if one starts here.
+    pub fn eat_fragment(&mut self) -> Option<&[Token]> {
+        let open = self.mark.index;
+        let close = self.close_of_fragment(open)?;
         let index = close + 1;
         self.reset(Mark { index, taken: 0 });
         Some(&self.tokens[open + 1..close])
@@ -252,13 +257,21 @@ impl<'a> Cursor<'a> {
     }
 
     /// The tokens between two places. A hidden border of a fragment whose other border is not
-    /// there is left out.
-    pub fn between(&self, start: Mark, end: Mark) -> Cow<'_, [Token]> {
-        let found = self.slice(start, end);
-        match self.hides {
-            true => balanced(found),
-            false => found,
+    /// there is left out, and so are those of a fragment that reaches from `start` to `end`.
+    pub fn between(&self, mut start: Mark, end: Mark) -> Cow<'_, [Token]> {
+        if !self.hides {
+            return self.slice(start, end);
         }
+        // The fragments that start with the first token are before its place.
+        while start.taken == 0
+            && let Some(before) = start.index.checked_sub(1)
+            && self.tokens[before].kind.is_hidden_border()
+            && let Some(close) = self.close_of_fragment(before)
+            && close + 1 < end.index
+        {
+            start.index = before;
+        }
+        balanced(self.slice(start, end))
     }
 
     fn slice(&self, start: Mark, end: Mark) -> Cow<'_, [Token]> {

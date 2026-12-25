@@ -1505,7 +1505,7 @@ impl Machine<'_> {
         };
         let (len, elem) = (place.len() as usize, self.size(elem) as u64);
         let ends = slice.prefix.len() + slice.suffix.len();
-        if len < ends || len > ends && !slice.has_rest {
+        if len < ends || len > ends && slice.rest == HirRest::Absent {
             return Ok(false);
         }
         let at = |i: usize| Place::thin(place.address.plus(i as u64 * elem));
@@ -1520,16 +1520,16 @@ impl Machine<'_> {
                 return Ok(false);
             }
         }
-        if let Some(rest) = slice.rest_binding {
+        if let HirRest::Named { local, by_ref } = slice.rest {
             let count = (after - slice.prefix.len()) as u128;
             let mut middle = at(slice.prefix.len());
             middle.meta = Some(Image::number(count, WORD));
-            let ty = self.frame().types[rest.0 as usize];
-            let value = match self.sema.types.get(ty) {
-                TypeKind::Array { .. } => self.load(middle.address, self.size(ty), pat.span)?,
-                _ => middle.pointer(self.is_wide(ty)),
+            let ty = self.frame().types[local.0 as usize];
+            let value = match by_ref {
+                true => middle.pointer(self.is_wide(ty)),
+                false => self.load(middle.address, self.size(ty), pat.span)?,
             };
-            self.set_local(rest, value);
+            self.set_local(local, value);
         }
         Ok(true)
     }

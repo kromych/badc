@@ -597,3 +597,110 @@ fn main() {
 }
 -- prints
 (Ok(79), Err("1002 is too much"))
+== casts between raw pointers keep the metadata
+trait Shape { fn area(&self) -> u32; }
+trait Marked: Send { fn mark(&self) -> u8; }
+struct Square(u32);
+impl Shape for Square { fn area(&self) -> u32 { self.0 * self.0 } }
+impl Marked for Square { fn mark(&self) -> u8 { 9 } }
+#[repr(transparent)]
+struct Wrap<T: ?Sized>(T);
+fn address<T: ?Sized>(p: *const T) -> usize { p as *const () as usize }
+fn same<T: ?Sized>(p: *mut T) -> *const T { p as *const T }
+fn wrap<T: ?Sized>(p: *const T) -> *const Wrap<T> { p as *const Wrap<T> }
+fn main() {
+    let numbers = [1u16, 2, 3];
+    let slice: *const [u16] = &numbers;
+    println!("{} {}", (slice as *const [u8]).len(), unsafe { *(slice as *const u16) });
+    println!("{}", slice as *const u8 as usize == address(slice));
+    println!("{}", (slice as *const str as *const [u8]).len());
+    let square = Square(3);
+    let shape: *const (dyn Shape + Send) = &square;
+    println!("{}", unsafe { &*(shape as *const dyn Shape) }.area());
+    println!("{}", unsafe { &(*wrap(shape as *const dyn Shape)).0 }.area());
+    let marked: *const dyn Marked = &square;
+    println!("{}", unsafe { &*(marked as *const (dyn Marked + Send)) }.mark());
+    println!("{}", unsafe { *same(&mut 5) });
+    println!("{:?} {:?}", 16 as *const u8, main as fn() as *const () == main as *const ());
+}
+-- prints
+3 1
+true
+3
+9
+9
+9
+5
+0x10 true
+== a cast of a thin pointer to a wide one
+fn f(p: *const u8) -> *const [u8] { p as *const [u8] }
+fn main() {}
+-- error
+1:37 cannot cast thin pointer `*const u8` to wide pointer `*const [u8]`
+== a cast of an address to a wide pointer
+fn f() -> *const str { 0usize as *const str }
+fn main() {}
+-- error
+1:34 cannot cast `usize` to a pointer that is wide
+== a cast of an address to a pointer that can be wide
+fn f<T: ?Sized>() -> *const T { 0usize as *const T }
+fn main() {}
+-- error
+1:43 cannot cast `usize` to a pointer that may be wide
+== a cast of a wide pointer to an address
+fn f(p: *const [u8]) -> usize { p as usize }
+fn main() {}
+-- error
+1:33 casting `*const [u8]` as `usize` is invalid
+== a cast between pointers to objects of two traits
+trait A {}
+trait B {}
+fn f(p: *const dyn A) -> *const dyn B { p as *const dyn B }
+fn main() {}
+-- error
+3:41 casting `*const 
+== a cast that adds an auto trait
+trait A {}
+fn f(p: *const dyn A) -> *const (dyn A + Send) { p as *const (dyn A + Send) }
+fn main() {}
+-- error
+2:50 cannot add auto trait `Send` to dyn bound via pointer cast
+== a cast of a number to a character
+fn f(x: u32) -> char { x as char }
+fn main() {}
+-- error
+1:24 only `u8` can be cast as `char`, not `u32`
+== a cast of a number to a truth value
+fn f(x: u32) -> bool { x as bool }
+fn main() {}
+-- error
+1:24 cannot cast `u32` as `bool`
+== a placeholder in an expression
+fn main() {
+    let x = [_, 1];
+}
+-- error
+2:14 in expressions, `_` can only be used on the left-hand side of an assignment
+== a placeholder in the block of a constant argument
+fn f<const N: usize>() -> [u8; N] { [0; _] }
+fn main() {
+    let x: [_; 1] = f::<{ _ }>();
+}
+-- error
+3:27 in expressions, `_` can only be used on the left-hand side of an assignment
+== placeholders where the value is known
+struct S { a: u8 }
+fn f<const N: usize>() -> [u8; N] { [N as u8; _] }
+fn main() {
+    let a;
+    (a, _) = (1, 2);
+    _ = a;
+    let b;
+    [b, _, ..] = [3, 4, 5];
+    S { a: _ } = S { a: 1 };
+    let x: [u8; _] = [6, 7];
+    let y: [_; 2] = f::<_>();
+    println!("{a} {b} {x:?} {y:?}");
+}
+-- prints
+1 3 [6, 7] [2, 2]

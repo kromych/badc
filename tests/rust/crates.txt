@@ -210,6 +210,154 @@ drop temp
 pats 1 1
 drop x
 drop y
+== the code of a procedural macro has the edition of its crate, edition 2024
+-- macros pm, edition 2018
+extern crate proc_macro;
+use proc_macro::*;
+fn with(ts: TokenStream, span: Span) -> TokenStream {
+    ts.into_iter().map(|mut t| {
+        if let TokenTree::Group(g) = &t { let mut n = Group::new(g.delimiter(), with(g.stream(), span)); n.set_span(span); return TokenTree::Group(n); }
+        t.set_span(span);
+        t
+    }).collect()
+}
+const TAIL: &str = "{ let d = Loud(\"local\"); let _ = &d; Loud(\"temp\").get() }";
+#[proc_macro]
+pub fn call(_: TokenStream) -> TokenStream { TAIL.parse().unwrap() }
+#[proc_macro]
+pub fn mixed(_: TokenStream) -> TokenStream { with(TAIL.parse().unwrap(), Span::mixed_site()) }
+#[proc_macro]
+pub fn input(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), span) }
+#[proc_macro]
+pub fn same(ts: TokenStream) -> TokenStream { ts }
+#[proc_macro]
+pub fn located(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().located_at(span)) }
+#[proc_macro]
+pub fn resolved(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().resolved_at(span)) }
+#[proc_macro_attribute]
+pub fn keep(_: TokenStream, ts: TokenStream) -> TokenStream { ts }
+-- program
+pub struct Loud(pub &'static str);
+impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Loud { pub fn get(&self) -> usize { self.0.len() } }
+#[pm::keep]
+fn kept() -> usize { let d = Loud("local"); let _ = &d; Loud("temp").get() }
+fn main() {
+    println!("call {}", pm::call!());
+    println!("mixed {}", pm::mixed!());
+    println!("input {}", pm::input!(x));
+    println!("same {}", pm::same!({ let d = Loud("local"); let _ = &d; Loud("temp").get() }));
+    println!("located {}", pm::located!(x));
+    println!("resolved {}", pm::resolved!(x));
+    println!("kept {}", kept());
+}
+-- prints
+drop local
+call 4
+drop temp
+drop local
+mixed 4
+drop temp
+drop temp
+drop local
+input 4
+drop temp
+drop local
+same 4
+drop local
+located 4
+drop temp
+drop temp
+drop local
+resolved 4
+drop temp
+drop local
+kept 4
+== the code of a procedural macro has the later edition of its crate, edition 2018
+-- macros pm, edition 2024
+extern crate proc_macro;
+use proc_macro::*;
+fn with(ts: TokenStream, span: Span) -> TokenStream {
+    ts.into_iter().map(|mut t| {
+        if let TokenTree::Group(g) = &t { let mut n = Group::new(g.delimiter(), with(g.stream(), span)); n.set_span(span); return TokenTree::Group(n); }
+        t.set_span(span);
+        t
+    }).collect()
+}
+const TAIL: &str = "{ let d = Loud(\"local\"); let _ = &d; Loud(\"temp\").get() }";
+#[proc_macro]
+pub fn call(_: TokenStream) -> TokenStream { TAIL.parse().unwrap() }
+#[proc_macro]
+pub fn mixed(_: TokenStream) -> TokenStream { with(TAIL.parse().unwrap(), Span::mixed_site()) }
+#[proc_macro]
+pub fn input(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), span) }
+#[proc_macro]
+pub fn same(ts: TokenStream) -> TokenStream { ts }
+#[proc_macro]
+pub fn located(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().located_at(span)) }
+#[proc_macro]
+pub fn resolved(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().resolved_at(span)) }
+#[proc_macro_attribute]
+pub fn keep(_: TokenStream, ts: TokenStream) -> TokenStream { ts }
+-- program
+pub struct Loud(pub &'static str);
+impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Loud { pub fn get(&self) -> usize { self.0.len() } }
+#[pm::keep]
+fn kept() -> usize { let d = Loud("local"); let _ = &d; Loud("temp").get() }
+fn main() {
+    println!("call {}", pm::call!());
+    println!("mixed {}", pm::mixed!());
+    println!("input {}", pm::input!(x));
+    println!("same {}", pm::same!({ let d = Loud("local"); let _ = &d; Loud("temp").get() }));
+    println!("located {}", pm::located!(x));
+    println!("resolved {}", pm::resolved!(x));
+    println!("kept {}", kept());
+}
+-- prints
+drop temp
+drop local
+call 4
+drop temp
+drop local
+mixed 4
+drop local
+input 4
+drop temp
+drop local
+same 4
+drop temp
+drop temp
+drop local
+located 4
+drop local
+resolved 4
+drop temp
+drop local
+drop temp
+kept 4
+== the edition of a procedural macro is that of its crate alone, edition 2018
+-- crate helper, edition 2018
+#[macro_export]
+macro_rules! declare {
+    ($n:ident => $f:path) => {
+        #[proc_macro]
+        pub fn $n(input: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream { $f(input) }
+    };
+}
+-- macros pm, edition 2024
+extern crate proc_macro;
+fn first(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    "[String::from(\"a\")].into_iter().next().unwrap()".parse().unwrap()
+}
+helper::declare!(string => first);
+-- program
+fn main() {
+    let text: String = pm::string!();
+    println!("{text}");
+}
+-- prints
+a
 == a procedural macro gets a substituted fragment as a group
 -- macros pm
 extern crate proc_macro;
@@ -296,7 +444,7 @@ macro_rules! x_path { ($x:path) => { d_ty!($x) }; }
 macro_rules! tts { ($($t:tt)*) => { dump!($($t)*) }; }
 macro_rules! via { ($a:expr, $b:ty, $v:vis fn) => { tts!($a $b $v end) }; }
 macro_rules! make { ($v:vis $n:ident $t:ty, $e:expr, $m:meta, $l:literal) => { mod a { use super::*; #[attr($e, $l)] #[$m] $v struct $n($v u8, $t); } }; }
-make!(pub(crate) N Vec<u8>, 1 + 2, allow(dead_code), 3);
+make!(pub(crate) N u16, 1 + 2, allow(dead_code), 3);
 mod other { use super::*; make!( N u8, 1, allow(dead_code), 3); pub use self::a::dumped; }
 fn main() {
     println!("expr {}", d_expr!(3));
@@ -460,153 +608,5 @@ tt twice i:a | a
 < <<- l:3 >> > <<- l:3 >> | < -3 > -3 < <<i:a :~ : i:b >> > <<i:a :~ : i:b >> | < a::b > a::b
 <<l:1 >> <<i:u8 >> <<>> i:end | 1 u8  end
 <<l:1 + l:2 >> <<i:u8 >> <<i:pub >> i:end | 1 + 2 u8 pub end
-<<l:1 + l:2 >> , <<l:3 >> => # [<<i:allow (i:dead_code ) >> ] <<i:pub (i:crate ) >> i:struct i:N (<<i:pub (i:crate ) >> i:u8 , <<i:Vec < i:u8 >~ >> ) ; 
+<<l:1 + l:2 >> , <<l:3 >> => # [<<i:allow (i:dead_code ) >> ] <<i:pub (i:crate ) >> i:struct i:N (<<i:pub (i:crate ) >> i:u8 , <<i:u16 >> ) ; 
 <<l:1 >> , <<l:3 >> => # [<<i:allow (i:dead_code ) >> ] <<>> i:struct i:N (<<>> i:u8 , <<i:u8 >> ) ; 
-== the code of a procedural macro has the edition of its crate, edition 2024
--- macros pm, edition 2018
-extern crate proc_macro;
-use proc_macro::*;
-fn with(ts: TokenStream, span: Span) -> TokenStream {
-    ts.into_iter().map(|mut t| {
-        if let TokenTree::Group(g) = &t { let mut n = Group::new(g.delimiter(), with(g.stream(), span)); n.set_span(span); return TokenTree::Group(n); }
-        t.set_span(span);
-        t
-    }).collect()
-}
-const TAIL: &str = "{ let d = Loud(\"local\"); let _ = &d; Loud(\"temp\").get() }";
-#[proc_macro]
-pub fn call(_: TokenStream) -> TokenStream { TAIL.parse().unwrap() }
-#[proc_macro]
-pub fn mixed(_: TokenStream) -> TokenStream { with(TAIL.parse().unwrap(), Span::mixed_site()) }
-#[proc_macro]
-pub fn input(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), span) }
-#[proc_macro]
-pub fn same(ts: TokenStream) -> TokenStream { ts }
-#[proc_macro]
-pub fn located(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().located_at(span)) }
-#[proc_macro]
-pub fn resolved(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().resolved_at(span)) }
-#[proc_macro_attribute]
-pub fn keep(_: TokenStream, ts: TokenStream) -> TokenStream { ts }
--- program
-pub struct Loud(pub &'static str);
-impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0); } }
-impl Loud { pub fn get(&self) -> usize { self.0.len() } }
-#[pm::keep]
-fn kept() -> usize { let d = Loud("local"); let _ = &d; Loud("temp").get() }
-fn main() {
-    println!("call {}", pm::call!());
-    println!("mixed {}", pm::mixed!());
-    println!("input {}", pm::input!(x));
-    println!("same {}", pm::same!({ let d = Loud("local"); let _ = &d; Loud("temp").get() }));
-    println!("located {}", pm::located!(x));
-    println!("resolved {}", pm::resolved!(x));
-    println!("kept {}", kept());
-}
--- prints
-drop local
-call 4
-drop temp
-drop local
-mixed 4
-drop temp
-drop temp
-drop local
-input 4
-drop temp
-drop local
-same 4
-drop local
-located 4
-drop temp
-drop temp
-drop local
-resolved 4
-drop temp
-drop local
-kept 4
-== the code of a procedural macro has the later edition of its crate, edition 2018
--- macros pm, edition 2024
-extern crate proc_macro;
-use proc_macro::*;
-fn with(ts: TokenStream, span: Span) -> TokenStream {
-    ts.into_iter().map(|mut t| {
-        if let TokenTree::Group(g) = &t { let mut n = Group::new(g.delimiter(), with(g.stream(), span)); n.set_span(span); return TokenTree::Group(n); }
-        t.set_span(span);
-        t
-    }).collect()
-}
-const TAIL: &str = "{ let d = Loud(\"local\"); let _ = &d; Loud(\"temp\").get() }";
-#[proc_macro]
-pub fn call(_: TokenStream) -> TokenStream { TAIL.parse().unwrap() }
-#[proc_macro]
-pub fn mixed(_: TokenStream) -> TokenStream { with(TAIL.parse().unwrap(), Span::mixed_site()) }
-#[proc_macro]
-pub fn input(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), span) }
-#[proc_macro]
-pub fn same(ts: TokenStream) -> TokenStream { ts }
-#[proc_macro]
-pub fn located(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().located_at(span)) }
-#[proc_macro]
-pub fn resolved(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().resolved_at(span)) }
-#[proc_macro_attribute]
-pub fn keep(_: TokenStream, ts: TokenStream) -> TokenStream { ts }
--- program
-pub struct Loud(pub &'static str);
-impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0); } }
-impl Loud { pub fn get(&self) -> usize { self.0.len() } }
-#[pm::keep]
-fn kept() -> usize { let d = Loud("local"); let _ = &d; Loud("temp").get() }
-fn main() {
-    println!("call {}", pm::call!());
-    println!("mixed {}", pm::mixed!());
-    println!("input {}", pm::input!(x));
-    println!("same {}", pm::same!({ let d = Loud("local"); let _ = &d; Loud("temp").get() }));
-    println!("located {}", pm::located!(x));
-    println!("resolved {}", pm::resolved!(x));
-    println!("kept {}", kept());
-}
--- prints
-drop temp
-drop local
-call 4
-drop temp
-drop local
-mixed 4
-drop local
-input 4
-drop temp
-drop local
-same 4
-drop temp
-drop temp
-drop local
-located 4
-drop local
-resolved 4
-drop temp
-drop local
-drop temp
-kept 4
-== the edition of a procedural macro is that of its crate alone, edition 2018
--- crate helper, edition 2018
-#[macro_export]
-macro_rules! declare {
-    ($n:ident => $f:path) => {
-        #[proc_macro]
-        pub fn $n(input: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream { $f(input) }
-    };
-}
--- macros pm, edition 2024
-extern crate proc_macro;
-fn first(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    "[String::from(\"a\")].into_iter().next().unwrap()".parse().unwrap()
-}
-helper::declare!(string => first);
--- program
-fn main() {
-    let text: String = pm::string!();
-    println!("{text}");
-}
--- prints
-a

@@ -620,9 +620,19 @@ pub struct HirEnumVariantPat {
 #[derive(Debug, Clone)]
 pub struct HirSlicePat {
     pub prefix: Vec<HirPat>,
-    pub has_rest: bool,
-    pub rest_binding: Option<LocalId>,
+    pub rest: HirRest,
     pub suffix: Vec<HirPat>,
+}
+
+/// What a slice pattern has between its first and its last elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirRest {
+    /// Nothing: it matches one length only.
+    Absent,
+    /// `..`
+    Unnamed,
+    /// `name @ ..`
+    Named { local: LocalId, by_ref: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -748,6 +758,33 @@ impl HirPat {
         out
     }
 
+    /// The variables that the pattern declares, in the order of the source. Its alternatives
+    /// declare the same ones.
+    pub fn variables(&self) -> Vec<LocalId> {
+        fn add(local: LocalId, found: &mut Vec<LocalId>) {
+            if !found.contains(&local) {
+                found.push(local);
+            }
+        }
+        fn collect(p: &HirPat, found: &mut Vec<LocalId>) {
+            match &p.kind {
+                HirPatKind::Binding { local, .. } => add(*local, found),
+                HirPatKind::Slice(s) => {
+                    s.prefix.iter().for_each(|p| collect(p, found));
+                    if let HirRest::Named { local, .. } = s.rest {
+                        add(local, found);
+                    }
+                    return s.suffix.iter().for_each(|p| collect(p, found));
+                }
+                _ => {}
+            }
+            p.each_part(&mut |p| collect(p, found));
+        }
+        let mut found = Vec::new();
+        collect(self, &mut found);
+        found
+    }
+
     /// The pattern that matches the same values and declares nothing.
     pub fn without_names(&self) -> HirPat {
         let mut p = self.clone();
@@ -758,8 +795,10 @@ impl HirPat {
                     None => p.kind = HirPatKind::Wildcard,
                 }
             }
-            if let HirPatKind::Slice(s) = &mut p.kind {
-                s.rest_binding = None;
+            if let HirPatKind::Slice(s) = &mut p.kind
+                && let HirRest::Named { .. } = s.rest
+            {
+                s.rest = HirRest::Unnamed;
             }
         });
         p
@@ -769,7 +808,7 @@ impl HirPat {
     pub fn borrows(&self) -> bool {
         let mut found = match &self.kind {
             HirPatKind::Binding { by_ref, .. } => *by_ref,
-            HirPatKind::Slice(s) => s.rest_binding.is_some(),
+            HirPatKind::Slice(s) => matches!(s.rest, HirRest::Named { by_ref: true, .. }),
             HirPatKind::Overloaded { .. } => true,
             // The target is a value of its own.
             HirPatKind::Deref(_) => return false,

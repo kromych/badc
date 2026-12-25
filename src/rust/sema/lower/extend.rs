@@ -108,7 +108,11 @@ fn binds_a_reference(p: &Pat) -> bool {
         PatKind::TupleStruct(t) => t.elems.iter().any(binds_a_reference),
         PatKind::Struct(s) => s.fields.iter().any(|f| binds_a_reference(&f.pat)),
         PatKind::Tuple { elems: ps, .. } | PatKind::Or(ps) => ps.iter().any(binds_a_reference),
-        PatKind::Slice(s) => s.prefix.iter().chain(&s.suffix).any(binds_a_reference),
+        PatKind::Slice(s) => {
+            let rest = s.rest.iter().filter_map(|rest| rest.binding.as_ref());
+            rest.into_iter().any(|b| b.by_ref)
+                || s.prefix.iter().chain(&s.suffix).any(binds_a_reference)
+        }
         PatKind::Ref { .. }
         | PatKind::Wildcard
         | PatKind::Lit(_)

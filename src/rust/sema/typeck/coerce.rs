@@ -1,10 +1,12 @@
 //! Dereferences, coercions, and the common type of branches.
 
+use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::TraitId;
-use super::body::{Cast, Checker, Expect, Key, expr_key};
+use super::body::{Checker, Expect, Key, expr_key};
 use super::defs::*;
 use super::infer::VarKind;
 use super::select::{Answer, Cx, Holds, Projected};
@@ -470,7 +472,7 @@ impl TyTable {
 impl Checker<'_> {
     pub(super) fn mismatch<T>(&mut self, expected: Ty, found: Ty) -> Res<T> {
         let (expected, found) = (self.show(expected), self.show(found));
-        self.err(alloc::format!(
+        self.err(format!(
             "mismatched types: expected `{expected}`, found `{found}`"
         ))
     }
@@ -625,13 +627,26 @@ impl Checker<'_> {
     }
 
     pub(super) fn check_casts(&mut self) -> Res<()> {
-        for Cast { from, to, span } in core::mem::take(&mut self.casts) {
-            self.span = span;
-            let from = self.known(from)?;
-            let to = self.structural(to)?;
-            if !self.try_coerce(from, to) && !self.cast_by_kind(from, to) {
-                let (from, to) = (self.show(from), self.show(to));
-                return self.err(alloc::format!("non-primitive cast: `{from}` as `{to}`"));
+        for cast in core::mem::take(&mut self.casts) {
+            self.span = cast.span;
+            let from = self.known(cast.from)?;
+            let to = self.structural(cast.to)?;
+            if let (TyKind::Int(_) | TyKind::Var(_), TyKind::Ptr(_, t)) =
+                (self.kind(from), self.kind(to))
+                && !self.is_var(t)
+                && !self.is_thin(t)?
+            {
+                let how = match self.tail(t)?.0 {
+                    Tail::Open => "may be",
+                    _ => "is",
+                };
+                self.span = cast.target;
+                let from = self.show(from);
+                return self.err(format!("cannot cast `{from}` to a pointer that {how} wide"));
+            }
+            if !self.try_coerce(from, to) && !self.cast_by_kind(from, to)? {
+                let message = self.invalid_cast(from, to);
+                return self.err(message);
             }
         }
         Ok(())
@@ -646,12 +661,12 @@ impl Checker<'_> {
         (found == Some(id)).then(|| self.sema.tys.mk(TyKind::Float(FloatKind::F64)))
     }
 
-    fn cast_by_kind(&mut self, from: Ty, to: Ty) -> bool {
+    fn cast_by_kind(&mut self, from: Ty, to: Ty) -> Res<bool> {
         use TyKind::*;
         let from = self.float_of_library(from).unwrap_or(from);
         let to = self.float_of_library(to).unwrap_or(to);
         let int_like = |k: &TyKind| matches!(k, Int(_) | Var(_));
-        match (self.kind(from), self.kind(to)) {
+        Ok(match (self.kind(from), self.kind(to)) {
             (Int(_) | Float(_) | Var(_), Int(_) | Float(_) | Var(_)) => true,
             (Bool | Char, k) if int_like(&k) => true,
             (Int(IntKind::U8), Char) => true,
@@ -662,10 +677,12 @@ impl Checker<'_> {
             (Adt(id, _), Int(_)) => self.sema.adt_info(id).is_ok_and(|a| {
                 a.kind == AdtKind::Enum && a.variants.iter().all(|v| v.fields.is_empty())
             }),
+            (Ptr(_, a), Ptr(_, b)) if self.is_var(b) => {
+                self.unify(a, b);
+                true
+            }
             (Ptr(_, a), Ptr(_, b)) => {
-                if self.is_var(b) {
-                    self.unify(a, b);
-                }
+                self.cast_pointee((from, a), (to, b))?;
                 true
             }
             // `&[T; N]` as `*const T`, and a reference whose pointer is then cast.
@@ -673,9 +690,10 @@ impl Checker<'_> {
                 Array(elem, _) if m >= n => self.unify(elem, b),
                 _ => false,
             },
-            (Ptr(..), k) if int_like(&k) => true,
+            (Ptr(_, a), k) if int_like(&k) => self.is_thin(a)?,
             (Int(_) | Var(_), Ptr(..)) => true,
-            (FnDef(..) | FnPtr(_), Int(_) | Ptr(..)) => true,
+            (FnDef(..) | FnPtr(_), Int(_)) => true,
+            (FnDef(..) | FnPtr(_), Ptr(_, b)) => self.is_var(b) || self.is_thin(b)?,
             (Closure(id, args), Int(_) | Ptr(..)) => {
                 let is_plain = self
                     .closure_sig(id, &args)
@@ -685,6 +703,94 @@ impl Checker<'_> {
                 is_plain
             }
             _ => false,
+        })
+    }
+
+    /// What is wrong with a cast that does not exist.
+    fn invalid_cast(&mut self, from: Ty, to: Ty) -> String {
+        use TyKind::*;
+        let (a, b) = (self.kind(from), self.kind(to));
+        let mut is_basic = |kind: &TyKind| match kind {
+            Int(_) | Float(_) | Bool | Char | Ptr(..) | FnPtr(_) | FnDef(..) => true,
+            Var(_) => true,
+            Adt(id, _) => self.sema.adt_info(*id).is_ok_and(|a| {
+                a.kind == AdtKind::Enum && a.variants.iter().all(|v| v.fields.is_empty())
+            }),
+            _ => false,
+        };
+        let is_from_basic = is_basic(&a);
+        let is_to_basic = !matches!(b, Adt(..) | FnDef(..)) && is_basic(&b);
+        let is_reference = matches!(a, Ref(..)) && !matches!(b, Bool | Char | FnPtr(_));
+        let (from, to) = (self.show(from), self.show(to));
+        match b {
+            Bool if is_from_basic => format!("cannot cast `{from}` as `bool`"),
+            Char if matches!(a, Int(_)) => {
+                format!("only `u8` can be cast as `char`, not `{from}`")
+            }
+            _ if is_to_basic && (is_from_basic || is_reference) => {
+                format!("casting `{from}` as `{to}` is invalid")
+            }
+            _ => format!("non-primitive cast: `{from}` as `{to}`"),
         }
+    }
+
+    /// Whether a pointer to the type has no metadata.
+    fn is_thin(&mut self, ty: Ty) -> Res<bool> {
+        Ok(self.tail(ty)?.0 == Tail::Foreign || !self.is_unsized(ty))
+    }
+
+    /// Checks the cast of the raw pointer type `from`, which points to `a`, to `to`, which points
+    /// to `b`: the metadata of a wide pointer stays, so both need the same kind of it.
+    fn cast_pointee(&mut self, (from, a): (Ty, Ty), (to, b): (Ty, Ty)) -> Res<()> {
+        let ((tail_a, end_a), (tail_b, end_b)) = (self.tail(a)?, self.tail(b)?);
+        if self.is_thin(b)? {
+            return Ok(());
+        }
+        let (shown_from, shown_to) = (self.show(from), self.show(to));
+        if self.is_thin(a)? {
+            return self.err(format!(
+                "cannot cast thin pointer `{shown_from}` to wide pointer `{shown_to}`"
+            ));
+        }
+        let is_same = match (self.kind(end_a), self.kind(end_b)) {
+            _ if (tail_a, tail_b) == (Tail::Elements, Tail::Elements) => true,
+            (TyKind::Dyn(a), TyKind::Dyn(b)) => {
+                let without = |d: &DynTy| {
+                    TyKind::Dyn(Rc::new(DynTy {
+                        autos: Vec::new(),
+                        ..d.clone()
+                    }))
+                };
+                let (one, other) = (without(&a), without(&b));
+                let (one, other) = (self.sema.tys.mk(one), self.sema.tys.mk(other));
+                if !self.unify(one, other) {
+                    false
+                } else if let Some(&auto) = self.added_auto(end_a, &a, &b).first() {
+                    let name = &self.sema.traits[auto.0 as usize].decl.name;
+                    let message =
+                        format!("cannot add auto trait `{name}` to dyn bound via pointer cast");
+                    return self.err(message);
+                } else {
+                    true
+                }
+            }
+            _ => self.unify(end_a, end_b),
+        };
+        match is_same {
+            true => Ok(()),
+            false => self.err(format!("casting `{shown_from}` as `{shown_to}` is invalid")),
+        }
+    }
+
+    /// The auto traits of the object type `to` that neither the type `from` has nor a
+    /// supertrait of its trait.
+    fn added_auto(&mut self, ty: Ty, from: &DynTy, to: &DynTy) -> Vec<TraitId> {
+        let bounds = self.bounds_of(ty);
+        let is_known = |auto: &TraitId| {
+            let is_it = |p: &Pred| matches!(p, Pred::Trait(tr) if tr.trait_id == *auto);
+            from.autos.contains(auto) || bounds.iter().any(is_it)
+        };
+        let added = to.autos.iter().filter(|auto| !is_known(auto));
+        added.copied().collect()
     }
 }

@@ -9,12 +9,12 @@ pub mod ptr {
     #[inline(always)]
     #[rustc_promotable]
     pub const fn null<T: ?Sized + Thin>() -> *const T {
-        0 as *const T
+        from_raw_parts(without_provenance::<()>(0), ())
     }
     #[inline(always)]
     #[rustc_promotable]
     pub const fn null_mut<T: ?Sized + Thin>() -> *mut T {
-        0 as *mut T
+        from_raw_parts_mut(without_provenance_mut::<()>(0), ())
     }
     #[inline(always)]
     pub const fn dangling<T>() -> *const T {

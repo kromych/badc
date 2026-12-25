@@ -452,3 +452,51 @@ true true
 7 true 5 true
 true true
 1
+== parameters in the length of an array
+fn f<const N: usize>() -> [u8; N + 1] { todo!() }
+fn main() {}
+-- error
+1:32 generic parameters may not be used in const operations
+== parameters in the length of a repetition
+fn f<const N: usize>() { let x = [0u8; N + 1]; }
+fn main() {}
+-- error
+1:40 generic parameters may not be used in const operations
+== a type parameter in the length of an array
+fn f<T>() { let x: [u8; size_of::<Option<T>>()]; }
+fn main() {}
+-- error
+1:42 generic parameters may not be used in const operations
+== parameters in a constant argument
+struct S<const N: usize>([u8; N]);
+fn f<const N: usize>(s: S<{ N + 1 }>) {}
+fn main() {}
+-- error
+2:29 generic parameters may not be used in const operations
+== a generic `Self` in the length of an array
+struct S<T>(T);
+impl<T> S<T> { const N: usize = size_of::<T>(); fn f() -> [u8; Self::N] { todo!() } }
+fn main() {}
+-- error
+2:64 generic `Self` types are currently not permitted in anonymous constants
+== constants that can use parameters
+#[derive(Debug)]
+struct S<const N: usize>([u8; N]);
+impl<const N: usize> S<N> {
+    const HALF: usize = N / 2;
+    fn new() -> Self { S([1; N]) }
+    fn same(&self) -> S<{ N }> { S(self.0) }
+}
+struct T;
+impl T {
+    const N: usize = 3;
+    fn f() -> [usize; Self::N] { [Self::N; Self::N] }
+}
+fn sizes<T, const N: usize>() -> [usize; N] { [const { size_of::<T>() + N }; N] }
+fn main() {
+    println!("{:?} {} {:?}", S::<3>::new().same(), S::<9>::HALF, T::f());
+    println!("{:?}", sizes::<u16, 2>());
+}
+-- prints
+S([1, 1, 1]) 4 [3, 3, 3]
+[4, 4]

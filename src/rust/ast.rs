@@ -953,6 +953,8 @@ pub enum TraitItem {
     Type {
         name: String,
         generics: Vec<GenericParam>,
+        /// Whether it has parameters, lifetimes included.
+        is_generic: bool,
         bounds: Vec<Bound>,
         where_clause: Vec<WherePredicate>,
         default: Option<TypeExpr>,
@@ -1190,10 +1192,23 @@ pub struct StructPat {
 #[derive(Debug, Clone)]
 pub struct SlicePat {
     pub prefix: Vec<Pat>,
-    pub rest: Option<Option<String>>,
-    /// `ref` or `ref mut` before the binding of the rest.
-    pub rest_ref: Option<bool>,
+    pub rest: Option<RestPat>,
     pub suffix: Vec<Pat>,
+}
+
+/// `..` in a slice pattern.
+#[derive(Debug, Clone)]
+pub struct RestPat {
+    pub span: Span,
+    pub binding: Option<RestBinding>,
+}
+
+/// `name @` before `..`
+#[derive(Debug, Clone)]
+pub struct RestBinding {
+    pub name: String,
+    pub is_mut: bool,
+    pub by_ref: bool,
 }
 
 #[derive(Debug, Clone)]

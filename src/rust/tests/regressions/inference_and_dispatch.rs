@@ -1,9 +1,9 @@
-//! Flowey, flagship CLI/TUI, and Zed editor bring-up regression suites.
+//! Types that calls, bounds, and later statements determine, and the choice of impls.
 
 use super::*;
 
 #[test]
-fn flowey_sema_and_track_caller() {
+fn caller_locations_boxed_functions_and_ordered_entries() {
     run_rust_both(
         r#"
 use std::collections::BTreeMap;
@@ -96,7 +96,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn flowey_linux_and_windows_regressions() {
+fn handles_file_times_and_optional_users() {
     run_rust_both(
         r#"
 use std::collections::HashMap;
@@ -228,7 +228,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn cli_tui_phase26_macos_regressions() {
+fn display_through_deref_and_shadowed_match_arms() {
     run_rust_both(
         r#"
 use core::fmt;
@@ -485,7 +485,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn cli_tui_phase26_cross_platform_regressions() {
+fn competing_extend_impls_aliases_and_over_aligned_memory() {
     run_rust_both(
         r#"
 use std::collections::{HashMap, VecDeque};
@@ -507,7 +507,7 @@ impl Val for CachePadded<u64> {
     fn val(&self) -> u64 { self.0 }
 }
 
-// Competing foreign `Extend` impl on `Vec<u8>` (encode_unicode pattern).
+// Competing foreign `Extend` impl on `Vec<u8>`.
 struct ForeignChar(u8);
 impl Extend<ForeignChar> for Vec<u8> {
     fn extend<T: IntoIterator<Item = ForeignChar>>(&mut self, iter: T) {
@@ -517,7 +517,7 @@ impl Extend<ForeignChar> for Vec<u8> {
     }
 }
 
-// Generic type alias trait impl specificity (ppv-lite86 MultiLane pattern).
+// Generic type alias trait impl specificity.
 trait MultiLane<L> {
     fn to_lanes(self) -> L;
 }
@@ -540,7 +540,7 @@ impl<NI: Copy> MultiLane<[Lane; 4]> for Quad<NI> {
     }
 }
 
-// Unbound generic return in `match transmute(...)` inferred from sibling arm (rustix pattern).
+// Unbound generic return in `match transmute(...)` inferred from sibling arm.
 fn fallback_fn(x: i32) -> i32 { x + 5 }
 fn pick_fn(p: usize) -> i32 {
     let f = unsafe {
@@ -552,7 +552,7 @@ fn pick_fn(p: usize) -> i32 {
     f(37)
 }
 
-// Early `let Ok(..) = .. else { return Vec::new() }` before tail `Vec` (sysinfo pattern).
+// Early `let Ok(..) = .. else { return Vec::new() }` before tail `Vec`.
 fn fill_entries(x: i32, out: &mut Vec<i32>) {
     out.push(x * 2);
 }
@@ -576,7 +576,7 @@ impl Qty {
     fn get<U>(self) -> f32 { self.0 }
 }
 
-// `Vec::with_capacity` + `IntHashMap::default()` alias (bottom intel.rs pattern).
+// `Vec::with_capacity` + `IntHashMap::default()` alias.
 #[derive(Default)]
 struct IntHasher<T>(PhantomData<T>);
 impl<T> Hasher for IntHasher<T> {
@@ -604,7 +604,7 @@ fn build_int_maps() -> usize {
     proc_vec.len()
 }
 
-// `Either::Left` / `Either::Right` bound to local then returned in tuple (bottom nvidia.rs pattern).
+// `Either::Left` / `Either::Right` bound to local then returned in tuple.
 enum Either2<L, R> {
     Left(L),
     Right(R),
@@ -816,7 +816,7 @@ fn main() {}
 }
 
 #[test]
-fn cli_tui_phase26_batch9b_regressions() {
+fn nested_consumers_and_types_from_where_clauses() {
     let src = r#"
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -918,7 +918,7 @@ fn test_extend_untyped_option() -> Vec<u8> {
     scratch
 }
 
-// 3. windows_core::Param<T> where-clause inference for bare `None` inside `fn -> Option<Connection>`.
+// 3. `Param<T>` where-clause inference for bare `None` inside `fn -> Option<Connection>`.
 struct IWbemContext(u32);
 struct Connection(u32);
 trait Param<T> {
@@ -1023,7 +1023,7 @@ use std::io::IsTerminal;
 use std::os::windows::io::{BorrowedHandle, OwnedHandle};
 use std::path::Path;
 
-pub fn win_batch9b(bh: BorrowedHandle<'_>, oh: &OwnedHandle) -> bool {
+pub fn use_handles(bh: BorrowedHandle<'_>, oh: &OwnedHandle) -> bool {
     let p1 = Path::new("C:").parent().is_none();
     let p2 = Path::new("\\").parent().is_none();
     let p3 = Path::new("C:foo").parent() == Some(Path::new("C:"));
@@ -1039,12 +1039,12 @@ fn main() {}
 }
 
 #[test]
-fn cli_tui_phase26_batch9c_regressions() {
+fn closure_outputs_path_comparison_and_avx2() {
     let src = r#"
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-// 1. FnOnce::Output associated type on closure in `where` clause (rayon-1.12.0 MapConsumer).
+// 1. FnOnce::Output associated type on closure in `where` clause.
 trait Consumer<T> {
     fn full(&self) -> bool { false }
 }
@@ -1064,7 +1064,7 @@ fn check_consumer<C: Consumer<u32>>(c: C) -> bool {
     c.full()
 }
 
-// 2. `&Default::default()` passed to `P: Param<BSTR>` (windows-0.57.0 ConnectServer).
+// 2. `&Default::default()` passed to `P: Param<BSTR>`.
 mod wc {
     pub trait TypeKind { type TypeKind; }
     pub struct CloneType;
@@ -1099,7 +1099,7 @@ fn open_conn(l: &Loc) -> Option<Conn> {
     Some(Conn(v))
 }
 
-// 3. In-scope trait preference for primitive assoc fn (two versions of encode_unicode::CharExt).
+// 3. In-scope trait preference for primitive assoc fn.
 mod v1 {
     pub enum OldErr { Bad }
     pub trait CharExt {
@@ -1127,7 +1127,7 @@ mod consumer_v2 {
     }
 }
 
-// 4. Untyped RangeFrom with `.take_while(|&i| *ptr.offset(i) != 0).count()` (sysinfo-0.29.11).
+// 4. Untyped RangeFrom with `.take_while(|&i| *ptr.offset(i) != 0).count()`.
 unsafe fn wide_len(ptr: *const u16) -> usize {
     (0..).take_while(|&i| *ptr.offset(i) != 0).count()
 }
@@ -1185,7 +1185,7 @@ unsafe fn avx2() {
 }
 
 #[test]
-fn cli_tui_phase26_batch9d_regressions() {
+fn deque_search_collected_arrays_and_diverging_closures() {
     let src = r#"
 use std::any::Any;
 use std::borrow::Cow;
@@ -1323,7 +1323,7 @@ fn test_map_fd_never() -> u32 {
     consume_msg(m)
 }
 
-// 7. nom-8 style `super::be_uint(bound).parse_complete(input)` returning `impl Parser<I, Output = Uint, Error = E>`.
+// 7. `super::be_uint(bound).parse_complete(input)` returning `impl Parser<I, Output = Uint, Error = E>`.
 mod nom8 {
     use std::marker::PhantomData;
     pub enum Err<E> { Error(E) }
@@ -1454,7 +1454,7 @@ fn status() -> i32 {
     assert_eq!((pd.display, pd.screen), (12, 3));
     assert_eq!(wl_sim::watch::run(), (11, 77));
 
-    // 10. Nested tuple pattern with `TryParse::try_parse` (`x11rb` `properties.rs:224`).
+    // 10. Nested tuple pattern with `TryParse::try_parse`.
     {
         impl<A: TryParse, B: TryParse> TryParse for (A, B) {
             fn try_parse(value: &[u8]) -> Result<(Self, &[u8]), ParseErr> {
@@ -1559,7 +1559,7 @@ fn main() {
 }
 
 #[test]
-fn zed_util_async_drops_and_generics() {
+fn guards_in_arguments_wildcards_and_recursive_types() {
     let src = r#"
 use std::collections::HashMap;
 use std::future::Future;
@@ -1700,7 +1700,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn zed_rope_gpui_bringup_regressions() {
+fn bounds_of_supertraits_and_impls_selected_by_argument() {
     let src = r#"
 use std::marker::PhantomData;
 use std::mem;
@@ -1882,7 +1882,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn zed_settings_waves_21_to_43_regressions() {
+fn transparent_references_cyclic_counts_and_async_let_chains() {
     let src = r#"
 use core::future::Future;
 use core::mem::ManuallyDrop;

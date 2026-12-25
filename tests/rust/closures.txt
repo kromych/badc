@@ -1060,3 +1060,63 @@ Err(3)
 sizes 0
 8 64
 end
+== elements of arrays that a closure discards
+struct Loud(u8);
+impl Drop for Loud { fn drop(&mut self) { print!("d{} ", self.0); } }
+fn at(n: usize) -> usize { print!("at{n} "); n }
+fn main() {
+    let k = [Loud(1), Loud(2)];
+    let f = || { let _ = k[0]; };
+    f();
+    println!("{}", size_of_val(&f));
+    let g = || { let _ = k[at(1)]; };
+    g();
+    println!("{}", size_of_val(&g));
+    let v = (Box::new((Loud(3), 4u8)), 5u8);
+    let h = || { let _ = (*v.0).0; let _ = v.0.1; };
+    h();
+    println!("{}", size_of_val(&h));
+    let r = &v;
+    let i = || { let _ = r.0.0; let _ = (*r).1; };
+    i();
+    println!("{}", size_of_val(&i));
+    let i = 7usize;
+    let z = || { let _ = k[i % 2]; };
+    z();
+    println!("{}", size_of_val(&z));
+    let w = vec![Loud(8)];
+    let y = || { let _ = w[0]; };
+    y();
+    println!("{}", size_of_val(&y));
+    println!("end {}", k.len());
+}
+-- prints
+8
+at1 8
+0
+0
+16
+8
+end 2
+d8 d3 d1 d2 
+== variables that a closure names without using them, edition 2018
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        print!("d{} ", self.0);
+    }
+}
+fn main() {
+    let (a, b, c) = ((Loud(1), 0), (Loud(2), 0), (Loud(3), 0));
+    let f = move || {
+        let _ = a.0;
+        print!("{} ", c.1);
+        let _ = b;
+        print!("{} ", b.1);
+    };
+    f();
+    drop(f);
+    println!("end");
+}
+-- prints
+0 0 d3 d2 d1 end

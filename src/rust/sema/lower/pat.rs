@@ -10,10 +10,11 @@ pub(super) fn sequence(
     len: Option<usize>,
     prefix: Vec<HirPat>,
     suffix: Vec<HirPat>,
-    has_rest: bool,
-    rest_binding: Option<LocalId>,
+    rest: HirRest,
 ) -> HirPatKind {
-    if let (Some(len), None) = (len, rest_binding) {
+    if let Some(len) = len
+        && !matches!(rest, HirRest::Named { .. })
+    {
         let first = len - suffix.len();
         let suffix = suffix.into_iter().enumerate();
         let suffix = suffix.map(|(i, p)| (first + i, p));
@@ -22,8 +23,7 @@ pub(super) fn sequence(
     }
     HirPatKind::Slice(Box::new(HirSlicePat {
         prefix,
-        has_rest,
-        rest_binding,
+        rest,
         suffix,
     }))
 }
@@ -506,12 +506,16 @@ impl Lowerer<'_> {
             ps.iter().map(|p| self.pat(p, elem, mode)).collect()
         };
         let (prefix, suffix) = (all(&s.prefix)?, all(&s.suffix)?);
-        let rest_binding = match self.types.bindings.get(&key).copied() {
-            Some(var) => Some(self.declare(var, false)?),
-            None => None,
+        let binding = s.rest.as_ref().map(|rest| rest.binding.as_ref());
+        let rest = match (binding, self.types.bindings.get(&key).copied()) {
+            (None, _) => HirRest::Absent,
+            (Some(Some(b)), Some(var)) => HirRest::Named {
+                local: self.declare(var, b.is_mut && !b.by_ref)?,
+                by_ref: b.by_ref || mode.is_some() && !b.is_mut,
+            },
+            (Some(_), _) => HirRest::Unnamed,
         };
-        let has_rest = s.rest.is_some();
-        Ok(sequence(len, prefix, suffix, has_rest, rest_binding))
+        Ok(sequence(len, prefix, suffix, rest))
     }
 
     fn range_pat(

@@ -54,18 +54,11 @@ impl Uses<'_> {
 
     /// The variables of `p` get values here, whatever they had before.
     fn declared(&mut self, p: &HirPat) {
-        p.walk(&mut |p| {
-            let id = match &p.kind {
-                HirPatKind::Binding { local, .. } => Some(*local),
-                HirPatKind::Slice(s) => s.rest_binding,
-                _ => None,
-            };
-            if let Some(id) = id
-                && self.seen[id.0 as usize] != Seen::Across
-            {
+        for id in p.variables() {
+            if self.seen[id.0 as usize] != Seen::Across {
                 self.seen[id.0 as usize] = Seen::Between(self.waits);
             }
-        });
+        }
     }
 
     /// Something keeps the address of the place `e`.

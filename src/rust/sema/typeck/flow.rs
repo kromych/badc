@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use super::super::resolve::has_attr;
 use super::super::{CrateInfo, GlobalId};
 use super::body::*;
-use super::capture::{binds_mut, positions};
+use super::capture::{binds_mut, positions, taken};
 use super::defs::*;
 use super::expr::{is_rest, takes_apart};
 use super::select::Cx;
@@ -384,13 +384,14 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    fn borrow(&mut self, e: &Expr, mutable: bool) -> Res<()> {
+    /// `e` is borrowed at `span`.
+    fn borrow(&mut self, e: &Expr, mutable: bool, span: Span) -> Res<()> {
         if self.out.reborrows.contains_key(&expr_key(e)) {
             return self.consume(e);
         }
         let place = self.place_or_value(e, mutable)?;
         if place.root != Root::Temp || !place.steps.is_empty() {
-            self.borrowed(place, mutable, e.span);
+            self.borrowed(place, mutable, span);
         }
         Ok(())
     }
@@ -509,6 +510,11 @@ impl Builder<'_, '_> {
                 self.consume(index)?;
                 let elem = self.ty(e);
                 if is_overloaded == 0 {
+                    // The index is compared with the length, for which the whole has to be there.
+                    match self.cx.kind(place.ty()) {
+                        TyKind::Slice(_) => self.borrowed(place.clone(), false, e.span),
+                        _ => self.used(place.clone(), Access::Read, e.span),
+                    }
                     return Ok(place.step(Step::Index, elem));
                 }
                 let by = Overloaded::Index(place.ty());
@@ -668,6 +674,21 @@ impl Builder<'_, '_> {
         Ok(out)
     }
 
+    /// The elements that the name for the rest of `pat` binds. If none of them can move, that
+    /// is the whole of `place`.
+    fn rest_of(&mut self, pat: &SlicePat, place: &Place) -> Vec<Place> {
+        let TyKind::Array(elem, Const::Value(len)) = self.cx.kind(place.ty()) else {
+            return alloc::vec![place.clone()];
+        };
+        if taken(self.cx, Access::Take, elem) == Access::Read {
+            return alloc::vec![place.clone()];
+        }
+        let end = len as u64 - pat.suffix.len() as u64;
+        let elements = pat.prefix.len() as u64..end;
+        let element = |i| place.clone().step(Step::Element(i), elem);
+        elements.map(element).collect()
+    }
+
     /// The reads that tell whether `place` matches `pat`.
     fn tests(&mut self, pat: &Pat, place: &Place, span: Span) -> Res<()> {
         let (place, _) = self.look_through(pat, place.clone(), None, span);
@@ -712,21 +733,29 @@ impl Builder<'_, '_> {
         let (place, mode) = self.look_through(pat, place, mode, span);
         let is_variable = self.out.bindings.contains_key(&pat_key(pat));
         let mut inner = mode;
-        match &pat.kind {
-            PatKind::Ident { is_mut, by_ref, .. } if is_variable => {
-                let place = place.clone();
-                match (by_ref, mode) {
-                    (true, _) => self.borrowed(place, *is_mut, span),
-                    (false, Some(m)) if !is_mut => self.borrowed(place, m, span),
-                    _ => self.consumed(place, span),
-                }
+        // Whether a name is written with `ref` and with `mut`.
+        let written = match &pat.kind {
+            PatKind::Ident { is_mut, by_ref, .. } if is_variable => Some((*by_ref, *is_mut)),
+            PatKind::Slice(s) => {
+                let binding = s.rest.as_ref().and_then(|rest| rest.binding.as_ref());
+                binding.map(|b| (b.by_ref, b.is_mut))
             }
-            PatKind::Slice(s) if matches!(s.rest, Some(Some(_))) => {
-                match s.rest_ref.or(mode) {
-                    Some(m) => self.borrowed(place.clone(), m, span),
-                    None => self.consumed(place.clone(), span),
+            _ => None,
+        };
+        if let Some((by_ref, is_mut)) = written {
+            let places = match &pat.kind {
+                PatKind::Slice(s) => self.rest_of(s, &place),
+                _ => alloc::vec![place.clone()],
+            };
+            for place in places {
+                match (by_ref, mode) {
+                    (true, _) => self.borrowed(place, is_mut, pat.span),
+                    (false, Some(m)) if !is_mut => self.borrowed(place, m, pat.span),
+                    _ => self.consumed(place, span),
                 };
             }
+        }
+        match &pat.kind {
             PatKind::Ref { .. } => inner = None,
             // The variables are the same ones in all alternatives.
             PatKind::Or(alts) => {
@@ -991,10 +1020,10 @@ impl Builder<'_, '_> {
                 self.at = end;
             }
             ExprKind::Unary { op, expr } => match op {
-                UnaryOp::AddrOf => self.borrow(expr, false)?,
-                UnaryOp::AddrOfMut => self.borrow(expr, true)?,
-                UnaryOp::RawAddrOfConst => self.borrow_raw(expr, false)?,
-                UnaryOp::RawAddrOfMut => self.borrow_raw(expr, true)?,
+                UnaryOp::AddrOf => self.borrow(expr, false, e.span)?,
+                UnaryOp::AddrOfMut => self.borrow(expr, true, e.span)?,
+                UnaryOp::RawAddrOfConst => self.borrow_raw(expr, false, e.span)?,
+                UnaryOp::RawAddrOfMut => self.borrow_raw(expr, true, e.span)?,
                 _ => self.consume(expr)?,
             },
             ExprKind::Binary { op, lhs, rhs } => {
@@ -1002,8 +1031,8 @@ impl Builder<'_, '_> {
                     self.consume(lhs)?;
                     self.consume(rhs)?;
                 } else {
-                    self.borrow(lhs, false)?;
-                    self.borrow(rhs, false)?;
+                    self.borrow(lhs, false, lhs.span)?;
+                    self.borrow(rhs, false, rhs.span)?;
                 }
             }
             ExprKind::CompoundAssign { lhs, rhs, .. } => {
@@ -1205,7 +1234,7 @@ impl Builder<'_, '_> {
     }
 
     /// `&raw` reads neither the place nor the unions that it is in.
-    fn borrow_raw(&mut self, e: &Expr, mutable: bool) -> Res<()> {
+    fn borrow_raw(&mut self, e: &Expr, mutable: bool, span: Span) -> Res<()> {
         let known = self.raw_places.len();
         let mut inner = e;
         loop {
@@ -1220,7 +1249,7 @@ impl Builder<'_, '_> {
                 _ => break,
             }
         }
-        self.borrow(e, mutable)?;
+        self.borrow(e, mutable, span)?;
         self.raw_places.truncate(known);
         Ok(())
     }

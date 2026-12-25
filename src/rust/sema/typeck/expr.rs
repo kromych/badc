@@ -220,8 +220,12 @@ impl Checker<'_> {
                 let to = self.lower_ty(ty)?;
                 let from = self.expr(expr, Expect::Cast(to))?;
                 self.reborrow(expr, from, to);
-                let span = e.span;
-                self.casts.push(Cast { from, to, span });
+                self.casts.push(Cast {
+                    from,
+                    to,
+                    span: e.span,
+                    target: ty.span,
+                });
                 Ok(to)
             }
             ExprKind::Call { callee, args } => self.call(callee, args, exp),

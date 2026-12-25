@@ -25,6 +25,8 @@ pub(crate) struct Lower<'a> {
     /// The function whose return type is lowered: each `impl Trait` in it is an opaque type.
     pub opaque_of: Option<DefId>,
     pub opaques: Vec<Rc<[Pred]>>,
+    /// The arguments that the types of the library ignore.
+    pub allocators: Vec<Ty>,
     /// The next path is part of an expression: if it has no arguments, all are variables, also
     /// those with defaults.
     pub in_expr: bool,
@@ -155,6 +157,9 @@ impl Generic<'_> {
     }
 }
 
+pub(super) const MISPLACED_HOLE: &str =
+    "in expressions, `_` can only be used on the left-hand side of an assignment";
+
 impl<'a> Lower<'a> {
     pub fn new(sema: &'a mut Sema, scope: &Rc<Scope>) -> Self {
         Self {
@@ -163,6 +168,7 @@ impl<'a> Lower<'a> {
             holes: None,
             opaque_of: None,
             opaques: Vec::new(),
+            allocators: Vec::new(),
             in_expr: false,
         }
     }
@@ -173,27 +179,34 @@ impl<'a> Lower<'a> {
 
     pub fn self_ty(&self, span: Span) -> Res<Ty> {
         match self.scope.self_ty {
+            Some(t) if self.scope.barred.is_some() && self.sema.tys.has(t, HAS_PARAM) => {
+                let message = "generic `Self` types are currently not permitted in anonymous \
+                               constants";
+                self.err(span, String::from(message))
+            }
             Some(t) => Ok(t),
             None => self.err(span, String::from("`Self` is not defined here")),
         }
     }
 
-    /// The type parameter `name` of the scope.
-    pub fn find_param(&mut self, name: &str) -> Option<Arg> {
+    /// The parameter `name` of the scope.
+    pub fn find_param(&mut self, name: &str, span: Span) -> Res<Option<Arg>> {
         if self.scope.generics.params.is_empty() {
-            return None;
+            return Ok(None);
         }
         let name = self.sema.tys.symbol(name);
         let params = &self.scope.generics.params;
-        let i = params.iter().rposition(|p| p.name == name)?;
-        Some(match params[i].konst {
-            Some(_) => Arg::Const(Const::Param(i as u32, name)),
-            None => Arg::Ty(self.sema.tys.mk(TyKind::Param(i as u32, name))),
-        })
+        let Some(i) = params.iter().rposition(|p| p.name == name) else {
+            return Ok(None);
+        };
+        if let Some(why) = self.scope.barred {
+            return self.err(span, String::from(why));
+        }
+        Ok(Some(params[i].as_arg(i as u32, &mut self.sema.tys)))
     }
 
     pub fn param(&mut self, name: &str, span: Span) -> Res<Ty> {
-        match self.find_param(name) {
+        match self.find_param(name, span)? {
             Some(Arg::Ty(t)) => Ok(t),
             _ => self.err(span, alloc::format!("unknown type parameter `{name}`")),
         }
@@ -489,7 +502,7 @@ impl<'a> Lower<'a> {
     pub fn konst(&mut self, e: &Expr, ty: TypeId) -> Res<Const> {
         match &e.kind {
             ExprKind::Path { segs, .. } if segs.len() == 1 => {
-                if let Some(Arg::Const(c)) = self.find_param(&segs[0]) {
+                if let Some(Arg::Const(c)) = self.find_param(&segs[0], e.span)? {
                     return Ok(c);
                 }
                 if let (true, Some(infer)) = (segs[0] == "_", &mut self.holes) {
@@ -498,12 +511,22 @@ impl<'a> Lower<'a> {
             }
             ExprKind::Block { block, .. } if block.stmts.is_empty() && block.items.is_none() => {
                 if let Some(tail) = &block.tail {
+                    if matches!(&tail.kind, ExprKind::Path { segs, .. } if segs[..] == ["_"]) {
+                        return self.err(tail.span, String::from(MISPLACED_HOLE));
+                    }
                     return self.konst(tail, ty);
                 }
             }
             _ => {}
         }
-        let c = self.sema.type_const(e, ty, &self.scope)?;
+        let mut scope = Rc::clone(&self.scope);
+        let krate = self.sema.crate_of(scope.mod_id);
+        let is_free = krate.features.contains("generic_const_exprs");
+        if !scope.generics.params.is_empty() && !is_free {
+            let barred = Some("generic parameters may not be used in const operations");
+            Rc::make_mut(&mut scope).barred = barred;
+        }
+        let c = self.sema.type_const(e, ty, &scope)?;
         match self.holes {
             Some(_) => self.sema.evaluated(c),
             None => Ok(c),
@@ -513,7 +536,7 @@ impl<'a> Lower<'a> {
     fn path(&mut self, segs: &[String], args: &[GenericArg], span: Span) -> Res<Ty> {
         let mod_id = self.scope.mod_id;
         if let [name] = segs {
-            let parameter = match self.find_param(name) {
+            let parameter = match self.find_param(name, span)? {
                 _ if name == "Self" => Some((self.self_ty(span)?, String::from("self type"))),
                 Some(Arg::Ty(t)) => Some((t, alloc::format!("type parameter `{name}`"))),
                 _ => None,
@@ -522,7 +545,8 @@ impl<'a> Lower<'a> {
                 return self.without_args(ty, args, &what);
             }
         } else if let Some((last, owner)) = segs.split_last()
-            && (owner.len() == 1 && (owner[0] == "Self" || self.find_param(&owner[0]).is_some()))
+            && owner.len() == 1
+            && (owner[0] == "Self" || self.find_param(&owner[0], span)?.is_some())
         {
             return self.assoc_ty(&TypeExpr::ident(&owner[0], span), last, args, span);
         }
@@ -589,11 +613,12 @@ impl<'a> Lower<'a> {
     pub fn nominal(&mut self, gid: GenericTypeId, given: &[GenericArg]) -> Res<Ty> {
         let tpl = Rc::clone(&self.sema.generic_types[gid.0 as usize]);
         let given = match given {
-            [rest @ .., _] if rest.len() == tpl.generics.len() => {
-                match self.sema.allocating.contains(&gid) {
-                    true => rest,
-                    false => given,
-                }
+            [rest @ .., GenericArg::Type(allocator)]
+                if rest.len() == tpl.generics.len() && self.sema.allocating.contains(&gid) =>
+            {
+                let allocator = self.ty(allocator)?;
+                self.allocators.push(allocator);
+                rest
             }
             _ => given,
         };

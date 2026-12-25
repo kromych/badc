@@ -2044,7 +2044,7 @@ fn main() {
 
 #[test]
 fn cli_rust_reexported_use_as_main_and_freestanding_extern_asm() {
-    let dir = TempDir::new("badc-cli-rust-phase22");
+    let dir = TempDir::new("badc-cli-rust-reexported-main");
 
     // 1. Re-exported `use path::to::fn as main;` entry point returning `Result<(), &str>`.
     let use_main_src = dir.join("use_as_main.rs");

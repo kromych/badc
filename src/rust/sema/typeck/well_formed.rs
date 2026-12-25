@@ -8,14 +8,16 @@ use alloc::vec::Vec;
 
 use super::super::generics::GenericTypeKind;
 use super::super::{Sema, TraitId};
-use super::defs::{AdtKind, Def, DefId, Res, Scope};
+use super::defs::{AdtKind, Def, DefId, ImplInfo, ParamKind, Res, Scope};
+use super::infer::{all_parts, parts};
 use super::lower::Lower;
 use super::select::{Cx, Holds};
-use super::ty::{AdtId, Arg, HAS_PARAM, Pred, Ty, TyKind};
+use super::ty::{AdtId, Arg, Const, HAS_PARAM, Pred, Ty, TyKind};
 use crate::rust::ast::{
-    Bound, FnParam, GenericParam, ItemKind, TraitItem, TypeExpr, TypePart, WherePredicate,
+    Bound, FnParam, GenericParam, ItemKind, TraitItem, TypeExpr, TypeExprKind, TypePart,
+    WherePredicate,
 };
-use crate::rust::diag::RustError;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 
 /// The check of one declaration, in which its own bounds hold.
@@ -237,7 +239,189 @@ impl Sema {
                 }
             }
         }
-        check.errors
+        let mut errors = check.errors;
+        errors.extend(self.check_discriminants(id).err());
+        let mut used = Vec::new();
+        for i in 0..decl.generics.len() as u32 {
+            if self.uses_param(id, i).unwrap_or(true) {
+                used.push(i);
+            }
+        }
+        self.constrain(&preds, &mut used);
+        for (i, param) in decl.generics.iter().enumerate() {
+            let GenericParam::Type(p) = param else {
+                continue;
+            };
+            // An associated type can be known by way of a bound, which its name does not show.
+            let has_assoc = |part: TypePart<'_>| match part {
+                TypePart::Type(te) => match &te.kind {
+                    TypeExprKind::Path { segs, .. } => segs.len() > 1 && segs[0] == p.name,
+                    TypeExprKind::Qualified(_) => true,
+                    _ => false,
+                },
+                TypePart::Const(_) => false,
+            };
+            let mut fields = decl.variants().into_iter().flat_map(|v| v.fields);
+            if used.contains(&(i as u32)) || fields.any(|f| f.ty.any(&mut |part| has_assoc(part))) {
+                continue;
+            }
+            let is_named = info
+                .variants
+                .iter()
+                .flat_map(|v| &v.fields)
+                .any(|f| self.names_param(f.ty, i as u32));
+            let how = match is_named {
+                true => "only used recursively",
+                false => "never used",
+            };
+            let message = alloc::format!("type parameter `{}` is {how}", p.name);
+            errors.push(RustError::new(Phase::Sema, p.span, message));
+        }
+        errors
+    }
+
+    /// Adds to `known` the parameters that the associated types of known ones determine.
+    fn constrain(&mut self, preds: &[Pred], known: &mut Vec<u32>) {
+        loop {
+            let before = known.len();
+            for p in preds {
+                let (from, to) = match p {
+                    Pred::Proj(ty, value) => (alloc::vec![*ty], *value),
+                    Pred::Fn(f) => {
+                        let from = f.params.iter().chain([&f.callee]);
+                        (from.copied().collect(), f.ret)
+                    }
+                    Pred::Trait(_) => continue,
+                };
+                let mut needed = Vec::new();
+                from.iter()
+                    .for_each(|&t| self.tys.params_of(t, &mut needed));
+                if needed.iter().all(|i| known.contains(i)) {
+                    self.determined_params(to, known);
+                }
+            }
+            if known.len() == before {
+                return;
+            }
+        }
+    }
+
+    /// The parameters that the type determines: not those of a projection, which can be the
+    /// same type for others.
+    fn determined_params(&self, ty: Ty, known: &mut Vec<u32>) {
+        let mut inner = Vec::new();
+        match self.tys.kind(ty) {
+            TyKind::Proj(..) | TyKind::Opaque(..) => return,
+            TyKind::Param(i, _) if !known.contains(i) => known.push(*i),
+            kind => all_parts(kind, &mut |part| inner.push(part)),
+        }
+        for part in inner {
+            match part {
+                Arg::Ty(t) => self.determined_params(t, known),
+                Arg::Const(Const::Param(i, _)) if !known.contains(&i) => known.push(i),
+                Arg::Const(_) => {}
+            }
+        }
+    }
+
+    /// The errors for the parameters of an impl that neither its type nor its trait determines.
+    fn unconstrained_params(&mut self, info: &ImplInfo, params: &[GenericParam]) -> Vec<RustError> {
+        let mut known = Vec::new();
+        self.determined_params(info.self_ty, &mut known);
+        let kinds = info.generics.params.iter().zip(0u32..);
+        let allocators = kinds.filter(|(p, _)| p.kind == ParamKind::Allocator);
+        known.extend(allocators.map(|(_, i)| i));
+        for arg in info.trait_ref.iter().flat_map(|tr| tr.args.iter()) {
+            match arg {
+                Arg::Ty(t) => self.determined_params(*t, &mut known),
+                Arg::Const(Const::Param(i, _)) => known.push(*i),
+                Arg::Const(_) => {}
+            }
+        }
+        self.constrain(&info.preds, &mut known);
+        let params = params.iter().zip(0u32..);
+        let open = params.filter(|(_, i)| !known.contains(i));
+        let error = |(p, _): (&GenericParam, u32)| {
+            let (kind, name, span) = match p {
+                GenericParam::Type(p) => ("type", &p.name, p.span),
+                GenericParam::Const(p) => ("const", &p.name, p.span),
+            };
+            let message = alloc::format!(
+                "the {kind} parameter `{name}` is not constrained by the impl trait, self type, \
+                 or predicates"
+            );
+            RustError::new(Phase::Sema, span, message)
+        };
+        open.map(error).collect()
+    }
+
+    fn names_param(&self, ty: Ty, index: u32) -> bool {
+        let mut found = Vec::new();
+        self.tys.params_of(ty, &mut found);
+        found.contains(&index)
+    }
+
+    /// Whether the fields of the type `id` depend on its parameter `index`. It is not enough
+    /// that an argument of another type names the parameter, if that type does not use it.
+    fn uses_param(&mut self, id: AdtId, index: u32) -> Res<bool> {
+        loop {
+            let before = self.defs.used_params.len();
+            let mut seen = Vec::new();
+            if self.finds_use(id, index, &mut seen)? {
+                return Ok(true);
+            }
+            // Types that contain each other are looked at until no pass finds another use.
+            if self.defs.used_params.len() == before {
+                return Ok(false);
+            }
+        }
+    }
+
+    fn finds_use(&mut self, id: AdtId, index: u32, seen: &mut Vec<(AdtId, u32)>) -> Res<bool> {
+        let param = (id, index);
+        if self.defs.used_params.contains(&param) {
+            return Ok(true);
+        }
+        if seen.contains(&param) {
+            return Ok(false);
+        }
+        seen.push(param);
+        let info = self.adt_info(id)?;
+        let mut is_used = self.core_adt("marker", "PhantomData") == Some(id);
+        for f in info.variants.iter().flat_map(|v| &v.fields) {
+            is_used = is_used || self.finds_use_in(f.ty, index, seen)?;
+        }
+        if is_used {
+            self.defs.used_params.insert(param);
+        }
+        Ok(is_used)
+    }
+
+    fn finds_use_in(&mut self, ty: Ty, index: u32, seen: &mut Vec<(AdtId, u32)>) -> Res<bool> {
+        if !self.names_param(ty, index) {
+            return Ok(false);
+        }
+        let TyKind::Adt(id, args) = self.tys.kind(ty).clone() else {
+            let mut inner = Vec::new();
+            parts(self.tys.kind(ty), &mut |t| inner.push(t));
+            let is_direct = !inner.iter().any(|&t| self.names_param(t, index));
+            for t in inner {
+                if self.finds_use_in(t, index, seen)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(is_direct);
+        };
+        for (i, arg) in args.iter().enumerate() {
+            let is_used = match arg {
+                Arg::Ty(t) => self.finds_use_in(*t, index, seen)?,
+                Arg::Const(_) => false,
+            };
+            if is_used && self.finds_use(id, i as u32, seen)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The errors in the types that the function, constant, or static `id` declares.
@@ -306,7 +490,9 @@ impl Sema {
         let mut check = Check::new(self, &info.preds, info.scope.mod_id);
         check.generics(&info.scope, &block.generics, &block.where_clause);
         check.written(&info.scope, info.self_ty, &block.target);
-        check.errors
+        let mut errors = check.errors;
+        errors.append(&mut self.unconstrained_params(&info, &block.generics));
+        errors
     }
 
     /// The bounds of the trait that the trait impl `idx` does not fulfill, and the errors in
@@ -343,6 +529,7 @@ impl Sema {
             check.holds(&p, span);
         }
         let mut errors = check.errors;
+        errors.append(&mut self.unconstrained_params(&info, &block.generics));
         for (k, item) in block.items.iter().enumerate() {
             let ItemKind::TypeAlias(a) = &item.kind else {
                 continue;

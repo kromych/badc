@@ -335,6 +335,15 @@ impl Token {
         }
     }
 
+    /// The token as messages name it.
+    pub fn description(&self) -> String {
+        match &self.kind {
+            TokenKind::Kw(kw) => format!("keyword `{}`", kw.as_str()),
+            TokenKind::FragOpen(group) => format!("`{group}` metavariable"),
+            _ => format!("`{}`", self.to_source_string()),
+        }
+    }
+
     pub fn to_source_string(&self) -> String {
         if let Some(text) = &self.spelling {
             return String::clone(text);

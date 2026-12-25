@@ -1,9 +1,9 @@
-//! Phases 10-23 crates.io, self-hosting, async, and VMM regression suites.
+//! Collections, formatting, futures, layouts, and generated code.
 
 use super::*;
 
 #[test]
-fn phase10_crates25_regressions_and_int128_builtins() {
+fn result_aliases_blanket_traits_and_128_bit_integers() {
     run_rust_both(
         r#"
 #![feature(pointer_is_aligned_to)]
@@ -230,7 +230,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase11_adversarial_regressions() {
+fn wide_casts_unsized_fields_and_expected_types() {
     run_rust_both(
         r#"
 trait Base {
@@ -346,7 +346,7 @@ fn status() -> i32 {
     assert_eq!((-7i32).div_euclid(4), -2);
     assert_eq!((-7i32).rem_euclid(4), 1);
     assert_eq!((-0.0_f64).total_cmp(&0.0_f64), core::cmp::Ordering::Less);
-    assert_eq!(option_env!("BADC_PHASE11_UNSET_ENV"), None);
+    assert_eq!(option_env!("BADC_UNSET_ENV"), None);
 
     42
 }
@@ -356,7 +356,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase12_crates25_test_runner_regressions() {
+fn moves_out_of_boxes_loops_over_arrays_and_object_dispatch() {
     run_rust_both(
         r#"
 use std::ops::DerefMut;
@@ -534,7 +534,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase13_crates25_topo_regressions() {
+fn manually_dropped_values_shadowed_variables_and_raw_writes() {
     run_rust_both(
         r#"
 use core::cell::Cell;
@@ -764,7 +764,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase14_next50_topo_regressions() {
+fn formatting_constant_floats_and_deque_buffers() {
     run_rust_both(
         r#"
 use std::collections::VecDeque;
@@ -980,7 +980,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase15_self_hosting_fixed_point_regressions() {
+fn enum_layout_struct_update_and_partial_moves() {
     run_rust_both(
         r#"
 use core::cell::Cell;
@@ -1288,7 +1288,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase15_self_hosted_cli_suite_regressions() {
+fn captured_fields_dynamic_widths_and_constant_tables() {
     run_rust_both(
         r#"
 use std::path::Path;
@@ -1537,7 +1537,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase16_perf_merge_sort_btree_and_utf8_regressions() {
+fn stable_sort_ordered_maps_and_utf8() {
     run_rust_both(
         r#"
 use std::collections::{BTreeMap, BTreeSet};
@@ -1730,7 +1730,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase17_codegen_niche_lifetime_prelude_and_atomics_regressions() {
+fn switches_niches_pointer_writes_and_atomics() {
     run_rust_both(
         r#"
 use std::cell::{Cell, OnceCell, RefCell};
@@ -1981,7 +1981,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase18b_true_suspending_async_coroutines_and_cancellation() {
+fn suspended_futures_borrows_across_await_and_cancellation() {
     run_rust_both(
         r#"
 use std::cell::{Cell, RefCell};
@@ -2290,7 +2290,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn non_copy_closure_capture_escaping() {
+fn closures_that_capture_closures_escape() {
     run_rust_both(
         r#"
 #[inline(never)]
@@ -2370,7 +2370,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn mutability_checks_and_diagnostic_gutter_alignment() {
+fn immutable_variables_and_the_margin_of_messages() {
     // 1. Direct reassignment to initialized immutable local must fail.
     let bad_reassign = "fn main() {\n    println!(\"a\");\n    let a = 2;\n    a = 3;\n}\n";
     expect_compile_err(bad_reassign, "immutable variable `a`");
@@ -2473,7 +2473,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_std_core_abi_and_layout_guarantees() {
+fn layouts_that_the_library_guarantees() {
     run_rust_both(
         r#"
 use std::cell::{Cell, UnsafeCell};
@@ -2583,7 +2583,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_async_disjoint_field_capture_and_unsized_drop_in_place() {
+fn async_blocks_capture_fields_and_unsized_values_are_dropped() {
     run_rust_both(
         r#"
 use std::future::Future;
@@ -2679,7 +2679,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_openvmm_unit_test_fixes() {
+fn where_clauses_that_infer_and_inherent_methods_of_numbers() {
     run_rust_both(
         r#"
 use std::assert_matches;
@@ -2826,13 +2826,13 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_phase19_frontend_opt_regressions() {
+fn impls_for_unit_and_ranges() {
     run_rust_both(
         r#"
 use core::marker::PhantomData;
 use core::ops::{Index, Range};
 
-// 1. Generic trait impl on unit `()` with associated const (sharded-slab Pack<()> pattern).
+// 1. Generic trait impl on unit `()` with associated const.
 trait Config {
     const SHIFT: usize;
 }
@@ -2856,7 +2856,7 @@ impl<C: Config> Pack<C> for Gen<C> {
     type Prev = ();
 }
 
-// 2. Overlapping generic trait method on `Range<usize>` using `Self::Immut` (bitvec BitSliceIndex pattern).
+// 2. Overlapping generic trait method on `Range<usize>` using `Self::Immut`.
 struct MyBits<T, O>(T, PhantomData<O>);
 struct Lsb;
 trait MyBitsIndex<'a, T, O> {
@@ -2903,7 +2903,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_phase20_firecracker_vmm_regressions() {
+fn temporaries_in_lists_deque_iterators_and_x86_vectors() {
     run_rust_both(
         r#"
 use std::collections::{HashMap, VecDeque};
@@ -3119,7 +3119,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_phase21_cloud_hypervisor_vmm_regressions() {
+fn boxes_filled_again_set_algebra_and_checksums() {
     run_rust_both(
         r#"
 use std::collections::HashSet;
@@ -3389,7 +3389,7 @@ fn status() -> i32 {
     };
     assert_eq!(combined, 33);
 
-    // 7. Type-inference regressions across CH workspace & tests.
+    // 7. Types that later statements determine.
     let sink = MemSink;
     assert_eq!(sink.read_from(&mut vec![0; 12].as_slice()), 12);
 
@@ -3454,7 +3454,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_phase22_linux_openvmm_openhcl_regressions() {
+fn bounds_of_associated_types_default_methods_and_never_values() {
     run_rust_both(
         r#"
 use std::any::Any;
@@ -3465,7 +3465,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll};
 
-// 1. Associated-type return trait-bound propagation (serde_json Compound::end).
+// 1. Associated-type return trait-bound propagation.
 trait SerSeq {
     type Ok;
     type Error;
@@ -3596,7 +3596,7 @@ fn run_ser_tv<S: MiniSer>(s: S) -> Result<S::Ok, S::Error> {
 }
 
 // 2. Default trait method subst shadowing (ArrayField<ByteField> + VecField<ByteField>)
-//    and match-arm unbound `.cast()` deferral (mesh_protobuf / mesh_channel_core).
+//    and match-arm unbound `.cast()` deferral.
 struct InplaceOpt<'a, T>(&'a mut MaybeUninit<T>, bool);
 impl<'a, T> InplaceOpt<'a, T> {
     unsafe fn new_init_unchecked(slot: &'a mut MaybeUninit<T>) -> Self {
@@ -3714,7 +3714,7 @@ const SUB_NEG: u32 = NOMINAL.strict_sub_signed(-5000);
 const SIGNED_SUB_U: i32 = 10i32.strict_sub_unsigned(25u32);
 const SIGNED_ADD_U: i32 = (-10i32).strict_add_unsigned(25u32);
 
-// 4. Poll::Ready(Ok(v)) with v: ! combined across match arms (async-task).
+// 4. Poll::Ready(Ok(v)) with v: ! combined across match arms.
 struct NeverFut;
 impl Future for NeverFut {
     type Output = !;
@@ -3878,7 +3878,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_phase23_windows_openvmm_regressions() {
+fn opaque_type_fragments_promotion_and_unsized_structs() {
     run_rust_both(
         r#"
 use std::ops::RangeInclusive;
@@ -3958,11 +3958,11 @@ fn collect_bus_devs() -> Vec<Arc<BusDevImpl>> {
 
 // 5. Local-exported extern fn resolving directly to locally defined `#[no_mangle] extern "C" fn`.
 #[unsafe(no_mangle)]
-pub extern "C" fn __phase23_local_export_anchor(x: u32) -> u32 {
+pub extern "C" fn __local_export_anchor(x: u32) -> u32 {
     x + 5
 }
 unsafe extern "C" {
-    #[link_name = "__phase23_local_export_anchor"]
+    #[link_name = "__local_export_anchor"]
     fn call_local_anchor(x: u32) -> u32;
 }
 
@@ -3982,7 +3982,6 @@ fn run_rechecked_closure_mono(flag: bool) -> i32 {
 }
 
 // 7. Custom DST struct `size_of_val`, `align_of_val`, `size_of_val_raw`, `align_of_val_raw`
-//    (used by OpenVMM `HeaderVec` / Windows ALPC `RecvMessageBuffer::total_byte_capacity`).
 #[repr(C)]
 struct HeaderSlice<H, T: ?Sized> {
     head: H,

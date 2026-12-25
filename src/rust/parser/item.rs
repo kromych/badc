@@ -21,7 +21,7 @@ use crate::rust::hygiene::Hygiene;
 use crate::rust::macro_names::{MacroRef, TextScope};
 use crate::rust::macros;
 use crate::rust::names;
-use crate::rust::span::Span;
+use crate::rust::span::{Edition, Span};
 use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
 
 /// What a module contains.
@@ -845,6 +845,9 @@ impl<'a> Parser<'a> {
         let where_clause = self.parse_where_clause()?;
         let (body, end) = if is_extern_item || self.at(&TokenKind::Semi) {
             let end = self.expect(&TokenKind::Semi)?;
+            if !self.skip_macros {
+                check_plain_params(&params, is_extern_item)?;
+            }
             (None, end)
         } else {
             self.declare_bound();
@@ -1265,6 +1268,7 @@ impl<'a> Parser<'a> {
         self.parse_vis()?;
         let item = if self.eat_kw(Kw::Type) {
             let (name, _) = self.expect_ident()?;
+            let is_generic = self.at(&TokenKind::Lt);
             let generics = self.parse_generic_params()?;
             let mut bounds = Vec::new();
             if self.eat(&TokenKind::Colon) {
@@ -1278,6 +1282,7 @@ impl<'a> Parser<'a> {
             TraitItem::Type {
                 name,
                 generics,
+                is_generic,
                 bounds,
                 where_clause,
                 default,
@@ -1299,7 +1304,8 @@ impl<'a> Parser<'a> {
                 span: start.merge(self.expect(&TokenKind::Semi)?),
             }
         } else {
-            let mut decl = self.parse_fn_decl_ex(false, true, start)?;
+            let allows_types_alone = start.edition() == Edition::E2015;
+            let mut decl = self.parse_fn_decl_ex(false, allows_types_alone, start)?;
             Self::check_variadic(&decl, &attrs)?;
             decl.unstable = unstable_feature(&attrs);
             TraitItem::Fn(decl)
@@ -1565,6 +1571,34 @@ impl<'a> Parser<'a> {
         };
         Ok(UseTree::Name { name, alias })
     }
+}
+
+/// Checks that the parameters of a function without a body have no patterns.
+fn check_plain_params(params: &[FnParam], is_extern_item: bool) -> Result<(), RustError> {
+    let (place, allows_mut) = match is_extern_item {
+        true => ("foreign function declarations", false),
+        false => ("functions without bodies", true),
+    };
+    for param in params {
+        let (FnParam::Typed { pat, .. } | FnParam::Variadic { pat, .. }) = param else {
+            continue;
+        };
+        let is_plain = match &pat.kind {
+            PatKind::Wildcard => true,
+            PatKind::Ident {
+                is_mut,
+                by_ref,
+                subpat,
+                ..
+            } => !by_ref && subpat.is_none() && (allows_mut || !is_mut),
+            _ => false,
+        };
+        if !is_plain {
+            let message = format!("patterns aren't allowed in {place}");
+            return Err(RustError::new(Phase::Parse, pat.span, message));
+        }
+    }
+    Ok(())
 }
 
 /// The statements that move the parameters of an `async` function into variables of its body.

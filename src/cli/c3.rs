@@ -608,7 +608,7 @@ fn compile_c3_sources_with_siblings(
     }
 
     for sib in sibling_sources {
-        if sib == "-" {
+        if sib == "-" && c3_sources.contains(sib) {
             continue;
         }
         let p = std::fs::canonicalize(sib).unwrap_or_else(|_| PathBuf::from(sib));
@@ -623,11 +623,13 @@ fn compile_c3_sources_with_siblings(
         loaded.push(lu);
     }
 
-    let object_sources = if sibling_sources.is_empty() {
-        0
-    } else {
-        loaded.len()
-    };
+    let object_group = sibling_sources
+        .iter()
+        .position(|source| Some(source) == c3_sources.first())
+        .map(|index| badc::c3::ObjectGroup {
+            index,
+            count: loaded.len(),
+        });
     let stdlib_dir = cli
         .front
         .c3_stdlib
@@ -744,7 +746,7 @@ fn compile_c3_sources_with_siblings(
         .with_debug_texts(debug_texts)
         .with_diag(cli.front.diag.clone())
         .with_defines_reach_c(cli.front.c3_defines_reach_c);
-    opts.object_sources = object_sources;
+    opts.object_group = object_group;
     if let Some((_, ref files)) = stdlib_index {
         opts = opts.with_library_feature_defs(library_feature_defs(files, &loaded_paths));
     }

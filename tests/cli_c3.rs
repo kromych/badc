@@ -1010,6 +1010,61 @@ fn c3_inner_aggregate_layout_matches_c() {
 }
 
 #[test]
+fn c3_separate_test_objects_link_and_report_one_combined_result() {
+    let dir = TempDir::new("badc-c3-split-tests");
+    std::fs::write(dir.join("ta.c3"), "module ta; fn void t1() @test {}\n").unwrap();
+    for fail in [false, true] {
+        let extra = if fail {
+            "faultdef EXPECTED_FAIL; fn void? t3() @test { return EXPECTED_FAIL?; }"
+        } else {
+            ""
+        };
+        std::fs::write(
+            dir.join("tb.c3"),
+            format!("module tb; fn void t2() @test {{}} {extra}\n"),
+        )
+        .unwrap();
+        let build = badc()
+            .current_dir(&dir)
+            .args(["--c3-test", "-c", "-O", "--verify-ssa", "ta.c3", "tb.c3"])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let runner = exe_path(&dir, if fail { "fail" } else { "pass" });
+        let link = badc()
+            .current_dir(&dir)
+            .args(["tb.o", "ta.o", "-o"])
+            .arg(&runner)
+            .output()
+            .unwrap();
+        assert!(
+            link.status.success(),
+            "{}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+        let run = Command::new(runner).output().unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert_eq!(run.status.code(), Some(i32::from(fail)), "{stdout}");
+        assert_eq!(stdout.matches("PASS t1").count(), 1, "{stdout}");
+        assert_eq!(stdout.matches("PASS t2").count(), 1, "{stdout}");
+        assert_eq!(
+            stdout.matches("FAIL t3").count(),
+            usize::from(fail),
+            "{stdout}"
+        );
+        assert_eq!(stdout.matches("c3 test:").count(), 1, "{stdout}");
+        assert!(
+            stdout.contains(&format!("2 passed, {} failed", usize::from(fail))),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
 fn c3_test_runner_and_shared_library() {
     let dir = TempDir::new("badc-cli-c3-test-so");
     let test_src = dir.join("suite.c3");

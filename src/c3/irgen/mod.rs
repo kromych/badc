@@ -34,11 +34,20 @@ use super::hir::{EntryKind, ExternFnInfo, FnId, GlobalId, GlobalInit, TypedFn, T
 use super::span::LineMap;
 use super::types::{TypeId, TypeKind, TypeTable, fnv1a_nonzero_for_target, iface_dispatch_key};
 
+/// The position of this translation unit in a separate-object build.
+#[derive(Debug, Clone, Copy)]
+pub struct ObjectGroup {
+    /// Zero-based index in command-line order.
+    pub index: usize,
+    pub count: usize,
+}
+
 /// Options controlling C3 SSA lowering.
 #[derive(Debug, Clone)]
 pub struct LowerOptions {
     pub runtime_checks: bool,
     pub test_mode: bool,
+    pub object_group: Option<ObjectGroup>,
     pub debug_sources: Vec<(String, LineMap)>,
     pub primary_source_idx: usize,
 }
@@ -93,6 +102,7 @@ impl Default for LowerOptions {
         Self {
             runtime_checks: true,
             test_mode: false,
+            object_group: None,
             debug_sources: Vec::new(),
             primary_source_idx: 0,
         }
@@ -145,7 +155,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) typed: &'a TypedProgram,
     pub(crate) target: Target,
     pub(crate) runtime_checks: bool,
-    pub(crate) test_mode: bool,
+    test_object: Option<ObjectGroup>,
     pub(crate) reachable: dce::ReachableSet,
     pub(crate) debug_sources: Vec<(String, LineMap)>,
     pub(crate) primary_source_idx: usize,
@@ -197,7 +207,10 @@ impl<'a> ModuleIrGen<'a> {
             typed,
             target,
             runtime_checks: opts.runtime_checks,
-            test_mode: opts.test_mode,
+            test_object: opts.test_mode.then_some(
+                opts.object_group
+                    .unwrap_or(ObjectGroup { index: 0, count: 1 }),
+            ),
             reachable,
             debug_sources: opts.debug_sources,
             primary_source_idx: opts.primary_source_idx,
@@ -1497,8 +1510,8 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn emit_entry_wrapper(&mut self) {
-        if self.test_mode {
-            self.emit_test_runner();
+        if let Some(group) = self.test_object {
+            self.emit_test_runner(group);
             return;
         }
         let Some(user_main) = self.typed.entry_fn else {
@@ -1701,15 +1714,25 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
     }
 
-    fn emit_test_runner(&mut self) {
+    /// Keep each unit's private tests and runtime context local. Only the
+    /// first object provides main; its siblings return their two counters
+    /// as one ulong. Each count fits in 32 bits because FnId is a u32.
+    fn emit_test_runner(&mut self, group: ObjectGroup) {
+        let part_name = |index| format!("__badc_c3_run_tests_{index}");
+        let count_tag = (Ty::LongLong as i64) | UNSIGNED_BIT;
         let ptr_w = self.ptr_size() as u32;
         let ptr_lk = self.ptr_load_kind();
         let ptr_sk = self.ptr_store_kind();
         let ent_pc = self.alloc_ent_pc();
-        self.entry_pc = ent_pc;
+        let (name, ret_tag) = if group.index == 0 {
+            self.entry_pc = ent_pc;
+            (String::from("main"), Ty::Int as i64)
+        } else {
+            (part_name(group.index), count_tag)
+        };
         let mut b = SsaBuilder::new(ent_pc, 0, false);
-        b.set_name(String::from("main"));
-        b.set_ret_type_tag(Ty::Int as i64, self.target);
+        b.set_name(name.clone());
+        b.set_ret_type_tag(ret_tag, self.target);
         let _alloca = b.alloca_init(0);
 
         // If `std::core::runtime::test_context` is linked, point it to a `TestContext`
@@ -1938,35 +1961,48 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        let summary_off = self.intern_bytes(b"c3 test: %lld passed, %lld failed\n", true);
-        let sfmt = b.imm_data(summary_off);
-        let p_tot = b.load_local(passed_slot, LoadKind::I64);
-        let f_tot = b.load_local(failed_slot, LoadKind::I64);
-        let sum_call = b.call_c(
-            printf_bind,
-            alloc::vec![sfmt, p_tot, f_tot],
-            FpMask::EMPTY,
-            false,
-        );
-        let mut sw = ArgWidths::default();
-        sw.set(0, ptr_w);
-        sw.set(1, 8);
-        sw.set(2, 8);
-        b.set_call_arg_widths(sum_call, sw);
-
-        let f_final = b.load_local(failed_slot, LoadKind::I64);
-        let rc = b.binop_imm(BinOp::Ne, f_final, 0);
-        b.return_(rc);
+        let mut passed = b.load_local(passed_slot, LoadKind::I64);
+        let mut failed = b.load_local(failed_slot, LoadKind::I64);
+        if group.index == 0 {
+            for index in 1..group.count {
+                let pc = self.extern_c_fn_pc(&part_name(index), &[], TypeId::ULONG, false, false);
+                let counts = b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+                b.set_call_ret_type_tag(counts, Some(count_tag));
+                let ok = b.binop_imm(BinOp::And, counts, i64::from(u32::MAX));
+                let err = b.binop_imm(BinOp::Shru, counts, 32);
+                passed = b.binop(BinOp::Add, passed, ok);
+                failed = b.binop(BinOp::Add, failed, err);
+            }
+            let summary_off = self.intern_bytes(b"c3 test: %lld passed, %lld failed\n", true);
+            let sfmt = b.imm_data(summary_off);
+            let sum_call = b.call_c(
+                printf_bind,
+                alloc::vec![sfmt, passed, failed],
+                FpMask::EMPTY,
+                false,
+            );
+            let mut sw = ArgWidths::default();
+            sw.set(0, ptr_w);
+            sw.set(1, 8);
+            sw.set(2, 8);
+            b.set_call_arg_widths(sum_call, sw);
+            let rc = b.binop_imm(BinOp::Ne, failed, 0);
+            b.return_(rc);
+        } else {
+            let high = b.binop_imm(BinOp::Shl, failed, 32);
+            let counts = b.binop(BinOp::Or, high, passed);
+            b.return_(counts);
+        }
         b.place_region_members();
         let mut func = b.finish();
         func.end_pc = ent_pc + 1;
         self.ssa_funcs.push(func);
 
-        let mut sym = Symbol::named(String::from("main"));
+        let mut sym = Symbol::named(name);
         sym.class = SymbolClass::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
-        sym.type_ = Ty::Int as i64;
+        sym.type_ = ret_tag;
         sym.linkage = Linkage::External;
         self.symbols.push(sym);
     }

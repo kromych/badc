@@ -78,6 +78,7 @@ impl Sema {
                 op: BinaryOp::Orelse,
                 lhs,
                 rhs,
+                ..
             } => (lhs, None, rhs),
             _ => return None,
         };

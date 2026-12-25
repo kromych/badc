@@ -605,7 +605,10 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     pub(in crate::zig::sema) fn expr_span(&self, e: ExprId) -> Span {
-        self.sema.files[self.file.0 as usize].ast.expr(e).span
+        self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(e)
+            .diagnostic_span()
     }
 
     /// Reports the `for` operand `e` of type `ty`, which is neither indexable

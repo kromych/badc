@@ -511,6 +511,17 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// The token a diagnostic on this expression points at. Keep the
+    /// expression's full source range available to its enclosing nodes.
+    pub(crate) fn diagnostic_span(&self) -> Span {
+        match self.kind {
+            ExprKind::Binary { op_at, .. } => op_at,
+            _ => self.span,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerLayout {
     Auto,
@@ -702,6 +713,7 @@ pub enum ExprKind {
     },
     Binary {
         op: BinaryOp,
+        op_at: Span,
         lhs: ExprId,
         rhs: ExprId,
     },

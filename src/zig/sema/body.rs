@@ -1074,6 +1074,7 @@ impl<'a> FnAnalyzer<'a> {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 lhs,
                 rhs,
+                ..
             } => {
                 let decides = *op == BinaryOp::Or;
                 let (l, r) = (*lhs, *rhs);
@@ -1551,7 +1552,7 @@ impl<'a> FnAnalyzer<'a> {
             .expr(expr_id)
             .clone();
         let target_ty = rl.operand_ty(&expr.kind);
-        let span = expr.span;
+        let span = expr.diagnostic_span();
         // A load through a pointer into a `comptime var` is at comptime.
         if self.through_comptime_var_ptr(expr_id)
             && let Some(cv) = self.eval_comptime_live(expr_id, target_ty)
@@ -1708,7 +1709,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             ExprKind::Suspend(_) => self.void_expr(span),
             ExprKind::Unary { op, operand } => self.check_unary(op, operand, target_ty, span),
-            ExprKind::Binary { op, lhs, rhs } => self.check_binary(op, lhs, rhs, rl, span),
+            ExprKind::Binary { op, lhs, rhs, .. } => self.check_binary(op, lhs, rhs, rl, span),
             ExprKind::Try(inner) => self.check_try(inner, target_ty, span),
             ExprKind::Catch { lhs, capture, rhs } => self.check_catch(
                 lhs,

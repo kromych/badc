@@ -1058,19 +1058,25 @@ impl Parser {
         res
     }
 
+    fn binary(&mut self, op: BinaryOp, op_at: Span, lhs: ExprId, rhs: ExprId) -> ExprId {
+        let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
+        self.alloc_expr(
+            ExprKind::Binary {
+                op,
+                op_at,
+                lhs,
+                rhs,
+            },
+            span,
+        )
+    }
+
     fn parse_bool_or(&mut self, allow_init: bool) -> ExprId {
         let mut lhs = self.parse_bool_and(allow_init);
         while self.eat(&TokenKind::KwOr) {
+            let op_at = self.prev_span();
             let rhs = self.parse_bool_and(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(
-                ExprKind::Binary {
-                    op: BinaryOp::Or,
-                    lhs,
-                    rhs,
-                },
-                span,
-            );
+            lhs = self.binary(BinaryOp::Or, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1078,16 +1084,9 @@ impl Parser {
     fn parse_bool_and(&mut self, allow_init: bool) -> ExprId {
         let mut lhs = self.parse_compare(allow_init);
         while self.eat(&TokenKind::KwAnd) {
+            let op_at = self.prev_span();
             let rhs = self.parse_compare(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(
-                ExprKind::Binary {
-                    op: BinaryOp::And,
-                    lhs,
-                    rhs,
-                },
-                span,
-            );
+            lhs = self.binary(BinaryOp::And, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1103,68 +1102,19 @@ impl Parser {
             TokenKind::GtEq => BinaryOp::Ge,
             _ => return lhs,
         };
-        self.bump();
+        let op_at = self.bump().span;
         let rhs = self.parse_bitwise(allow_init);
-        let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-        self.alloc_expr(ExprKind::Binary { op, lhs, rhs }, span)
+        self.binary(op, op_at, lhs, rhs)
     }
 
     fn parse_bitwise(&mut self, allow_init: bool) -> ExprId {
         let mut lhs = self.parse_bit_shift(allow_init);
         loop {
-            match self.peek() {
-                TokenKind::Amp => {
-                    self.bump();
-                    let rhs = self.parse_bit_shift(allow_init);
-                    let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-                    lhs = self.alloc_expr(
-                        ExprKind::Binary {
-                            op: BinaryOp::BitAnd,
-                            lhs,
-                            rhs,
-                        },
-                        span,
-                    );
-                }
-                TokenKind::Caret => {
-                    self.bump();
-                    let rhs = self.parse_bit_shift(allow_init);
-                    let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-                    lhs = self.alloc_expr(
-                        ExprKind::Binary {
-                            op: BinaryOp::BitXor,
-                            lhs,
-                            rhs,
-                        },
-                        span,
-                    );
-                }
-                TokenKind::Pipe => {
-                    self.bump();
-                    let rhs = self.parse_bit_shift(allow_init);
-                    let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-                    lhs = self.alloc_expr(
-                        ExprKind::Binary {
-                            op: BinaryOp::BitOr,
-                            lhs,
-                            rhs,
-                        },
-                        span,
-                    );
-                }
-                TokenKind::KwOrelse => {
-                    self.bump();
-                    let rhs = self.parse_bit_shift(allow_init);
-                    let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-                    lhs = self.alloc_expr(
-                        ExprKind::Binary {
-                            op: BinaryOp::Orelse,
-                            lhs,
-                            rhs,
-                        },
-                        span,
-                    );
-                }
+            let op = match self.peek() {
+                TokenKind::Amp => BinaryOp::BitAnd,
+                TokenKind::Caret => BinaryOp::BitXor,
+                TokenKind::Pipe => BinaryOp::BitOr,
+                TokenKind::KwOrelse => BinaryOp::Orelse,
                 TokenKind::KwCatch => {
                     self.bump();
                     let capture = if self.eat(&TokenKind::Pipe) {
@@ -1182,9 +1132,13 @@ impl Parser {
                     let rhs = self.parse_bit_shift(allow_init);
                     let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
                     lhs = self.alloc_expr(ExprKind::Catch { lhs, capture, rhs }, span);
+                    continue;
                 }
                 _ => break,
-            }
+            };
+            let op_at = self.bump().span;
+            let rhs = self.parse_bit_shift(allow_init);
+            lhs = self.binary(op, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1198,10 +1152,9 @@ impl Parser {
                 TokenKind::Shr => BinaryOp::Shr,
                 _ => break,
             };
-            self.bump();
+            let op_at = self.bump().span;
             let rhs = self.parse_additive(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(ExprKind::Binary { op, lhs, rhs }, span);
+            lhs = self.binary(op, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1219,10 +1172,9 @@ impl Parser {
                 TokenKind::PlusPlus => BinaryOp::ArrayCat,
                 _ => break,
             };
-            self.bump();
+            let op_at = self.bump().span;
             let rhs = self.parse_multiplicative(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(ExprKind::Binary { op, lhs, rhs }, span);
+            lhs = self.binary(op, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1250,10 +1202,9 @@ impl Parser {
                     );
                 }
             }
-            self.bump();
+            let op_at = self.bump().span;
             let rhs = self.parse_prefix(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(ExprKind::Binary { op, lhs, rhs }, span);
+            lhs = self.binary(op, op_at, lhs, rhs);
         }
         lhs
     }

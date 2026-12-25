@@ -39,6 +39,29 @@ fn config() -> SemaConfig {
 }
 
 #[test]
+fn binary_errors_name_the_operator_at_runtime_and_comptime() {
+    for (src, op, message) in [
+        (
+            "export fn f(x: u8) u32 { return 1 << x; }",
+            "<<",
+            "LHS of shift",
+        ),
+        (
+            "export fn f(x: i32) i32 { return 1 + (x * 2 / 3); }",
+            "/",
+            "signed integers must use",
+        ),
+        ("comptime { _ = 7 / 0; }", "/", "division by zero"),
+    ] {
+        let errors = analyze_source(src).expect_err(src);
+        let err = &errors[0];
+        assert!(err.message.contains(message), "{err:?}");
+        assert_eq!(err.span.start as usize, src.find(op).unwrap());
+        assert_eq!(err.span.end as usize, src.find(op).unwrap() + op.len());
+    }
+}
+
+#[test]
 fn failed_container_coercions_note_the_source_and_destination_declarations() {
     for (kind, body, value) in [
         ("enum", "{ a }", ".a"),

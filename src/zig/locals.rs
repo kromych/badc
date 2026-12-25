@@ -445,6 +445,7 @@ impl<'a> Walker<'a> {
                 op: BinaryOp::And | BinaryOp::Or,
                 lhs,
                 rhs,
+                ..
             } => {
                 self.expr(*lhs, Rl::Val);
                 self.branch_body(*rhs, Rl::Val);
@@ -453,6 +454,7 @@ impl<'a> Walker<'a> {
                 op: BinaryOp::Orelse,
                 lhs,
                 rhs,
+                ..
             } => {
                 self.expr(*lhs, rl.place());
                 self.branch_body(*rhs, rl.place());

@@ -772,7 +772,7 @@ impl Sema {
     ) -> EvalFlow {
         let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
         let target_ty = rl.operand_ty(&expr.kind);
-        let span = expr.span;
+        let span = expr.diagnostic_span();
 
         match expr.kind {
             kind @ (ExprKind::IntLit(_)
@@ -933,7 +933,7 @@ impl Sema {
                     (flow, _) => flow,
                 }
             }
-            ExprKind::Binary { op, lhs, rhs } => {
+            ExprKind::Binary { op, lhs, rhs, .. } => {
                 self.eval_binary_expr(EvalSite { file, cid, span }, frame, op, lhs, rhs, target_ty)
             }
             ExprKind::Field {

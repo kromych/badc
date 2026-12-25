@@ -3746,6 +3746,17 @@ fn unrecognized_input_extension_is_rejected() {
         stderr.contains("unrecognized input file extension") && stderr.contains("foo.cc"),
         "expected a diagnostic naming foo.cc, got: {stderr}"
     );
+    for (enabled, ext) in [
+        (true, "sx"),
+        (cfg!(feature = "modula2"), "md"),
+        (cfg!(feature = "hare"), "ha"),
+        (cfg!(feature = "c3"), "c3"),
+        (cfg!(feature = "c3"), "c3i"),
+        (cfg!(feature = "zig"), "zig"),
+        (cfg!(feature = "fortran"), "F08"),
+    ] {
+        assert_eq!(stderr.contains(&format!("`.{ext}`")), enabled, "{stderr}");
+    }
     // Two valid `.c` inputs still link (b.c is not silently dropped in
     // the valid case).
     let ok = Command::new(badc)

@@ -252,11 +252,12 @@ Multi-TU knobs:
                            stack executable, as in GNU ld. --build-id
                            and -z apply to ELF images. Any other is
                            refused by name.
-  --subsystem=<kind>       Stamp the PE subsystem: console, windows,
-                           native, efi_application,
+  --subsystem=<kind>       Stamp the PE subsystem (case insensitive).
+                           Use console (cui), windows (gui), native
+                           (nt), driver, efi_application,
                            efi_boot_service_driver,
-                           efi_runtime_driver or efi_rom, in any
-                           case and with `-` for `_`; overrides
+                           efi_runtime_driver, or efi_rom. A dash
+                           can replace an underscore. Overrides
                            `#pragma subsystem`. Without one a
                            WinMain / wWinMain program is a windows
                            one, as link.exe infers.
@@ -836,9 +837,9 @@ Modula-2 options (the `modula2` feature):
   .def / .DEF / .md        A Modula-2 definition module, when the file starts
                            with DEFINITION MODULE or FOREIGN MODULE; another
                            `.def` is a module-definition file for the linker.
-  -x modula2 | m2 | modula2-iso | modula2-pim
-                           Take the inputs after it as Modula-2 sources, in
-                           the dialect named.
+  -x modula2 | m2 | modula2-iso | modula2-pim | m2-pim
+                           Take the inputs after it as Modula-2 sources.
+                           A dialect suffix must agree with --m2-dialect.
   --m2-dialect=iso|pim     The dialect: ISO/IEC 10514-1 (the default) or PIM.
   --m2-dialect=gm2-iso|gm2-pim
                            Either dialect with the GNU Modula-2 extensions.
@@ -871,8 +872,8 @@ C3 options (the `c3` feature; `.c3` and `.c3i` inputs are C3 sources):
   --c3-project=<path>      Build or run the C3 project a `project.json`
                            directory or manifest describes.
   --c3-target=<name>       The target entry of `project.json` to build.
-  --c3-checks              Runtime bounds and unwrap checks (default).
-  --c3-no-checks           No runtime bounds or unwrap checks.
+  --c3-checks              Runtime bounds and assert checks (default).
+  --c3-no-checks           Disable those checks. A failed `!!` still traps.
   --c3-test                Synthesize a `main` that runs every `@test`
                            function.
   --compiler-rt-module=<name>
@@ -940,7 +941,9 @@ Fortran options (the `fortran` feature):
                              preprocess with the C preprocessor first).
   .f / .for / .f77 / .ftn    Fixed-form Fortran source (.F / .FOR / .F77 / .FTN
                              preprocess with the C preprocessor first).
-  -x fortran | f90 | f95 | f03 | f08 | f77 | f90-cpp-input | f77-cpp-input
+  -x fortran | fortran-free | f90 | f95 | f03 | f08 | f77 | fortran-fixed
+     fortran-cpp-input | f90-cpp-input | f95-cpp-input | f03-cpp-input
+     f08-cpp-input | f77-cpp-input | fortran-fixed-cpp-input
                              Take the inputs after it as Fortran sources.
   -ffree-form, -ffixed-form  Override free-form or fixed-form source layout.
   -ffixed-line-length-none, -ffixed-line-length-<N>
@@ -961,9 +964,28 @@ macro_rules! fortran_usage {
     };
 }
 
+#[cfg(feature = "hare")]
+macro_rules! hare_usage {
+    () => {
+        "
+
+Hare options (the `hare` feature):
+  -x hare                  Take the inputs after it as Hare sources (.ha).
+  --hare                   Run the Hare driver."
+    };
+}
+
+#[cfg(not(feature = "hare"))]
+macro_rules! hare_usage {
+    () => {
+        ""
+    };
+}
+
 pub(crate) const USAGE: &str = concat!(
     base_usage!(),
     m2_usage!(),
+    hare_usage!(),
     c3_usage!(),
     zig_usage!(),
     fortran_usage!()

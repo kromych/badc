@@ -490,6 +490,29 @@ pub(crate) struct Inputs {
     pub(crate) target_libc: Option<badc::TargetCLibrary>,
 }
 
+fn source_extensions(_cli: &Cli) -> String {
+    let groups: &[&[&str]] = &[
+        &["c", "i", "s", "S", "sx"],
+        #[cfg(feature = "modula2")]
+        &["mod", "m2", "mi", "md", "def"],
+        #[cfg(feature = "hare")]
+        &["ha"],
+        #[cfg(feature = "c3")]
+        &["c3", "c3i"],
+        #[cfg(feature = "zig")]
+        &["zig"],
+    ];
+    let extensions = groups.iter().flat_map(|group| group.iter().copied());
+    #[cfg(feature = "zig")]
+    let extensions = extensions.chain(_cli.front.zig_translate_c.then_some("h"));
+    #[cfg(feature = "fortran")]
+    let extensions = extensions.chain(badc::fortran::SourceForm::extensions());
+    extensions
+        .map(|ext| format!("`.{ext}`"))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 enum InputKind {
     Source,
     Object,
@@ -586,13 +609,10 @@ impl Inputs {
                 }
                 // Any other suffix goes to the linker, which reads its content.
                 _ => linker_input_kind(a, cli.target).unwrap_or_else(|why| {
-                    #[cfg(feature = "modula2")]
-                    let src_exts = "`.c` / `.i` / `.s` / `.S` / `.mod` / `.def` / `.m2` / `.mi`";
-                    #[cfg(not(feature = "modula2"))]
-                    let src_exts = "`.c` / `.i` / `.s` / `.S`";
+                    let src_exts = source_extensions(cli);
                     eprint_diagnostic(format!(
                         "badc: error: unrecognized input file extension: `{a}` \
-                         (expected a {src_exts} source, `.o` / `.obj` \
+                         (expected a {src_exts} source, `.o` / `.obj` / `.res` / `.def` \
                          object, `.a` / `.lib` archive, or `.so` / `.dylib` / `.tbd` / `.dll` \
                          shared library); {why}"
                     ));

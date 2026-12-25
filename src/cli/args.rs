@@ -209,7 +209,7 @@ pub(crate) struct FrontEnd {
     /// `--c3-target=<name>`: target entry inside `project.json` to select.
     #[cfg(feature = "c3")]
     pub(crate) c3_target: Option<String>,
-    /// `--c3-no-checks`: disable C3 runtime bounds/unwrap checks.
+    /// `--c3-no-checks`: disable C3 runtime bounds and assert checks.
     #[cfg(feature = "c3")]
     pub(crate) c3_no_checks: bool,
     /// `--c3-test`: synthesize a test runner `main` executing all `@test` functions.

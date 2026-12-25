@@ -160,11 +160,38 @@ impl VariantPart {
     }
 }
 
+/// An ordinal field starting at bit `lsb` of its first byte.
+#[derive(Debug, Clone, Copy)]
+pub struct PackedField {
+    pub lsb: u8,
+    pub width: u8,
+    pub signed: bool,
+}
+
+impl PackedField {
+    pub fn bytes(self) -> u8 {
+        (self.lsb + self.width).div_ceil(8)
+    }
+
+    /// Split at byte boundaries so even the last field of a record can
+    /// be accessed without reading beyond the end of the object.
+    pub(crate) fn chunks(self) -> impl Iterator<Item = (u8, u8, u8, u8)> {
+        (0..self.bytes()).map(move |byte| {
+            let shift = self.lsb.saturating_sub(8 * byte);
+            let value_shift = (8 * byte).saturating_sub(self.lsb);
+            let width = (8 - shift).min(self.width - value_shift);
+            let mask = u8::MAX >> (8 - width);
+            (byte, shift, value_shift, mask)
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RecordField {
     pub name: String,
     pub ty: M2TypeId,
     pub offset: u64,
+    pub packed: Option<PackedField>,
     pub unused: bool,
     pub span: Span,
 }
@@ -215,6 +242,7 @@ pub enum M2TypeKind {
         base: M2TypeId,
         low: i128,
         high: i128,
+        packed: bool,
     },
     Array {
         index: M2TypeId,
@@ -467,6 +495,7 @@ impl TypeTable {
         let ty_complex_lit = push(M2TypeKind::ComplexLit, 2 * size, size);
         let bitset_range = push(
             M2TypeKind::Subrange {
+                packed: false,
                 base: ty_cardinal,
                 low: 0,
                 high: 63,
@@ -1135,6 +1164,13 @@ impl TypeTable {
     }
 
     pub fn load_width(&self, id: M2TypeId) -> Option<(IntWidth, bool)> {
+        let ty = self.get(self.resolve_opaque(id));
+        if let M2TypeKind::Subrange {
+            packed: true, low, ..
+        } = ty.kind
+        {
+            return Some((IntWidth::from_size(ty.size)?, low < 0));
+        }
         let base = self.base_type(id);
         match self.get(base).kind {
             M2TypeKind::Boolean => Some((

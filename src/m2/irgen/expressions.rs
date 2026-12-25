@@ -1,5 +1,6 @@
 //! Address calculation and expression lowering.
 
+use super::super::types::PackedField;
 use super::{
     BinOp, F128, FuncIrGen, IntWidth, LoadKind, LocalStorage, M2TypeId, M2TypeKind, ModuleIrGen,
     OpenArraySource, OpenDimLen, ParamStorage, RealWidth, StoreKind, TypedBinaryOp, TypedExpr,
@@ -101,7 +102,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 }
                 LocalStorage::Aggregate(_) => unreachable!(),
             },
-            TypedLValueKind::Field { base, offset } => {
+            TypedLValueKind::Field { base, offset, .. } => {
                 let base_addr = self.emit_lvalue_addr(base);
                 if *offset == 0 {
                     base_addr
@@ -162,7 +163,46 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
     }
 
+    pub(super) fn load_packed(&mut self, addr: ValueId, field: PackedField) -> ValueId {
+        let mut value = self.b.imm(0);
+        for (byte, shift, to, mask) in field.chunks() {
+            let at = self.b.binop_imm(BinOp::Add, addr, byte.into());
+            let part = self.b.load(at, LoadKind::U8);
+            let part = self.b.binop_imm(BinOp::Shru, part, shift.into());
+            let part = self.b.binop_imm(BinOp::And, part, mask.into());
+            let part = self.b.binop_imm(BinOp::Shl, part, to.into());
+            value = self.b.binop(BinOp::Or, value, part);
+        }
+        if field.signed && field.width < 64 {
+            let extend = 64 - i64::from(field.width);
+            value = self.b.binop_imm(BinOp::Shl, value, extend);
+            value = self.b.binop_imm(BinOp::Shr, value, extend);
+        }
+        value
+    }
+
+    pub(super) fn store_packed(&mut self, addr: ValueId, field: PackedField, value: ValueId) {
+        for (byte, shift, from, mask) in field.chunks() {
+            let at = self.b.binop_imm(BinOp::Add, addr, byte.into());
+            let part = self.b.binop_imm(BinOp::Shru, value, from.into());
+            let part = self.b.binop_imm(BinOp::And, part, mask.into());
+            let mut part = self.b.binop_imm(BinOp::Shl, part, shift.into());
+            if mask != u8::MAX {
+                let old = self.b.load(at, LoadKind::U8);
+                let kept = self
+                    .b
+                    .binop_imm(BinOp::And, old, i64::from(!(mask << shift)));
+                part = self.b.binop(BinOp::Or, kept, part);
+            }
+            self.b.store(at, part, StoreKind::I8);
+        }
+    }
+
     pub(super) fn load_lvalue_scalar(&mut self, lv: &TypedLValue) -> ValueId {
+        if let Some(field) = lv.packed() {
+            let addr = self.emit_lvalue_addr(lv);
+            return self.load_packed(addr, field);
+        }
         let lk = load_kind_for(self.types(), lv.ty);
         match &lv.kind {
             TypedLValueKind::Local(lid) => {
@@ -182,6 +222,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     }
 
     pub(super) fn store_lvalue_scalar(&mut self, lv: &TypedLValue, mut val: ValueId) {
+        if let Some(field) = lv.packed() {
+            let addr = self.emit_lvalue_addr(lv);
+            return self.store_packed(addr, field, val);
+        }
         let sk = store_kind_for(self.types(), lv.ty);
         if matches!(sk, StoreKind::F32) && !self.b.is_f32(val) {
             val = self.b.fp_narrow_to_f32(val);

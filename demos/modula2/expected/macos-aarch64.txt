@@ -352,6 +352,9 @@ extensions/run/pass column.mod
 extensions/run/pass fixedarray.mod
 extensions/run/pass fixedarray2.mod
 extensions/run/pass int8field.mod
+extensions/run/pass packedrecord.mod
+extensions/run/pass packedrecord2.mod
+extensions/run/pass packedrecord3.mod
 extensions/run/pass real32a.mod
 extensions/run/pass record.mod
 extensions/run/pass testopen.mod
@@ -386,6 +389,9 @@ extensions/run/pass@gm2-libs int32p.mod
 extensions/run/pass@gm2-libs int64p.mod
 extensions/run/pass@gm2-libs int8field.mod
 extensions/run/pass@gm2-libs int8p.mod
+extensions/run/pass@gm2-libs packedrecord.mod
+extensions/run/pass@gm2-libs packedrecord2.mod
+extensions/run/pass@gm2-libs packedrecord3.mod
 extensions/run/pass@gm2-libs real32.mod
 extensions/run/pass@gm2-libs real32a.mod
 extensions/run/pass@gm2-libs record.mod

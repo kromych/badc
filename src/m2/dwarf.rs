@@ -104,6 +104,12 @@ impl M2DwarfBuilder {
         let mut sf = StructField::plain(f.name.clone(), (f.offset - base) as usize, 0);
         self.object_type(types, f.ty).apply_to_field(&mut sf);
         sf.align = (types.get(types.resolve_opaque(f.ty)).align as u32).clamp(1, 16);
+        if let Some(field) = f.packed {
+            sf.bit_offset = u32::from(field.lsb);
+            sf.bit_width = u32::from(field.width);
+            sf.bit_unit_size = field.bytes();
+            sf.align = 1;
+        }
         sf
     }
 
@@ -242,6 +248,13 @@ impl TypeShapes for Shapes<'_> {
 
     fn shape(&self, id: M2TypeId) -> Shape<M2TypeId> {
         let types = self.types;
+        let actual = types.get(types.resolve_opaque(id));
+        if let M2TypeKind::Subrange {
+            packed: true, low, ..
+        } = actual.kind
+        {
+            return Shape::Leaf(int_tag(actual.size, low < 0));
+        }
         let base = types.base_type(id);
         if let Some(&sid) = self.b.type_to_struct_id.get(&base) {
             return Shape::Leaf(struct_ty_for(sid));

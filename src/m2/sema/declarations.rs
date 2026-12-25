@@ -653,7 +653,7 @@ impl Sema {
         in_proc: Option<ProcId>,
         exported: bool,
     ) {
-        let ty = self.resolve_type(unit, vd.ty);
+        let ty = self.resolve_storage_type(unit, vd.ty);
         let mut visiting = BTreeSet::new();
         self.compute_layout(ty, &mut visiting, vd.vars[0].span);
         for spec in &vd.vars {

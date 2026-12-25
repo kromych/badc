@@ -744,7 +744,7 @@ impl Sema {
                     };
                     let val = self.check_component(unit, *e, f.ty);
                     let val = self.coerce_stored(val, f.ty);
-                    tfields.push((f.offset, f.ty, val));
+                    tfields.push((f.offset, f.ty, f.packed, val));
                 }
                 TypedExpr {
                     kind: TypedExprKind::RecordCtor { fields: tfields },

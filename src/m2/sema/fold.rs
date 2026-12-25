@@ -140,9 +140,17 @@ impl Sema {
             TypedExprKind::RecordCtor { fields } => {
                 let mut buf =
                     vec![0; self.types.get(self.types.resolve_opaque(e.ty)).size as usize];
-                for (offset, ty, fe) in fields {
+                for (offset, ty, packed, fe) in fields {
                     let v = self.fold(fe)?;
-                    self.write_const(&mut buf, *offset as usize, *ty, &v)?;
+                    if let Some(field) = packed {
+                        let value = ordinal(&v).ok_or(NoConst::Operand)?;
+                        for (byte, shift, from, mask) in field.chunks() {
+                            buf[*offset as usize + byte as usize] |=
+                                ((value >> from) as u8 & mask) << shift;
+                        }
+                    } else {
+                        self.write_const(&mut buf, *offset as usize, *ty, &v)?;
+                    }
                 }
                 Ok(ConstVal::Aggregate(buf))
             }

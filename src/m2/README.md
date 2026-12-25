@@ -376,9 +376,18 @@ it; and before a record's first field, every field. After `POINTER TO T` or
 `ARRAY ... OF T` it aligns the pointer or the array, not `T`. An array of
 elements whose alignment exceeds their size is refused, as gm2 refuses it,
 and a value parameter keeps its type's natural alignment, as in gm2.
-`<* bytealignment (0) *>`, which packs fields bit by bit, is refused. After
-a field's type gm2 takes a comma list, `<* unused, bytealignment (8) *>`:
-the first `bytealignment (n)` applies. In the gm2 dialects each use of a
+
+At the start of a record, `<* bytealignment (0) *>` packs ordinal fields
+from the low bit of the first byte. For example, a `BOOLEAN`, a two-member
+enumeration and `[0..63]` together occupy one byte. A packed field supports
+assignment, `INC`, `DEC` and `WITH`. It has no address for `ADR` or a `VAR`
+parameter. Packed variant records and nonordinal fields are unsupported.
+On a subrange type declaration, zero selects the smallest scalar width
+that can hold the bounds. On an individual field, zero leaves the natural
+alignment, as it does in gm2 16.2.1.
+
+After a field's type gm2 takes a comma list, `<* unused, bytealignment (8) *>`.
+The first `bytealignment (n)` applies. In the gm2 dialects each use of a
 field declared `unused`, including through `WITH`, is an error. The field
 still occupies its place in the record. Pragma names are case-sensitive.
 
@@ -968,7 +977,6 @@ the smoke's files whose first diagnostic is the construct:
 - gm2's additions to bundled modules: `InOut.OpenInput`, `MathLib0.pi`,
   `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
 - An implementation module run as the program: 8.
-- Fields packed bit by bit by `<* bytealignment (0) *>`: 3.
 - ACK's `D` suffix on whole-number and real literals: 6.
 - `__ATTRIBUTE__ __BUILTIN__ ((<T, name>))` as a constant's value: 3.
 - A `VAR WORD` parameter given a variable smaller than a word: 2.

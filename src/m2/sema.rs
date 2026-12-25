@@ -682,6 +682,7 @@ impl Sema {
         ] {
             let sub = self.types.add(
                 M2TypeKind::Subrange {
+                    packed: false,
                     base: self.types.ty_cardinal,
                     low: 0,
                     high: hi,
@@ -1917,7 +1918,7 @@ fn collect_direct_callees_expr(e: &TypedExpr, out: &mut Vec<ProcId>) {
             }
         }
         TypedExprKind::RecordCtor { fields } => {
-            for (_, _, v) in fields {
+            for (_, _, _, v) in fields {
                 collect_direct_callees_expr(v, out);
             }
         }

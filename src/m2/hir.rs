@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::diag::ParseError;
 use super::span::Span;
-use super::types::{M2TypeId, TypeTable};
+use super::types::{M2TypeId, PackedField, TypeTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlobalId(pub u32);
@@ -365,6 +365,15 @@ pub struct TypedLValue {
     pub span: Span,
 }
 
+impl TypedLValue {
+    pub(crate) fn packed(&self) -> Option<PackedField> {
+        match self.kind {
+            TypedLValueKind::Field { packed, .. } => packed,
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypedLValueKind {
     Global(GlobalId),
@@ -381,6 +390,7 @@ pub enum TypedLValueKind {
     Field {
         base: Box<TypedLValue>,
         offset: u64,
+        packed: Option<PackedField>,
     },
     Index {
         base: Box<TypedLValue>,
@@ -451,7 +461,7 @@ pub enum TypedExprKind {
         elements: Vec<TypedSetElem>,
     },
     RecordCtor {
-        fields: Vec<(u64, M2TypeId, TypedExpr)>,
+        fields: Vec<(u64, M2TypeId, Option<PackedField>, TypedExpr)>,
     },
     ArrayCtor {
         elem_ty: M2TypeId,

@@ -850,6 +850,14 @@ impl Sema {
             }
         }
         match self.check_arg_lvalue(unit, args[0]) {
+            Some(lv) if lv.packed().is_some() => {
+                self.error(
+                    ErrorKind::Type,
+                    lv.span,
+                    "cannot take the address of a bit-packed field",
+                );
+                err(self.types.ty_address)
+            }
             Some(lv) => TypedExpr {
                 kind: TypedExprKind::AddrOf(Box::new(lv)),
                 ty: self.types.ty_address,

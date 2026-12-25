@@ -267,7 +267,7 @@ impl Sema {
             unreachable!("field of a non-record")
         };
         let field = &fields[index];
-        let (offset, ty) = (field.offset, field.ty);
+        let (offset, ty, packed) = (field.offset, field.ty, field.packed);
         if field.unused {
             self.error(
                 ErrorKind::Semantic,
@@ -285,6 +285,7 @@ impl Sema {
             kind: TypedLValueKind::Field {
                 base: Box::new(base),
                 offset,
+                packed,
             },
         }
     }

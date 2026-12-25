@@ -382,7 +382,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 }
             }
             let dst_ty = self.types().resolve_opaque(target_ty);
-            if let M2TypeKind::Subrange { base, low, high } = self.types().get(dst_ty).kind {
+            if let M2TypeKind::Subrange {
+                base, low, high, ..
+            } = self.types().get(dst_ty).kind
+            {
                 let signed = self.types().is_signed_int(base);
                 let (ge_op, le_op) = if signed {
                     (BinOp::Ge, BinOp::Le)

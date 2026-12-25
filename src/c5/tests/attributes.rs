@@ -78,7 +78,7 @@ fn c23_attribute_prefix_requires_a_double_colon_and_name() {
     for spec in ["gnu:packed", "gnu::", "::packed", "gnu::other::packed"] {
         let src =
             format!("struct [[{spec}]] S {{ char x; int y; }}; int main(void) {{ return 0; }}");
-        let err = Compiler::new(src).compile().err().expect(spec);
+        let err = Compiler::new(src).compile().expect_err(spec);
         assert!(
             err.diagnostics().iter().any(|d| d.code == Code::SYNTAX),
             "{spec}: {err}"

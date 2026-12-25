@@ -1137,8 +1137,10 @@ jobs:
         run: python scripts/frontend_checks.py unit
       - name: frontend CLI tests
         run: python scripts/frontend_checks.py cli
+      # A deep Zig expression can exhaust the debug test thread's stack.
+      # On macOS the debug libtest image exceeds ld's compact unwind limit.
       - name: frontend unit tests (debug)
-        if: runner.os == 'macOS'
+        if: matrix.os == 'ubuntu-latest'
         run: python scripts/frontend_checks.py debug-unit
       - name: frontend CLI tests (debug)
         if: runner.os == 'macOS'

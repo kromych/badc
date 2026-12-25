@@ -724,7 +724,7 @@ def posix_steps(
     steps += [
         "step cargo build --release --locked --features full",
         "step python3 scripts/cargo_test.py --release --features full",
-        *(f"step {cmd}" for cmd in frontend_commands("python3", debug_lib=True)),
+        *(f"step {cmd}" for cmd in frontend_commands("python3", debug_lib=box.kind == "linux")),
         # CI's test jobs build debug on every platform, and a
         # `debug_assert!` holds only there: a violated invariant passes the
         # release run and fails CI (c13fed07f reached CI that way).
@@ -1187,7 +1187,8 @@ def self_test() -> int:
     mac = posix_steps(boxes[2], False, False, False, 1)
     for step in ("build", "unit", "cli", "debug-unit"):
         cmd = f"step python3 scripts/frontend_checks.py {step} --target-dir target/frontends"
-        assert cmd in linux and cmd in mac, cmd
+        assert cmd in linux, cmd
+        assert (cmd in mac) == (step != "debug-unit"), cmd
     debug_cli = f"step {frontend_debug_cli('python3')}"
     assert debug_cli in mac and debug_cli not in linux
     win = windows_inner(boxes[1], True, DEMO_JOBS)

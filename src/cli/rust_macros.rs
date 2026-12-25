@@ -285,6 +285,7 @@ impl Job {
         let mut key = macros.base;
         key.add(source.as_bytes());
         key.add(&[u8::from(debug_assertions)]);
+        key.add(&[u8::from(std::env::var_os("BADC_PM_OPT").is_some())]);
         args.iter().for_each(|arg| key.add(arg.as_bytes()));
         let parsed = macros.crates.borrow();
         for parsed in crates.iter().filter_map(|name| parsed.get(name)) {
@@ -348,11 +349,13 @@ impl Job {
         command.arg(format!("@{}", response.display()));
         command.env(BUILDING, building);
         command.env("BADC_THREADS", "1");
-        if self.debug_assertions {
-            command.env_remove("BADC_PM_NO_DEBUG_ASSERTIONS");
-        } else {
-            command.env("BADC_PM_NO_DEBUG_ASSERTIONS", "1");
+        if std::env::var_os("BADC_PM_OPT").is_some() {
+            command.arg("-O");
         }
+        command.arg(match self.debug_assertions {
+            true => "--rust-debug-assertions",
+            false => "--rust-no-debug-assertions",
+        });
         let result = command.output();
         let _ = std::fs::remove_file(&source);
         let _ = std::fs::remove_file(&response);

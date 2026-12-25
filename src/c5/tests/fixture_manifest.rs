@@ -1130,6 +1130,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // except in an in-process image on AArch64, which takes the inline
     // `Intrinsic::SetjmpAArch64` / `Intrinsic::LongjmpAArch64` pair.
     row("setjmp_longjmp_roundtrip.c", 0),
+    row("longjmp_ends_the_functions_above.c", 0),
     // POSIX sigsetjmp / siglongjmp (savemask 0) mapped onto the same
     // per-target setjmp / longjmp machinery.
     row("sigsetjmp_roundtrip.c", 0),

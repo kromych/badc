@@ -29,7 +29,47 @@ pub(in crate::c5::vm) struct Live<'a, D> {
     frame: Frame<'a>,
     cursor: Cursor,
     wait: Wait,
+    landings: Vec<Landing>,
     pub(in crate::c5::vm) data: D,
+}
+
+/// Where the call of `setjmp` at instruction `v` of a frame returns when it
+/// is jumped to, and the top of the stack then.
+#[derive(Clone)]
+struct Landing {
+    buffer: usize,
+    v: ValueId,
+    block_idx: usize,
+    cursor: Cursor,
+    stack_top: usize,
+}
+
+/// What a function of <setjmp.h> does (C99 7.13).
+enum Jump {
+    Set,
+    Go,
+}
+
+impl Jump {
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "setjmp" | "_setjmp" | "_setjmpex" | "sigsetjmp" | "_sigsetjmp" | "__sigsetjmp"
+            | "__c5_msvcrt_setjmp" => Some(Self::Set),
+            "longjmp"
+            | "_longjmp"
+            | "siglongjmp"
+            | "_siglongjmp"
+            | "__longjmp_chk"
+            | "__c5_msvcrt_longjmp" => Some(Self::Go),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the engine runs the library function `name`, which calls the
+/// program back or jumps.
+pub(super) fn runs(name: &str) -> bool {
+    sort::NAMES.contains(&name) || Jump::of(name).is_some()
 }
 
 /// The frames of the root or of a coroutine during a run, and its stack
@@ -109,6 +149,7 @@ pub(in crate::c5::vm) struct StackFrame<D> {
     sve_args: Vec<Option<Vec<u8>>>,
     pub(in crate::c5::vm) cursor: Cursor,
     wait: Wait,
+    landings: Vec<Landing>,
     pub(in crate::c5::vm) data: D,
 }
 
@@ -118,6 +159,7 @@ impl<D> StackFrame<D> {
             frame,
             cursor,
             wait,
+            landings,
             data,
         } = live;
         Self {
@@ -136,6 +178,7 @@ impl<D> StackFrame<D> {
             sve_args: frame.sve_args,
             cursor,
             wait,
+            landings,
             data,
         }
     }
@@ -161,6 +204,7 @@ impl<D> StackFrame<D> {
             frame,
             cursor: self.cursor,
             wait: self.wait,
+            landings: self.landings,
             data: self.data,
         }
     }
@@ -450,7 +494,7 @@ pub(in crate::c5::vm) enum Outcome {
 enum Exit {
     Stop,
     /// The instruction calls, operates on coroutines, or calls a library
-    /// function that calls the program back.
+    /// function that calls the program back or jumps.
     Call(ValueId),
     Return(i64),
     Fault(C5Error),
@@ -572,6 +616,7 @@ impl<'a, D> Live<'a, D> {
             frame,
             cursor: Cursor::default(),
             wait: Wait::Nothing,
+            landings: Vec::new(),
             data,
         }
     }
@@ -617,8 +662,8 @@ fn run_frame<'a, H: Host, M: Monitor>(
             }
             let engine_runs = match &func.insts[v as usize] {
                 Inst::Call { .. } | Inst::CallIndirect { .. } => true,
-                Inst::CallExt { binding_idx, .. } => cx.prog.calls_back(*binding_idx),
-                Inst::Intrinsic { kind, .. } => is_coroutine(cx.prog, *kind),
+                Inst::CallExt { binding_idx, .. } => cx.prog.engine_runs(*binding_idx),
+                Inst::Intrinsic { kind, .. } => is_control(cx.prog, *kind),
                 _ => false,
             };
             if engine_runs {
@@ -660,10 +705,66 @@ fn run_frame<'a, H: Host, M: Monitor>(
     exit
 }
 
-/// `CoroInit` and `CoroSwitch` run in the engine, which holds the stacks;
-/// the translation-time evaluation refuses them in [`run_inst`].
-fn is_coroutine(prog: &Program<'_>, kind: i64) -> bool {
-    (kind == Intrinsic::CoroInit as i64 || kind == Intrinsic::CoroSwitch as i64) && !prog.ctfe
+/// Coroutine operations and jumps run in the engine, which holds the
+/// stacks; the translation-time evaluation refuses them in [`run_inst`].
+fn is_control(prog: &Program<'_>, kind: i64) -> bool {
+    let is_it = matches!(
+        Intrinsic::from_i64(kind),
+        Some(
+            Intrinsic::CoroInit
+                | Intrinsic::CoroSwitch
+                | Intrinsic::SetjmpAArch64
+                | Intrinsic::LongjmpAArch64
+        )
+    );
+    is_it && !prog.ctfe
+}
+
+/// `setjmp(buffer)` at instruction `v` of the top frame.
+fn set_jump<H: Host, M: Monitor>(
+    cx: &mut Cx<'_, '_, H, M>,
+    active: &mut Stack<'_, M::Data>,
+    v: ValueId,
+    buffer: usize,
+) -> Result<(), C5Error> {
+    let top = active.frames.last_mut().expect("the calling frame");
+    top.frame.regs[v as usize] = 0;
+    top.cursor.pos += 1;
+    top.landings.retain(|l| l.buffer != buffer);
+    top.landings.push(Landing {
+        buffer,
+        v,
+        block_idx: top.frame.block_idx,
+        cursor: top.cursor,
+        stack_top: cx.mem.stack_top,
+    });
+    completed(cx, active, v)
+}
+
+/// `longjmp(buffer, value)`: the frames above that of the `setjmp` end.
+fn jump<H: Host, M: Monitor>(
+    cx: &mut Cx<'_, '_, H, M>,
+    active: &mut Stack<'_, M::Data>,
+    buffer: usize,
+    value: i32,
+) -> Result<(), C5Error> {
+    let found = active.frames.iter().enumerate().rev().find_map(|(i, f)| {
+        let landing = f.landings.iter().find(|l| l.buffer == buffer)?;
+        Some((i, landing.clone()))
+    });
+    let Some((index, landing)) = found else {
+        return Err(C5Error::Runtime(
+            "vm_ssa: longjmp to a function that has ended or never called setjmp".to_string(),
+        ));
+    };
+    active.frames.truncate(index + 1);
+    cx.mem.release_frame(landing.stack_top);
+    let top = active.frames.last_mut().expect("the frame of the setjmp");
+    top.wait = Wait::Nothing;
+    top.cursor = landing.cursor;
+    top.frame.block_idx = landing.block_idx;
+    top.frame.regs[landing.v as usize] = if value == 0 { 1 } else { value.into() };
+    Ok(())
 }
 
 /// The top frame of `active` completed instruction `v`.
@@ -717,6 +818,15 @@ fn call<'a, H: Host, M: Monitor>(
             coro_init(cx, &top.frame, args)?;
             top.cursor.pos += 1;
             completed(cx, active, v)
+        }
+        Inst::Intrinsic { kind, args } if *kind == Intrinsic::SetjmpAArch64 as i64 => {
+            let buffer = host_index(top.frame.regs[args[0] as usize]);
+            set_jump(cx, active, v, buffer)
+        }
+        Inst::Intrinsic { kind, args } if *kind == Intrinsic::LongjmpAArch64 as i64 => {
+            let buffer = host_index(top.frame.regs[args[0] as usize]);
+            let value = top.frame.regs[args[1] as usize] as i32;
+            jump(cx, active, buffer, value)
         }
         Inst::Intrinsic { args, .. } => {
             let [from, to] = args[..] else {
@@ -857,6 +967,7 @@ fn enter<'a, H: Host, M: Monitor>(
         frame,
         cursor: Cursor::default(),
         wait: Wait::Nothing,
+        landings: Vec::new(),
         data,
     });
     Ok(())
@@ -876,6 +987,13 @@ fn library<'a, H: Host, M: Monitor>(
     let args: Vec<i64> = (call.args.iter())
         .map(|&a| frame.regs[a as usize])
         .collect();
+    if let Some(operation) = Jump::of(name).filter(|_| !cx.prog.ctfe) {
+        let arg = |i: usize| args.get(i).copied().unwrap_or(0);
+        return match operation {
+            Jump::Set => set_jump(cx, active, v, host_index(arg(0))),
+            Jump::Go => jump(cx, active, host_index(arg(0)), arg(1) as i32),
+        };
+    }
     let (ret_agg, ret_slot) = (call.ret_agg, call.ret_slot_local);
     let Some(sort) = Sort::start(name, &args, cx.mem) else {
         let ret = dispatch_callext(name, &args, cx.mem, cx.host)?;
@@ -1111,6 +1229,7 @@ pub(in crate::c5::vm) fn load(
     )?
     .with_track_pointers(options.track_pointers);
     mem.sve_vl_bytes = options.sve_vl_bytes;
+    mem.win32.args = options.args.clone();
     Ok((mem, [argc, argv]))
 }
 

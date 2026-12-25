@@ -863,9 +863,23 @@ Rust options (the `rust` feature; `.rs` inputs are Rust sources):
   -x rust | rs             Take the inputs after it as Rust sources.
   --rust-checks            Runtime bounds and division checks (default).
   --rust-no-checks         No runtime bounds or division checks.
+  --rust-[no-]debug-assertions
+                           Set `debug_assertions` and check integer overflow
+                           (default: unless -O).
   --rust-test              Synthesize a `main` that runs every `#[test]`
                            function.
-  --cfg <flag|k=v>         Set a custom `#[cfg(...)]` / `cfg!(...)` predicate."
+  --cfg <flag|k=v>         Set a custom `#[cfg(...)]` / `cfg!(...)` predicate.
+  --edition <year>         The edition of the crate: 2015, 2018, 2021, or 2024
+                           (default).
+  --extern <name>=<file>   Another crate by its root file.
+  --extern-edition <crate>:<year>
+  --extern-cfg <crate>:<flag|k=v>
+  --extern-env <crate>:<name>=<value>
+                           The edition, predicates, and variables of that crate.
+  --extern-deps <crate>:<name>,..
+                           The crates that it can name (default: all of them).
+  --extern-dep <crate>:<name>=<other>
+                           The crate that it calls <name>."
     };
 }
 

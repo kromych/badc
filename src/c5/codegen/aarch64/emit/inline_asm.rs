@@ -770,6 +770,9 @@ impl<'a> AsmOperands<'a> {
                 let r = resolve_fp_ref(&self.op_reg, self.asm, idx)?;
                 Opnd::VecReg { num: r, size, q }
             }
+            AsmOpndA64::RefVecPair(idx) => {
+                Opnd::VecPair(resolve_fp_ref(&self.op_reg, self.asm, idx)?)
+            }
             AsmOpndA64::RefVecElem { idx, size, index } => {
                 let r = resolve_fp_ref(&self.op_reg, self.asm, idx)?;
                 Opnd::VecElem {
@@ -2761,6 +2764,7 @@ fn concrete_opnd(o: &super::asm::AsmOpndA64) -> Option<super::table::Opnd> {
         AsmOpndA64::QReg(num) => Opnd::QReg(num),
         AsmOpndA64::VScalar { num, size } => Opnd::VScalar { num, size },
         AsmOpndA64::VecReg { num, size, q } => Opnd::VecReg { num, size, q },
+        AsmOpndA64::VecPair(num) => Opnd::VecPair(num),
         AsmOpndA64::VecElem { num, size, index } => Opnd::VecElem { num, size, index },
         AsmOpndA64::VecList {
             first,

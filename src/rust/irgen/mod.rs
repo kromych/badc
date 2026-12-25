@@ -181,15 +181,18 @@ pub(crate) struct AbiSig {
     pub ret_c5_tag: Option<i64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CLibrary {
     C,
     Math,
+    /// A DLL of Windows by its name.
+    Dll(String),
 }
 
 impl CLibrary {
-    pub(crate) fn name_and_path(self, target: Target) -> (&'static str, &'static str) {
-        match (self, target) {
+    pub(crate) fn name_and_path(&self, target: Target) -> (String, String) {
+        let (name, path) = match (self, target) {
+            (CLibrary::Dll(name), _) => return (name.clone(), format!("{name}.dll")),
             (_, Target::MacOSAarch64) => ("libc", "/usr/lib/libSystem.B.dylib"),
             (CLibrary::C, Target::LinuxX64 | Target::LinuxAarch64) => ("libc", "libc.so.6"),
             (CLibrary::Math, Target::LinuxX64 | Target::LinuxAarch64) => ("libm", "libm.so.6"),
@@ -197,7 +200,8 @@ impl CLibrary {
             (CLibrary::Math, Target::WindowsX64 | Target::WindowsAarch64) => {
                 ("ucrtbase", "ucrtbase.dll")
             }
-        }
+        };
+        (String::from(name), String::from(path))
     }
 }
 
@@ -411,7 +415,8 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     pub(crate) fn ensure_c_binding(&mut self, name: &str) -> i64 {
-        self.ensure_c_binding_ex(name, false, 0, Vec::new(), None)
+        let (library, exported) = c_library_binding(self.target, name);
+        self.ensure_binding(library, name, exported, false, 0, Vec::new(), None)
     }
 
     pub(crate) fn ensure_extern_c_fn_pc(
@@ -449,18 +454,43 @@ impl<'a> ModuleIrGen<'a> {
         ret_ty: TypeId,
         is_variadic: bool,
     ) -> i64 {
+        let (library, exported) = c_library_binding(self.target, name);
+        self.ensure_binding_typed(library, name, exported, param_tys, ret_ty, is_variadic)
+    }
+
+    fn ensure_binding_typed(
+        &mut self,
+        library: CLibrary,
+        name: &str,
+        exported: &str,
+        param_tys: &[TypeId],
+        ret_ty: TypeId,
+        is_variadic: bool,
+    ) -> i64 {
         let param_tags: Vec<i64> = param_tys
             .iter()
             .filter(|&&t| !self.hir.types.is_zero_sized(t))
             .map(|&t| c5_type_tag(&self.hir.types, t).unwrap_or(Ty::LongLong as i64))
             .collect();
         let ret_tag = c5_type_tag(&self.hir.types, ret_ty);
-        self.ensure_c_binding_ex(name, is_variadic, param_tags.len(), param_tags, ret_tag)
+        let count = param_tags.len();
+        self.ensure_binding(
+            library,
+            name,
+            exported,
+            is_variadic,
+            count,
+            param_tags,
+            ret_tag,
+        )
     }
 
-    pub(crate) fn ensure_c_binding_ex(
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_binding(
         &mut self,
+        library: CLibrary,
         name: &str,
+        exported: &str,
         is_variadic: bool,
         fixed_args: usize,
         param_types: Vec<i64>,
@@ -469,11 +499,10 @@ impl<'a> ModuleIrGen<'a> {
         if let Some(&idx) = self.binding_map.get(name) {
             return idx;
         }
-        let (lib, export_sym) = c_library_binding(self.target, name);
         let real_symbol = if self.target == Target::MacOSAarch64 {
-            format!("_{export_sym}")
+            format!("_{exported}")
         } else {
-            String::from(export_sym)
+            String::from(exported)
         };
         let (is_var, fix) = match name {
             "printf" => (true, 1),
@@ -483,7 +512,7 @@ impl<'a> ModuleIrGen<'a> {
         };
         let idx = self.bindings.len() as i64;
         self.bindings.push((
-            lib,
+            library,
             Binding {
                 is_variadic: is_var,
                 prototyped: true,
@@ -821,8 +850,15 @@ impl<'a> ModuleIrGen<'a> {
                 self.extern_fn_pcs.insert(ef.id, fs_pc);
                 continue;
             }
-            let is_system = ef.is_system && !self.target.is_windows() && !self.freestanding;
-            if is_system
+            let is_system = ef.is_system && !self.freestanding;
+            let dll = ef.link_lib.as_ref();
+            if let Some(dll) = dll.filter(|_| is_system && self.target.is_windows()) {
+                let (library, name) = (CLibrary::Dll(dll.clone()), &ef.link_name);
+                let (params, is_variadic) = (&ef.params, ef.is_variadic);
+                let binding =
+                    self.ensure_binding_typed(library, name, name, params, ef.ret, is_variadic);
+                self.extern_fn_bindings.insert(ef.id, binding);
+            } else if is_system && !self.target.is_windows()
                 || is_known_libc_fn(self.target, &ef.link_name)
                 || is_known_libm_fn(&ef.link_name)
             {
@@ -1697,7 +1733,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn finish(mut self) -> Program {
-        type DylibGroup = (&'static str, &'static str, Vec<(usize, Binding)>);
+        type DylibGroup = (String, String, Vec<(usize, Binding)>);
         let mut dylib_groups: Vec<DylibGroup> = Vec::new();
         for (old_idx, (lib, binding)) in self.bindings.into_iter().enumerate() {
             let (name, path) = lib.name_and_path(self.target);
@@ -1722,8 +1758,8 @@ impl<'a> ModuleIrGen<'a> {
                     bindings.push(binding);
                 }
                 DylibSpec {
-                    name: String::from(name),
-                    path: String::from(path),
+                    name,
+                    path,
                     bindings,
                     own_header: false,
                 }

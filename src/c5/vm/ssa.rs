@@ -28,6 +28,7 @@ mod stream;
 mod string;
 mod strtox;
 mod system;
+mod win32;
 
 /// `Inst::ImmCode` results are tagged with this bit set so
 /// `Inst::CallIndirect` can distinguish a function pointer from
@@ -172,6 +173,7 @@ pub(super) struct Memory {
     messages: alloc::collections::BTreeMap<i32, usize>,
     /// What the program has set with `signal`, by signal number.
     signals: alloc::collections::BTreeMap<i32, i64>,
+    win32: win32::State,
     /// CTFE mode: forbid writes into the data segment `[0..data_end)`.
     ctfe_readonly_data: bool,
     /// CTFE mode: `[lo, hi)` byte ranges of mutable globals/statics whose
@@ -288,6 +290,7 @@ impl Memory {
             rand: system::Rand::new(Libc::of(target)),
             messages: alloc::collections::BTreeMap::new(),
             signals: alloc::collections::BTreeMap::new(),
+            win32: win32::State::default(),
             ctfe_readonly_data: false,
             ctfe_mutable_ranges: Vec::new(),
             ctfe_ret_is_addr: false,
@@ -880,11 +883,9 @@ impl<'a> Program<'a> {
         self.ent_pc_to_idx.get(&ent_pc).copied()
     }
 
-    /// Whether the library function binding `idx` names calls the program
-    /// back, so the engine runs it.
-    fn calls_back(&self, idx: i64) -> bool {
-        self.binding_name(idx)
-            .is_ok_and(|name| sort::NAMES.contains(&name))
+    /// Whether the engine runs the library function that binding `idx` names.
+    fn engine_runs(&self, idx: i64) -> bool {
+        self.binding_name(idx).is_ok_and(engine::runs)
     }
 
     pub(super) fn binding_name(&self, idx: i64) -> Result<&'a str, C5Error> {
@@ -2812,14 +2813,13 @@ pub(super) fn interp_supplies(name: &str) -> bool {
         || scan::NAMES.contains(&name)
         || locale::NAMES.contains(&name)
         || stream::NAMES.contains(&name)
-        || sort::NAMES.contains(&name)
         || system::NAMES.contains(&name)
+        || win32::NAMES.contains(&name)
+        || engine::runs(name)
         || matches!(
             name,
             "exit"
                 | "abort"
-                | "_setjmp"
-                | "_longjmp"
                 | "memcpy"
                 | "memmove"
                 | "memset"
@@ -2991,6 +2991,9 @@ fn dispatch_callext<H: Host>(
     if let Some(r) = system::call(name, args, mem, host) {
         return r;
     }
+    if let Some(r) = win32::call(name, args, mem, host) {
+        return r;
+    }
     if let Some(r) = stream::call(name, args, mem, host) {
         return r;
     }
@@ -3013,8 +3016,6 @@ fn dispatch_callext<H: Host>(
         // the C runtime's on Windows (3). The interpreter's own process
         // goes on: it may be a library's.
         "abort" => Err(exit_signal(if mem.target.is_windows() { 3 } else { 134 })),
-        "_setjmp" => Ok(0),
-        "_longjmp" => Err(exit_signal(if mem.target.is_windows() { 3 } else { 134 })),
         // `void *memcpy(void *dst, const void *src, size_t n)`.
         // c5's cdecl pushes args right-to-left; the walker
         // delivers them to `Inst::CallExt::args` in declared
@@ -4315,8 +4316,6 @@ fn libc_size(name: &str, raw: Option<i64>) -> Result<usize, C5Error> {
 ///   the captured cursor as the variadic value.
 /// * `VaEnd(&ap)` -- no-op on every supported host.
 /// * `VaCopy(&dst, &src)` -- `*dst = *src`.
-/// * AArch64 setjmp / longjmp intrinsics return "not implemented";
-///   they only land in JIT / AOT output.
 /// Evaluate a GNU C extended-asm statement (`Inst::InlineAsm`) in the
 /// interpreter. The template is parsed into instructions and executed
 /// against a 16-entry model register file seeded from the operand
@@ -5482,11 +5481,11 @@ fn run_intrinsic(
             let cursor = load_from_memory(mem, src_addr, LoadKind::I64)?;
             store_to_memory(mem, dst_addr, cursor, StoreKind::I64)
         }
-        Intrinsic::SetjmpAArch64 | Intrinsic::LongjmpAArch64 => Err(C5Error::Runtime(format!(
-            "vm_ssa: Intrinsic::{intr:?} is AArch64-specific and not supported here",
-        ))),
-        Intrinsic::CoroInit | Intrinsic::CoroSwitch => Err(C5Error::Runtime(format!(
-            "vm_ssa: Intrinsic::{intr:?} requires coroutine execution mode",
+        Intrinsic::SetjmpAArch64
+        | Intrinsic::LongjmpAArch64
+        | Intrinsic::CoroInit
+        | Intrinsic::CoroSwitch => Err(C5Error::Runtime(format!(
+            "vm_ssa: Intrinsic::{intr:?} does not run at translation time",
         ))),
         Intrinsic::Fma | Intrinsic::Fmaf => Err(C5Error::Runtime(format!(
             "vm_ssa: Intrinsic::{intr:?} lowers to Inst::Fma, not Inst::Intrinsic",

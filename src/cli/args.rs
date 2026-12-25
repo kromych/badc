@@ -213,6 +213,10 @@ pub(crate) struct FrontEnd {
     /// `--rust-no-checks`: disable Rust runtime bounds and division-by-zero checks.
     #[cfg(feature = "rust")]
     pub(crate) rust_no_checks: bool,
+    /// `--rust-debug-assertions`, `--rust-no-debug-assertions`: whether `debug_assertions` is
+    /// set and integer overflow is checked. Without either, that is so unless `-O` is given.
+    #[cfg(feature = "rust")]
+    pub(crate) rust_debug_assertions: Option<bool>,
     /// `--rust-test`: synthesize a test runner `main` executing `#[test]` functions.
     #[cfg(feature = "rust")]
     pub(crate) rust_test: bool,
@@ -2157,6 +2161,10 @@ impl Parser {
             "--rust-checks" => front.rust_no_checks = false,
             #[cfg(feature = "rust")]
             "--rust-no-checks" => front.rust_no_checks = true,
+            #[cfg(feature = "rust")]
+            "--rust-debug-assertions" => front.rust_debug_assertions = Some(true),
+            #[cfg(feature = "rust")]
+            "--rust-no-debug-assertions" => front.rust_debug_assertions = Some(false),
             #[cfg(feature = "rust")]
             "--rust-test" => front.rust_test = true,
             #[cfg(feature = "rust")]

@@ -46,6 +46,8 @@ pub(crate) enum AsmOpndA64 {
     /// `%N.T` (e.g. `%0.16b`): operand N as a SIMD vector register in the
     /// named arrangement. Valid for `w`-constraint operands only.
     RefVec { idx: u8, size: u8, q: bool },
+    /// `%N.2h`: the two low halfwords of operand N, a source of `fmlal`.
+    RefVecPair(u8),
     /// `%N.T[i]` (e.g. `%1.d[0]`): one lane of operand N, the element view the
     /// lane-transfer forms take. Valid for `w`-constraint operands only.
     RefVecElem { idx: u8, size: u8, index: Lane },
@@ -90,6 +92,8 @@ pub(crate) enum AsmOpndA64 {
     /// size log2 (byte 0, half 1, word 2, dword 3), `q` selects the 128- vs
     /// 64-bit register (16 vs 8 bytes).
     VecReg { num: u8, size: u8, q: bool },
+    /// The two low halfwords `v5.2h` of a SIMD register.
+    VecPair(u8),
     /// A single SIMD element `v5.s[3]`: `size` is the element-size log2, `index`
     /// the lane. Used by the lane-transfer forms (umov/smov/ins).
     VecElem { num: u8, size: u8, index: u8 },
@@ -657,9 +661,9 @@ impl AsmInsnA64 {
     }
 }
 
-/// A condition-code mnemonic to its 4-bit encoding.
+/// A condition-code mnemonic, in either case, to its 4-bit encoding.
 pub(crate) fn cond_code(name: &str) -> Option<u8> {
-    Some(match name {
+    Some(match name.to_ascii_lowercase().as_str() {
         "eq" => 0,
         "ne" => 1,
         "cs" | "hs" => 2,
@@ -967,6 +971,13 @@ fn parse_vec_reg(tok: &str) -> Option<(u8, u8, bool)> {
     }
     let (size, q) = arrangement(arr)?;
     Some((num, size, q))
+}
+
+/// The register of `vN.2h`.
+fn parse_vec_pair(tok: &str) -> Option<u8> {
+    let (num, arr) = tok.strip_prefix('v')?.split_once('.')?;
+    let num = num.parse().ok().filter(|&n| n < 32)?;
+    arr.eq_ignore_ascii_case("2h").then_some(num)
 }
 
 /// The size log2 of the lanes that `T` names in `vN.T[index]`. A dot product's
@@ -1599,6 +1610,9 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
                 };
                 return Ok(AsmOpndA64::RefVecElem { idx, size, index });
             }
+            if arr.eq_ignore_ascii_case("2h") {
+                return Ok(AsmOpndA64::RefVecPair(idx));
+            }
             let Some((size, q)) = arrangement(arr) else {
                 return Err(format!("inline asm: bad vector arrangement `{tok}`"));
             };
@@ -1739,6 +1753,9 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     }
     if let Some((num, size, index)) = parse_vec_elem(tok) {
         return Ok(AsmOpndA64::VecElem { num, size, index });
+    }
+    if let Some(num) = parse_vec_pair(tok) {
+        return Ok(AsmOpndA64::VecPair(num));
     }
     if let Some((num, size, q)) = parse_vec_reg(tok) {
         return Ok(AsmOpndA64::VecReg { num, size, q });
@@ -4045,6 +4062,7 @@ mod tests {
     fn parse_condition_operand() {
         assert_eq!(cond_code("lt"), Some(11));
         assert_eq!(cond_code("hs"), Some(2)); // alias of cs
+        assert_eq!(cond_code("NE"), Some(1));
         assert_eq!(cond_code("xyz"), None);
         let insns = parse_template(b"csel %0, %1, %2, ne").unwrap();
         assert_eq!(insns[0].mnemonic, "csel");

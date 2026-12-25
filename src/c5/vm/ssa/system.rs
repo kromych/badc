@@ -21,6 +21,8 @@ pub(super) const NAMES: &[&str] = &[
     "rand",
     "srand",
     "strerror",
+    "strerror_r",
+    "__xpg_strerror_r",
     "perror",
     "CCRandomGenerateBytes",
     "BCryptGenRandom",
@@ -321,9 +323,21 @@ const MSVCRT: &[&str] = &[
     "Illegal byte sequence",
 ];
 
-fn arg(name: &str, args: &[i64], i: usize) -> Result<i64, C5Error> {
+pub(super) fn arg(name: &str, args: &[i64], i: usize) -> Result<i64, C5Error> {
     (args.get(i).copied())
         .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: {name}: missing argument {}", i + 1)))
+}
+
+/// The address of the message for `errnum`, which is installed once and
+/// stays where it is.
+fn message_address(mem: &mut Memory, errnum: i32) -> i64 {
+    if let Some(&at) = mem.messages.get(&errnum) {
+        return at as i64;
+    }
+    let text = message(Libc::of(mem.target), errnum);
+    let at = mem.install_cstring(text.as_bytes());
+    mem.messages.insert(errnum, at);
+    at as i64
 }
 
 pub(super) fn call<H: Host>(
@@ -473,17 +487,24 @@ pub(super) fn call<H: Host>(
             Libc::Apple => 35,
             _ => 11,
         }),
-        // Each message is installed once and stays where it is.
-        "strerror" => {
-            let errnum = arg(name, args, 0)? as i32;
-            if let Some(&at) = mem.messages.get(&errnum) {
-                return Ok(at as i64);
-            }
-            let text = message(Libc::of(mem.target), errnum);
-            let at = mem.install_cstring(text.as_bytes());
-            mem.messages.insert(errnum, at);
-            Ok(at as i64)
+        // POSIX's function. That of glibc with the name returns the text.
+        "strerror_r" if Libc::of(mem.target) != Libc::Apple => {
+            Ok(message_address(mem, arg(name, args, 0)? as i32))
         }
+        "strerror_r" | "__xpg_strerror_r" => {
+            const ERANGE: i64 = 34;
+            let (errnum, to) = (arg(name, args, 0)? as i32, arg(name, args, 1)?);
+            let size = super::host_index(arg(name, args, 2)?);
+            let mut text = message(Libc::of(mem.target), errnum).into_bytes();
+            let is_cut = text.len() >= size;
+            if size > 0 {
+                text.truncate(size - 1);
+                text.push(0);
+                mem.write_checked(super::host_index(to), &text)?;
+            }
+            Ok(if is_cut { ERANGE } else { 0 })
+        }
+        "strerror" => Ok(message_address(mem, arg(name, args, 0)? as i32)),
         _ => {
             let errno = super::load_from_memory(
                 mem,

@@ -2667,3 +2667,130 @@ fn rust_library_files_are_read_from_an_installed_tree() {
     );
     assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
 }
+
+/// The interpreter gives a program the interfaces of each system: its streams, arguments,
+/// environment, clocks, and the jumps that end a panic. It has no threads.
+#[test]
+fn interp_runs_a_rust_program_of_every_target() {
+    let dir = TempDir::new("badc-cli-rust-interp-targets");
+    let src = dir.join("prog.rs");
+    std::fs::write(
+        &src,
+        r#"
+use std::io::{IsTerminal, Read, Write};
+use std::panic;
+use std::time::{Duration, Instant, SystemTime};
+
+fn deep(n: u32) -> u32 {
+    if n == 0 {
+        panic!("bottom");
+    }
+    deep(n - 1) + 1
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    println!("{args:?}");
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    println!("{input:?} {}", std::io::stdout().is_terminal());
+
+    panic::set_hook(Box::new(|_| eprintln!("a panic")));
+    let caught = panic::catch_unwind(|| deep(3)).unwrap_err();
+    println!("{:?} {}", caught.downcast_ref::<&str>(), panic::catch_unwind(|| 7).unwrap());
+
+    let start = Instant::now();
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    let years = since.as_secs() / (365 * 24 * 60 * 60);
+    println!("{} {}", start.elapsed() < Duration::from_secs(60), (50..500).contains(&years));
+
+    println!("{:?}", std::env::var("BADC_NO_SUCH_VARIABLE"));
+    println!("{:?}", std::env::var("BADC_TEST_VARIABLE"));
+    let thread = std::thread::Builder::new().spawn(|| ());
+    println!("{} {:?}", thread.is_err(), std::thread::available_parallelism());
+    std::io::stdout().write_all(b"no line end").unwrap();
+    std::process::ExitCode::from(3)
+}
+"#,
+    )
+    .unwrap();
+    let want = "[\"a b\", \"c\\\"d\\\\\", \"\"]\n\
+                \"some\\ntext\" false\n\
+                Some(\"bottom\") 7\n\
+                true true\n\
+                Err(NotPresent)\n\
+                Ok(\"a value\")\n\
+                true Ok(1)\n\
+                no line end";
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-aarch64",
+        "macos-aarch64",
+    ] {
+        let mut command = badc();
+        // TODO: remove the variable when the new type checker is the default.
+        command
+            .env("BADC_RUST_NEXT", "1")
+            .env("BADC_TEST_VARIABLE", "a value");
+        command.args(["--target", target, "--interp"]).arg(&src);
+        command.args(["a b", "c\"d\\", ""]);
+        command.stdin(std::process::Stdio::piped());
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        std::io::Write::write_all(&mut input, b"some\ntext").unwrap();
+        drop(input);
+        let out = child.wait_with_output().unwrap();
+        let messages = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            want,
+            "{target}: {messages}"
+        );
+        assert_eq!(out.status.code(), Some(3), "{target}: {messages}");
+        assert_eq!(messages.matches("a panic").count(), 1, "{target}");
+    }
+}
+
+/// `debug_assertions` and the checks for overflow go with `-O`, unless an option says otherwise.
+#[test]
+fn debug_assertions_can_be_chosen() {
+    let dir = TempDir::new("badc-cli-rust-debug-assertions");
+    let src = dir.join("prog.rs");
+    std::fs::write(
+        &src,
+        r#"
+fn main() {
+    let sum = std::panic::catch_unwind(|| std::hint::black_box(255u8) + 1);
+    println!("{} {}", cfg!(debug_assertions), sum.is_err());
+}
+"#,
+    )
+    .unwrap();
+    for (flags, want) in [
+        (&[][..], true),
+        (&["-O"][..], false),
+        (&["--rust-no-debug-assertions"][..], false),
+        (&["-O", "--rust-debug-assertions"][..], true),
+    ] {
+        let mut command = badc();
+        // TODO: remove the variable when the new type checker is the default.
+        command.env("BADC_RUST_NEXT", "1");
+        let out = command
+            .args(flags)
+            .arg("--interp")
+            .arg(&src)
+            .output()
+            .unwrap();
+        let messages = String::from_utf8_lossy(&out.stderr);
+        let found = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            found.trim_end(),
+            format!("{want} {want}"),
+            "{flags:?}: {messages}"
+        );
+    }
+}

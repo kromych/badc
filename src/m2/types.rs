@@ -164,6 +164,7 @@ pub struct RecordField {
     pub name: String,
     pub ty: M2TypeId,
     pub offset: u64,
+    pub unused: bool,
     pub span: Span,
 }
 

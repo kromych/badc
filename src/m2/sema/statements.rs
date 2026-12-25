@@ -207,12 +207,11 @@ impl Sema {
                 self.push_scope();
                 if let M2TypeKind::Record { fields, .. } = &self.types.get(rec_ty).kind {
                     let scope = self.scopes.last_mut().expect("WITH scope");
-                    for f in fields {
+                    for (index, f) in fields.iter().enumerate() {
                         let sym = Sym::WithField {
                             base_local,
                             rec_ty,
-                            offset: f.offset,
-                            ty: f.ty,
+                            index,
                         };
                         scope.insert(f.name.clone(), sym);
                     }

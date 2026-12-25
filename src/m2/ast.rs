@@ -340,6 +340,8 @@ pub enum FieldList {
     Fixed {
         names: Vec<Ident>,
         ty: TypeId,
+        /// A gm2 unused pragma applies to every name in the list.
+        unused: bool,
         span: Span,
     },
     Variant {

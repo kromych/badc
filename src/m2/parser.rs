@@ -1257,14 +1257,14 @@ impl<'a> Parser<'a> {
     }
 
     /// A field's type, with gm2's `<* name [ ( n ) ] {, ...} *>` after it:
-    /// the first `bytealignment (n)` applies, as in gm2, and `unused` is read
-    /// and not acted on.
-    fn parse_field_type(&mut self) -> Result<TypeId, ()> {
+    /// the first `bytealignment (n)` applies and `unused` forbids selection.
+    fn parse_field_type(&mut self) -> Result<(TypeId, bool), ()> {
         let inner = self.parse_type()?;
         if self.eat(TokenKind::PragmaOpen).is_none() {
-            return Ok(inner);
+            return Ok((inner, false));
         }
         let mut align = None;
+        let mut unused = false;
         loop {
             let name = self.expect_ident()?;
             let arg = if self.eat(TokenKind::LParen).is_some() {
@@ -1282,7 +1282,10 @@ impl<'a> Parser<'a> {
                 ("bytealignment", None) => Some(String::from(
                     "expecting an expression with the pragma 'bytealignment'",
                 )),
-                ("unused", None) => None,
+                ("unused", None) => {
+                    unused = self.options.dialect.gm2();
+                    None
+                }
                 ("unused", Some(_)) => Some(String::from(
                     "not expecting pragma 'unused' to contain an expression",
                 )),
@@ -1300,7 +1303,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(TokenKind::PragmaEnd)?;
-        Ok(self.aligned(inner, align))
+        Ok((self.aligned(inner, align), unused))
     }
 
     fn aligned(&mut self, inner: TypeId, align: Option<ExprId>) -> TypeId {
@@ -1605,11 +1608,12 @@ impl<'a> Parser<'a> {
         let names = self.parse_ident_list()?;
         let start = names[0].span;
         self.expect(TokenKind::Colon)?;
-        let ty = self.parse_field_type()?;
-        let end = self.arena.types[ty.index()].span;
+        let (ty, unused) = self.parse_field_type()?;
+        let end = self.prev_span();
         Ok(FieldList::Fixed {
             names,
             ty,
+            unused,
             span: start.merge(end),
         })
     }

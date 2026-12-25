@@ -396,7 +396,9 @@ impl<'a> Dumper<'a> {
         for fl in fields {
             self.out.push(' ');
             match fl {
-                FieldList::Fixed { names, ty, .. } => {
+                FieldList::Fixed {
+                    names, ty, unused, ..
+                } => {
                     self.out.push('(');
                     for (i, n) in names.iter().enumerate() {
                         if i > 0 {
@@ -406,6 +408,9 @@ impl<'a> Dumper<'a> {
                     }
                     self.out.push_str(": ");
                     self.dump_type(*ty);
+                    if *unused {
+                        self.out.push_str(" (unused)");
+                    }
                     self.out.push(')');
                 }
                 FieldList::Variant {

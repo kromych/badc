@@ -2263,3 +2263,34 @@ fn gm2_declaration_attributes_follow_their_declarations() {
         }
     }
 }
+
+#[test]
+fn unused_record_fields_cannot_be_selected_even_through_with() {
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let check = |body: &str| {
+            let src = format!(
+                "MODULE M;
+                 TYPE R = RECORD a, b: CHAR <* unused, bytealignment (8) *>;
+                                  c: CHAR; d: CHAR <* unused *> END;
+                 VAR r: R; p: POINTER TO R;
+                 BEGIN {body} END M."
+            );
+            let opts = ParseOptions {
+                dialect,
+                ..ParseOptions::iso()
+            };
+            analyze_unit(&parse_with_options(&src, opts).expect(body))
+        };
+        let errs = check("r.a := r.b; WITH r DO c := d END; p^.d := r.c; HALT(SIZE(r.a))")
+            .expect_err("unused");
+        assert_eq!(errs.len(), 5, "{dialect:?} {errs:?}");
+        for (err, name) in errs.iter().zip(["a", "b", "d", "d", "a"]) {
+            assert_eq!(
+                err.message,
+                format!("record field '{name}' was declared as unused by a pragma")
+            );
+            assert_eq!(err.span.end - err.span.start, 1);
+        }
+        check("r.c := 'x'; WITH r DO c := p^.c END").expect("unmarked fields");
+    }
+}

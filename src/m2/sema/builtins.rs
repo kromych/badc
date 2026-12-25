@@ -380,15 +380,17 @@ impl Sema {
             );
             return err(self.types.ty_cardinal);
         }
-        if b == Builtin::Size
+        let tid = if b == Builtin::Size
             && let ExprKind::Designator(d) = &unit.expr(args[0]).kind
             && d.clone()
                 .into_qual_ident()
                 .ok()
                 .and_then(|q| self.lookup_qual_silent(&q))
                 .is_none_or(|sym| !matches!(sym, Sym::Type(_) | Sym::Const { .. }))
-            && let Some(lv) = self.check_lvalue(unit, d)
         {
+            let Some(lv) = self.check_lvalue(unit, d) else {
+                return err(self.types.ty_error);
+            };
             let lv_ty = self.types.resolve_opaque(lv.ty);
             if let M2TypeKind::OpenArray { dims, elem } = self.types.get(lv_ty).kind {
                 let dim_lens = self.open_array_dims_of(&lv, dims);
@@ -436,8 +438,10 @@ impl Sema {
                 }
                 return acc;
             }
-        }
-        let tid = self.resolve_type_or_var_type(unit, args[0]);
+            lv.ty
+        } else {
+            self.resolve_type_or_var_type(unit, args[0])
+        };
         let sz = self.types.get(tid).size;
         let val = if b == Builtin::SysTBitSize {
             sz * 8

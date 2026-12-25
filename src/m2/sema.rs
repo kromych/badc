@@ -200,8 +200,7 @@ enum Sym {
     WithField {
         base_local: LocalId,
         rec_ty: M2TypeId,
-        offset: u64,
-        ty: M2TypeId,
+        index: usize,
     },
 }
 

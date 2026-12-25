@@ -373,8 +373,9 @@ elements whose alignment exceeds their size is refused, as gm2 refuses it,
 and a value parameter keeps its type's natural alignment, as in gm2.
 `<* bytealignment (0) *>`, which packs fields bit by bit, is refused. After
 a field's type gm2 takes a comma list, `<* unused, bytealignment (8) *>`:
-the first `bytealignment (n)` applies and `unused` is not acted on. The
-pragma's name is case-sensitive, as in gm2.
+the first `bytealignment (n)` applies. In the gm2 dialects each use of a
+field declared `unused`, including through `WITH`, is an error. The field
+still occupies its place in the record. Pragma names are case-sensitive.
 
 In the gm2 dialects `<* noreturn *>` can follow a procedure heading and
 `<* unused *>` can follow a formal parameter's type or a record field's

@@ -284,7 +284,9 @@ impl Sema {
         let mut max_align = 1u64;
         for fl in fields {
             match fl {
-                FieldList::Fixed { names, ty, .. } => {
+                FieldList::Fixed {
+                    names, ty, unused, ..
+                } => {
                     let fty = self.resolve_type(unit, *ty);
                     let mut visiting = BTreeSet::new();
                     self.compute_layout(fty, &mut visiting, unit.ty(*ty).span);
@@ -304,6 +306,7 @@ impl Sema {
                             name: n.name.clone(),
                             ty: fty,
                             offset: cur,
+                            unused: *unused,
                             span: n.span,
                         });
                         cur = cur.saturating_add(fsz);
@@ -333,6 +336,7 @@ impl Sema {
                             name: tag_id.name.clone(),
                             ty: tag_ty,
                             offset: cur,
+                            unused: false,
                             span: tag_id.span,
                         });
                         cur += tsz;

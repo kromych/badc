@@ -2392,3 +2392,48 @@ fn gm2_keeps_an_implicitly_imported_enumerator_visible() {
         assert!(errs[0].message.contains("duplicate declaration"));
     }
 }
+
+/// Unnamed tags select a layout without reserving storage. The C ABI
+/// treats each variant part as a union, even inside an arm of another.
+#[test]
+fn nested_variant_tags_occupy_storage_only_when_named() {
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim, Dialect::Iso, Dialect::Pim] {
+        for (outer, inner, a, b, size) in [
+            ("", "", 0, 1, 2),
+            ("", "inner", 0, 2, 3),
+            ("outer", "", 1, 2, 3),
+            ("outer", "inner", 1, 3, 4),
+        ] {
+            let src = format!(
+                "MODULE M;
+                TYPE R = RECORD
+                    CASE {outer}: BOOLEAN OF
+                        TRUE: a: CHAR;
+                              CASE {inner}: BOOLEAN OF TRUE: b: CHAR | FALSE: n: CHAR END
+                      | FALSE: i: CHAR
+                    END
+                END;
+                VAR r: R;
+                END M."
+            );
+            let opts = ParseOptions {
+                dialect,
+                ..ParseOptions::iso()
+            };
+            let unit = parse_with_options(&src, opts).expect("record");
+            for target in [Target::LinuxX64, Target::LinuxAarch64, Target::WindowsX64] {
+                let p = analyze_modules_for_target(&[], &[], Some(&unit), target).expect("layout");
+                let ty = p.types.get(p.globals[0].ty);
+                let M2TypeKind::Record { fields, .. } = &ty.kind else {
+                    panic!("record")
+                };
+                let offset = |s: &str| fields.iter().find(|f| f.name == s).expect(s).offset;
+                assert_eq!(
+                    (offset("a"), offset("i"), offset("b"), offset("n"), ty.size),
+                    (a, a, b, b, size),
+                    "{dialect:?} {target:?} {src}"
+                );
+            }
+        }
+    }
+}

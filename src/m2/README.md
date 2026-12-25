@@ -913,10 +913,24 @@ is `module_name` in gm2 16, with a library's prefix such as `m2pim_` before
 it, and `module__name` in badc, so C written to gm2's names does not link
 with badc's.
 
-gm2 16 stores a tag for a variant part without a tag field when the part is
-nested in a variant arm, as if the field were declared; badc stores none, as
-at a record's top level in both, so such a record is smaller than gm2's and
-lays out as the C structure of unions does.
+An unnamed variant tag takes no space in badc, including in a nested
+variant arm. This matches a C structure containing a union. GNU Modula-2
+16.2.1 stores an unnamed tag inside an arm. Both omit it at the record's
+top level.
+
+```modula2
+TYPE R = RECORD
+  CASE : BOOLEAN OF
+    TRUE: a: CHAR; CASE : BOOLEAN OF TRUE: b: CHAR | FALSE: n: CHAR END
+  | FALSE: i: CHAR
+  END
+END;
+```
+
+On x86-64, badc places `b` at byte 1 and gives `R` size 2. GNU Modula-2
+places `b` at byte 2 and gives `R` size 3. To share this record with
+code compiled by gm2, name the inner tag (`CASE inner: BOOLEAN OF`) in
+both builds. Both then place `b` at byte 2 and give `R` size 3.
 
 These GNU Modula-2 and ACK extensions are not implemented; each line counts
 the smoke's files whose first diagnostic is the construct:

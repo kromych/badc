@@ -1669,6 +1669,26 @@ fn an_aggregate_operand_keeps_its_value_when_a_later_operand_writes_it() {
     }
 }
 
+#[cfg(feature = "std")]
+#[test]
+fn unresolved_binary_operands_report_each_missing_name_once() {
+    for src in [
+        "const F = 1 + missing;",
+        "fn int z() => 1; fn void f() { var p @safeinfer = &z + missing; }",
+        "fn int z() => 1; fn int f() => missing + &z;",
+        "fn int z() => 1; fn bool f() => (&z + missing) > 1;",
+        "fn int z() => 1; fn bool f() => &z && missing;",
+    ] {
+        let errs = analyze(src).expect_err(src);
+        assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+        assert_eq!(errs[0].message, "undefined identifier `missing`", "{src}");
+    }
+    let errs = analyze("const F = missing + other;").unwrap_err();
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert_eq!(errs[0].message, "undefined identifier `missing`");
+    assert_eq!(errs[1].message, "undefined identifier `other`");
+}
+
 /// An associated value is a checked constant: one naming a global holds its
 /// address, also in a generic module and when read at run time; one that is
 /// not a constant or names nothing is reported, as c3c 0.8.7 reports it.

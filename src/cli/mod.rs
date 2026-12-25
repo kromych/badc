@@ -47,6 +47,12 @@ mod paths;
 mod preprocess;
 mod rsp;
 mod runtime_sets;
+#[cfg(feature = "rust")]
+mod rust;
+#[cfg(feature = "rust")]
+mod rust_crates;
+#[cfg(feature = "rust")]
+mod rust_macros;
 mod script_link;
 pub(crate) mod stats;
 mod usage;

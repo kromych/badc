@@ -232,6 +232,9 @@ pub struct TypedefLayout {
 /// decide whether to print, ignore, or treat them as errors.
 /// `DW_AT_language` of a C unit.
 pub const DW_LANG_C99: u8 = 0x0c;
+/// `DW_AT_language` of a Rust unit.
+#[cfg(feature = "rust")]
+pub const DW_LANG_RUST: u8 = 0x1c;
 /// `DW_AT_language` of a Zig unit (std's `dwarf/LANG.zig`).
 #[cfg(feature = "zig")]
 pub const DW_LANG_ZIG: u8 = 0x27;

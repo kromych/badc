@@ -108,6 +108,23 @@ fn split_posix(text: &str) -> Vec<String> {
     args
 }
 
+/// `args` as the text of a response file that [`split`] takes apart to them.
+#[cfg(feature = "rust")]
+pub(crate) fn quoted(args: &[String]) -> String {
+    let mut text = String::new();
+    for arg in args {
+        text.push('"');
+        for c in arg.chars() {
+            if matches!(c, '"' | '\\') {
+                text.push('\\');
+            }
+            text.push(c);
+        }
+        text.push_str("\"\n");
+    }
+    text
+}
+
 /// `CommandLineToArgvW` past the first argument: 2n backslashes and a quote
 /// are n and a toggle, 2n+1 are n and a quote; `""` quoted is a quote.
 fn split_windows(text: &str) -> Vec<String> {
@@ -183,6 +200,13 @@ mod tests {
                 "e\\"
             ])
         );
+    }
+
+    #[cfg(feature = "rust")]
+    #[test]
+    fn quoted_arguments_split_to_themselves() {
+        let list = args(&["a b", "", "C:\\x\\", "say \"hi\"", "it's", "-o"]);
+        assert_eq!(split(&quoted(&list), Quoting::Posix), list);
     }
 
     #[test]

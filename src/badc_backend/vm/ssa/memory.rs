@@ -4,7 +4,7 @@ use super::{
     AccessKind, Allocation, C5Error, CODE_ADDR_TAG_32, ENOMEM, FpEnv, Libc, LoadKind, Memory,
     STDIO_ERRNO, STDIO_FILE_BYTES, STDIO_SLOTS, SVE_DEFAULT_VL_BYTES, ToString, Vec,
     decode_import_addr, format, host_index_u64, load_from_memory, past_code_window, stream, system,
-    tag_import_addr,
+    tag_import_addr, win32_process,
 };
 #[cfg(test)]
 use super::{MEMORY_LIMIT, reserve_stdio};
@@ -75,6 +75,8 @@ impl Memory {
             rand: system::Rand::new(Libc::of(target)),
             at_exit: Vec::new(),
             messages: alloc::collections::BTreeMap::new(),
+            signals: alloc::collections::BTreeMap::new(),
+            process: win32_process::State::default(),
             ctfe_readonly_data: false,
             ctfe_mutable_ranges: Vec::new(),
             ctfe_ret_is_addr: false,
@@ -363,6 +365,16 @@ impl Memory {
     /// [`Self::MAX_ALIGN`] bytes, so each pointer returned is distinct
     /// (C99 7.20.3p1).
     pub(in super::super) fn heap_alloc(&mut self, n: u64) -> usize {
+        self.heap_alloc_aligned(n, Self::MAX_ALIGN as u64)
+    }
+
+    /// [`Self::heap_alloc`] at a multiple of `align`; 0 for one that is no
+    /// power of two.
+    pub(super) fn heap_alloc_aligned(&mut self, n: u64, align: u64) -> usize {
+        let align = align.max(Self::MAX_ALIGN as u64);
+        if !align.is_power_of_two() {
+            return 0;
+        }
         let Some(size) = (n.max(1))
             .checked_next_multiple_of(Self::MAX_ALIGN as u64)
             .filter(|&size| size <= self.limit)
@@ -370,10 +382,22 @@ impl Memory {
         else {
             return 0;
         };
-        if let Some(start) = self.reuse(size, host_index_u64(n)) {
+        if align <= Self::MAX_ALIGN as u64
+            && let Some(start) = self.reuse(size, host_index_u64(n))
+        {
             return start;
         }
-        let base = past_code_window(self.heap_top, size);
+        let align_usize = host_index_u64(align);
+        let Some(mut base) = self.heap_top.checked_next_multiple_of(align_usize) else {
+            return 0;
+        };
+        let past = past_code_window(base, size);
+        if past != base {
+            let Some(aligned) = past.checked_next_multiple_of(align_usize) else {
+                return 0;
+            };
+            base = aligned;
+        }
         let next = (base as u64)
             .checked_add(size as u64)
             .filter(|&end| end <= self.limit)

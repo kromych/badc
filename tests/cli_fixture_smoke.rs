@@ -6497,9 +6497,10 @@ fn interp_draws_rand_and_reports_errors_as_the_target_library_does() {
 /// through its own definitions and the on-demand sources, for every target:
 /// `tmpfile`, `pread`/`pwrite`, `lseek` and its Windows spellings, Linux's
 /// `copy_file_range`, the GNU string extensions, and the BSD string and XSI
-/// character functions.
+/// character functions. It keeps the dispositions that `signal` sets, and
+/// `longjmp` returns to the frame that called `setjmp`.
 #[test]
-fn interp_runs_the_file_and_string_extension_fixtures() {
+fn interp_runs_the_file_string_signal_and_jump_fixtures() {
     let targets = [
         "linux-x64",
         "linux-aarch64",
@@ -6512,6 +6513,11 @@ fn interp_runs_the_file_and_string_extension_fixtures() {
             "copy_file_range_posix.c",
             "string_gnu_ext.c",
             "self_declared_string_and_ctype_extensions.c",
+            "signal_returns_the_previous_disposition.c",
+            "longjmp_ends_the_functions_above.c",
+            "setjmp_longjmp_roundtrip.c",
+            "sigsetjmp_roundtrip.c",
+            "volatile_setjmp_longjmp.c",
         ] {
             let out = Command::new(env!("CARGO_BIN_EXE_badc"))
                 .arg(format!("--target={target}"))

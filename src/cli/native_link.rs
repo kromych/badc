@@ -1191,10 +1191,11 @@ impl Selection {
         }
     }
 
-    /// A global or weak definition satisfies references; only a strong
-    /// (STB_GLOBAL) undefined reference pulls a member, matching ELF
-    /// archive practice. An import the object routes to a library is
-    /// resolved at load time.
+    /// A global or weak definition satisfies references. A strong
+    /// (STB_GLOBAL) undefined reference pulls a member, and in a Mach-O link
+    /// a weak one does too, as under ld64: a declaration with an
+    /// availability attribute makes its references weak. An import the
+    /// object routes to a library is resolved at load time.
     fn account(&mut self, o: &badc::NativeObject) {
         for (name, _) in &o.import_dylib_map {
             self.shared.insert(name.clone());
@@ -1214,7 +1215,7 @@ impl Selection {
             if s.section != badc::NativeSymSection::Undef {
                 self.defined.insert(s.name.clone());
                 self.undefined.remove(&s.name);
-            } else if s.binding == 1
+            } else if (s.binding == 1 || self.target.binary_format() == badc::BinaryFormat::MachO)
                 && !self.defined.contains(&s.name)
                 && !self.shared.contains(&s.name)
                 && !(self.target.binary_format() == badc::BinaryFormat::Pe
@@ -1318,10 +1319,11 @@ impl Selection {
 
     /// Undefined names with an alternate ask for it once the archives stall.
     fn take_alternates(&mut self) -> bool {
-        let stalled: Vec<(String, String)> = (self.alternates.iter())
+        let mut stalled: Vec<(String, String)> = (self.alternates.iter())
             .filter(|(name, _)| self.undefined.contains_key(*name))
             .map(|(n, a)| (n.clone(), a.clone()))
             .collect();
+        stalled.sort();
         let mut progress = false;
         for (name, alt) in stalled {
             let by = self.undefined.remove(&name).unwrap_or_default();
@@ -1657,12 +1659,7 @@ fn pull_default_libraries(
                 Some(path) => std::fs::read(path)
                     .ok()
                     .and_then(|b| read_shared_library(path, &b, cli.target).ok().flatten()),
-                None => {
-                    let stem = name.strip_suffix(".lib").unwrap_or(&name);
-                    (fmt == badc::BinaryFormat::Pe)
-                        .then(|| badc::system_dll(stem, target_machine(cli.target)))
-                        .flatten()
-                }
+                None => super::inputs::find_windows_system_dll(&name, cli.target),
             };
             if let Some(lib) = shared {
                 if fmt == badc::BinaryFormat::Elf {

@@ -244,6 +244,197 @@ pub(crate) fn find_library(name: &str, search_paths: &[String], target: Target) 
     None
 }
 
+/// The macOS SDK: the sysroot, the one that `SDKROOT` names, or an installed one.
+#[cfg(feature = "rust")]
+fn macos_sdk_root(sysroot: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    const INSTALLED: [&str; 2] = [
+        "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+    ];
+    let named = std::env::var_os("SDKROOT").filter(|sdk| !sdk.is_empty());
+    let candidates = sysroot.map(PathBuf::from).into_iter();
+    let candidates = candidates.chain(named.map(PathBuf::from));
+    let mut candidates = candidates.chain(INSTALLED.map(PathBuf::from));
+    candidates.find(|sdk| sdk.join("usr/lib").is_dir())
+}
+
+/// Resolve a Windows system DLL by reading `%SystemRoot%\System32\<stem>.dll`
+/// on Windows hosts (picking up real PE exports such as `WinHvPlatform.dll`,
+/// `virtdisk.dll`, `bcryptprimitives.dll`, and newer `ntdll.dll`/`kernelbase.dll`
+/// APIs) and falling back to badc's bundled `.def` descriptions.
+pub(crate) fn find_windows_system_dll(name: &str, target: Target) -> Option<badc::SharedLibrary> {
+    if target.binary_format() != badc::BinaryFormat::Pe {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix(".lib")
+        .or_else(|| lower.strip_suffix(".dll"))
+        .unwrap_or(&lower);
+    let machine = target_machine(target);
+    if stem == "synchronization" || stem == "api-ms-win-core-synch-l1-2-0" {
+        let mut lib = badc::SharedLibrary::described(
+            String::from("api-ms-win-core-synch-l1-2-0.dll"),
+            machine,
+        );
+        for sym in [
+            "DeleteSynchronizationBarrier",
+            "EnterSynchronizationBarrier",
+            "InitializeSynchronizationBarrier",
+            "WaitOnAddress",
+            "WakeByAddressAll",
+            "WakeByAddressSingle",
+        ] {
+            lib.exports.insert(String::from(sym));
+        }
+        return Some(lib);
+    }
+    let mut from_disk: Option<badc::SharedLibrary> = None;
+    let sys_root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .or_else(|| cfg!(windows).then(|| std::ffi::OsString::from(r"C:\Windows")));
+    if let Some(root) = sys_root {
+        let dll_path = std::path::PathBuf::from(root)
+            .join("System32")
+            .join(format!("{stem}.dll"));
+        if dll_path.is_file()
+            && let Ok(bytes) = std::fs::read(&dll_path)
+            && let Ok(Some(mut lib)) =
+                read_shared_library(&dll_path.to_string_lossy(), &bytes, target)
+        {
+            lib.soname = format!("{stem}.dll");
+            from_disk = Some(lib);
+        }
+    }
+    let bundled = badc::system_dll(stem, machine);
+    match (from_disk, bundled) {
+        (Some(mut disk), Some(b)) => {
+            disk.exports.extend(b.exports);
+            disk.data_exports.extend(b.data_exports);
+            Some(disk)
+        }
+        (Some(disk), None) => Some(disk),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// Resolve Rust `#[link(name = "...", kind = "...")]` directives and Windows
+/// `raw-dylib` imports into `inputs`.
+#[cfg(feature = "rust")]
+pub(crate) fn ingest_rust_native_links(
+    inputs: &mut Inputs,
+    cli: &Cli,
+    native_links: &[(String, Option<String>)],
+    raw_dylib_imports: &std::collections::BTreeMap<String, Vec<String>>,
+) {
+    let mut lib_paths: Vec<String> = cli.link.library_paths.clone();
+    if let Some(root) = &cli.sysroot {
+        lib_paths.extend(sysroot_library_paths(cli.target, root));
+    }
+    let is_macho = cli.target.binary_format() == badc::BinaryFormat::MachO;
+    let sdk = macos_sdk_root(cli.sysroot.as_deref()).filter(|_| is_macho);
+    let framework_dirs = framework_dirs(&cli.link.framework_paths, sdk.as_deref());
+    if let Some(sdk) = &sdk {
+        lib_paths.push(sdk.join("usr/lib").to_string_lossy().into_owned());
+        if !cli.freestanding {
+            let sys_tbd = sdk.join("usr/lib/libSystem.tbd");
+            if let Ok(bytes) = std::fs::read(&sys_tbd)
+                && let Ok(Some(lib)) =
+                    read_shared_library(&sys_tbd.to_string_lossy(), &bytes, cli.target)
+            {
+                if let Some(existing) = inputs
+                    .shared_libs
+                    .iter_mut()
+                    .find(|l| l.soname.eq_ignore_ascii_case(&lib.soname))
+                {
+                    existing.exports.extend(lib.exports);
+                    existing.data_exports.extend(lib.data_exports);
+                } else {
+                    inputs.shared_lib_paths.push(lib.soname.clone());
+                    inputs.shared_libs.push(lib);
+                    inputs
+                        .ordered
+                        .push(LinkInput::Shared(inputs.shared_libs.len() - 1));
+                }
+            }
+        }
+    }
+    lib_paths.extend(super::paths::pe_lib_env_paths(cli.target));
+    let is_pe = cli.target.binary_format() == badc::BinaryFormat::Pe;
+    let merge_shared = |inputs: &mut Inputs, lib: badc::SharedLibrary| {
+        if let Some(existing) = inputs
+            .shared_libs
+            .iter_mut()
+            .find(|l| l.soname.eq_ignore_ascii_case(&lib.soname))
+        {
+            existing.exports.extend(lib.exports);
+            existing.data_exports.extend(lib.data_exports);
+            return;
+        }
+        inputs.shared_lib_paths.push(lib.soname.clone());
+        inputs.shared_libs.push(lib);
+        inputs
+            .ordered
+            .push(LinkInput::Shared(inputs.shared_libs.len() - 1));
+    };
+    if is_pe {
+        let machine = target_machine(cli.target);
+        for (dll_name, syms) in raw_dylib_imports {
+            if syms.is_empty() {
+                continue;
+            }
+            let lower = dll_name.to_ascii_lowercase();
+            let soname = if lower.ends_with(".dll") {
+                lower
+            } else {
+                format!("{lower}.dll")
+            };
+            let mut lib = badc::SharedLibrary::described(soname, machine);
+            lib.exports.extend(syms.iter().cloned());
+            merge_shared(inputs, lib);
+        }
+    }
+    for (name, kind) in native_links {
+        if kind.as_deref() == Some("framework") {
+            if cli.target.binary_format() != badc::BinaryFormat::MachO {
+                continue;
+            }
+            let Some(p) = find_framework(name, &framework_dirs) else {
+                eprint_diagnostic(format!("badc: error: cannot find framework `{name}`"));
+                std::process::exit(1);
+            };
+            if inputs.shared_lib_paths.iter().any(|s| s == &p) {
+                continue;
+            }
+            if let Err(e) = ingest_linker_input(inputs, &p, &lib_paths, cli.target, false, 0) {
+                eprint_diagnostic(format!("badc: error: {e}"));
+                std::process::exit(1);
+            }
+        } else if is_pe && kind.as_deref() == Some("raw-dylib") {
+            if let Some(lib) = find_windows_system_dll(name, cli.target) {
+                merge_shared(inputs, lib);
+            }
+        } else {
+            if !cli.freestanding && badc::c_library_part(name, cli.target) {
+                continue;
+            }
+            if let Some(p) = find_library(name, &lib_paths, cli.target) {
+                if inputs.shared_lib_paths.iter().any(|s| s == &p) {
+                    continue;
+                }
+                if let Err(e) = ingest_linker_input(inputs, &p, &lib_paths, cli.target, false, 0) {
+                    eprint_diagnostic(format!("badc: error: {e}"));
+                    std::process::exit(1);
+                }
+            } else if is_pe && let Some(lib) = find_windows_system_dll(name, cli.target) {
+                merge_shared(inputs, lib);
+            }
+        }
+    }
+}
+
 /// Extract the file entries of a GNU ld script's GROUP / INPUT /
 /// AS_NEEDED directives. After stripping `/* ... */` comments, an
 /// entry is any `/absolute` path or `-l<name>` token; the directive
@@ -326,10 +517,21 @@ pub(crate) fn read_shared_library(
     } else if badc::is_tbd(bytes) {
         let text =
             core::str::from_utf8(bytes).map_err(|_| format!("`{path}` is not UTF-8 text"))?;
-        let lib = badc::parse_tbd(
+        let sdk_root = path
+            .find("/System/Library/")
+            .or_else(|| path.find("/usr/lib/"))
+            .map(|idx| &path[..idx]);
+        let lib = badc::parse_tbd_with_reexports(
             text,
             machine_label(target_machine(target)),
             target_platform(target),
+            |install_name| {
+                let root = sdk_root?;
+                let rel = install_name.strip_prefix('/')?;
+                let stem = rel.strip_suffix(".dylib").unwrap_or(rel);
+                let cand = std::path::Path::new(root).join(format!("{stem}.tbd"));
+                std::fs::read_to_string(cand).ok()
+            },
         )
         .map_err(|e| format!("reading `{path}` as a text stub: {e}"))?;
         compatible(lib, badc::BinaryFormat::MachO)?
@@ -567,6 +769,8 @@ impl Inputs {
                 "c3" | "c3i" => InputKind::Source,
                 #[cfg(feature = "zig")]
                 "zig" => InputKind::Source,
+                #[cfg(feature = "rust")]
+                "rs" => InputKind::Source,
                 #[cfg(feature = "zig")]
                 "h" if cli.front.zig_translate_c => InputKind::Source,
                 #[cfg(feature = "fortran")]
@@ -738,9 +942,7 @@ impl Inputs {
                 // A Windows system DLL badc describes needs no file: on a host
                 // without the Windows SDK, `-luser32` is its description.
                 None if !in_process
-                    && let Some(lib) = (cli.target.binary_format() == badc::BinaryFormat::Pe)
-                        .then(|| badc::system_dll(&name, target_machine(cli.target)))
-                        .flatten() =>
+                    && let Some(lib) = find_windows_system_dll(&name, cli.target) =>
                 {
                     self.shared_lib_paths.push(lib.soname.clone());
                     self.shared_libs.push(lib);

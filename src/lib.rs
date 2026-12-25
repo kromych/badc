@@ -157,6 +157,8 @@ pub mod m2;
 pub mod math;
 #[cfg(feature = "linker")]
 mod runtime;
+#[cfg(feature = "rust")]
+pub mod rust;
 #[cfg(feature = "zig")]
 pub mod zig;
 

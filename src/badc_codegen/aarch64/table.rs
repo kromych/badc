@@ -374,6 +374,8 @@ pub(crate) enum A64Op {
     /// A SIMD vector register `vN.T` of a fixed arrangement: the element size
     /// log2 and Q (128 bits).
     Vec(u8, bool),
+    /// The two low halfwords `vN.2h` of a SIMD register.
+    VecPair,
     /// A SIMD vector register of the form's arrangement ([`Field::VecSize`])
     /// and Q.
     Vt(bool),
@@ -461,6 +463,7 @@ impl A64Op {
             MemVl => (38, 0, 0, 0),
             ZMem(n) => (39, n, 0, 0),
             ZMemReg(n, m) => (40, n, m, 0),
+            VecPair => (41, 0, 0, 0),
         };
         [tag, a, b, c]
     }
@@ -505,6 +508,8 @@ pub(crate) enum Opnd {
         size: u8,
         q: bool,
     },
+    /// The two low halfwords `vN.2h` of a SIMD register.
+    VecPair(u8),
     /// A single SIMD element `vN.T[index]`: `size` is the element-size log2,
     /// `index` the lane. Used by the lane-transfer forms (umov/smov/ins).
     VecElem {
@@ -643,6 +648,7 @@ fn reg(o: Opnd) -> Result<u8, String> {
         | Opnd::VReg { num, .. }
         | Opnd::VScalar { num, .. }
         | Opnd::QReg(num)
+        | Opnd::VecPair(num)
         | Opnd::VecReg { num, .. }
         | Opnd::VecElem { num, .. }
         | Opnd::ZElem { num, .. } => Ok(num),
@@ -712,6 +718,7 @@ fn op_matches(p: A64Op, o: Opnd) -> bool {
         (A64Op::Fpr(k), Opnd::VScalar { size, .. }) => k == size,
         (A64Op::Fpr(4), Opnd::QReg(_)) => true,
         (A64Op::Vec(k, q), Opnd::VecReg { size, q: oq, .. }) => k == size && q == oq,
+        (A64Op::VecPair, Opnd::VecPair(_)) => true,
         (A64Op::Vt(q), Opnd::VecReg { q: oq, .. }) => q == oq,
         (A64Op::VecElem(k), Opnd::VecElem { size, .. }) => k == size,
         (A64Op::VecGroup(_), Opnd::VecElem { size, .. }) => size == 2,

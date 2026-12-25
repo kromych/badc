@@ -38,6 +38,8 @@ mod decl;
 mod expr;
 mod function;
 mod int128;
+#[cfg(feature = "rust")]
+pub(crate) use int128::divmod128;
 mod ms_intrinsic;
 mod seh;
 mod stmt;

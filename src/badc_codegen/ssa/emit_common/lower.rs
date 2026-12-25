@@ -248,6 +248,11 @@ pub(crate) trait LowerTarget {
     fn fixup_target_ent_pc(f: &Self::Fixup) -> usize;
     /// The placeholder is a tail branch rather than a call.
     fn fixup_is_tail(f: &Self::Fixup) -> bool;
+    /// The placeholder forms the callee's address in a register, as
+    /// `pending_func_fixups` do, and branches through it.
+    fn fixup_is_long(_f: &Self::Fixup) -> bool {
+        false
+    }
     /// Whether a placeholder branch at code offset `from` reaches `to`.
     fn fixup_reaches(_from: usize, _to: usize) -> bool {
         true
@@ -471,6 +476,16 @@ fn resolve_call_fixups<B: LowerTarget>(
             let instr_offset = B::fixup_native_offset(&f);
             let target_ent_pc = B::fixup_target_ent_pc(&f);
             let is_tail = B::fixup_is_tail(&f);
+            if B::fixup_is_long(&f) {
+                let is_relocated = extern_pc_lookup.contains_key(&target_ent_pc)
+                    || reloc_ctx.in_named_section(instr_offset)
+                    || (reloc_ctx.reloc_callee(instr_offset, target_ent_pc)).is_some();
+                match is_relocated {
+                    true => st.pending_func_fixups.push((instr_offset, target_ent_pc)),
+                    false => out.push(f),
+                }
+                continue;
+            }
             if let Some(name) = extern_pc_lookup.get(&target_ent_pc) {
                 user_extern_call_sites.push(UserExternCallSite {
                     instr_offset,

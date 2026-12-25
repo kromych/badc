@@ -566,6 +566,11 @@ impl Parser {
         Ok(false)
     }
 
+    #[cfg(not(feature = "rust"))]
+    pub(super) fn rust_option(&mut self, _: &str, _: &mut Args<'_>) -> Result<bool, ParseError> {
+        Ok(false)
+    }
+
     /// `-Wa,<opt>[,<opt>...]` and `-Xassembler <opt>`: the two
     /// spellings for handing an option to the assembler. badc's
     /// assembler is built in, so each option is checked against what it

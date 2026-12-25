@@ -259,6 +259,12 @@ pub trait Host {
         -1
     }
 
+    /// Fills `out` with random bytes. False where the host has no source of
+    /// them.
+    fn random(&mut self, _out: &mut [u8]) -> bool {
+        false
+    }
+
     /// Whether this host supplies the external symbol `name` for interpreted
     /// calls. Checked during VM linking alongside the interpreter's C library.
     fn supplies_ext(&self, _name: &str) -> bool {
@@ -650,6 +656,17 @@ mod std_host {
 
         fn elapsed_micros(&mut self) -> i64 {
             self.started.elapsed().as_micros() as i64
+        }
+
+        fn random(&mut self, out: &mut [u8]) -> bool {
+            use std::hash::{BuildHasher, Hasher};
+            // The keys of each state are random.
+            for word in out.chunks_mut(8) {
+                let state = std::collections::hash_map::RandomState::new();
+                let bytes = state.build_hasher().finish().to_le_bytes();
+                word.copy_from_slice(&bytes[..word.len()]);
+            }
+            true
         }
 
         fn seek(&mut self, fd: i64, offset: i64, whence: i32) -> i64 {

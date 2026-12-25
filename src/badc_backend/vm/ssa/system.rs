@@ -1,6 +1,8 @@
 //! `time`, `clock` and `difftime` (C99 7.23.2) over the host's clocks,
-//! `rand` and `srand` (7.20.2) as each target's C library generates, and
-//! `strerror` and `perror` (7.21.6.2, 7.19.10.4) with its messages.
+//! `rand` and `srand` (7.20.2) as each target's C library generates,
+//! `strerror` and `perror` (7.21.6.2, 7.19.10.4) with its messages,
+//! `signal` (7.14.1.1), and POSIX calls that ask for what a program run by
+//! the interpreter does not have.
 
 use alloc::format;
 use alloc::string::String;
@@ -19,7 +21,23 @@ pub(super) const NAMES: &[&str] = &[
     "rand",
     "srand",
     "strerror",
+    "strerror_r",
+    "__xpg_strerror_r",
     "perror",
+    "CCRandomGenerateBytes",
+    "BCryptGenRandom",
+    "pthread_threadid_np",
+    "GetCurrentThreadId",
+    "syscall",
+    "signal",
+    "isatty",
+    "_isatty",
+    "sysconf",
+    "sched_getaffinity",
+    "pthread_attr_init",
+    "pthread_attr_setstacksize",
+    "pthread_attr_destroy",
+    "pthread_create",
 ];
 
 /// The generator `rand` draws from, in the target's C library's form.
@@ -306,9 +324,21 @@ const MSVCRT: &[&str] = &[
     "Illegal byte sequence",
 ];
 
-fn arg(name: &str, args: &[i64], i: usize) -> Result<i64, C5Error> {
+pub(super) fn arg(name: &str, args: &[i64], i: usize) -> Result<i64, C5Error> {
     (args.get(i).copied())
         .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: {name}: missing argument {}", i + 1)))
+}
+
+/// The address of the message for `errnum`, which is installed once and
+/// stays where it is.
+fn message_address(mem: &mut Memory, errnum: i32) -> i64 {
+    if let Some(&at) = mem.messages.get(&errnum) {
+        return at as i64;
+    }
+    let text = message(Libc::of(mem.target), errnum);
+    let at = mem.install_cstring(text.as_bytes());
+    mem.messages.insert(errnum, at);
+    at as i64
 }
 
 pub(super) fn call<H: Host>(
@@ -345,7 +375,7 @@ pub(super) fn call<H: Host>(
             let id = arg(name, args, 0)?;
             let (realtime, elapsed): (&[i64], &[i64]) = match Libc::of(mem.target) {
                 Libc::Glibc => (&[0], &[1, 2, 3, 4]),
-                Libc::Apple => (&[0], &[4, 6, 12, 16]),
+                Libc::Apple => (&[0], &[4, 5, 6, 8, 9, 12, 16]),
                 Libc::Ucrt => (&[0, 4], &[1, 2, 3]),
             };
             let (sec, nsec) = if realtime.contains(&id) {
@@ -372,17 +402,110 @@ pub(super) fn call<H: Host>(
             mem.rand.seed(arg(name, args, 0)? as u32);
             Ok(0)
         }
-        // Each message is installed once and stays where it is.
-        "strerror" => {
-            let errnum = arg(name, args, 0)? as i32;
-            if let Some(&at) = mem.messages.get(&errnum) {
-                return Ok(at as i64);
-            }
-            let text = message(Libc::of(mem.target), errnum);
-            let at = mem.install_cstring(text.as_bytes());
-            mem.messages.insert(errnum, at);
-            Ok(at as i64)
+        "CCRandomGenerateBytes" => {
+            let (at, count) = (arg(name, args, 0)?, arg(name, args, 1)?);
+            const CC_RNG_FAILURE: i64 = -4307;
+            let is_filled = fill_random(mem, host, at, count)?;
+            Ok(if is_filled { 0 } else { CC_RNG_FAILURE })
         }
+        "BCryptGenRandom" => {
+            let (at, count) = (arg(name, args, 1)?, arg(name, args, 2)?);
+            const STATUS_UNSUCCESSFUL: i32 = 0xc000_0001_u32 as i32;
+            let is_filled = fill_random(mem, host, at, i64::from(count as u32))?;
+            Ok(if is_filled {
+                0
+            } else {
+                i64::from(STATUS_UNSUCCESSFUL)
+            })
+        }
+        // Linux: `getrandom` is the one system call there is.
+        // The interpreter has one thread, with this number.
+        "GetCurrentThreadId" => Ok(1),
+        "pthread_threadid_np" => {
+            let out = super::host_index(arg(name, args, 1)?);
+            mem.write_checked(out, &1u64.to_le_bytes())?;
+            Ok(0)
+        }
+        "syscall" => {
+            const ENOSYS: i32 = 38;
+            let (getrandom, gettid) = match mem.target.is_aarch64() {
+                true => (278, 178),
+                false => (318, 186),
+            };
+            if arg(name, args, 0)? == gettid {
+                return Ok(1);
+            }
+            if arg(name, args, 0)? == getrandom {
+                let (at, count) = (arg(name, args, 1)?, arg(name, args, 2)?);
+                if fill_random(mem, host, at, count)? {
+                    return Ok(count);
+                }
+            }
+            mem.set_errno(ENOSYS);
+            Ok(-1)
+        }
+        // C17 7.14.1.1: no signal is delivered, so the request to handle one
+        // is not honored; the dispositions SIG_DFL and SIG_IGN are kept.
+        "signal" => {
+            const EINVAL: i32 = 22;
+            const SIG_ERR: i64 = -1;
+            let (signal, disposition) = (arg(name, args, 0)? as i32, arg(name, args, 1)?);
+            if !(1..=64).contains(&signal) || !matches!(disposition, 0 | 1) {
+                mem.set_errno(EINVAL);
+                return Ok(SIG_ERR);
+            }
+            Ok(mem.signals.insert(signal, disposition).unwrap_or(0))
+        }
+        // The streams of a program are the caller's, and no terminals.
+        "isatty" | "_isatty" => {
+            const ENOTTY: i32 = 25;
+            mem.set_errno(ENOTTY);
+            Ok(0)
+        }
+        "sysconf" => {
+            const EINVAL: i32 = 22;
+            let (page_size, processors) = match Libc::of(mem.target) {
+                Libc::Apple => (29, [57, 58]),
+                _ => (30, [83, 84]),
+            };
+            match arg(name, args, 0)? {
+                n if n == page_size => Ok(4096),
+                n if processors.contains(&n) => Ok(1),
+                _ => {
+                    mem.set_errno(EINVAL);
+                    Ok(-1)
+                }
+            }
+        }
+        "sched_getaffinity" => {
+            const ENOSYS: i32 = 38;
+            mem.set_errno(ENOSYS);
+            Ok(-1)
+        }
+        "pthread_attr_init" | "pthread_attr_setstacksize" | "pthread_attr_destroy" => Ok(0),
+        // POSIX: `EAGAIN` if the system has no resources for another thread.
+        "pthread_create" => Ok(match Libc::of(mem.target) {
+            Libc::Apple => 35,
+            _ => 11,
+        }),
+        // POSIX's function. That of glibc with the name returns the text.
+        "strerror_r" if Libc::of(mem.target) != Libc::Apple => {
+            Ok(message_address(mem, arg(name, args, 0)? as i32))
+        }
+        "strerror_r" | "__xpg_strerror_r" => {
+            const ERANGE: i64 = 34;
+            let (errnum, to) = (arg(name, args, 0)? as i32, arg(name, args, 1)?);
+            let size = super::host_index(arg(name, args, 2)?);
+            let mut text = message(Libc::of(mem.target), errnum).into_bytes();
+            let is_cut = text.len() >= size;
+            if size > 0 {
+                text.truncate(size - 1);
+                text.push(0);
+                mem.write_checked(super::host_index(to), &text)?;
+            }
+            Ok(if is_cut { ERANGE } else { 0 })
+        }
+        "strerror" => Ok(message_address(mem, arg(name, args, 0)? as i32)),
         _ => {
             let errno = super::load_from_memory(
                 mem,
@@ -403,6 +526,28 @@ pub(super) fn call<H: Host>(
             Ok(0)
         }
     })())
+}
+
+/// Fills `count` bytes at `at` with random ones, if the host has them.
+fn fill_random(
+    mem: &mut Memory,
+    host: &mut impl Host,
+    at: i64,
+    count: i64,
+) -> Result<bool, C5Error> {
+    let mut at = super::host_index(at);
+    let mut left = usize::try_from(count).unwrap_or(0);
+    let mut bytes = [0u8; 256];
+    while left > 0 {
+        let part = &mut bytes[..left.min(256)];
+        if !host.random(part) {
+            return Ok(false);
+        }
+        mem.write_checked(at, part)?;
+        at += part.len();
+        left -= part.len();
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

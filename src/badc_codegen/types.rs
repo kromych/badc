@@ -2004,7 +2004,8 @@ impl StructDef {
         feature = "hare",
         feature = "c3",
         feature = "zig",
-        feature = "fortran"
+        feature = "fortran",
+        feature = "rust"
     ))]
     pub(crate) fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
         StructDef {
@@ -2018,7 +2019,13 @@ impl StructDef {
     }
 
     /// An enum tag placeholder carrying `underlying` for DWARF / debugger lookup.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3", feature = "zig"))]
+    #[cfg(any(
+        feature = "modula2",
+        feature = "hare",
+        feature = "c3",
+        feature = "zig",
+        feature = "rust"
+    ))]
     pub(crate) fn enum_tag(name: String, underlying: i64) -> Self {
         let mut sd = Self::incomplete_tag(&name, false, true);
         sd.enum_underlying = Some(underlying);
@@ -2208,7 +2215,8 @@ impl StructField {
         feature = "hare",
         feature = "c3",
         feature = "zig",
-        feature = "fortran"
+        feature = "fortran",
+        feature = "rust"
     ))]
     pub(crate) fn plain(name: String, offset: usize, ty: i64) -> Self {
         StructField {

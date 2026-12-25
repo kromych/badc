@@ -702,6 +702,7 @@ fn prepare_unit(
         reserve_image(&mut program.data, image_len)?;
         program.data.resize(image_len, 0);
         program.zero_fill_len = 0;
+        super::tls::route_bodies(&mut program, target, &options);
         (program, None, Vec::new())
     } else {
         let imports = ResolvedImports::resolve(&program)?;
@@ -726,7 +727,7 @@ fn prepare_unit(
             .map(|((start, end), _)| (end - start).max(0) as u64);
         within_reach(live.fold(0u64, u64::saturating_add))?;
         let identity = shadow::DataMap::identity(&program);
-        let (packed, _, _) = shadow::apply_data_liveness(
+        let (mut packed, _, _) = shadow::apply_data_liveness(
             program,
             &found.sets,
             &found.sets.func_pcs,
@@ -735,6 +736,7 @@ fn prepare_unit(
             page_size() as i64,
             Some((&mut found.ssa.funcs, &identity)),
         );
+        super::tls::route(&mut packed, &mut found.ssa.funcs);
         (packed, Some(found.ssa), probe.diagnostics)
     };
     let mut build = lower_for_jit(&program, target, options, prebuilt)?;

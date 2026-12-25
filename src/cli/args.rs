@@ -16,7 +16,11 @@ mod finish;
 mod frontend;
 mod linker;
 mod mode;
+#[cfg(feature = "rust")]
+mod rust;
 use codegen::sanitize_option;
+#[cfg(feature = "rust")]
+pub(crate) use rust::RustOptions;
 
 /// A rejected command line. `styled` routes the text through the
 /// severity colorizer; the spellings that print it raw keep it clear.
@@ -250,6 +254,8 @@ pub(crate) struct FrontEnd {
     /// `-lc`, which has a Zig translation take the C library's macros.
     #[cfg(feature = "zig")]
     pub(crate) zig_link_libc: bool,
+    #[cfg(feature = "rust")]
+    pub(crate) rust: RustOptions,
     /// Override Fortran source form (`-ffree-form`, `-ffixed-form`, `--fortran-form=...`).
     #[cfg(feature = "fortran")]
     pub(crate) fortran_form: Option<badc::fortran::SourceForm>,
@@ -1466,6 +1472,8 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "c3i" => SourceKind::C3 { interface: true },
         #[cfg(feature = "zig")]
         "zig" => SourceKind::Zig,
+        #[cfg(feature = "rust")]
+        "rust" | "rs" => SourceKind::Rust,
         #[cfg(feature = "fortran")]
         "fortran" | "f90" | "f95" | "f03" | "f08" | "fortran-free" => SourceKind::Fortran {
             form: badc::fortran::SourceForm::Free,
@@ -1504,6 +1512,7 @@ impl Parser {
         Ok(self.gcc_option(arg)?
             || self.mode_option(arg, iter)?
             || self.fortran_option(arg, iter)?
+            || self.rust_option(arg, iter)?
             || self.preprocess_option(arg, iter)?
             || self.assembler_option(arg, iter)?
             || self.codegen_option(arg)?

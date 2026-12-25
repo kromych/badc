@@ -46,6 +46,8 @@ pub(crate) enum AsmOpndA64 {
     /// `%N.T` (e.g. `%0.16b`): operand N as a SIMD vector register in the
     /// named arrangement. Valid for `w`-constraint operands only.
     RefVec { idx: u8, size: u8, q: bool },
+    /// `%N.2h`: the two low halfwords of operand N, a source of `fmlal`.
+    RefVecPair(u8),
     /// `%N.T[i]` (e.g. `%1.d[0]`): one lane of operand N, the element view the
     /// lane-transfer forms take. Valid for `w`-constraint operands only.
     RefVecElem { idx: u8, size: u8, index: Lane },
@@ -93,6 +95,8 @@ pub(crate) enum AsmOpndA64 {
     /// size log2 (byte 0, half 1, word 2, dword 3), `q` selects the 128- vs
     /// 64-bit register (16 vs 8 bytes).
     VecReg { num: u8, size: u8, q: bool },
+    /// The two low halfwords `v5.2h` of a SIMD register.
+    VecPair(u8),
     /// A single SIMD element `v5.s[3]`: `size` is the element-size log2, `index`
     /// the lane. Used by the lane-transfer forms (umov/smov/ins).
     VecElem { num: u8, size: u8, index: u8 },
@@ -660,9 +664,9 @@ impl AsmInsnA64 {
     }
 }
 
-/// A condition-code mnemonic to its 4-bit encoding.
+/// A condition-code mnemonic, in either case, to its 4-bit encoding.
 pub(crate) fn cond_code(name: &str) -> Option<u8> {
-    Some(match name {
+    Some(match name.to_ascii_lowercase().as_str() {
         "eq" => 0,
         "ne" => 1,
         "cs" | "hs" => 2,
@@ -974,6 +978,22 @@ fn parse_vec_reg(tok: &str) -> Option<(u8, u8, bool)> {
     Some((num, size, q))
 }
 
+/// The register of `vN.2h`.
+fn parse_vec_pair(tok: &str) -> Option<u8> {
+    let (num, arr) = tok.strip_prefix('v')?.split_once('.')?;
+    let num = num.parse().ok().filter(|&n| n < 32)?;
+    arr.eq_ignore_ascii_case("2h").then_some(num)
+}
+
+/// The size log2 of the lanes that `T` names in `vN.T[index]`. A dot product's
+/// group of four bytes or two halfwords is a word.
+fn lane_size(name: &str) -> Option<u8> {
+    match name.to_ascii_lowercase().as_str() {
+        "4b" | "2h" => Some(2),
+        _ => element_size(name),
+    }
+}
+
 /// Parse a single SIMD element `vN.T[index]` (e.g. `v5.s[3]`) into register
 /// number, element-size log2, and lane index. The element letter selects the
 /// size; the bracketed index selects the lane, checked against the lane count.
@@ -984,11 +1004,7 @@ fn parse_vec_elem(tok: &str) -> Option<(u8, u8, u8)> {
         return None;
     }
     let (letter, idx_s) = rest.split_once('[')?;
-    // A dot product's group of four bytes or two halfwords is a word element.
-    let size = match letter.to_ascii_lowercase().as_str() {
-        "4b" | "2h" => 2,
-        _ => element_size(letter)?,
-    };
+    let size = lane_size(letter)?;
     let index: u8 = idx_s.strip_suffix(']')?.trim().parse().ok()?;
     if index >= (16u8 >> size) {
         return None;
@@ -1591,13 +1607,16 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
             if let Some((elem, lane)) = arr.split_once('[')
                 && let Some(lane) = lane.strip_suffix(']')
             {
-                let Some(size) = element_size(elem.trim()) else {
+                let Some(size) = lane_size(elem.trim()) else {
                     return Err(format!("inline asm: bad vector element `{tok}`"));
                 };
                 let Some(index) = parse_lane(lane, size) else {
                     return Err(format!("inline asm: bad lane index `{tok}`"));
                 };
                 return Ok(AsmOpndA64::RefVecElem { idx, size, index });
+            }
+            if arr.eq_ignore_ascii_case("2h") {
+                return Ok(AsmOpndA64::RefVecPair(idx));
             }
             let Some((size, q)) = arrangement(arr) else {
                 return Err(format!("inline asm: bad vector arrangement `{tok}`"));
@@ -1739,6 +1758,9 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     }
     if let Some((num, size, index)) = parse_vec_elem(tok) {
         return Ok(AsmOpndA64::VecElem { num, size, index });
+    }
+    if let Some(num) = parse_vec_pair(tok) {
+        return Ok(AsmOpndA64::VecPair(num));
     }
     if let Some((num, size, q)) = parse_vec_reg(tok) {
         return Ok(AsmOpndA64::VecReg { num, size, q });
@@ -2483,16 +2505,25 @@ fn label_operand(mnem: &str) -> Option<usize> {
     })
 }
 
+/// The registers an `r` operand may take: the caller-saved ones, then the
+/// callee-saved ones, which the prologue saves for a statement that writes
+/// them. x16, x17 and x19 are the emitter's scratch, x18 the platform's.
+#[rustfmt::skip]
+const GP_POOL: [u8; 25] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    20, 21, 22, 23, 24, 25, 26, 27, 28,
+];
+
 /// Assign an AArch64 register number to each register operand of the statement,
 /// per its constraint. Returns a vector parallel to `operands`: `Some(reg)` for
 /// a register operand, `None` for an immediate-only operand. `r` operands take
-/// free registers from a pool of x0..x15 (the emitter saves and restores them,
-/// and reserves x16 / x17 as bridge scratch); matching constraints alias the
-/// register of the operand they name.
+/// free registers of [`GP_POOL`] and `w` operands those of the mask `fp_file`;
+/// matching constraints alias the register of the operand they name.
 pub(crate) fn assign_operand_regs(
     operands: &[crate::badc_codegen::ir::AsmOperand],
     clobber_regs: u32,
     clobber_fp_regs: u32,
+    fp_file: u32,
     const_of: &dyn Fn(usize) -> Option<i64>,
 ) -> Result<Vec<Option<u8>>, String> {
     use crate::badc_codegen::ir::AsmConstraint as C;
@@ -2531,8 +2562,6 @@ pub(crate) fn assign_operand_regs(
             used[r as usize] = true;
         }
     }
-    // x0..x15 are the allocatable pool; x16/x17 are the emitter's scratch.
-    let pool: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     for (i, op) in operands.iter().enumerate() {
         let pooled = match op.constraint {
             C::Reg | C::Mem | C::MemBase => true,
@@ -2540,9 +2569,8 @@ pub(crate) fn assign_operand_regs(
             _ => false,
         };
         if pooled {
-            let r = pool
-                .iter()
-                .copied()
+            let r = GP_POOL
+                .into_iter()
                 .find(|&r| !used[r as usize])
                 .ok_or_else(|| String::from("inline asm: out of registers for operands"))?;
             used[r as usize] = true;
@@ -2550,9 +2578,9 @@ pub(crate) fn assign_operand_regs(
         }
     }
     // SIMD/FP pool: v0..v7, then the callee-saved v8..v15, which the prologue
-    // saves once a statement writes one; v16 up hold the emitter's scratch.
-    // `y` takes v0..v7, `x` v0..v15 and a named register itself, so the
-    // narrower classes choose first.
+    // saves once a statement writes one, then those of v16 up that are not the
+    // emitter's scratch. `y` takes v0..v7, `x` v0..v15 and a named register
+    // itself, so the narrower classes choose first.
     // The GP and FP files are independent; the emitter tells them apart by
     // the operand's constraint.
     let mut fp_used = [false; 32];
@@ -2561,7 +2589,7 @@ pub(crate) fn assign_operand_regs(
             fp_used[r as usize] = true;
         }
     }
-    crate::badc_codegen::asm::assign_fp_operands(operands, &mut fp_used, 0xffff, &mut assigned)?;
+    crate::badc_codegen::asm::assign_fp_operands(operands, &mut fp_used, fp_file, &mut assigned)?;
     for i in 0..operands.len() {
         if let C::Match(n) = operands[i].constraint {
             let r = assigned.get(n as usize).copied().flatten().ok_or_else(|| {

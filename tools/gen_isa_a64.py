@@ -325,6 +325,20 @@ for _e in range(4):
                                 'Reg { op: 2, shift: 5 }'],
         f'andv {"BHSD"[_e]}d, Pg, Zn.{"BHSD"[_e]}', 0x00)
 
+# The widening half-precision multiply-adds with `2h` sources and by element,
+# absent from the database (Arm ARM C7.2, FMLAL and FMLSL).
+_VREGS = ['Reg { op: 0, shift: 0 }', 'Reg { op: 1, shift: 5 }']
+for _m, _vector, _elem in (('fmlal', 0x0E20EC00, 0x0F800000), ('fmlal2', 0x2E20CC00, 0x2F808000),
+                           ('fmlsl', 0x0EA0EC00, 0x0F804000), ('fmlsl2', 0x2EA0CC00, 0x2F80C000)):
+    EXTRA_FORMS[(_m, ('Vec(2, false)', 'VecPair', 'VecPair'))] = (
+        _vector, _VREGS + ['Reg { op: 2, shift: 16 }'], f'{_m} Vx.2S, Vn.2H, Vm.2H', 0x00)
+    for _q, _d, _n, _t in ((0, 'Vec(2, false)', 'VecPair', '2S, Vn.2H'),
+                           (1 << 30, 'Vec(2, true)', 'Vec(1, false)', '4S, Vn.4H')):
+        EXTRA_FORMS[(_m, (_d, _n, 'VecElem(1)'))] = (
+            _elem | _q, _VREGS + ['ZLow { op: 2, shift: 16, width: 4 }',
+                                  'SveIndex { op: 2, lo: 20, lo_w: 2, hi: 11, hi_w: 1 }'],
+            f'{_m} Vx.{_t}, Vm.H[#idx]', 0x00)
+
 # The FEAT_LSUI unprivileged atomics, absent from the database. Operand layout
 # is the LSE one -- Rs at 16, Rt at 0, base register at 5 -- so only the base
 # words differ. Acquire is bit 23, release bit 22, the 64-bit width bit 30; the

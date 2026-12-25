@@ -434,7 +434,8 @@ fn prepare_template(
             }
         }
     };
-    let subst = |tok: &str| macro_operand_subst(stmt, &op_reg, tok);
+    let intel_noprefix = text.contains(".intel_syntax noprefix");
+    let subst = |tok: &str| macro_operand_subst(stmt, &op_reg, tok, intel_noprefix);
     let subst: Option<crate::badc_codegen::asm::OperandSubst<'_>> = (!asm.basic).then_some(&subst);
     let quoted = subst.and_then(|s| crate::badc_codegen::asm::subst_quoted_operands(text, s));
     let text = quoted.as_deref().unwrap_or(text);
@@ -521,6 +522,7 @@ fn macro_operand_subst(
     stmt: &AsmStmt,
     op_reg: &[Option<u8>],
     tok: &str,
+    intel_noprefix: bool,
 ) -> Option<alloc::string::String> {
     use super::super::ir::AsmConstraint;
     let body = tok.strip_prefix('%')?;
@@ -548,16 +550,30 @@ fn macro_operand_subst(
     }
     let r = op_reg.get(idx as usize).copied().flatten()?;
     if modifier == Some(b'h') {
-        return (r < 4).then(|| alloc::format!("%{}", super::asm::GPR_HB[r as usize]));
+        return (r < 4).then(|| {
+            let name = super::asm::GPR_HB[r as usize];
+            if intel_noprefix {
+                alloc::string::String::from(name)
+            } else {
+                alloc::format!("%{name}")
+            }
+        });
     }
     let width = match modifier {
+        None => op.width,
         Some(b'b') => 1,
         Some(b'w') => 2,
         Some(b'k') => 4,
         Some(b'q') => 8,
-        _ => op.width,
+        Some(_) => return None,
     };
-    super::asm::gpr_att_name(r, width).map(|n| alloc::format!("%{n}"))
+    super::asm::gpr_att_name(r, width).map(|n| {
+        if intel_noprefix {
+            alloc::string::String::from(n)
+        } else {
+            alloc::format!("%{n}")
+        }
+    })
 }
 
 /// The frame's asm scratch region for one statement: xmm saves, then GP

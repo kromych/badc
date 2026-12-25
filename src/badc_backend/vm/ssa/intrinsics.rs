@@ -65,8 +65,6 @@ pub(super) fn ctfe_runs_intrinsic(kind: i64) -> bool {
 ///   the captured cursor as the variadic value.
 /// * `VaEnd(&ap)` -- no-op on every supported host.
 /// * `VaCopy(&dst, &src)` -- `*dst = *src`.
-/// * AArch64 setjmp / longjmp intrinsics return "not implemented";
-///   they only land in JIT / AOT output.
 pub(super) fn run_intrinsic(
     mem: &mut Memory,
     frame: &mut Frame<'_>,
@@ -217,11 +215,11 @@ pub(super) fn run_intrinsic(
             let cursor = load_from_memory(mem, src_addr, load)?;
             store_to_memory(mem, dst_addr, cursor, store)
         }
-        Intrinsic::SetjmpAArch64 | Intrinsic::LongjmpAArch64 => Err(C5Error::Runtime(format!(
-            "vm_ssa: Intrinsic::{intr:?} is AArch64-specific and not supported here",
-        ))),
-        Intrinsic::CoroInit | Intrinsic::CoroSwitch => Err(C5Error::Runtime(format!(
-            "vm_ssa: Intrinsic::{intr:?} requires coroutine execution mode",
+        Intrinsic::SetjmpAArch64
+        | Intrinsic::LongjmpAArch64
+        | Intrinsic::CoroInit
+        | Intrinsic::CoroSwitch => Err(C5Error::Runtime(format!(
+            "vm_ssa: Intrinsic::{intr:?} does not run at translation time",
         ))),
         Intrinsic::Fma | Intrinsic::Fmaf => Err(C5Error::Runtime(format!(
             "vm_ssa: Intrinsic::{intr:?} lowers to Inst::Fma, not Inst::Intrinsic",

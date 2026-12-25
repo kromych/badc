@@ -3319,6 +3319,10 @@ pub(crate) enum BranchKind {
     /// `BL` for direct subroutine calls. Same encoding family as `B`,
     /// distinguished only by the link bit.
     Bl,
+    /// 12-byte +/-4 GiB `adrp x16; add x16; br x16` tail call.
+    LongB,
+    /// 12-byte +/-4 GiB `adrp x16; add x16; blr x16` call.
+    LongBl,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3347,6 +3351,9 @@ struct Aarch64Lower {
     text_map_state: Option<super::map_syms::MapClass>,
     /// Callee entry pc -> return type tag, for the tail-call contract.
     ret_tags: alloc::collections::BTreeMap<usize, i64>,
+    /// Emit +/-4 GiB `adrp+add; blr/br x16` call sequences when the unit's
+    /// `.text` can exceed the +/-128 MiB `b`/`bl` displacement limit.
+    long_calls: bool,
 }
 
 /// The unit's named data objects. `internal` maps an internal-linkage name
@@ -3388,6 +3395,7 @@ impl Aarch64Lower {
             data_aligns: crate::badc_codegen::layout::data_start_aligns(program, i64::MAX),
             text_map_state: None,
             ret_tags: alloc::collections::BTreeMap::new(),
+            long_calls: false,
         }
     }
 }
@@ -3439,6 +3447,8 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         self.ret_tags = (funcs.iter())
             .filter_map(|f| f.ret_type_tag.map(|tag| (f.ent_pc, tag)))
             .collect();
+        let total_insts: usize = funcs.iter().map(|f| f.insts.len()).sum();
+        self.long_calls = total_insts > 2_500_000 || funcs.len() > 100_000;
     }
 
     /// A declaration without a prototype states no return contract a tail
@@ -3532,14 +3542,18 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
             native.optimizes(),
             native.sibling_calls,
             &self.ret_tags,
+            self.long_calls,
         )
     }
 
     fn after_functions(
         &mut self,
-        _st: &mut super::ssa::emit_common::LowerState,
+        st: &mut super::ssa::emit_common::LowerState,
         _native: &NativeOptions,
     ) {
+        if self.long_calls {
+            st.text_align = st.text_align.max(4096);
+        }
     }
 
     fn take_fixups(&mut self) -> Vec<Fixup> {
@@ -3555,7 +3569,11 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
     }
 
     fn fixup_is_tail(f: &Fixup) -> bool {
-        matches!(f.kind, BranchKind::B)
+        matches!(f.kind, BranchKind::B | BranchKind::LongB)
+    }
+
+    fn fixup_is_long(f: &Fixup) -> bool {
+        matches!(f.kind, BranchKind::LongB | BranchKind::LongBl)
     }
 
     fn fixup_reaches(from: usize, to: usize) -> bool {
@@ -3668,22 +3686,52 @@ fn apply_fixups(
                 f.target_ent_pc
             )));
         }
-        let pc_after = f.native_offset as isize;
-        let delta_bytes = target as isize - pc_after;
-        // All AArch64 branches measure the offset in instructions
-        // (4 bytes each).
-        if delta_bytes & 3 != 0 {
-            return Err(C5Error::internal(format!(
-                "native codegen: branch delta {delta_bytes} not 4-byte aligned"
-            )));
+        match f.kind {
+            BranchKind::B | BranchKind::Bl => {
+                let pc_after = f.native_offset as isize;
+                let delta_bytes = target as isize - pc_after;
+                // All AArch64 branches measure the offset in instructions
+                // (4 bytes each).
+                if delta_bytes & 3 != 0 {
+                    return Err(C5Error::internal(format!(
+                        "native codegen: branch delta {delta_bytes} not 4-byte aligned"
+                    )));
+                }
+                if !(-(1i64 << 27)..(1i64 << 27)).contains(&(delta_bytes as i64)) {
+                    return Err(C5Error::internal(format!(
+                        "native codegen: branch delta {delta_bytes} out of +/-128 MiB AArch64 range"
+                    )));
+                }
+                let delta_insns = (delta_bytes / 4) as i32;
+                let insn = match f.kind {
+                    BranchKind::B => enc_b(delta_insns),
+                    BranchKind::Bl => enc_bl(delta_insns),
+                    BranchKind::LongB | BranchKind::LongBl => unreachable!(),
+                };
+                code[f.native_offset..f.native_offset + 4]
+                    .copy_from_slice(&insn.word.to_le_bytes());
+            }
+            BranchKind::LongB | BranchKind::LongBl => {
+                // `.text` is 4 KiB aligned whenever `long_calls` is active, so
+                // intra-section `adrp + add` page and in-page deltas are
+                // invariant under any 4 KiB-aligned load base.
+                let pc_page = (f.native_offset as i64) & !0xFFF;
+                let target_page = (target as i64) & !0xFFF;
+                let page_delta = (target_page - pc_page) >> 12;
+                if !(-(1i64 << 20)..(1i64 << 20)).contains(&page_delta) {
+                    return Err(C5Error::internal(format!(
+                        "native codegen: long call page delta {page_delta} out of +/-4 GiB range"
+                    )));
+                }
+                let lo12 = (target as u32) & 0xFFF;
+                let adrp = enc_adrp(Reg::X16, page_delta as i32);
+                let add = enc_add_imm(Reg::X16, Reg::X16, lo12);
+                code[f.native_offset..f.native_offset + 4]
+                    .copy_from_slice(&adrp.word.to_le_bytes());
+                code[f.native_offset + 4..f.native_offset + 8]
+                    .copy_from_slice(&add.word.to_le_bytes());
+            }
         }
-        let delta_insns = (delta_bytes / 4) as i32;
-        // The placeholder is the same branch: its text reads the field.
-        let insn = match f.kind {
-            BranchKind::B => enc_b(delta_insns),
-            BranchKind::Bl => enc_bl(delta_insns),
-        };
-        code[f.native_offset..f.native_offset + 4].copy_from_slice(&insn.word.to_le_bytes());
     }
     Ok(())
 }
@@ -3716,7 +3764,20 @@ pub(crate) fn emit_got_tail_jump(
     code: &mut CodeBuf,
     plt_call_fixups: &mut Vec<PltCallFixup>,
     import_index: usize,
+    long_calls: bool,
 ) {
+    if long_calls {
+        plt_call_fixups.push(PltCallFixup {
+            instr_offset: code.len(),
+            import_index,
+            is_tail: true,
+            is_addr: true,
+        });
+        emit(code, enc_adrp(Reg::X16, 0));
+        emit(code, enc_add_imm(Reg::X16, Reg::X16, 0));
+        emit(code, enc_br(Reg::X16));
+        return;
+    }
     plt_call_fixups.push(PltCallFixup {
         instr_offset: code.len(),
         import_index,
@@ -3784,6 +3845,11 @@ fn apply_plt_call_fixups(
         if delta_bytes % 4 != 0 {
             return Err(C5Error::internal(format!(
                 "PLT call fixup: trampoline byte delta {delta_bytes} not 4-byte aligned"
+            )));
+        }
+        if !(-(1i64 << 27)..(1i64 << 27)).contains(&delta_bytes) {
+            return Err(C5Error::internal(format!(
+                "PLT call fixup: trampoline byte delta {delta_bytes} out of +/-128 MiB AArch64 range"
             )));
         }
         let delta_insns = (delta_bytes / 4) as i32;

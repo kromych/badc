@@ -480,6 +480,24 @@ fn element_moves_encode_as_the_assembler_does() {
     assert!(encode("mov", &[w(0), e(1, 1, 1)]).is_err());
 }
 
+/// The widening half-precision multiply-adds of two and four lanes, and by
+/// element. The words are the assembler's.
+#[test]
+fn fmlal_rows_encode_as_the_assembler_does() {
+    let v = |num, size, q| Opnd::VecReg { num, size, q };
+    let element = |num, index| Opnd::VecElem {
+        num,
+        size: 1,
+        index,
+    };
+    let (s, p) = (v(1, 2, false), Opnd::VecPair);
+    assert_eq!(enc("fmlal2", &[s, p(2), p(3)]), 0x2E23_CC41);
+    assert_eq!(enc("fmlsl", &[s, p(2), p(31)]), 0x0EBF_EC41);
+    assert_eq!(enc("fmlsl2", &[s, p(2), element(3, 5)]), 0x2F93_C841);
+    let wide = [v(1, 2, true), v(2, 1, false), element(15, 7)];
+    assert_eq!(enc("fmlsl", &wide), 0x4FBF_4841);
+}
+
 /// The Q = 1 trn1 / trn2 rows take 2D (the database's lack it), the scalar
 /// saturating rows place their fixed size in `sz`, and the vector usdot's
 /// second source is the first's arrangement. The words are the assembler's.
@@ -3877,6 +3895,7 @@ mod differential {
                 | A64Op::ZMem(k)
                 | A64Op::ZMemReg(k, _) => k,
                 A64Op::VecGroup(_) => 2,
+                A64Op::VecPair => 1,
                 _ if b.is_some_and(|b| b >> i & 1 != 0) => sb,
                 _ => sa,
             })
@@ -4527,6 +4546,10 @@ mod differential {
                                     size: 2,
                                     index,
                                 });
+                            }
+                            A64Op::VecPair => {
+                                txt.push(alloc::format!("v{n}.2h"));
+                                ops.push(Opnd::VecPair(n));
                             }
                             A64Op::VecElem(k) => {
                                 let index = carried(i).unwrap_or(0) as u8;

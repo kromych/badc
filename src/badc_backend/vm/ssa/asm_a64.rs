@@ -320,10 +320,16 @@ pub(super) fn run(
 ) -> Result<(), C5Error> {
     let text = core::str::from_utf8(&asm.template).map_err(|_| refused("a non-UTF8 template"))?;
     let insns = parse_template(text.as_bytes()).map_err(C5Error::Runtime)?;
-    let op_reg = assign_operand_regs(&asm.operands, asm.clobber_regs, asm.clobber_fp_regs, &|i| {
-        args.get(i)
-            .and_then(|&a| crate::badc_codegen::asm::asm_operand_const(frame.func, a))
-    })
+    let op_reg = assign_operand_regs(
+        &asm.operands,
+        asm.clobber_regs,
+        asm.clobber_fp_regs,
+        0xffff,
+        &|i| {
+            args.get(i)
+                .and_then(|&a| crate::badc_codegen::asm::asm_operand_const(frame.func, a))
+        },
+    )
     .map_err(C5Error::Runtime)?;
     for op in &asm.operands {
         match op.constraint {

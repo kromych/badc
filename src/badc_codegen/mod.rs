@@ -47,6 +47,8 @@ pub mod diag;
 #[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
 pub(crate) mod elf_reloc_types;
 pub(crate) mod error;
+#[cfg(any(feature = "linker", feature = "rust"))]
+pub mod init_table;
 pub(crate) mod ir;
 #[cfg(feature = "std")]
 pub(crate) mod jobserver;
@@ -1318,6 +1320,12 @@ impl RelocCalleeCtx {
         self.interposable
             .contains(&target_pc)
             .then(|| self.names[name_idx].as_str())
+    }
+
+    /// Whether the site lies in a named code section, not in `.text`.
+    pub(crate) fn in_named_section(&self, site_off: usize) -> bool {
+        let i = self.starts.partition_point(|&(start, _)| start <= site_off);
+        i > 0 && self.starts[i - 1].1 != 0
     }
 }
 

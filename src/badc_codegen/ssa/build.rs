@@ -2504,14 +2504,21 @@ impl SsaBuilder {
     /// pre-allocated branch / loop targets that no flow ever
     /// reached. Without this, `finish()` would panic on an open
     /// block; the synthetic return is unreachable in practice
-    /// but keeps the SSA well-formed.
+    /// but keeps the SSA well-formed. It has no value in a function
+    /// that returns none.
     pub(crate) fn close_dead_blocks(&mut self) {
+        let mut ends = self.block_terminators.iter();
+        let is_void = ends.any(|t| matches!(t, Some((Terminator::Return(None), _))));
         let n = self.block_terminators.len();
         for i in 0..n {
             if self.block_terminators[i].is_none() {
                 self.switch_to(i as BlockId);
-                let zero = self.imm(0);
-                self.return_(zero);
+                if is_void {
+                    self.return_none();
+                } else {
+                    let zero = self.imm(0);
+                    self.return_(zero);
+                }
             }
         }
     }
@@ -2664,6 +2671,28 @@ mod tests {
         (func.insts.iter())
             .filter(|i| matches!(i, Inst::BinopI { op, .. } if divmod(*op)))
             .count()
+    }
+
+    /// The returns of a function are of one kind, those of its dead blocks included.
+    #[test]
+    fn a_dead_block_returns_as_the_function_does() {
+        for is_void in [false, true] {
+            let mut b = SsaBuilder::new(0, 0, false);
+            b.new_block();
+            match is_void {
+                true => b.return_none(),
+                false => {
+                    let v = b.imm(1);
+                    b.return_(v);
+                }
+            }
+            b.close_dead_blocks();
+            let func = b.finish();
+            let mut returns = func.blocks.iter().map(|block| &block.terminator);
+            assert_eq!(returns.len(), 2);
+            assert!(returns.all(|t| matches!(t, Terminator::Return(v) if v.is_none() == is_void)));
+            assert_eq!(crate::badc_codegen::ssa::verify::check(&func), Ok(()));
+        }
     }
 
     /// A division or remainder by a constant is strength-reduced, or by

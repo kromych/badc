@@ -176,6 +176,9 @@ pub(crate) struct Symbol {
     /// symbol's bytes go to instead of the default `.text` / `.data` /
     /// `.bss` placement.
     pub section_name: Option<String>,
+    /// The object has no bytes: its address is a place in its section, and what is reserved
+    /// for it in the unit's data is not part of the section.
+    pub is_zero_sized: bool,
     /// WebAssembly `__attribute__((import_module("...")))`.
     pub wasm_import_module: Option<String>,
     /// WebAssembly `__attribute__((import_name("...")))`.
@@ -1112,6 +1115,7 @@ impl crate::badc_codegen::layout::DataOffsets for Symbol {
             visibility: _,
             visibility_stated: _,
             section_name,
+            is_zero_sized: _,
             wasm_import_module: _,
             wasm_import_name: _,
             wasm_export_name: _,

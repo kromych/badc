@@ -13,7 +13,9 @@
 //! reachable block with more than one successor feeds a phi. An SVE value
 //! is read only by a reader of its register file, and the 32-bit marks stand
 //! only on the forms that read them (`narrow::check_marks`). A call's
-//! `parts` are the operands of its `AggParts` arguments. An operand reads
+//! `parts` are the operands of its `AggParts` arguments. The returns of a
+//! function all have a value or none has, except where the value is an
+//! aggregate's address. An operand reads
 //! a value of the register file its position takes. A required tail call
 //! is what its block returns.
 
@@ -89,6 +91,15 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
         if let Some(v) = bad {
             return Err(format!("block {b} reads v{v} of a {n}-instruction tape"));
         }
+    }
+    let returns = |has_value: bool| {
+        let is_it = |t: &Terminator| matches!(t, Terminator::Return(v) if v.is_some() == has_value);
+        f.blocks.iter().position(|b| is_it(&b.terminator))
+    };
+    if let (None, Some(some), Some(none)) = (f.ret_agg, returns(true), returns(false)) {
+        return Err(format!(
+            "block {some} returns a value and block {none} returns none"
+        ));
     }
     let graph = SuccGraph::new(f);
     let idom = dominators_of(&graph);
@@ -651,6 +662,16 @@ mod tests {
             alloc::vec![block(0..1, Terminator::Return(None))],
         );
         assert_eq!(check(&f), Ok(()));
+    }
+
+    #[test]
+    fn a_function_that_returns_a_value_from_one_block_only_fails() {
+        let blocks = alloc::vec![
+            block(0..1, Terminator::Return(Some(0))),
+            block(1..1, Terminator::Return(None)),
+        ];
+        let f = func(alloc::vec![Inst::Imm(4)], blocks);
+        fails(&f, "block 0 returns a value and block 1 returns none");
     }
 
     #[test]

@@ -83,7 +83,9 @@ Output mode -- pick at most one (defaults to a native binary):
                            the installed copies: <dir>/include is
                            searched before the embedded headers,
                            <dir>/lib/runtime.c replaces the embedded
-                           runtime and <dir>/lib joins the -l search, so
+                           runtime, the files in <dir>/lib/rust replace
+                           the bundled Rust library's, and <dir>/lib
+                           joins the -l search, so
                            editing an installed file changes the build
                            without rebuilding badc.
   --badc-home=<dir>        Read the installed tree under <dir> (see
@@ -961,10 +963,47 @@ macro_rules! fortran_usage {
     };
 }
 
+#[cfg(feature = "rust")]
+macro_rules! rust_usage {
+    () => {
+        "
+
+Rust options (the `rust` feature; `.rs` inputs are Rust sources):
+  -x rust | rs             Take the inputs after it as Rust sources.
+  --rust-checks            Runtime bounds and division checks (default).
+  --rust-no-checks         No runtime bounds or division checks.
+  --rust-[no-]debug-assertions
+                           Set `debug_assertions` and check integer overflow
+                           (default: unless -O).
+  --rust-test              Synthesize a `main` that runs every `#[test]`
+                           function.
+  --cfg <flag|k=v>         Set a custom `#[cfg(...)]` / `cfg!(...)` predicate.
+  --edition <year>         The edition of the crate: 2015, 2018, 2021, or 2024
+                           (default).
+  --extern <name>=<file>   Another crate by its root file.
+  --extern-edition <crate>:<year>
+  --extern-cfg <crate>:<flag|k=v>
+  --extern-env <crate>:<name>=<value>
+                           The edition, predicates, and variables of that crate.
+  --extern-deps <crate>:<name>,..
+                           The crates that it can name (default: all of them).
+  --extern-dep <crate>:<name>=<other>
+                           The crate that it calls <name>."
+    };
+}
+
+#[cfg(not(feature = "rust"))]
+macro_rules! rust_usage {
+    () => {
+        ""
+    };
+}
+
 pub(crate) const USAGE: &str = concat!(
     base_usage!(),
     m2_usage!(),
     c3_usage!(),
     zig_usage!(),
-    fortran_usage!()
+    fortran_usage!(),
+    rust_usage!()
 );

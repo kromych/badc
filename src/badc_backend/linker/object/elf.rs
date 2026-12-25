@@ -8,8 +8,8 @@ use super::{
     NativeInitFunc, NativeMachine, NativeObject, NativeReloc, NativeSymSection, NativeSymbol,
     SHF_EXECINSTR, SHN_ABS, SHN_COMMON, SHN_UNDEF, SHT_GROUP, SHT_LLVM_DEPENDENT_LIBRARIES,
     SHT_NOBITS, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_X86_64_UNWIND, SectionFamily,
-    String, ToString, Vec, classify_section, elf_machine, format, grouped_by_name, is_init_fini,
-    link_err, parse_init_array_section_name, read_struct, section_slice, strtab_str,
+    String, ToString, Vec, classify_section, elf_machine, format, grouped_by_name, init_table,
+    is_init_fini, link_err, read_struct, section_slice, strtab_str,
 };
 
 /// The names a `.note.badc` body lists as data a unit reaches through a
@@ -297,7 +297,7 @@ fn classify_sections(shdrs: &[Elf64Shdr], shstrtab_bytes: &[u8]) -> Result<Secti
         // A constructor table is read for the entries the link runs, and its
         // bytes join the relocated read-only data, where its names and the
         // references into it resolve.
-        if let Some(table) = parse_init_array_section_name(name) {
+        if let Some(table) = init_table(name) {
             roles.init_array_sections.push((i, table));
             section_family[i] = SectionFamily::RelRo;
             roles.relro.push(i);

@@ -708,6 +708,14 @@ pub(super) fn asm_region_offset(
     })
 }
 
+/// The SIMD registers that hold operands: all but the emitter's scratch.
+fn fp_operand_file(fixed: super::FixedRegs) -> u32 {
+    use super::super::ssa::reg_alloc::{NO_FP_SCRATCH, RegBanks};
+    let banks = RegBanks::new(crate::badc_codegen::Target::LinuxAarch64, fixed);
+    let scratch = banks.fp_scratch.iter().filter(|&&r| r != NO_FP_SCRATCH);
+    !scratch.fold(0, |mask, r| mask | 1 << r)
+}
+
 /// The operand register assignment one statement's lowering makes; the
 /// frame sizing, the allocator's clobber view and the emit all read it.
 pub(super) fn asm_operand_regs(
@@ -716,10 +724,18 @@ pub(super) fn asm_operand_regs(
     args: &[u32],
     fixed: super::FixedRegs,
 ) -> Result<alloc::vec::Vec<Option<u8>>, alloc::string::String> {
+    let is_fp = |op: &super::super::ir::AsmOperand| {
+        matches!(op.constraint, super::super::ir::AsmConstraint::Fp)
+    };
+    let fp_file = match asm.operands.iter().any(is_fp) {
+        true => fp_operand_file(fixed),
+        false => 0,
+    };
     super::asm::assign_operand_regs(
         &asm.operands,
         asm.clobber_regs | fixed.kept_gpr(),
         asm.clobber_fp_regs | fixed.fpr,
+        fp_file,
         &|i| {
             args.get(i)
                 .and_then(|&a| crate::badc_codegen::asm::asm_operand_const(func, a))

@@ -161,13 +161,6 @@ pub(super) fn at_level<'a>(table: &[(&'a str, i32)], optimize: bool) -> Vec<(&'a
         .collect()
 }
 
-/// The rows the JIT refuses rather than runs: the ones kept off it for
-/// thread-local storage.
-pub(super) fn jit_refused() -> Vec<&'static str> {
-    let refused = |f: &&Fixture| (f.skipped.iter()).any(|s| s.0 & JIT != 0 && s.1 == JIT_TLS);
-    FIXTURES.iter().filter(refused).map(|f| f.name).collect()
-}
-
 /// Every table above, named so a failure points at the stale entry's table.
 fn registration_tables() -> &'static [(&'static str, &'static [(&'static str, i32)])] {
     &[

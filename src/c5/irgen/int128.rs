@@ -8,6 +8,20 @@ use super::*;
 use crate::badc_codegen::ir::{BitCountOp, is_int_comparison_op};
 use crate::c5::ast::expr_ty;
 
+/// The quotient and the remainder of 128-bit integers, for all frontends.
+pub(crate) fn divmod128(
+    target: Target,
+    b: &mut SsaBuilder,
+    a: Halves,
+    c: Halves,
+    signed: bool,
+) -> (Halves, Halves) {
+    match signed {
+        true => Walker::int128_sdivmod(target, b, a, c),
+        false => Walker::int128_udivmod(target, b, a, c),
+    }
+}
+
 impl<'a> Walker<'a> {
     /// Load the two 64-bit halves of the 128-bit object at `addr`
     /// (little-endian: low half first).
@@ -307,7 +321,7 @@ impl<'a> Walker<'a> {
     /// Inline, it serves the VM, the JIT and both targets and links nothing
     /// into a freestanding image. A zero divisor is undefined (C99 6.5.5p5).
     pub(super) fn int128_udivmod(
-        &mut self,
+        target: Target,
         b: &mut SsaBuilder,
         a: Halves,
         c: Halves,
@@ -358,7 +372,7 @@ impl<'a> Walker<'a> {
         b.jmp(step);
         b.switch_to(step);
         let h = b.load_local(top, lk);
-        let ql = self.udiv128by64(b, h, a.0, c.0);
+        let ql = Self::udiv128by64(target, b, h, a.0, c.0);
         let back = b.binop(BinOp::Mul, ql, c.0);
         let rl = b.binop(BinOp::Sub, a.0, back);
         let zero = b.imm(0);
@@ -379,7 +393,7 @@ impl<'a> Walker<'a> {
             b.binop(BinOp::Or, high, spill)
         };
         let half = Self::int128_shift_const(b, BinOp::Shru, a, 1);
-        let q1 = self.udiv128by64(b, half.1, half.0, v1);
+        let q1 = Self::udiv128by64(target, b, half.1, half.0, v1);
         let q0 = b.binop(BinOp::Shru, q1, rn);
         let q0 = {
             let nonzero = b.binop_imm(BinOp::Ne, q0, 0);
@@ -419,8 +433,14 @@ impl<'a> Walker<'a> {
     /// x86_64, elsewhere a long division in two 32-bit digits over the
     /// normalized divisor (Knuth 4.3.1 Algorithm D; Hacker's Delight `divlu`,
     /// compiler-rt `udiv128by64to64default`).
-    fn udiv128by64(&self, b: &mut SsaBuilder, hi: ValueId, lo: ValueId, d: ValueId) -> ValueId {
-        if self.target.is_x86_64() {
+    fn udiv128by64(
+        target: Target,
+        b: &mut SsaBuilder,
+        hi: ValueId,
+        lo: ValueId,
+        d: ValueId,
+    ) -> ValueId {
+        if target.is_x86_64() {
             return b.udiv128(hi, lo, d);
         }
         let s = b.bit_count(BitCountOp::Clz, d, 8);
@@ -511,7 +531,7 @@ impl<'a> Walker<'a> {
     /// negative when the operand signs differ and the remainder takes
     /// the dividend's sign (C99 6.5.5p6, truncation toward zero).
     pub(super) fn int128_sdivmod(
-        &mut self,
+        target: Target,
         b: &mut SsaBuilder,
         a: Halves,
         c: Halves,
@@ -520,7 +540,7 @@ impl<'a> Walker<'a> {
         let sc = b.binop_imm(BinOp::Shr, c.1, 63);
         let ua = Self::int128_xor_sub(b, a, sa);
         let uc = Self::int128_xor_sub(b, c, sc);
-        let (q, r) = self.int128_udivmod(b, ua, uc);
+        let (q, r) = Self::int128_udivmod(target, b, ua, uc);
         let qs = b.binop(BinOp::Xor, sa, sc);
         let q = Self::int128_xor_sub(b, q, qs);
         let r = Self::int128_xor_sub(b, r, sa);
@@ -861,9 +881,9 @@ impl<'a> Walker<'a> {
             BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu => {
                 let c = self.int128_operand(b, rhs)?;
                 let (q, r) = if matches!(op, BinOp::Div | BinOp::Mod) {
-                    self.int128_sdivmod(b, a, c)
+                    divmod128(self.target, b, a, c, true)
                 } else {
-                    self.int128_udivmod(b, a, c)
+                    divmod128(self.target, b, a, c, false)
                 };
                 Ok(if matches!(op, BinOp::Div | BinOp::Divu) {
                     q

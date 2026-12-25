@@ -25,6 +25,7 @@ mod strtox;
 mod sve;
 mod system;
 mod win32;
+mod win32_process;
 
 pub(super) use asm_x86::crc32;
 use asm_x86::{run_inline_asm, run_x86_simd, width_load_kind, width_store_kind};
@@ -305,6 +306,9 @@ pub(super) struct Memory {
     pub(super) at_exit: Vec<i64>,
     /// The `strerror` messages installed so far, by error number.
     messages: alloc::collections::BTreeMap<i32, usize>,
+    /// What the program has set with `signal`, by signal number.
+    signals: alloc::collections::BTreeMap<i32, i64>,
+    process: win32_process::State,
     /// CTFE mode: forbid writes into the data segment `[0..data_end)`.
     ctfe_readonly_data: bool,
     /// CTFE mode: `[lo, hi)` byte ranges of mutable globals/statics whose
@@ -522,16 +526,13 @@ impl<'a> Program<'a> {
     }
 
     /// Whether the library function binding `idx` names calls the program
-    /// back or is supplied by the host, so the engine runs it.
+    /// back, jumps, or is supplied by the host, so the engine runs it.
     pub(super) fn runs_in_engine(&self, idx: i64) -> bool {
         let is_host = usize::try_from(idx)
             .ok()
             .and_then(|i| self.host_ext_mask.get(i).copied())
             .unwrap_or(false);
-        is_host
-            || self
-                .binding_name(idx)
-                .is_ok_and(|name| sort::NAMES.contains(&name))
+        is_host || self.binding_name(idx).is_ok_and(engine::runs)
     }
 
     pub(super) fn binding_name(&self, idx: i64) -> Result<&'a str, C5Error> {
@@ -2774,6 +2775,7 @@ mod tests {
             "copy_file_range",
             "close",
             "malloc",
+            "posix_memalign",
             "free",
             "printf",
             "__iob_func",
@@ -2799,7 +2801,8 @@ mod tests {
             .chain(fd::NAMES)
             .chain(stat::NAMES)
             .chain(system::NAMES)
-            .chain(win32::NAMES);
+            .chain(win32::NAMES)
+            .chain(win32_process::NAMES);
         for name in names.into_iter().chain(libraries.copied()) {
             assert!(interp_supplies(name), "{name}");
             if let Err(C5Error::Runtime(m)) =

@@ -4,8 +4,8 @@ use super::{
     AccessKind, Allocation, C5Error, Host, HostCall, LoadKind, Memory, STDIO_ERRNO,
     STDIO_FILE_BYTES, StoreKind, ToString, Vec, VmMemory, alloc_size, ended_signal, exit_signal,
     fd, format, fortify, guest_alloc, host_index, host_index_u64, libc_size, libc_three_arg,
-    load_from_memory, locale, math, printf, read_cstring, scan, sort, stat, std_stream_object,
-    store_to_memory, stream, stream_fd, string, strtox, system, win32,
+    load_from_memory, locale, math, printf, read_cstring, scan, stat, std_stream_object,
+    store_to_memory, stream, stream_fd, string, strtox, system, win32, win32_process,
 };
 
 /// The exports of a platform's C library that [`dispatch_callext`] runs as
@@ -57,9 +57,10 @@ pub(in super::super) fn interp_supplies(name: &str) -> bool {
         || stream::NAMES.contains(&name)
         || fd::NAMES.contains(&name)
         || stat::NAMES.contains(&name)
-        || sort::NAMES.contains(&name)
+        || super::engine::runs(name)
         || system::NAMES.contains(&name)
         || win32::NAMES.contains(&name)
+        || win32_process::NAMES.contains(&name)
         || matches!(
             name,
             "exit"
@@ -86,6 +87,7 @@ pub(in super::super) fn interp_supplies(name: &str) -> bool {
                 | "malloc"
                 | "calloc"
                 | "realloc"
+                | "posix_memalign"
                 | "free"
                 | "__iob_func"
                 | "__acrt_iob_func"
@@ -235,6 +237,9 @@ pub(super) fn dispatch_callext<H: Host>(
         return r;
     }
     if let Some(r) = win32::call(name, args, mem, host) {
+        return r;
+    }
+    if let Some(r) = win32_process::call(name, args, mem, host) {
         return r;
     }
     if let Some(r) = stream::call(name, args, mem, host) {
@@ -537,6 +542,20 @@ pub(super) fn dispatch_callext<H: Host>(
                 }
             }
             Ok(base)
+        }
+        "posix_memalign" => {
+            let out_ptr = args.first().copied().unwrap_or(0);
+            let align = alloc_size(name, args, 1)?;
+            let n = alloc_size(name, args, 2)?;
+            if !align.is_power_of_two() || align < 8 {
+                return Ok(22);
+            }
+            let base = mem.heap_alloc_aligned(n, align);
+            if base == 0 {
+                return Ok(12);
+            }
+            mem.write_bytes(host_index(out_ptr), &(base as u64).to_le_bytes())?;
+            Ok(0)
         }
         "free" => mem
             .free(host_index(args.first().copied().unwrap_or(0)))

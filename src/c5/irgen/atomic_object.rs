@@ -820,11 +820,11 @@ impl<'a> Walker<'a> {
             }
             BinOp::Mul => Self::int128_mul(b, a, pair),
             BinOp::Div | BinOp::Mod => {
-                let (q, r) = self.int128_sdivmod(b, a, pair);
+                let (q, r) = Self::int128_sdivmod(self.target, b, a, pair);
                 if op == BinOp::Div { q } else { r }
             }
             BinOp::Divu | BinOp::Modu => {
-                let (q, r) = self.int128_udivmod(b, a, pair);
+                let (q, r) = Self::int128_udivmod(self.target, b, a, pair);
                 if op == BinOp::Divu { q } else { r }
             }
             _ => return Err(WalkError::Unsupported("128-bit compound operator")),

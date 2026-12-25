@@ -7620,10 +7620,11 @@ fn int_const_cast_to_float_folds_to_imm() {
             "{name}: a constant cast must not leave a runtime FpCast"
         );
         // The returned value is an f32-marked (float) / plain (double)
-        // Imm carrying the converted bit pattern.
-        let found = f.insts.iter().enumerate().any(|(i, inst)| {
-            matches!(inst, Inst::Imm(_)) && f.f32_values.get(i) == Some(&want_f32)
-        });
+        // Imm carrying the converted bit pattern. A function without marked
+        // values has no marks.
+        let is_f32 = |i: usize| f.f32_values.get(i) == Some(&true);
+        let mut insts = f.insts.iter().enumerate();
+        let found = insts.any(|(i, inst)| matches!(inst, Inst::Imm(_)) && is_f32(i) == want_f32);
         assert!(found, "{name}: expected a folded floating Imm constant");
     }
 }
@@ -21577,7 +21578,7 @@ fn a_reference_to_dso_handle_links_on_linux() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
     let src = "extern void *__dso_handle;\n\
                int main(void) { return __dso_handle != &__dso_handle; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
         let program = Compiler::with_options(src.into(), target, CompileOptions::default())
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));

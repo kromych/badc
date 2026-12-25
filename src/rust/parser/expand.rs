@@ -237,7 +237,11 @@ impl<'a> Parser<'a> {
         };
         self.check_depth(&mac.function, site.span)?;
         let host = self.env.host.ok_or_else(|| fail("not available"))?;
-        let mut exchange = Exchange::new(self, site);
+        let own = CallSite {
+            span: site.span.in_edition(mac.edition),
+            ..site
+        };
+        let mut exchange = Exchange::new(self, own);
         let request = exchange.request(&mac.function, args, item);
         let tokens = host
             .expand(mac, &request, &mut |message| exchange.reply(message))
@@ -376,7 +380,7 @@ impl<'a> Parser<'a> {
                         let name = path.split("::").find(|s| !s.is_empty());
                         let tokens = self.cursor.between(first, start);
                         let written = tokens.iter().find(|t| {
-                            let is_inside = t.span.start >= attr.span.start;
+                            let is_inside = t.span.start() >= attr.span.start();
                             let is_name = |n: &str| Some(n) == name;
                             is_inside && matches!(&t.kind, TokenKind::Ident(n) if is_name(n))
                         });
@@ -416,6 +420,7 @@ impl<'a> Parser<'a> {
 
     /// Splits `#[derive(..)]`.
     fn split_derive(&self, attr: &[Token]) -> Result<Derives, RustError> {
+        let attr = &visible(attr)[..];
         let open = attr.iter().position(|t| t.kind == TokenKind::LParen);
         let open = open.unwrap_or(attr.len() - 2);
         let (head, tail) = (&attr[..=open], &attr[attr.len() - 2..]);
@@ -521,7 +526,7 @@ impl<'a> Parser<'a> {
                 out.push((attr, tokens.to_vec()));
                 continue;
             }
-            let [pound, open, _, _, inner @ .., _, close] = tokens else {
+            let [pound, open, _, _, inner @ .., _, close] = &visible(tokens)[..] else {
                 continue;
             };
             let mut parts = split_at_commas(inner);
@@ -628,6 +633,12 @@ fn unknown_macro(what: &str, span: Span) -> RustError {
 pub(super) fn misplaced_macro(call: &MacroCall, place: &str) -> RustError {
     let message = format!("`{}!` does not expand to {place}", names::path(&call.path));
     RustError::new(Phase::Macro, call.site.span, message)
+}
+
+/// The tokens without the hidden borders of fragments.
+fn visible(tokens: &[Token]) -> Vec<Token> {
+    let visible = tokens.iter().filter(|t| !t.kind.is_hidden_border());
+    visible.cloned().collect()
 }
 
 /// The nonempty parts of `tokens` between the commas that are outside of groups.

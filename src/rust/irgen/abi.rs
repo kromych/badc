@@ -83,7 +83,8 @@ pub(crate) fn rust_param_agg_desc(
     ty: TypeId,
 ) -> Option<AggDesc> {
     let ty = types.unwrap_transparent_abi(ty);
-    if !types.is_aggregate(ty) {
+    let by_address = matches!(types.get(ty), TypeKind::Struct(s) if s.repr.is_passed_by_address);
+    if by_address || !types.is_aggregate(ty) {
         return None;
     }
     let desc = build_agg_desc(types, target, ty);

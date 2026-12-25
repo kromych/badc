@@ -237,3 +237,43 @@ fn main() {
 }
 -- error
 1:5 unresolved import `std::slice::first`
+== `self` after the path to a module, an enum, or a trait
+mod m {
+    #[derive(Debug)]
+    pub enum E { V1 }
+    pub trait Tr {
+        fn name(&self) -> &str { "Tr" }
+    }
+    pub mod inner {
+        pub fn f() -> u8 { 1 }
+    }
+    pub(in crate::m::self) fn g() {}
+}
+type Ty = m::E::self;
+use m::Tr::{self};
+use m::{self as other, inner::{self}, E::{self, V1}};
+impl Tr for u8 {}
+fn f<T: m::Tr::self>(t: T) -> String {
+    t.name().to_string()
+}
+fn main() {
+    let e: Ty = m::E::V1;
+    println!("{e:?} {:?} {} {} {}", E::V1, f(1u8), inner::f(), other::inner::f());
+    let _ = V1;
+}
+-- prints
+V1 V1 Tr 1 1
+== `self` after the path to a struct
+struct S {}
+use S::{self as _};
+fn main() {}
+-- error
+2:5 unresolved import `S`
+== `self` after the path to a function
+mod m {
+    pub fn f() {}
+}
+use m::f::{self};
+fn main() {}
+-- error
+4:8 unresolved import `m::f`

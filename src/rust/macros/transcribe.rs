@@ -8,6 +8,7 @@ use core::cell::RefMut;
 use super::{
     Binding, Bindings, ConcatArg, FragSpec, MacroDef, MetaVarExpr, RepKind, Site, TemplateItem,
 };
+use crate::rust::cursor::Cursor;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::{Context, Contexts, Expansion, Hygiene};
 use crate::rust::names;
@@ -29,6 +30,7 @@ pub(super) fn transcribe(
     let mut transcriber = Transcriber {
         bindings,
         site,
+        span: site.span.in_edition(def.span.edition()),
         expansion: Expansion::new(&mut contexts, def.id, krate, module),
         is_transparent: def.hygiene == Hygiene::Transparent,
         is_definition: module.is_some(),
@@ -43,6 +45,8 @@ pub(super) fn transcribe(
 struct Transcriber<'a> {
     bindings: &'a Bindings,
     site: &'a Site<'a>,
+    /// The place of the tokens of the body.
+    span: Span,
     expansion: Expansion<'a>,
     is_transparent: bool,
     /// Whether all names in the body are looked up at its definition.
@@ -59,14 +63,14 @@ impl<'a> Transcriber<'a> {
         let context = self.expansion.mark(Context::default());
         self.out.push(Token {
             context,
-            ..Token::new(kind, self.site.span)
+            ..Token::new(kind, self.span)
         });
     }
 
     /// A token of the body.
     fn token(&mut self, token: &Token) {
         self.out.push(Token {
-            span: self.site.span,
+            span: self.span,
             context: match self.is_transparent {
                 true => self.site.context,
                 false => self.expansion.mark(token.context),
@@ -160,16 +164,10 @@ impl<'a> Transcriber<'a> {
         }
     }
 
-    /// Appends what a metavariable stands for. An expression, a type, or a pattern stays a unit.
+    /// Appends what a metavariable stands for.
     fn fragment(&mut self, binding: &Binding, name: &str, span: Span) -> Result<(), RustError> {
         let (tokens, frag) = self.lookup(binding, name, span)?;
-        if tokens.is_empty() {
-            return Ok(());
-        }
-        let group = frag.group_tag().filter(|group| {
-            let is_unit = matches!(group, FragGroup::Ty | FragGroup::Expr) || tokens.len() > 1;
-            is_unit && !is_group(tokens, *group)
-        });
+        let group = frag.group().filter(|group| !is_group(tokens, *group));
         if let Some(group) = group {
             self.push(TokenKind::FragOpen(group));
         }
@@ -407,18 +405,12 @@ fn is_macro_body(before: &[TemplateItem]) -> bool {
     )
 }
 
-/// Whether `tokens` are one invisible group of the kind `group`.
+/// Whether `tokens` are one substituted fragment of the kind `group`.
 fn is_group(tokens: &[Token], group: FragGroup) -> bool {
-    let mut depth = 0;
-    let end = tokens.iter().position(|token| {
-        match token.kind {
-            TokenKind::FragOpen(_) => depth += 1,
-            TokenKind::FragClose(_) => depth -= 1,
-            _ => {}
-        }
-        depth == 0
-    });
-    end == Some(tokens.len() - 1) && tokens[0].kind == TokenKind::FragOpen(group)
+    let mut cursor = Cursor::over(tokens);
+    cursor.cur().kind == TokenKind::FragOpen(group)
+        && cursor.eat_fragment().is_some()
+        && cursor.is_at_end()
 }
 
 /// The text of the fragment `tokens` in `${concat(..)}`.

@@ -202,14 +202,22 @@ impl Sema {
         let mut l = Lowerer::new(self, mod_id, ret);
         l.types = types;
         l.args = Rc::clone(args);
-        let pats: Vec<Option<&Pat>> = decl_params
-            .iter()
-            .map(|p| match p {
-                FnParam::SelfParam { .. } => None,
-                FnParam::Typed { pat, .. } => Some(pat),
-            })
-            .collect();
-        let (mut ids, stmts) = l.params(&pats, &params, span)?;
+        let (mut pats, mut variadic): (Vec<Option<&Pat>>, _) = (Vec::new(), None);
+        for p in decl_params.iter() {
+            match p {
+                FnParam::SelfParam { .. } => pats.push(None),
+                FnParam::Typed { pat, .. } => pats.push(Some(pat)),
+                FnParam::Variadic { pat, .. } => variadic = Some(pat),
+            }
+        }
+        let (mut ids, mut stmts) = l.params(&pats, &params, span)?;
+        if let Some(p) = variadic {
+            let ty = l.va_list(p.span)?;
+            let pat = Box::new(l.pattern(p, ty)?);
+            let init = Some(Box::new(hir(HirExprKind::VaStart, ty, p.span)));
+            let span = p.span;
+            stmts.push(HirStmt::Let { pat, init, span });
+        }
         for &ty in &params[ids.len()..] {
             let locals = &mut l.frame().locals;
             ids.push(locals.param(LocalName::temp("caller"), ty, false, span));
@@ -253,6 +261,17 @@ impl<'a> Lowerer<'a> {
 impl Lowerer<'_> {
     fn err<T>(&self, span: Span, msg: impl Into<String>) -> Res<T> {
         Err(RustError::new(Phase::Sema, span, msg.into()))
+    }
+
+    /// The type `core::ffi::VaList`.
+    fn va_list(&mut self, span: Span) -> Res<TypeId> {
+        let Some(id) = self.sema.core_adt("ffi", "VaList") else {
+            return self.err(span, "missing the type `VaList`");
+        };
+        let ty = self.sema.tys.adt(id, Vec::new());
+        let ty = self.sema.type_id_of(ty)?;
+        self.sema.demand_layout(ty, span)?;
+        Ok(ty)
     }
 
     fn mod_id(&self) -> usize {

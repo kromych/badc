@@ -175,13 +175,49 @@ pub enum Delim {
     Brace,
 }
 
-/// Invisible grouping tag inserted by `macro_rules!` transcription around
-/// metavariable captures to preserve fragment precedence (`$x:expr`, etc.).
+/// The kind of a fragment that a macro substitutes for a metavariable. Macros see each as a
+/// unit; an identifier, a lifetime, and a token tree are the tokens themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FragGroup {
     Expr,
+    Literal,
     Ty,
     Pat,
+    Path,
+    Block,
+    Stmt,
+    Item,
+    Vis,
+    Meta,
+}
+
+impl core::fmt::Display for FragGroup {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            FragGroup::Expr => "expr",
+            FragGroup::Literal => "literal",
+            FragGroup::Ty => "ty",
+            FragGroup::Pat => "pat",
+            FragGroup::Path => "path",
+            FragGroup::Block => "block",
+            FragGroup::Stmt => "stmt",
+            FragGroup::Item => "item",
+            FragGroup::Vis => "vis",
+            FragGroup::Meta => "meta",
+        })
+    }
+}
+
+impl FragGroup {
+    /// Whether the parser looks for the borders of the fragment.
+    fn is_visible(self) -> bool {
+        matches!(self, FragGroup::Expr | FragGroup::Ty | FragGroup::Pat)
+    }
+
+    /// Whether what follows the fragment can belong to a larger one of the same kind.
+    pub fn goes_on(self) -> bool {
+        matches!(self, FragGroup::Expr | FragGroup::Pat)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,7 +234,12 @@ pub enum TokenKind {
         suffix: Option<FloatSuffix>,
         raw: String,
     },
-    UnknownSuffixedLit(String),
+    /// A literal with a suffix that no expression has. A macro can take it.
+    InvalidLit {
+        text: String,
+        /// Why it is no expression.
+        reason: String,
+    },
     CharLit(char),
     ByteLit(u8),
     StrLit(String),
@@ -213,7 +254,7 @@ pub enum TokenKind {
     LBrace,
     RBrace,
 
-    // Synthetic invisible delimiters from macro transcription.
+    /// The borders of a fragment.
     FragOpen(FragGroup),
     FragClose(FragGroup),
 
@@ -359,12 +400,21 @@ impl TokenKind {
         })
     }
 
+    /// Whether the token is a literal of a number, which can follow a minus sign.
+    pub fn is_number(&self) -> bool {
+        match self {
+            Self::IntLit { .. } | Self::FloatLit { .. } => true,
+            Self::InvalidLit { text, .. } => text.starts_with(|c: char| c.is_ascii_digit()),
+            _ => false,
+        }
+    }
+
     pub fn is_literal(&self) -> bool {
         matches!(
             self,
             Self::IntLit { .. }
                 | Self::FloatLit { .. }
-                | Self::UnknownSuffixedLit(_)
+                | Self::InvalidLit { .. }
                 | Self::CharLit(_)
                 | Self::ByteLit(_)
                 | Self::StrLit(_)
@@ -372,6 +422,11 @@ impl TokenKind {
                 | Self::ByteStrLit(_)
                 | Self::CStrLit(_)
         )
+    }
+
+    /// Whether this is a border of a fragment that the parser does not look for.
+    pub fn is_hidden_border(&self) -> bool {
+        matches!(self, TokenKind::FragOpen(g) | TokenKind::FragClose(g) if !g.is_visible())
     }
 
     pub fn is_open_delim(&self) -> Option<Delim> {
@@ -412,7 +467,7 @@ impl TokenKind {
                     None => s,
                 }
             }
-            TokenKind::UnknownSuffixedLit(raw) => raw.clone(),
+            TokenKind::InvalidLit { text, .. } => text.clone(),
             TokenKind::CharLit(c) => format!("{c:?}"),
             TokenKind::ByteLit(b) => {
                 let mut out = String::from("b'");

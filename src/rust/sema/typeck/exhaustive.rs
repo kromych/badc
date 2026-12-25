@@ -185,7 +185,7 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
         found: Ok(()),
     };
     for p in decl.params {
-        if let FnParam::Typed { pat, .. } = p {
+        if let FnParam::Typed { pat, .. } | FnParam::Variadic { pat, .. } = p {
             c.binding(pat, None, "function argument");
         }
     }
@@ -458,7 +458,9 @@ impl Check<'_, '_> {
                     let bytes = Decon::new(Ctor::Slice { is_open: false }, positions(bytes, None));
                     Decon::new(Ctor::Deref, vec![(At::Start(0), bytes)])
                 }
-                LitPat::Float { .. } | LitPat::Str(_) => Decon::new(Ctor::Value, Vec::new()),
+                LitPat::Float { .. } | LitPat::Str(_) | LitPat::Invalid(_) => {
+                    Decon::new(Ctor::Value, Vec::new())
+                }
             },
             PatKind::Range { lo, hi, inclusive } => {
                 let mut ends = [None, None];

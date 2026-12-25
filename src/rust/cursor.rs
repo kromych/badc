@@ -7,7 +7,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use super::span::Span;
-use super::token::{Delim, Token, TokenKind};
+use super::token::{Delim, FragGroup, Token, TokenKind};
 
 /// A place to which a cursor over the same tokens can return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,6 +19,11 @@ pub struct Mark {
 
 impl Mark {
     pub const START: Self = Self { index: 0, taken: 0 };
+
+    /// The number of tokens before the place.
+    pub fn index(self) -> usize {
+        self.index
+    }
 
     /// The place `inner` of the tokens that start here.
     pub fn plus(self, inner: Self) -> Self {
@@ -42,21 +47,54 @@ pub struct Cursor<'a> {
     /// What is left of the token at `mark` if a part of it is taken.
     rest: Option<Token>,
     end: Token,
+    /// Whether the hidden borders of fragments are left out. No place is at one of them then.
+    hides: bool,
 }
 
 impl<'a> Cursor<'a> {
-    pub fn new(tokens: Cow<'a, [Token]>) -> Self {
+    fn new(tokens: Cow<'a, [Token]>, hides: bool) -> Self {
         let end = tokens.last().map_or(Span::DUMMY, |t| t.span);
-        Self {
+        let mut cursor = Self {
             tokens,
             mark: Mark::START,
             rest: None,
             end: Token::new(TokenKind::Eof, end),
-        }
+            hides,
+        };
+        cursor.reset(Mark::START);
+        cursor
     }
 
+    /// The tokens as the parser sees them, without the hidden borders of fragments.
+    pub fn of_parser(tokens: Cow<'a, [Token]>) -> Self {
+        Self::new(tokens, true)
+    }
+
+    /// All tokens.
     pub fn over(tokens: &'a [Token]) -> Self {
-        Self::new(Cow::Borrowed(tokens))
+        Self::new(Cow::Borrowed(tokens), false)
+    }
+
+    /// The first place from `index` on that is not hidden.
+    fn visible(&self, mut index: usize) -> usize {
+        let is_hidden = |t: &Token| self.hides && t.kind.is_hidden_border();
+        while self.tokens.get(index).is_some_and(is_hidden) {
+            index += 1;
+        }
+        index
+    }
+
+    /// The hidden borders before the current place, the last one first.
+    fn hidden_before(&self) -> impl Iterator<Item = &TokenKind> {
+        let before = &self.tokens[..self.mark.index.min(self.tokens.len())];
+        let kinds = before.iter().rev().map(|t| &t.kind);
+        kinds.take_while(|kind| self.hides && self.mark.taken == 0 && kind.is_hidden_border())
+    }
+
+    /// Whether a fragment of the kind `group`, which is hidden, starts here.
+    pub fn starts(&self, group: FragGroup) -> bool {
+        self.hidden_before()
+            .any(|kind| *kind == TokenKind::FragOpen(group))
     }
 
     /// The current token, `Eof` after the last one.
@@ -69,7 +107,10 @@ impl<'a> Cursor<'a> {
     pub fn peek(&self, n: usize) -> &Token {
         match n {
             0 => self.cur(),
-            _ => self.tokens.get(self.mark.index + n).unwrap_or(&self.end),
+            _ => {
+                let index = (0..n).fold(self.mark.index, |i, _| self.visible(i + 1));
+                self.tokens.get(index).unwrap_or(&self.end)
+            }
         }
     }
 
@@ -123,10 +164,45 @@ impl<'a> Cursor<'a> {
 
     /// Moves past a group in delimiters and returns its contents, if one starts here.
     pub fn eat_group(&mut self, delim: Delim) -> Option<&[Token]> {
+        self.eat_delimited(delim).map(|(tokens, _)| tokens)
+    }
+
+    /// The same with the delimiter at the end.
+    pub fn eat_delimited(&mut self, delim: Delim) -> Option<(&[Token], &Token)> {
         let (open, close) = (self.mark.index, self.close_of_group(delim)?);
         let index = close + 1;
         self.reset(Mark { index, taken: 0 });
+        Some((&self.tokens[open + 1..close], &self.tokens[close]))
+    }
+
+    /// Moves past a substituted fragment and returns its tokens, if one starts here.
+    pub fn eat_fragment(&mut self) -> Option<&[Token]> {
+        let open = self.mark.index;
+        let mut depth = 0usize;
+        let ends = |token: &Token| {
+            match token.kind {
+                TokenKind::FragOpen(_) => depth += 1,
+                TokenKind::FragClose(_) => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth == 0
+        };
+        let length = self.tokens.get(open..)?.iter().position(ends)?;
+        let close = (length > 0).then_some(open + length)?;
+        let index = close + 1;
+        self.reset(Mark { index, taken: 0 });
         Some(&self.tokens[open + 1..close])
+    }
+
+    /// Moves past a token, a group in delimiters, or a substituted fragment.
+    pub fn skip_tree(&mut self) {
+        match self.cur().kind {
+            TokenKind::FragOpen(_) => {
+                self.eat_fragment();
+            }
+            _ if self.cur().kind.is_open_delim().is_some() => self.skip_group(),
+            _ => self.skip(1),
+        }
     }
 
     /// Moves past a group in delimiters, if one starts here. One that does not end goes on to
@@ -143,15 +219,28 @@ impl<'a> Cursor<'a> {
         self.mark
     }
 
+    /// The place after the last token taken and the ends of fragments behind it.
+    pub fn end(&self) -> Mark {
+        let is_open = |kind: &&TokenKind| matches!(kind, TokenKind::FragOpen(_));
+        let index = self.mark.index - self.hidden_before().take_while(is_open).count();
+        Mark { index, ..self.mark }
+    }
+
     pub fn reset(&mut self, mark: Mark) {
-        self.mark = mark;
+        self.mark = match mark.taken {
+            0 => Mark {
+                index: self.visible(mark.index),
+                taken: 0,
+            },
+            _ => mark,
+        };
         self.rest = (mark.taken > 0).then(|| part(&self.tokens[mark.index], mark.taken).1);
     }
 
     /// The span of the token before the current place.
     pub fn prev_span(&self) -> Span {
         let index = match self.mark.taken {
-            0 => self.mark.index.saturating_sub(1),
+            0 => (self.mark.index - self.hidden_before().count()).saturating_sub(1),
             _ => self.mark.index,
         };
         self.tokens.get(index).unwrap_or(&self.end).span
@@ -162,7 +251,17 @@ impl<'a> Cursor<'a> {
         self.between(start, self.mark)
     }
 
+    /// The tokens between two places. A hidden border of a fragment whose other border is not
+    /// there is left out.
     pub fn between(&self, start: Mark, end: Mark) -> Cow<'_, [Token]> {
+        let found = self.slice(start, end);
+        match self.hides {
+            true => balanced(found),
+            false => found,
+        }
+    }
+
+    fn slice(&self, start: Mark, end: Mark) -> Cow<'_, [Token]> {
         let whole = |from| &self.tokens[from..end.index];
         if (start.taken, end.taken) == (0, 0) {
             return Cow::Borrowed(whole(start.index));
@@ -197,6 +296,27 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// `tokens` without the hidden borders of fragments that are not completely among them.
+fn balanced(tokens: Cow<'_, [Token]>) -> Cow<'_, [Token]> {
+    let (mut open, mut single) = (Vec::new(), Vec::new());
+    for (i, token) in tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::FragOpen(_) if token.kind.is_hidden_border() => open.push(i),
+            TokenKind::FragClose(_) if token.kind.is_hidden_border() && open.pop().is_none() => {
+                single.push(i);
+            }
+            _ => {}
+        }
+    }
+    single.append(&mut open);
+    if single.is_empty() {
+        return tokens;
+    }
+    let tokens = tokens.iter().enumerate();
+    let kept = tokens.filter(|(i, _)| !single.contains(i));
+    Cow::Owned(kept.map(|(_, t)| t.clone()).collect())
+}
+
 /// The character number `taken` of an operator, counted from one, and the operator after it.
 /// With `taken` 0 both are the whole token.
 fn part(token: &Token, taken: u32) -> (Token, Token) {
@@ -209,10 +329,10 @@ fn part(token: &Token, taken: u32) -> (Token, Token) {
                 ..rest.clone()
             };
             // The tokens of a macro body have the span of the invocation.
-            let (start, end) = (rest.span.start as usize, rest.span.end as usize);
-            if end - start == rest.kind.to_source_string().len() {
-                last.span = Span::new(start + 1, end);
-                first.span = Span::new(start, start + 1);
+            let len = rest.span.size();
+            if len == rest.kind.to_source_string().len() {
+                last.span = rest.span.part(1, len);
+                first.span = rest.span.part(0, 1);
             }
             (first.kind, first.is_joint) = (a, true);
             rest = last;

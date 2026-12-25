@@ -71,7 +71,11 @@ impl Parser<'_> {
         span: Span,
     ) -> Result<Expr, RustError> {
         let error = |message| Err(RustError::new(Phase::Macro, span, message));
-        let source = self.env.sources.find(span.start).map(|(_, source)| source);
+        let source = self
+            .env
+            .sources
+            .find(span.start())
+            .map(|(_, source)| source);
         let kind = match name {
             "format_args" | "const_format_args" | "format_args_nl" => {
                 return self.format_args(args, span, name == "format_args_nl");
@@ -79,8 +83,8 @@ impl Parser<'_> {
             "stringify" => ExprKind::StrLit(stringify(&args)),
             "concat" => ExprKind::StrLit(self.concat(args)?),
             "file" => ExprKind::StrLit(source.map_or_else(String::new, |s| s.name.clone())),
-            "line" => u32_literal(source.map_or(0, |s| s.line_col(span.start).line)),
-            "column" => u32_literal(source.map_or(0, |s| s.line_col(span.start).col)),
+            "line" => u32_literal(source.map_or(0, |s| s.line_col(span.start()).line)),
+            "column" => u32_literal(source.map_or(0, |s| s.line_col(span.start()).col)),
             "module_path" => {
                 let root = String::from(self.env.crate_name.unwrap_or("crate"));
                 let mut path = self.env.names.borrow().path(self.place.module);
@@ -206,7 +210,7 @@ impl Parser<'_> {
 
     /// The closure of `iter!`, whose body gives the values of an iterator by `yield`.
     fn parse_iter_closure(&self, args: Vec<Token>, span: Span) -> Result<ExprKind, RustError> {
-        let buffer = format!("$gen_buf_{}", span.start);
+        let buffer = format!("$gen_buf_{}", span.start());
         let mut sub = self.sub_parser(args);
         sub.gen_buf_name = Some(buffer.clone());
         let mut closure = sub.parse_expr()?.kind;

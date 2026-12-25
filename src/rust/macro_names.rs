@@ -11,12 +11,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::ast::{UseTree, Vis};
+use super::ast::{Binds, SpannedName, UsePath, UseTree, Vis};
 use super::diag::RustError;
 use super::hygiene::{Context, Contexts, MacroId};
 use super::macros::{MacroDef, RuleKind, parse_macro_items};
 use super::names;
-use super::span::SourceMap;
+use super::span::{Edition, SourceMap, Span};
 
 /// The macros of the standard prelude.
 const PRELUDE: &[&str] = &[
@@ -150,6 +150,8 @@ impl MacroRef {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProcMacro {
     pub krate: String,
+    /// That of the crate.
+    pub edition: Edition,
     pub function: String,
     pub kind: MacroKind,
     /// The attributes in the input of a derive that belong to it.
@@ -377,13 +379,37 @@ impl TextScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ModId(u32);
 
-/// `use path as name;`, or `use path::*;` when `name` is absent.
+/// The imports that name a macro, by their places and the last names of their paths.
+#[derive(Debug, Clone, Default)]
+pub struct MacroImports(BTreeSet<(Span, String)>);
+
+impl MacroImports {
+    fn key(path: &UsePath) -> (Span, String) {
+        let last = path.names().len() - 1;
+        (path.place(last), path.names()[last].clone())
+    }
+
+    pub fn has(&self, path: &UsePath) -> bool {
+        self.0.contains(&Self::key(path))
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Import {
-    path: Vec<String>,
-    name: Option<String>,
+    path: UsePath,
+    binds: Binds,
     vis: Vis,
     text: TextScope,
+}
+
+impl Import {
+    fn is_named(&self, name: &str) -> bool {
+        matches!(&self.binds, Binds::Name(n) if n == name)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -606,16 +632,14 @@ impl MacroNames {
 
     /// Records a `use` declaration; `text` is the textual scope at it.
     pub fn import(&mut self, m: ModId, tree: &UseTree, vis: Vis, text: &TextScope) {
-        let mut found = Vec::new();
-        flatten(tree, &mut Vec::new(), &mut found);
-        for (path, name) in found {
-            let text = match path.len() {
+        for (path, binds) in tree.imports() {
+            let text = match path.names().len() {
                 1 => text.clone(),
                 _ => TextScope::default(),
             };
             self.module_mut(m).imports.push(Import {
                 path,
-                name,
+                binds,
                 vis,
                 text,
             });
@@ -624,10 +648,14 @@ impl MacroNames {
 
     /// Records `extern crate name as alias;`.
     pub fn extern_crate(&mut self, m: ModId, name: &str, alias: Option<&str>, vis: Vis) {
-        let path = match name {
-            "self" => alloc::vec![String::from("crate")],
-            _ => alloc::vec![String::new(), String::from(name)],
+        let path: &[&str] = match name {
+            "self" => &["crate"],
+            _ => &["", name],
         };
+        let path = path.iter().map(|&text| SpannedName {
+            text: String::from(text),
+            span: Span::DUMMY,
+        });
         let local = alias.unwrap_or(name);
         if local == "_" {
             return;
@@ -642,8 +670,8 @@ impl MacroNames {
             }
         }
         self.module_mut(m).imports.push(Import {
-            path,
-            name: Some(String::from(local)),
+            path: UsePath::new(path),
+            binds: Binds::Name(String::from(local)),
             vis,
             text: TextScope::default(),
         });
@@ -708,39 +736,22 @@ impl MacroNames {
         Some(rules.map_or(found, |def| MacroRef::Rules(Rc::clone(def))))
     }
 
-    /// The names of all macros and of the imports of macros, in whatever module they are.
-    pub fn all_names(&self) -> BTreeSet<String> {
-        let mut names: BTreeSet<String> = self.std_rules.keys().cloned().collect();
-        let std = STD_MODULES.iter().flat_map(|(_, names)| names.iter());
-        let std = std.chain(PRELUDE);
-        names.extend(std.map(|n| String::from(*n)));
-        names.extend(PRELUDE_ITEM_MACROS.iter().map(|(n, ..)| String::from(*n)));
-        for module in &self.modules {
-            names.extend(module.macros.keys().cloned());
-        }
-        let imports = || self.modules.iter().flat_map(|m| &m.imports);
-        for import in imports() {
-            if let [name] = &import.path[..]
-                && import.text.get(name).is_some()
-            {
-                names.insert(name.clone());
-            }
-        }
-        let renamed = imports().filter(|i| i.name.as_ref() != i.path.last());
-        let mut renamed: Vec<&Import> = renamed.collect();
-        loop {
-            let known = names.len();
-            renamed.retain(|i| match (&i.name, i.path.last()) {
-                (Some(name), Some(of)) if names.contains(of) => {
-                    names.insert(name.clone());
-                    false
+    /// The imports that name a macro.
+    pub fn macro_imports(&self) -> MacroImports {
+        let kinds = [MacroKind::Bang, MacroKind::Attr, MacroKind::Derive];
+        let mut found = MacroImports::default();
+        for (m, module) in (0..).map(ModId).zip(&self.modules) {
+            for i in module.imports.iter().filter(|i| i.binds != Binds::Glob) {
+                let finds = |&k: &MacroKind| {
+                    let search = &mut Search::new(k);
+                    self.lookup(m, &i.text, i.path.names(), search).is_some()
+                };
+                if kinds.iter().any(finds) {
+                    found.0.insert(MacroImports::key(&i.path));
                 }
-                _ => true,
-            });
-            if names.len() == known {
-                return names;
             }
         }
+        found
     }
 
     /// The path of the item that `name` means in `m`, which does not depend on the module. There
@@ -750,8 +761,12 @@ impl MacroNames {
         loop {
             let module = self.module(cur);
             let mut imports = module.imports.iter();
-            if let Some(import) = imports.find(|i| i.name.as_deref() == Some(name)) {
-                return Some(self.absolute(cur, &import.path));
+            if let Some(import) = imports.find(|i| i.is_named(name)) {
+                let path = match import.path.names() {
+                    [item @ .., last] if last == "self" && !item.is_empty() => item,
+                    path => path,
+                };
+                return Some(self.absolute(cur, path));
             }
             if !module.is_block {
                 let is_declared = module.items.contains(name)
@@ -843,15 +858,15 @@ impl MacroNames {
         }
         let usable = |i: &&Import| self.is_visible(i.vis, m, from);
         for import in module.imports.iter().filter(usable) {
-            if import.name.as_deref() == Some(name)
-                && let Some(mac) = self.lookup(m, &import.text, &import.path, search)
+            if import.is_named(name)
+                && let Some(mac) = self.lookup(m, &import.text, import.path.names(), search)
             {
                 return Some(mac);
             }
         }
         for import in module.imports.iter().filter(usable) {
-            if import.name.is_none() {
-                let found = match self.scope(m, &import.path, search) {
+            if import.binds == Binds::Glob {
+                let found = match self.scope(m, import.path.names(), search) {
                     Some(Scope::Module(target)) => self.in_module(target, name, m, search),
                     Some(Scope::Std(path)) => std_macro(&path, name, search.kind),
                     None => None,
@@ -903,16 +918,15 @@ impl MacroNames {
             first if let Some(key) = names::crate_key(first) => self.crate_scope(key)?,
             "crate" => Scope::Module(self.root(at)),
             "self" => Scope::Module(at),
-            "super" => Scope::Module(self.module(at).parent?),
+            "super" => Scope::Module(self.enclosing(self.module(at).parent?)),
             name => self
                 .lexical_child(at, name, search)
                 .or_else(|| self.krate(at, name))?,
         };
-        for seg in rest {
+        for seg in rest.iter().filter(|seg| *seg != "self") {
             cur = match cur {
                 Scope::Module(m) => match seg.as_str() {
-                    "super" => Scope::Module(self.module(m).parent?),
-                    "self" => Scope::Module(m),
+                    "super" => Scope::Module(self.enclosing(self.module(m).parent?)),
                     name => self.child_scope(m, name, at, search)?,
                 },
                 Scope::Std(mut path) => {
@@ -956,17 +970,17 @@ impl MacroNames {
         let imports = &self.module(m).imports;
         let usable = |i: &&Import| self.is_visible(i.vis, m, from);
         for import in imports.iter().filter(usable) {
-            if import.name.as_deref() == Some(name)
-                && let Some(found) = self.scope(m, &import.path, search)
+            if import.is_named(name)
+                && let Some(found) = self.scope(m, import.path.names(), search)
             {
                 return Some(found);
             }
         }
         for import in imports.iter().filter(usable) {
-            if import.name.is_some() {
+            if import.binds != Binds::Glob {
                 continue;
             }
-            let found = match self.scope(m, &import.path, search) {
+            let found = match self.scope(m, import.path.names(), search) {
                 Some(Scope::Module(target)) => self.child_scope(target, name, m, search),
                 Some(Scope::Std(mut path)) => {
                     path.push(String::from(name));
@@ -1011,34 +1025,6 @@ impl MacroNames {
             Some(&root) => Some(Scope::Module(root)),
             None => matches!(key, "std" | "core" | "alloc")
                 .then(|| Scope::Std(alloc::vec![String::from(key)])),
-        }
-    }
-}
-
-/// Splits a `use` tree into `(path, local name)` pairs; a glob has no local name.
-fn flatten(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<(Vec<String>, Option<String>)>) {
-    match tree {
-        UseTree::Path { prefix: seg, rest } => {
-            prefix.push(seg.clone());
-            flatten(rest, prefix, out);
-            prefix.pop();
-        }
-        UseTree::Group(trees) => {
-            for t in trees {
-                flatten(t, prefix, out);
-            }
-        }
-        UseTree::Glob(_) => out.push((prefix.clone(), None)),
-        UseTree::Name { name, alias, .. } => {
-            let mut path = prefix.clone();
-            // `use a::b::{self}` names `a::b`.
-            if name != "self" || path.is_empty() {
-                path.push(name.clone());
-            }
-            let local = alias.as_ref().or(path.last()).cloned();
-            if let Some(local) = local.filter(|l| l != "_") {
-                out.push((path, Some(local)));
-            }
         }
     }
 }
@@ -1095,14 +1081,16 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::{MacroKind, MacroNames, MacroRef, ModId, ProcMacro, TextScope};
-    use crate::rust::ast::{UseTree, Vis};
+    use crate::rust::ast::{SpannedName, UseTree, Vis};
     use crate::rust::macros::{MacroDef, parse_macro_rules_body};
-    use crate::rust::span::Span;
+    use crate::rust::span::{Edition, Span};
 
     fn def(name: &str) -> Rc<MacroDef> {
         let rules = lex_text("() => {}").unwrap();
         let rules = &rules[..rules.len() - 1];
-        Rc::new(parse_macro_rules_body(String::from(name), rules, Span::DUMMY).unwrap())
+        let edition = Edition::default();
+        let def = parse_macro_rules_body(String::from(name), rules, Span::DUMMY, edition);
+        Rc::new(def.unwrap())
     }
 
     fn segs(path: &str) -> Vec<String> {
@@ -1111,6 +1099,10 @@ mod tests {
 
     /// The tree of `use path;`, `use path as name;`, or `use path::*;`.
     fn tree(path: &str) -> UseTree {
+        let name = |text| SpannedName {
+            text,
+            span: Span::DUMMY,
+        };
         let (path, alias) = match path.split_once(" as ") {
             Some((p, a)) => (p, Some(String::from(a))),
             None => (path, None),
@@ -1118,16 +1110,15 @@ mod tests {
         let mut parts = segs(path);
         let last = parts.pop().unwrap();
         let mut t = match last.as_str() {
-            "*" => UseTree::Glob(Span::DUMMY),
+            "*" => UseTree::Glob,
             _ => UseTree::Name {
-                name: last,
+                name: name(last),
                 alias,
-                span: Span::DUMMY,
             },
         };
         for prefix in parts.into_iter().rev() {
             t = UseTree::Path {
-                prefix,
+                prefix: name(prefix),
                 rest: t.into(),
             };
         }
@@ -1325,6 +1316,7 @@ mod tests {
         let proc = |function: &str, kind| {
             MacroRef::Proc(Rc::new(ProcMacro {
                 krate: String::from("pm"),
+                edition: Edition::default(),
                 function: String::from(function),
                 kind,
                 helpers: Vec::new(),

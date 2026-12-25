@@ -78,7 +78,7 @@ pub mod vec {
     use crate::boxed::Box;
     use crate::cmp;
     use crate::fmt;
-    use crate::iter::{self, FusedIterator, TrustedLen};
+    use crate::iter::{self, FusedIterator, InPlace, TrustedLen};
     use crate::mem::{self, ManuallyDrop, MaybeUninit};
     use crate::ops::{Deref, DerefMut, DerefPure, Range, RangeBounds};
     use crate::ptr::{self, NonNull};
@@ -598,17 +598,73 @@ pub mod vec {
     impl<T> FromIterator<T> for Vec<T> {
         #[inline]
         fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Vec<T> {
-            let iter = iter.into_iter();
-            let mut all = Vec::new();
-            // Of an exact number, no part is allocated twice.
-            if let (least, Some(most)) = iter.size_hint()
-                && least == most
-            {
-                all.reserve_exact(least);
-            }
-            all.extend(iter);
-            all
+            iter.into_iter().into_vec()
         }
+    }
+
+    /// How a vector collects the items.
+    trait IntoVec: Iterator {
+        fn into_vec(self) -> Vec<Self::Item>;
+    }
+    impl<I: Iterator> IntoVec for I {
+        #[inline]
+        default fn into_vec(self) -> Vec<I::Item> { collect(self) }
+    }
+    impl<I: InPlace> IntoVec for I {
+        #[inline]
+        fn into_vec(self) -> Vec<I::Item> {
+            let (item, element) = (size_of::<I::Item>(), size_of::<I::Element>());
+            let fits = item != 0 && item <= element && align_of::<I::Item>() == align_of::<I::Element>();
+            if fits { collect_in_place(self) } else { collect(self) }
+        }
+    }
+
+    #[inline]
+    fn collect<I: Iterator>(iter: I) -> Vec<I::Item> {
+        let mut all = Vec::new();
+        // Of an exact number, no part is allocated twice.
+        if let (least, Some(most)) = iter.size_hint()
+            && least == most
+        {
+            all.reserve_exact(least);
+        }
+        all.extend(iter);
+        all
+    }
+
+    /// Collects the items in the memory of the elements of which the iterator makes them. An
+    /// item has the alignment of an element, and at most its size.
+    fn collect_in_place<I: InPlace>(mut iter: I) -> Vec<I::Item> {
+        let source = iter.source();
+        let at = source.buf.as_ptr().cast::<I::Item>();
+        let bytes = source.buf.capacity() * size_of::<I::Element>();
+        let mut len = 0;
+        while let Some(item) = iter.next() {
+            // The iterator has read at least one more element than there are items before.
+            unsafe { at.add(len).write(item) };
+            len += 1;
+        }
+        // The buffer leaves the iterator, which drops the elements that are left.
+        let source = iter.source();
+        let rest = ptr::from_mut(source.as_mut_slice());
+        mem::forget(mem::replace(&mut source.buf, RawVec::new()));
+        (source.start, source.end) = (0, 0);
+        unsafe { ptr::drop_in_place(rest) };
+
+        let (size, align) = (size_of::<I::Item>(), align_of::<I::Item>());
+        let (capacity, mut buf) = (bytes / size, at);
+        if bytes % size != 0 {
+            let used = capacity * size;
+            unsafe {
+                let layout = Layout::from_size_align_unchecked(bytes, align);
+                buf = alloc::realloc(at.cast(), layout, used).cast();
+                if buf.is_null() {
+                    alloc::handle_alloc_error(Layout::from_size_align_unchecked(used, align));
+                }
+            }
+        }
+        let buf = unsafe { RawVec::from_parts(NonNull::new_unchecked(buf), capacity) };
+        Vec { buf, len }
     }
     impl<T> FromIterator<T> for Box<[T]> {
         fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Box<[T]> {
@@ -717,6 +773,11 @@ pub mod vec {
     impl<T> ExactSizeIterator for IntoIter<T> {}
     impl<T> FusedIterator for IntoIter<T> {}
     unsafe impl<T> TrustedLen for IntoIter<T> {}
+    unsafe impl<T> InPlace for IntoIter<T> {
+        type Element = T;
+        #[inline]
+        fn source(&mut self) -> &mut IntoIter<T> { self }
+    }
     impl<T> Drop for IntoIter<T> {
         fn drop(&mut self) {
             unsafe { ptr::drop_in_place(self.as_mut_slice()) };

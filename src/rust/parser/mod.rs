@@ -39,7 +39,7 @@ use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
 use super::macros::{self, FragSpec, MAX_MACRO_DEPTH, MacroDef};
 use super::names;
 use super::span::{CrateText, Edition, Origin, Source, SourceMap, Span};
-use super::token::{Delim, Kw, Token, TokenKind};
+use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
 
 pub use cfg::CfgContext;
 use expand::CallSite;
@@ -158,14 +158,14 @@ impl<'a> ParseEnv<'a> {
     /// Notes the first names of the paths that `tree` imports.
     fn note_imports(&self, tree: &UseTree) {
         match tree {
-            UseTree::Path { prefix, rest } if prefix.is_empty() || prefix == names::ROOT => {
+            UseTree::Path { prefix, rest } if ["", names::ROOT].contains(&&*prefix.text) => {
                 self.note_imports(rest);
             }
             UseTree::Path { prefix: name, .. } | UseTree::Name { name, .. } => {
-                self.note_root(name);
+                self.note_root(&name.text);
             }
             UseTree::Group(list) => list.iter().for_each(|t| self.note_imports(t)),
-            UseTree::Glob(_) => {}
+            UseTree::Glob => {}
         }
     }
 
@@ -255,6 +255,8 @@ pub(crate) struct Parser<'a> {
     pub(crate) blocks: Rc<RefCell<Vec<BlockItems>>>,
     /// The variables of the patterns parsed so far that are not in scope yet.
     pub(crate) bound: Vec<Local>,
+    /// The `macro_rules!` ahead that the scan of a block has parsed, with their starts.
+    rules: Vec<(Mark, Rc<MacroDef>)>,
 }
 
 impl<'a> Parser<'a> {
@@ -263,13 +265,14 @@ impl<'a> Parser<'a> {
             env,
             place,
             stream: 0,
-            cursor: Cursor::new(tokens),
+            cursor: Cursor::of_parser(tokens),
             skip_macros: false,
             no_bare_plus_type: false,
             gen_buf_name: None,
             nesting: 0,
             blocks: Rc::default(),
             bound: Vec::new(),
+            rules: Vec::new(),
         }
     }
 
@@ -456,8 +459,8 @@ impl<'a> Parser<'a> {
         self.at(&TokenKind::ColonColon) || is_segment(&self.cur().kind)
     }
 
-    /// Takes `$crate` and returns the path that it stands for.
-    fn eat_dollar_crate(&mut self) -> Option<Vec<String>> {
+    /// Takes `$crate` and returns the name that it stands for.
+    fn eat_dollar_crate(&mut self) -> Option<String> {
         if !self.at_kw(Kw::DollarCrate) {
             return None;
         }
@@ -465,14 +468,14 @@ impl<'a> Parser<'a> {
         self.advance();
         let contexts = self.env.contexts.borrow();
         Some(match contexts.crate_of(context) {
-            Some(name) if self.env.crate_name != Some(name) => alloc::vec![names::crate_root(name)],
-            _ => alloc::vec!["crate".into()],
+            Some(name) if self.env.crate_name != Some(name) => names::crate_root(name),
+            _ => String::from("crate"),
         })
     }
 
     /// Whether absolute paths and those of imports at `span` start at the root of the crate.
     fn starts_at_root(&self, span: Span) -> bool {
-        self.env.sources.edition(span) == Edition::E2015
+        span.edition() == Edition::E2015
     }
 
     /// Takes the `::` of an absolute path and returns the segment that stands for its root.
@@ -490,13 +493,14 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn parse_simple_path(&mut self) -> Result<(Vec<String>, Span), RustError> {
         let start = self.cur().span;
+        // The path that a substituted type consists of.
+        let is_type = self.eat(&TokenKind::FragOpen(FragGroup::Ty));
         let mut segs = Vec::from_iter(self.eat_path_root());
         let mut end = self.cur().span;
-        if let Some(mut root) = self.eat_dollar_crate() {
-            segs.append(&mut root);
-        } else {
-            segs.push(self.expect_path_seg()?.0);
-        }
+        segs.push(match self.eat_dollar_crate() {
+            Some(root) => root,
+            None => self.expect_path_seg()?.0,
+        });
         while self.at(&TokenKind::ColonColon) && is_segment(&self.peek(1).kind) {
             self.advance();
             let (seg, sp) = self.expect_path_seg()?;
@@ -506,6 +510,9 @@ impl<'a> Parser<'a> {
         if let [root, next, ..] = &segs[..] {
             let has_root = root.is_empty() || root == names::ROOT;
             self.env.note_root(if has_root { next } else { root });
+        }
+        if is_type {
+            self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
         }
         Ok((segs, start.merge(end)))
     }
@@ -540,29 +547,9 @@ impl<'a> Parser<'a> {
                 ),
             ));
         };
-        self.advance();
-        let mut depth = 1usize;
-        let mut inner = Vec::new();
-        while !self.at_eof() {
-            let tok = self.bump();
-            if tok.kind.is_open_delim() == Some(delim) {
-                depth += 1;
-                inner.push(tok);
-            } else if tok.kind.is_close_delim() == Some(delim) {
-                depth -= 1;
-                if depth == 0 {
-                    return Ok((delim, inner, open.span.merge(tok.span)));
-                }
-                inner.push(tok);
-            } else {
-                inner.push(tok);
-            }
-        }
-        Err(RustError::new(
-            Phase::Parse,
-            open.span,
-            "unclosed delimiter",
-        ))
+        let unclosed = || RustError::new(Phase::Parse, open.span, "unclosed delimiter");
+        let inner = self.cursor.eat_group(delim).ok_or_else(unclosed)?.to_vec();
+        Ok((delim, inner, open.span.merge(self.prev_span())))
     }
 
     /// Expands a macro that is defined by rules. The parser finds the ends of the fragments.
@@ -579,16 +566,16 @@ impl<'a> Parser<'a> {
             sub.blocks = Rc::default();
             let is_ok = match frag {
                 FragSpec::Path => sub.parse_type_path_fragment().is_ok(),
-                FragSpec::Expr => sub.parse_expr().is_ok(),
+                FragSpec::Expr | FragSpec::Expr2021 => sub.parse_expr().is_ok(),
                 FragSpec::Ty => sub.parse_type().is_ok(),
                 FragSpec::Pat => sub.parse_pat_elem().is_ok(),
                 FragSpec::PatParam => sub.parse_pat_no_or().is_ok(),
                 FragSpec::Stmt => sub.parse_stmt_fragment().is_ok(),
                 FragSpec::Item => sub.parse_outer_attrs().is_ok() && sub.skip_item().is_ok(),
-                FragSpec::Meta => sub.parse_attr_meta().is_ok(),
+                FragSpec::Meta => sub.skip_attr_body().is_ok(),
                 _ => false,
             };
-            let end = sub.cursor.mark();
+            let end = sub.cursor.end();
             (is_ok && end > Mark::START).then_some(end)
         };
         let site = macros::Site {
@@ -625,6 +612,10 @@ impl<'a> Parser<'a> {
     /// Parse a Rust `TypePath` fragment for `$p:path` macro matchers, including
     /// generic arguments (`Foo<T>`, `Foo::<T>`) and parenthesized trait bounds (`FnMut(A) -> B`).
     fn parse_type_path_fragment(&mut self) -> Result<(), RustError> {
+        if matches!(&self.cur().kind, TokenKind::Ident(name) if name == "_") {
+            let message = "expected identifier, found reserved identifier `_`";
+            return Err(RustError::new(Phase::Parse, self.cur().span, message));
+        }
         let _ = self.eat(&TokenKind::ColonColon);
         let _ = self.expect_path_seg()?;
         loop {

@@ -438,20 +438,107 @@ pub struct ForeignTypeDecl {
     pub name: String,
 }
 
+/// A name and its place.
+#[derive(Debug, Clone)]
+pub struct SpannedName {
+    pub text: String,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub enum UseTree {
     Path {
-        prefix: String,
+        prefix: SpannedName,
         rest: Box<UseTree>,
     },
-    /// The place is that of the path from the start of the innermost group.
     Name {
-        name: String,
+        name: SpannedName,
         alias: Option<String>,
-        span: Span,
     },
-    Glob(Span),
+    Glob,
     Group(Vec<UseTree>),
+}
+
+/// The path of an import. Each name has its place.
+#[derive(Debug, Clone, Default)]
+pub struct UsePath {
+    names: Vec<String>,
+    places: Vec<Span>,
+    /// How many names precede the innermost group that the import is in.
+    outer: usize,
+}
+
+impl UsePath {
+    pub fn new(names: impl IntoIterator<Item = SpannedName>) -> Self {
+        let mut path = UsePath::default();
+        names.into_iter().for_each(|n| path.push(n));
+        path
+    }
+
+    fn push(&mut self, name: SpannedName) {
+        self.names.push(name.text);
+        self.places.push(name.span);
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    pub fn place(&self, index: usize) -> Span {
+        self.places[index]
+    }
+
+    /// The place from the innermost group to the name `index`.
+    pub fn place_up_to(&self, index: usize) -> Span {
+        self.places[self.outer.min(index)].merge(self.places[index])
+    }
+}
+
+/// What an import binds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Binds {
+    /// `use path;`, `use path as name;`
+    Name(String),
+    /// `use path as _;`
+    Unnamed,
+    /// `use path::*;`
+    Glob,
+}
+
+impl UseTree {
+    /// The single imports of the declaration.
+    pub fn imports(&self) -> Vec<(UsePath, Binds)> {
+        let mut found = Vec::new();
+        self.collect(UsePath::default(), &mut found);
+        found
+    }
+
+    fn collect(&self, mut path: UsePath, found: &mut Vec<(UsePath, Binds)>) {
+        match self {
+            UseTree::Path { prefix, rest } => {
+                path.push(prefix.clone());
+                rest.collect(path, found);
+            }
+            UseTree::Group(list) => {
+                path.outer = path.names.len();
+                list.iter().for_each(|t| t.collect(path.clone(), found));
+            }
+            UseTree::Glob => found.push((path, Binds::Glob)),
+            UseTree::Name { name, alias } => {
+                // `use path::{self}` binds the last name of the path.
+                let last = match name.text.as_str() {
+                    "self" => path.names.last().unwrap_or(&name.text),
+                    _ => &name.text,
+                };
+                let binds = match alias.as_deref() {
+                    Some("_") => Binds::Unnamed,
+                    alias => Binds::Name(alias.unwrap_or(last).into()),
+                };
+                path.push(name.clone());
+                found.push((path, binds));
+            }
+        }
+    }
 }
 
 /// The function traits. A closure of one kind is also of those after it.
@@ -676,7 +763,7 @@ impl FnDecl {
             Some(FnParam::Typed { pat, .. }) => {
                 matches!(&pat.kind, PatKind::Ident { name, .. } if name == "self")
             }
-            None => false,
+            Some(FnParam::Variadic { .. }) | None => false,
         }
     }
 
@@ -684,7 +771,7 @@ impl FnDecl {
     pub fn typed_params(&self) -> impl Iterator<Item = &TypeExpr> {
         self.params.iter().filter_map(|p| match p {
             FnParam::Typed { ty, .. } => Some(ty),
-            FnParam::SelfParam { .. } => None,
+            FnParam::SelfParam { .. } | FnParam::Variadic { .. } => None,
         })
     }
 }
@@ -700,6 +787,12 @@ pub enum FnParam {
     Typed {
         pat: Pat,
         ty: TypeExpr,
+        span: Span,
+    },
+    /// `pat: ...`, the variable arguments of a C-variadic function. The body sees them as a
+    /// `VaList`; the signature does not have them.
+    Variadic {
+        pat: Pat,
         span: Span,
     },
 }
@@ -1158,6 +1251,8 @@ pub enum LitPat {
     Byte(u8),
     Str(String),
     ByteStr(Vec<u8>),
+    /// As for expressions.
+    Invalid(String),
 }
 
 #[derive(Debug, Clone)]
@@ -1444,6 +1539,7 @@ impl Expr {
             | ExprKind::StrLit(_)
             | ExprKind::ByteStrLit(_)
             | ExprKind::CStrLit(_)
+            | ExprKind::InvalidLit(_)
             | ExprKind::Path { .. }
             | ExprKind::QualifiedPath(_)
             | ExprKind::Continue { .. }
@@ -1565,6 +1661,8 @@ pub enum ExprKind {
     StrLit(String),
     ByteStrLit(Vec<u8>),
     CStrLit(Vec<u8>),
+    /// A literal with a suffix that no expression has, and what is wrong.
+    InvalidLit(String),
     Path {
         segs: Vec<String>,
         args: PathArgs,

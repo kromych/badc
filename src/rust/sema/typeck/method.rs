@@ -206,13 +206,7 @@ impl Checker<'_> {
             }
             _ => return false,
         };
-        // The end of the call is where its method is written.
-        let end = self.span.end;
-        let name = Span {
-            start: end.saturating_sub(1),
-            end,
-        };
-        self.sema.sources.edition(name) < first
+        self.span.edition() < first
     }
 
     /// The feature that the crate must turn on to use the function, and has not. It can use
@@ -369,7 +363,7 @@ impl Checker<'_> {
         let last = steps[steps.len() - 1];
         let last = self.known(last)?;
         // The target of a raw pointer decides about methods too. The edition 2015 only warns.
-        if self.sema.sources.edition(self.span) > Edition::E2015 {
+        if self.span.edition() > Edition::E2015 {
             let mut target = last;
             while let TyKind::Ptr(_, t) = self.kind(target) {
                 target = self.known(t)?;

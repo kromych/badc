@@ -265,6 +265,8 @@ pub(crate) struct Checker<'a> {
     pub(super) casts: Vec<Cast>,
     /// The types of the operands of assembly.
     pub(super) registers: Vec<(Ty, Span)>,
+    /// The types of the variable arguments of calls.
+    pub(super) variable_args: Vec<(Ty, Span)>,
     pub(super) out: BodyTypes,
 }
 
@@ -315,6 +317,7 @@ impl Sema {
             call: None,
             casts: Vec::new(),
             registers: Vec::new(),
+            variable_args: Vec::new(),
             out: BodyTypes::default(),
         };
         c.run(decl)
@@ -411,8 +414,19 @@ impl Checker<'_> {
         if let Some(Def::Static(id)) = decl.def.map(|d| self.sema.def(d)) {
             self.require_shared(id, ret);
         }
-        for (p, &ty) in decl.params.iter().zip(&params) {
+        let mut types = params.iter();
+        for p in decl.params {
+            if let FnParam::Variadic { pat, .. } = p {
+                let id = self.core_adt("ffi", "VaList")?;
+                let list = self.sema.tys.adt(id, Vec::new());
+                self.param(pat, list)?;
+                break;
+            }
+            let Some(&ty) = types.next() else {
+                break;
+            };
             match p {
+                FnParam::Variadic { .. } => {}
                 FnParam::SelfParam {
                     span,
                     is_mut,
@@ -481,6 +495,7 @@ impl Checker<'_> {
         self.solve()?;
         self.check_casts()?;
         self.check_registers()?;
+        self.check_variable_args()?;
         self.solve()?;
         self.check_sized()?;
         if let Some(o) = self.pending.first().cloned() {

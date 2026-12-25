@@ -40,6 +40,8 @@ pub struct Repr {
     pub last_value: Option<u128>,
     /// The last two arguments of the type are these values.
     pub has_range_arguments: bool,
+    /// A value is passed to a function as its address, as an array of C is.
+    pub is_passed_by_address: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -18,6 +18,15 @@ pub(super) enum PathStyle {
 }
 
 impl Parser<'_> {
+    /// The style of the path of an expression or a pattern that starts here. A substituted path
+    /// is written like that of a type.
+    pub(super) fn path_style(&self) -> PathStyle {
+        match self.cursor.starts(FragGroup::Path) {
+            true => PathStyle::Type,
+            false => PathStyle::Expr,
+        }
+    }
+
     fn at_item_segment(&self) -> bool {
         self.at(&TokenKind::ColonColon) && matches!(self.peek(1).kind, TokenKind::Ident(_))
     }
@@ -41,9 +50,10 @@ impl Parser<'_> {
     pub(super) fn parse_path_args(
         &mut self,
         segs: &mut Vec<String>,
+        style: PathStyle,
     ) -> Result<PathArgs, RustError> {
         let mut parent = Vec::new();
-        let mut own = self.parse_segment_args(PathStyle::Expr)?;
+        let mut own = self.parse_segment_args(style)?;
         while self.at_item_segment() {
             if !parent.is_empty() {
                 let msg = "generic arguments are not allowed on this segment of a path";
@@ -52,7 +62,7 @@ impl Parser<'_> {
             self.advance();
             segs.push(self.expect_ident()?.0);
             parent = core::mem::take(&mut own);
-            own = self.parse_segment_args(PathStyle::Expr)?;
+            own = self.parse_segment_args(style)?;
         }
         Ok(PathArgs::new(parent, own))
     }

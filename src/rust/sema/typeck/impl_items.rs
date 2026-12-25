@@ -68,7 +68,7 @@ fn count(n: usize, noun: &str) -> String {
 /// The place of the parameter `i` in the declaration, or of the result after all of them.
 fn type_span(f: &FnDecl, i: usize) -> Span {
     match (f.params.get(i), &f.ret) {
-        (Some(FnParam::SelfParam { span, .. }), _) => *span,
+        (Some(FnParam::SelfParam { span, .. } | FnParam::Variadic { span, .. }), _) => *span,
         (Some(FnParam::Typed { ty, .. }), _) => ty.span,
         (None, Some(ret)) if i == f.params.len() => ret.span,
         (None, _) => f.span,
@@ -271,8 +271,8 @@ impl Sema {
                 continue;
             }
             // Without parameters, the place where they would be.
-            let end = f.name_span.end as usize;
-            let span = f.generics.first().map_or(Span::new(end, end), |g| match g {
+            let end = f.name_span.end_of(0);
+            let span = f.generics.first().map_or(end, |g| match g {
                 GenericParam::Type(t) => t.span,
                 GenericParam::Const(c) => c.span,
             });

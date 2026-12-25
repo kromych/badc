@@ -14,6 +14,7 @@ use crate::rust::ast::*;
 use crate::rust::cursor::Mark;
 use crate::rust::diag::RustError;
 use crate::rust::macro_names::{MacroKind, MacroRef, ProcMacro, TextScope, Unexpanded};
+use crate::rust::macros::MacroDef;
 use crate::rust::token::{Kw, Token, TokenKind};
 
 /// An invocation in item position.
@@ -29,27 +30,43 @@ struct Call {
 struct Scan<'a> {
     env: &'a ParseEnv<'a>,
     calls: Vec<Call>,
+    /// The `macro_rules!` that the last item defines.
+    defined: Option<Rc<MacroDef>>,
 }
 
 /// Scans the items of the token stream `stream`, which stand at `place`.
 pub(super) fn scan(env: &ParseEnv<'_>, stream: u32, tokens: &[Token], place: Place) {
-    let calls = Vec::new();
-    let mut scan = Scan { env, calls };
+    let mut scan = Scan::new(env);
     scan.stream(stream, tokens, place);
     scan.expand_calls();
 }
 
-/// Scans the items that start at the tokens `starts` of `p`, those of a block.
-pub(super) fn scan_items(p: &Parser<'_>, starts: &[Mark]) {
-    let (env, calls) = (p.env, Vec::new());
-    let mut scan = Scan { env, calls };
+/// Scans the items that start at the tokens `starts` of `p`, those of a block. Returns the
+/// `macro_rules!` among them with their starts.
+pub(super) fn scan_items(p: &Parser<'_>, starts: &[Mark]) -> Vec<(Mark, Rc<MacroDef>)> {
+    let mut scan = Scan::new(p.env);
+    let (mut text, mut rules) = (p.place.text.clone(), Vec::new());
     for &start in starts {
         let tokens = p.cursor.from(start);
         let mut item = p.sub_parser_slice(&tokens);
+        item.place.text = text;
         // The parse reports the error.
         let _ = scan.item(&mut item);
+        rules.extend(scan.defined.take().map(|def| (start, def)));
+        text = item.place.text;
     }
     scan.expand_calls();
+    rules
+}
+
+impl<'a> Scan<'a> {
+    fn new(env: &'a ParseEnv<'a>) -> Self {
+        Self {
+            env,
+            calls: Vec::new(),
+            defined: None,
+        }
+    }
 }
 
 impl Scan<'_> {
@@ -86,6 +103,7 @@ impl Scan<'_> {
             let def = Rc::new(p.parse_macro_rules(&attrs)?);
             if is_enabled {
                 p.place.text.define(Rc::clone(&def));
+                self.defined = Some(Rc::clone(&def));
                 if has_attr(&attrs, "macro_export") {
                     self.env.names.borrow_mut().export(p.place.module, def);
                 }
@@ -239,6 +257,7 @@ impl Scan<'_> {
             };
             let mac = MacroRef::Proc(Rc::new(ProcMacro {
                 krate: String::from(krate),
+                edition: self.env.part.edition,
                 function: function.clone(),
                 kind,
                 helpers: helpers.unwrap_or_default(),

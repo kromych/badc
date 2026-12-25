@@ -64,7 +64,7 @@ impl<'a> Check<'a> {
             }
             false
         });
-        let is_inside = |a: Span, b: Span| a != b && b.start <= a.start && a.end <= b.end;
+        let is_inside = |a: Span, b: Span| a != b && b.start() <= a.start() && a.end() <= b.end();
         let mut found = self.errors.split_off(first);
         for part in parts {
             if !is_inside(part.span, found[0].span) {
@@ -267,6 +267,7 @@ impl Sema {
             match p {
                 FnParam::SelfParam { span, .. } => check.ty(ty, *span),
                 FnParam::Typed { ty: te, .. } => check.written(&info.scope, ty, te),
+                FnParam::Variadic { .. } => {}
             }
         }
         if let Some(te) = &decl.ret {

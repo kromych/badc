@@ -129,17 +129,24 @@ impl Parser<'_> {
         })
     }
 
+    /// Skips the contents of an attribute, which need not suit its name.
+    pub(super) fn skip_attr_body(&mut self) -> Result<(), RustError> {
+        if self.at_kw(Kw::Unsafe) && self.peek(1).kind == TokenKind::LParen {
+            self.cursor.skip(2);
+            self.skip_attr_body()?;
+            return self.expect(&TokenKind::RParen).map(|_| ());
+        }
+        self.parse_simple_path()?;
+        if self.eat(&TokenKind::Eq) {
+            self.parse_expr()?;
+        } else {
+            self.cursor.skip_group();
+        }
+        Ok(())
+    }
+
     fn parse_attr_body(&mut self) -> Result<(Vec<String>, AttrArgs), RustError> {
-        let mut frag_depth = 0usize;
-        while matches!(self.cur().kind, TokenKind::FragOpen(_)) {
-            self.advance();
-            frag_depth += 1;
-        }
         let (path, _) = self.parse_simple_path()?;
-        while frag_depth > 0 && matches!(self.cur().kind, TokenKind::FragClose(_)) {
-            self.advance();
-            frag_depth -= 1;
-        }
         let args = if self.eat(&TokenKind::Eq) {
             match self.cur().kind.clone() {
                 TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
@@ -243,20 +250,6 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_attr_meta(&mut self) -> Result<AttrMeta, RustError> {
-        let mut frag_depth = 0usize;
-        while matches!(self.cur().kind, TokenKind::FragOpen(_)) {
-            self.advance();
-            frag_depth += 1;
-        }
-        let res = self.parse_attr_meta_inner()?;
-        while frag_depth > 0 && matches!(self.cur().kind, TokenKind::FragClose(_)) {
-            self.advance();
-            frag_depth -= 1;
-        }
-        Ok(res)
-    }
-
-    fn parse_attr_meta_inner(&mut self) -> Result<AttrMeta, RustError> {
         if let TokenKind::IntLit { value, .. } = self.cur().kind {
             self.advance();
             return Ok(AttrMeta::Int(value as i64));

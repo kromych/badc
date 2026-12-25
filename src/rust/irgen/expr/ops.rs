@@ -1,6 +1,7 @@
 //! Control flow, aggregate initializers, binary/cast ops, and inline asm lowering.
 
 use super::*;
+use crate::badc_codegen::op::VaArgDesc;
 use crate::rust::irgen::CSig;
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
@@ -1012,6 +1013,44 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             _ => None,
         }
+    }
+
+    /// The variable arguments of the function, as a `VaList` of the type `ty`.
+    pub(crate) fn va_start(&mut self, ty: TypeId) -> IrVal {
+        let list = self.alloc_temp_addr(ty);
+        let has_size = |&&(_, t): &&(LocalId, TypeId)| !self.types().is_zero_sized(t);
+        let last = match self.f.params.iter().rev().find(has_size) {
+            Some(&(id, _)) => self.b.local_addr(self.local_slots[id.0 as usize]),
+            None => self.b.imm(0),
+        };
+        let start = Intrinsic::VaStart as i64;
+        self.b.intrinsic(start, vec![list, last]);
+        IrVal::Addr(list)
+    }
+
+    /// The next value from the `VaList` that `list` points to, which has the type `ty`.
+    pub(crate) fn va_arg(&mut self, list: &HirExpr, ty: TypeId) -> IrVal {
+        let value = self.eval_expr(list);
+        if self.terminated {
+            return IrVal::Void;
+        }
+        let list = self.as_scalar(value, list.ty);
+        let kind = match self.types().is_float(ty) {
+            true => VaArgDesc::FLOAT,
+            false => VaArgDesc::INT,
+        };
+        let desc = VaArgDesc {
+            size: self.types().size_of(ty) as u32,
+            kind,
+            align: 8,
+            by_ref: false,
+            elements: 0,
+            eightbytes: 0,
+        };
+        let desc = self.b.imm(desc.pack());
+        let next = Intrinsic::VaArg as i64;
+        let address = self.b.intrinsic(next, vec![list, desc]);
+        self.load_irval_from_addr(address, ty, false)
     }
 
     /// The address of a register's place in memory, which holds the value of `init`, extended by

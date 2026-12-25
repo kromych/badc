@@ -1,0 +1,131 @@
+== literals with any suffix are tokens
+macro_rules! text { ($($t:tt)*) => { [$(stringify!($t)),*] }; }
+macro_rules! count { ($($t:tt)*) => { 0 $(+ { stringify!($t); 1 })* }; }
+#[cfg(any())]
+fn removed() -> u8 {
+    "text"suffix + 1.5u8 + 'c'long
+}
+fn main() {
+    println!("{:?}", text!(1foo "a"u8 'c'x b'c'y b"d"z r"e"q r#"f"#w c"g"v 1.5f80 0x1i9 0b1f32));
+    println!("{} {}", count!(1f64 2.0f32 0xfu8), count!("a"b "c" d));
+}
+-- prints
+["1foo", "\"a\"u8", "'c'x", "b'c'y", "b\"d\"z", "r\"e\"q", "r#\"f\"#w", "c\"g\"v", "1.5f80", "0x1i9", "0b1f32"]
+3 3
+== a suffix that is no type
+fn main() {
+    let x = 1xyz;
+}
+-- error
+2:13 invalid suffix `xyz` for number literal
+== a suffix of a floating-point number
+fn main() {
+    let x = 1.5u8;
+}
+-- error
+2:13 invalid suffix `u8` for float literal
+== a string with a suffix
+fn main() {
+    let x = "text"u8;
+}
+-- error
+2:13 suffixes on string literals are invalid
+== a character with a suffix
+fn main() {
+    match 'c' {
+        'c'x => {}
+        _ => {}
+    }
+}
+-- error
+3:9 suffixes on char literals are invalid
+== a binary number has no floating-point type
+fn main() {
+    let x = 0b11f32;
+}
+-- error
+2:13 binary float literal is not supported
+== prefixes in the edition 2018 are tokens of their own, edition 2018
+macro_rules! count { ($($t:tt)*) => { 0 $(+ { stringify!($t); 1 })* }; }
+fn main() {
+    println!("{}", count!(x#y));
+    println!("{}", count!(x"y"));
+    println!("{}", count!(x'y'));
+    println!("{}", count!(k#fn));
+    println!("{}", count!(c"y"));
+    println!("{}", count!(cr"y"));
+    println!("{}", count!('x#y));
+    println!("{}", count!('r#a));
+    println!("{}", count!(#"y"#));
+    println!("{}", count!(r#fn b"y" br"y" b'y'));
+}
+-- prints
+3
+2
+2
+3
+2
+2
+3
+3
+3
+4
+== tokens of the edition 2021, edition 2021
+macro_rules! count { ($($t:tt)*) => { 0 $(+ { stringify!($t); 1 })* }; }
+fn main() {
+    println!("{}", count!(c"y" cr"y" cr#"y"#));
+    println!("{}", count!('r#a));
+    println!("{}", count!(#"y"#));
+    println!("{}", count!(#"y"##));
+    println!("{}", count!(###));
+    println!("{}", count!(x # y));
+}
+-- prints
+3
+1
+3
+4
+3
+3
+== a prefix before a string, edition 2021
+macro_rules! skip { ($($t:tt)*) => {}; }
+fn main() {
+    skip!(x"y");
+}
+-- error
+3:11 prefix `x` is unknown
+== a prefix before a character, edition 2021
+macro_rules! skip { ($($t:tt)*) => {}; }
+fn main() {
+    skip!(x'y');
+}
+-- error
+3:11 prefix `x` is unknown
+== a prefix before a number sign, edition 2021
+macro_rules! skip { ($($t:tt)*) => {}; }
+fn main() {
+    skip!(x#y);
+}
+-- error
+3:11 prefix `x` is unknown
+== a prefix of a lifetime, edition 2021
+macro_rules! skip { ($($t:tt)*) => {}; }
+fn main() {
+    skip!('x#y);
+}
+-- error
+3:11 prefix `'x` is unknown
+== a guarded string
+macro_rules! skip { ($($t:tt)*) => {}; }
+fn main() {
+    skip!(#"y"#);
+}
+-- error
+3:11 invalid string literal
+== two number signs
+macro_rules! skip { ($($t:tt)*) => {}; }
+fn main() {
+    skip!(x ## y);
+}
+-- error
+3:13 reserved multi-hash token is forbidden

@@ -58,7 +58,7 @@ impl Sema {
 
     fn position_of(&self, id: AdtId) -> u32 {
         let decl = self.adt_decl(id);
-        decl.map_or(0, |d| d.span.start)
+        decl.map_or(0, |d| d.span.start())
     }
 }
 

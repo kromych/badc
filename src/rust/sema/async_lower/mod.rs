@@ -126,7 +126,7 @@ impl Sema {
             state.is_some_and(|ty| endless.contains(&ty))
         };
         let circle = frames.iter().map(|&(f, _)| &self.completed_hir_fns[f]);
-        let first = circle.filter(is_endless).min_by_key(|hfn| hfn.span.start);
+        let first = circle.filter(is_endless).min_by_key(|hfn| hfn.span.start());
         if let Some(hfn) = first {
             let msg = "recursion in an async fn requires boxing";
             return Err(RustError::new(Phase::Sema, hfn.span, msg));

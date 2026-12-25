@@ -34,3 +34,309 @@ macro_rules! make { ($name:ident, $v:expr) => { macro_rules! $name { () => { $cr
 mod part { pub fn value() -> i32 { 7 } } make!(seven, 1); fn main() { println!("{}", seven!()); }
 -- prints
 8
+== variables that a macro in a pattern binds
+macro_rules! some { ($i:ident) => { Some($i) }; }
+macro_rules! pair { ($a:ident, $b:ident) => { ($a, $b) }; }
+fn main() {
+    let x = vec![1, 2, 3];
+    if let some!(x) = Some(1) {
+        println!("{}", x + 1);
+    }
+    macro_rules! inner { ($i:ident) => { Some($i) }; }
+    let y = String::from("outer");
+    if let inner!(y) = Some(5) {
+        println!("{}", y - 1);
+    }
+    match (3, 4) {
+        pair!(x, y) => println!("{}", x * y),
+    }
+    let some!(y) = Some(6) else { return };
+    let add = |pair!(p, q): (u8, u8)| p + q;
+    println!("{} {} {y}", x.len(), add((1, 2)));
+    while let some!(x) = Some(9) {
+        println!("{x}");
+        break;
+    }
+}
+-- prints
+2
+4
+12
+3 3 6
+9
+== macros whose import follows the call
+macro_rules! second { () => { fn from_second() -> u8 { 2 } }; }
+m!();
+macro_rules! m { () => { fn from_m() -> u8 { 1 } }; }
+use second as m;
+m!();
+macro_rules! private { () => { 3 }; }
+#[macro_export]
+macro_rules! public { () => { 4 }; }
+pub(crate) use private as private_name;
+pub use public as public_name;
+mod inner {
+    pub static PLACE: u8 = 7;
+    pub fn f() -> [i32; 3] {
+        [crate::private_name!(), super::public_name!(), crate::public!()]
+    }
+}
+use std::ptr::{self};
+fn main() {
+    println!("{} {} {:?}", from_second(), from_m(), inner::f());
+    println!("{}", unsafe { *ptr::addr_of!(inner::PLACE) });
+    text!();
+    macro_rules! message { () => { println!("text") }; }
+    use message as text;
+    module::hello!();
+    mod module {
+        macro_rules! hello { () => { println!("hello") }; }
+        pub(crate) use hello;
+    }
+    {
+        macro_rules! k { () => { println!("k") }; }
+        use k as l;
+        fn g() {
+            l!();
+        }
+        g();
+    }
+}
+-- prints
+2 1 [3, 4, 4]
+7
+text
+hello
+k
+== a path of `super` starts at the module around a function
+macro_rules! name { () => { "outside" }; }
+pub(crate) use name;
+const HERE: &str = "root";
+fn main() {
+    const HERE: &str = "function";
+    mod inner {
+        pub const HERE: &str = "inner";
+        pub fn f() -> [&'static str; 3] {
+            [super::name!(), super::HERE, self::HERE]
+        }
+        pub mod deep {
+            pub fn g() -> [&'static str; 2] {
+                [super::super::name!(), super::super::HERE]
+            }
+        }
+    }
+    println!("{:?} {:?} {HERE}", inner::f(), inner::deep::g());
+}
+-- prints
+["outside", "root", "inner"] ["outside", "root"] function
+== the rules of a macro see a forwarded fragment as a unit
+macro_rules! kind {
+    (3) => { "3" };
+    (a) => { "a" };
+    ('x') => { "'x'" };
+    (true) => { "true" };
+    ('l) => { "'l" };
+    (u8) => { "u8" };
+    ((1)) => { "(1)" };
+    ({}) => { "{}" };
+    (pub) => { "pub" };
+    ($l:literal) => { "literal" };
+    ($i:ident) => { "ident" };
+    ($l:lifetime) => { "lifetime" };
+    ($e:expr) => { "expr" };
+    ($b:block) => { "block" };
+    ($t:ty) => { "ty" };
+    ($($t:tt)*) => { concat!("tokens", $(" ", stringify!($t)),*) };
+}
+macro_rules! expr { ($e:expr) => { kind!($e) }; }
+macro_rules! lit { ($e:literal) => { kind!($e) }; }
+macro_rules! ident { ($e:ident) => { kind!($e) }; }
+macro_rules! tt { ($e:tt) => { kind!($e) }; }
+macro_rules! life { ($e:lifetime) => { kind!($e) }; }
+macro_rules! ty { ($e:ty) => { kind!($e) }; }
+macro_rules! path { ($e:path) => { kind!($e) }; }
+macro_rules! pat { ($e:pat) => { kind!($e) }; }
+macro_rules! block { ($e:block) => { kind!($e) }; }
+macro_rules! vis { ($e:vis) => { kind!($e) }; }
+macro_rules! stmt { ($e:stmt) => { kind!($e) }; }
+macro_rules! item { ($e:item) => { kind!($e) }; }
+macro_rules! meta { ($e:meta) => { kind!($e) }; }
+macro_rules! two { ($e:expr, $f:expr) => { kind!($e + $f) }; }
+macro_rules! neg { ($e:literal) => { kind!(- $e) }; }
+macro_rules! twice { ($e:expr) => { expr!($e) }; }
+macro_rules! count { () => { 0 }; ($t:tt $($r:tt)*) => { 1 + count!($($r)*) }; }
+macro_rules! n { ($e:expr, $t:ty, $i:ident, $l:lifetime, $p:path, $v:vis, $b:block, $k:literal) => { count!($e $t $i $l $p $v $b $k) }; }
+fn main() {
+    println!("expr {} {} {} {} {}", expr!(3), expr!(a), expr!('x'), expr!(true), expr!((1)));
+    println!("lit {} {} {} {}", lit!(3), lit!('x'), lit!(true), lit!(-3));
+    println!("ident {} {}", ident!(a), ident!(u8));
+    println!("tt {} {} {} {} {}", tt!(3), tt!(a), tt!((1)), tt!({}), tt!(pub));
+    println!("life {}", life!('l));
+    println!("ty {} {} {}", ty!(u8), ty!((u8)), ty!(a));
+    println!("path {} {}", path!(a), path!(a::b));
+    println!("pat {} {}", pat!(3), pat!(a));
+    println!("block {}", block!({}));
+    println!("vis {}", vis!(pub));
+    println!("item {}", item!(struct S;));
+    println!("meta {}", meta!(a));
+    println!("two {} neg {} twice {}", two!(1, 2), neg!(3), twice!(3));
+    println!("{} {}", n!(1 + 2, Vec<u8>, a, 'a, a::b, pub(crate), { 1; 2 }, -1), n!(1, u8, a, 'a, a, , {}, 1));
+}
+-- prints
+expr literal expr literal literal expr
+lit literal literal literal literal
+ident a u8
+tt 3 a (1) {} pub
+life 'l
+ty ty ty ty
+path expr expr
+pat tokens 3 tokens a
+block expr
+vis tokens pub
+item tokens struct S;
+meta tokens a
+two expr neg literal twice literal
+8 8
+== a literal is a unit with its sign
+macro_rules! abs { ($l:literal) => { $l.abs() }; }
+macro_rules! pow { ($e:literal, $n:literal) => { $e.pow($n) }; }
+macro_rules! neg { ($l:literal) => { -$l }; }
+macro_rules! matches_it { ($l:literal, $x:expr) => { match $x { $l => "yes", _ => "no" } }; }
+fn main() {
+    println!("{} {}", abs!(-3i32), pow!(-3i32, 2));
+    println!("{} {}", neg!(-3i32), neg!(4i32));
+    println!("{} {}", matches_it!(-3, -3), matches_it!(3, -3));
+}
+-- prints
+3 9
+3 -4
+yes no
+== a fragment in the rules of a macro matches nothing
+macro_rules! define {
+    ($l:literal) => { macro_rules! m { ($l) => { "literal" }; } };
+}
+define!(3);
+fn main() {
+    println!("{}", m!(3));
+}
+-- error
+6:23 no rules expected `3`
+== the fragment `pat` ends before `|` in the edition 2018, edition 2018
+macro_rules! count {
+    ($p:pat) => { 1 };
+    ($($p:pat)|+) => { 0 $(+ { let _ = |x: u8| match x { $p => 1, _ => 0 }; 1 })+ };
+}
+macro_rules! param { ($p:pat_param) => { 1 }; ($($t:tt)*) => { 0 }; }
+macro_rules! expr { ($e:expr) => { 1 }; ($($t:tt)*) => { 0 }; }
+fn main() {
+    println!("{} {} {}", count!(1), count!(1 | 2), count!(1 | 2 | 3));
+    println!("{} {}", param!(1), param!(1 | 2));
+    println!("{} {} {}", expr!(_), expr!(const { 1 }), expr!((_, 1)));
+}
+-- prints
+1 2 3
+1 0
+0 0 1
+== the fragment `pat` has alternatives since the edition 2021, edition 2021
+macro_rules! pat { ($p:pat) => { 1 }; ($($t:tt)*) => { 0 }; }
+macro_rules! param { ($p:pat_param) => { 1 }; ($($t:tt)*) => { 0 }; }
+macro_rules! expr { ($e:expr) => { 1 }; ($($t:tt)*) => { 0 }; }
+fn main() {
+    println!("{} {} {}", pat!(1), pat!(1 | 2), param!(1 | 2));
+    println!("{} {}", expr!(_), expr!(const { 1 }));
+}
+-- prints
+1 1 0
+0 0
+== the fragment `expr` is every expression since the edition 2024
+macro_rules! expr { ($e:expr) => { 1 }; ($($t:tt)*) => { 0 }; }
+macro_rules! older { ($e:expr_2021) => { 1 }; ($($t:tt)*) => { 0 }; }
+fn main() {
+    println!("{} {}", expr!(_), expr!(const { 1 }));
+    println!("{} {} {}", older!(_), older!(const { 1 }), older!(1 + 1));
+}
+-- prints
+1 1
+0 0 1
+== fragments start other fragments
+macro_rules! item { ($i:item) => { $i }; }
+macro_rules! with_vis { ($v:vis $n:ident) => { item! { $v struct $n(pub u8); } }; }
+with_vis!(pub First);
+with_vis!(Second);
+macro_rules! stmt { ($s:stmt) => { $s }; }
+macro_rules! ty { ($t:ty) => { <$t>::default() }; }
+macro_rules! path_as_type { ($p:path) => { ty!($p) }; }
+macro_rules! pat { ($p:pat => $e:expr) => { match Some(3) { $p => $e, _ => 0 } }; }
+macro_rules! lit_in_pat { ($l:literal) => { pat!(Some($l) => 1) }; }
+macro_rules! whole { ($e:expr) => { pat!($e => 1) }; }
+macro_rules! more { ($e:expr) => { twice!($e + 1) }; }
+macro_rules! twice { ($e:expr) => { $e * 2 }; }
+macro_rules! attr { ($m:meta, $n:ident) => { attrs! { #[$m] struct $n; } }; }
+macro_rules! attrs { ($(#[$m:meta])* struct $n:ident;) => { $(#[$m])* struct $n; }; }
+attr!(derive(Debug, Default), Third);
+macro_rules! bodies { ($b:block) => { { fn f() -> u8 $b if true $b else { 0 } } }; }
+macro_rules! consts { ($l:literal $e:expr) => { [size_of::<[u8; $l]>(), size_of::<Array<$l>>(), size_of::<Array<{ $e }>>()] }; }
+struct Array<const N: usize>(#[allow(dead_code)] [u8; N]);
+fn main() {
+    println!("{} {}", First(1).0, Second(2).0);
+    stmt!(let x = 5);
+    stmt!(println!("{}", x));
+    println!("{:?} {:?}", path_as_type!(Vec<u8>), path_as_type!(std::string::String));
+    println!("{} {}", lit_in_pat!(3), lit_in_pat!(4));
+    println!("{} {}", more!(1), more!(2 * 3));
+    println!("{:?} {}", Third::default(), bodies!({ 7 }));
+    println!("{:?}", consts!(3 1 + 4));
+}
+-- prints
+1 2
+5
+[] ""
+1 0
+4 14
+Third 7
+[3, 3, 5]
+== a path has its arguments like a type
+#[derive(Debug)]
+struct Pair<T>(T, T);
+#[derive(Debug)]
+struct Unit<T>(T);
+macro_rules! make { ($p:path, $q:path) => { ($p(1, 2), $q(3)) }; }
+macro_rules! open { ($p:path, $q:path, $v:expr) => { { let ($p(a, b), $q(c)) = $v; a + b + c } }; }
+macro_rules! call { ($p:path, $m:ident) => { <$p>::$m() }; }
+macro_rules! run { ($p:path) => { $p!("text {}", 1); }; }
+trait Name { fn name(&self) -> String; }
+macro_rules! name { ($t:path, $p:path, $s:literal) => { impl $t for $p { fn name(&self) -> String { $s.into() } } }; }
+name!(Name, Pair<u8>, "pair");
+name!(crate::Name, Unit<i32>, "unit");
+fn main() {
+    let v = make!(Pair<u8>, Unit<i32>);
+    println!("{v:?} {} {}", v.0.name(), v.1.name());
+    println!("{}", open!(Pair<u8>, Unit<_>, make!(Pair<u8>, Unit<u8>)));
+    println!("{:?}", call!(Vec<u8>, new));
+    run!(std::println);
+}
+-- prints
+(Pair(1, 2), Unit(3)) pair unit
+6
+[]
+text 1
+== a type that is a path is a path in imports and attributes
+mod m {
+    #[derive(Debug, PartialEq)]
+    pub enum E { A, B }
+}
+macro_rules! variants { ($t:ty) => { { use $t::*; [A, B] } }; }
+macro_rules! variant { ($t:ty, $n:ident) => { { use $t::{self as T, $n}; ($n, T::A) } }; }
+macro_rules! derive { ($($d:ty),*; $n:ident) => { #[derive($($d),*)] struct $n(u8); }; }
+derive!(Clone, std::fmt::Debug; S);
+macro_rules! as_trait { ($t:ty, $tr:ty) => { <$t as $tr>::default() }; }
+use m::E;
+fn main() {
+    println!("{:?} {:?}", variants!(m::E), variants!(E));
+    println!("{:?}", variant!(m::E, B));
+    println!("{:?}", S(as_trait!(u8, Default)).clone());
+}
+-- prints
+[A, B] [A, B]
+(B, A)
+S(0)

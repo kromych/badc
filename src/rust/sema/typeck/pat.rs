@@ -421,6 +421,7 @@ impl Checker<'_> {
     fn lit_pat(&mut self, key: Key, lit: &LitPat, ty: Ty, mode: Option<bool>) -> Res<()> {
         let u8_ty = self.sema.tys.int(IntKind::U8);
         let own = match lit {
+            LitPat::Invalid(reason) => return self.err(reason.clone()),
             LitPat::Str(_) => {
                 let str_ty = self.sema.tys.str;
                 // The literal is a reference, but it matches the string of a smart pointer.

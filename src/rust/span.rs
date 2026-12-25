@@ -12,22 +12,71 @@ use super::LibrarySources;
 use super::diag::{Phase, RustError};
 use super::token::{Token, TokenKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
+/// The place of some code, and the edition of that code. What a macro makes is at the place of
+/// the invocation and has the edition of the macro.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub struct Span {
-    pub start: u32,
-    pub end: u32,
+    start: u32,
+    /// The length, and the edition in the bits from `EDITION_SHIFT` on.
+    rest: u32,
 }
 
-impl Span {
-    pub const DUMMY: Span = Span { start: 0, end: 0 };
+impl core::fmt::Debug for Span {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}..{}", self.start(), self.end())
+    }
+}
 
+const EDITION_SHIFT: u32 = 30;
+const MAX_LEN: u32 = (1 << EDITION_SHIFT) - 1;
+
+impl Span {
+    pub const DUMMY: Span = Span { start: 0, rest: 0 };
+
+    /// A place of code in the latest edition.
     pub fn new(start: usize, end: usize) -> Self {
+        let start = start.min(u32::MAX as usize) as u32;
+        let end = end.min(u32::MAX as usize) as u32;
+        Self::DUMMY.with(start, end)
+    }
+
+    /// The place from `start` to `end`, with the edition of `self`.
+    fn with(self, start: u32, end: u32) -> Self {
+        let edition = self.rest & !MAX_LEN;
+        let len = end.saturating_sub(start).min(MAX_LEN);
         Self {
-            start: start.min(u32::MAX as usize) as u32,
-            end: end.min(u32::MAX as usize) as u32,
+            start,
+            rest: edition | len,
         }
     }
 
+    pub fn start(self) -> u32 {
+        self.start
+    }
+
+    pub fn end(self) -> u32 {
+        self.start + (self.rest & MAX_LEN)
+    }
+
+    /// The number of bytes.
+    pub fn size(self) -> usize {
+        (self.rest & MAX_LEN) as usize
+    }
+
+    pub fn edition(self) -> Edition {
+        Edition::ALL[3 - (self.rest >> EDITION_SHIFT) as usize]
+    }
+
+    /// The same place of code in `edition`.
+    pub fn in_edition(self, edition: Edition) -> Self {
+        let number = Edition::ALL.len() as u32 - 1 - edition as u32;
+        Self {
+            rest: self.rest & MAX_LEN | number << EDITION_SHIFT,
+            ..self
+        }
+    }
+
+    /// The places of both, with the edition of the first.
     pub fn merge(self, other: Span) -> Span {
         if self == Span::DUMMY {
             return other;
@@ -35,27 +84,25 @@ impl Span {
         if other == Span::DUMMY {
             return self;
         }
-        Span {
-            start: self.start.min(other.start),
-            end: self.end.max(other.end),
-        }
+        self.with(self.start().min(other.start()), self.end().max(other.end()))
     }
 
     /// The last `len` bytes.
     pub fn end_of(self, len: usize) -> Span {
-        let start = self.end.saturating_sub(len as u32);
-        Span {
-            start: start.max(self.start),
-            ..self
-        }
+        let start = self.end().saturating_sub(len as u32);
+        self.with(start.max(self.start()), self.end())
     }
 
-    /// The span of an offset pair in a text that starts at `base`.
-    pub(super) fn shifted(self, base: u32) -> Span {
-        Span {
-            start: self.start + base,
-            end: self.end + base,
-        }
+    /// The place of the part from `start` to `end`, both counted from the start of this one.
+    pub fn part(self, start: usize, end: usize) -> Span {
+        let start = self.start() + start as u32;
+        self.with(start, start.max(self.start() + end as u32))
+    }
+
+    /// The place in `source` of a pair of offsets in its text.
+    pub(super) fn placed(self, source: &Source) -> Span {
+        let (start, end) = (self.start() + source.start, self.end() + source.start);
+        self.with(start, end).in_edition(source.edition)
     }
 }
 
@@ -331,22 +378,17 @@ impl SourceMap {
     /// The part of the compilation that has `span`; what the compiler makes counts as the
     /// compiled crate.
     pub fn origin(&self, span: Span) -> Origin {
-        self.find(span.start).map_or(Origin::Own, |(_, s)| s.origin)
-    }
-
-    /// The edition of the text that has `span`.
-    pub fn edition(&self, span: Span) -> Edition {
-        let found = self.find(span.start);
-        found.map_or(Edition::default(), |(_, s)| s.edition)
+        let found = self.find(span.start());
+        found.map_or(Origin::Own, |(_, s)| s.origin)
     }
 
     /// The place of `part`, which starts at the byte `offset` of the value of the string literal
     /// at `span`; `span` if an escape sequence comes before it.
     pub fn in_literal(&self, span: Span, offset: usize, part: &str) -> Span {
-        let Some((_, source)) = self.find(span.start) else {
+        let Some((_, source)) = self.find(span.start()) else {
             return span;
         };
-        let at = (span.start - source.start) as usize;
+        let at = (span.start() - source.start) as usize;
         let literal = source.text.get(at..).unwrap_or_default();
         let is_open = |c: char| matches!(c, 'r' | '#');
         let quote = literal.find(|c| !is_open(c)).unwrap_or(0);
@@ -357,18 +399,15 @@ impl SourceMap {
         {
             return span;
         }
-        Span {
-            start: span.start + start as u32,
-            end: span.start + end as u32,
-        }
+        span.part(start, end)
     }
 
     /// The place of the name before a list of generic arguments with the first one at `first`.
     pub fn name_of_args(&self, first: Span) -> Span {
-        let Some((_, source)) = self.find(first.start) else {
+        let Some((_, source)) = self.find(first.start()) else {
             return first;
         };
-        let text = &source.text[..(first.start - source.start) as usize];
+        let text = &source.text[..(first.start() - source.start) as usize];
         let text = text.trim_end().trim_end_matches('<').trim_end();
         let text = text.trim_end_matches("::").trim_end();
         let is_part = |c: char| c.is_alphanumeric() || c == '_';
@@ -376,21 +415,19 @@ impl SourceMap {
         if start == text.len() {
             return first;
         }
-        Span {
-            start: source.start + start as u32,
-            end: source.start + text.len() as u32,
-        }
+        let place = |offset: usize| source.start + offset as u32;
+        first.with(place(start), place(text.len()))
     }
 
     /// The place of the segment `index` of the path at `span`, or `span` if the path is not
     /// written there as a whole.
     // TODO: keep the places of segments in the syntax tree.
     pub fn segment(&self, span: Span, index: usize) -> Span {
-        let Some((_, source)) = self.find(span.start) else {
+        let Some((_, source)) = self.find(span.start()) else {
             return span;
         };
         let at = |pos: u32| (pos - source.start) as usize;
-        let Some(text) = source.text.get(at(span.start)..at(span.end)) else {
+        let Some(text) = source.text.get(at(span.start())..at(span.end())) else {
             return span;
         };
         let (mut depth, mut seen, mut start) = (0u32, 0, 0);
@@ -412,24 +449,22 @@ impl SourceMap {
         if seen < index || len == 0 {
             return span;
         }
-        let start = span.end - segment.len() as u32;
-        Span {
-            start,
-            end: start + len as u32,
-        }
+        let start = (span.end() - span.start()) as usize - segment.len();
+        span.part(start, start + len)
     }
 
     /// The text of `span`, and the line and column that `core::panic::Location` reports.
     pub fn location(&self, span: Span) -> Option<(Rc<Source>, u32, u32)> {
-        let (_, source) = self.find(span.start)?;
-        let (line, column) = (source.line_of(span.start), source.display_col(span.start));
+        let (_, source) = self.find(span.start())?;
+        let start = span.start();
+        let (line, column) = (source.line_of(start), source.display_col(start));
         Some((source, line, column))
     }
 
     /// `name:line:column` of the start of `span`.
     pub fn place(&self, span: Span) -> Option<String> {
-        let (_, source) = self.find(span.start)?;
-        let at = source.line_col(span.start);
+        let (_, source) = self.find(span.start())?;
+        let at = source.line_col(span.start());
         Some(alloc::format!("{}:{}:{}", source.name, at.line, at.col))
     }
 }
@@ -465,6 +500,6 @@ mod tests {
     }
 
     fn a_span(start: u32) -> Span {
-        Span { start, end: start }
+        Span::new(start as usize, start as usize)
     }
 }

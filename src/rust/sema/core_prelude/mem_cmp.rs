@@ -1811,6 +1811,9 @@ pub mod intrinsics {
     /// Whether the primary crate checks the overflow of integers.
     #[rustc_intrinsic]
     pub const fn overflow_checks() -> bool;
+    /// Takes the next argument from the list.
+    #[rustc_intrinsic]
+    pub unsafe fn va_arg<T: crate::ffi::VaArgSafe>(ap: &mut crate::ffi::VaList<'_>) -> T;
     #[inline]
     pub const fn likely(b: bool) -> bool { b }
     #[inline]

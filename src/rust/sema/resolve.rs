@@ -130,6 +130,7 @@ pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> Repr {
                 repr.first_value = first_int(items).map(|n| n as u128);
             }
             ("badc_range_arguments", _) => repr.has_range_arguments = true,
+            ("badc_pass_by_address", _) => repr.is_passed_by_address = true,
             ("rustc_layout_scalar_valid_range_end", AttrArgs::List(items)) => {
                 repr.last_value = first_int(items).map(|n| n as u128);
             }

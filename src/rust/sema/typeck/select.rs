@@ -31,6 +31,7 @@ pub(crate) struct Lang {
     pub copy: Option<TraitId>,
     pub clone: Option<TraitId>,
     pub future: Option<TraitId>,
+    pub into_iterator: Option<TraitId>,
     pub deref: Option<TraitId>,
     pub deref_pure: Option<TraitId>,
     pub drop: Option<TraitId>,
@@ -130,6 +131,7 @@ impl Lang {
             copy: get("marker", "Copy"),
             clone: get("clone", "Clone"),
             future: get("future", "Future"),
+            into_iterator: get("iter", "IntoIterator"),
             deref: get("ops", "Deref"),
             deref_pure: get("ops", "DerefPure"),
             drop: get("ops", "Drop"),
@@ -329,9 +331,11 @@ impl<'a> Cx<'a> {
             return Rc::clone(b);
         }
         let mut out = match self.kind(ty) {
-            TyKind::Proj(t, _, _) if t == FN_ONCE => Vec::new(),
             TyKind::Proj(t, n, args) => {
-                let declared = self.sema.assoc_bounds(t, n).unwrap_or_default();
+                let declared = match t {
+                    FN_ONCE => Default::default(),
+                    _ => self.sema.assoc_bounds(t, n).unwrap_or_default(),
+                };
                 let declared = declared.iter();
                 let mut out: Vec<Pred> = declared
                     .map(|p| p.subst(&mut self.sema.tys, &args))
@@ -410,7 +414,13 @@ impl<'a> Cx<'a> {
 
     /// The bounds in scope and those of `ty` itself.
     pub(super) fn bounds_for(&mut self, ty: Ty) -> Vec<Pred> {
-        let own = self.bounds_of(ty);
+        let mut bounds = self.scope_bounds(ty);
+        bounds.extend(self.bounds_of(ty).iter().cloned());
+        bounds
+    }
+
+    /// The bounds in scope that can be about `ty`.
+    fn scope_bounds(&mut self, ty: Ty) -> Vec<Pred> {
         let ty = self.shallow(ty);
         let env = Rc::clone(&self.env);
         let mut out: Vec<Pred> = Vec::new();
@@ -420,8 +430,43 @@ impl<'a> Cx<'a> {
                 out.push(p.clone());
             }
         }
-        out.extend(own.iter().cloned());
         out
+    }
+
+    /// The bound among `bounds` that makes `tr` hold, if one can.
+    fn select_bound(&mut self, bounds: &[Pred], tr: &TraitRef) -> Option<Answer<Selection>> {
+        // Bounds are equal if they are after the normalization of their arguments.
+        let mut found: Vec<TraitRef> = Vec::new();
+        for p in bounds {
+            let Pred::Trait(b) = p else { continue };
+            if b.trait_id != tr.trait_id {
+                continue;
+            }
+            let args = self.probe(|s| {
+                let args = s.normalized_bound(b);
+                let fits = s.infer.unify_args(&mut s.sema.tys, &args, &tr.args);
+                fits.then_some(args)
+            });
+            let Some(args) = args else { continue };
+            let mut b = b.clone();
+            if !self.sema.tys.args_have(&args, HAS_VAR) {
+                b.args = args.into();
+            }
+            if !found.contains(&b) {
+                found.push(b);
+            }
+        }
+        let args = self.infer.resolve_args(&mut self.sema.tys, &tr.args);
+        let exact = found.iter().position(|b| b.args[..] == args[..]);
+        match exact {
+            None if found.is_empty() => None,
+            None if found.len() > 1 && self.sema.tys.args_have(&args, HAS_VAR) => {
+                Some(Answer::Maybe)
+            }
+            at => Some(Answer::Yes(Selection::Bound(
+                found.swap_remove(at.unwrap_or(0)),
+            ))),
+        }
     }
 
     /// Finds what makes `tr` hold. The variables of `tr` are not bound yet.
@@ -433,28 +478,11 @@ impl<'a> Cx<'a> {
         if self.is_var(self_ty) {
             return Answer::Maybe;
         }
-        let mut found: Vec<TraitRef> = Vec::new();
-        for p in self.bounds_for(self_ty) {
-            if let Pred::Trait(b) = p
-                && b.trait_id == tr.trait_id
-                && !found.contains(&b)
-                && self.probe(|s| s.bound_matches(&b, tr))
-            {
-                found.push(b);
-            }
-        }
-        match found.len() {
-            0 => {}
-            1 => return Answer::Yes(Selection::Bound(found.remove(0))),
-            _ => {
-                let args = self.infer.resolve_args(&mut self.sema.tys, &tr.args);
-                if let Some(b) = found.iter().find(|b| b.args[..] == args[..]) {
-                    return Answer::Yes(Selection::Bound(b.clone()));
-                }
-                return match self.sema.tys.args_have(&args, HAS_VAR) {
-                    true => Answer::Maybe,
-                    false => Answer::Yes(Selection::Bound(found.remove(0))),
-                };
+        // Those in scope come before those that the type itself has.
+        let (scope, own) = (self.scope_bounds(self_ty), self.bounds_of(self_ty));
+        for bounds in [&scope[..], &own[..]] {
+            if let Some(answer) = self.select_bound(bounds, tr) {
+                return answer;
             }
         }
         if let Some(nested) = self.builtin_impl(tr, self_ty) {
@@ -634,11 +662,11 @@ impl<'a> Cx<'a> {
         self.sema.tys.args_have(&args, HAS_VAR)
     }
 
-    /// Whether the bound `b`, whose arguments can be projections, can be `tr`.
-    fn bound_matches(&mut self, b: &TraitRef, tr: &TraitRef) -> bool {
+    /// The arguments of a bound, of which all but the type itself can be projections.
+    fn normalized_bound(&mut self, b: &TraitRef) -> Vec<Arg> {
         let mut args = alloc::vec![b.args[0]];
         args.extend(self.normalize_args(&b.args[1..]));
-        self.infer.unify_args(&mut self.sema.tys, &args, &tr.args)
+        args
     }
 
     fn unify_trait(&mut self, a: &TraitRef, b: &TraitRef) -> bool {
@@ -937,12 +965,20 @@ impl<'a> Cx<'a> {
                         self.probe(|s| s.infer.unify_list(&mut s.sema.tys, &f.params, ps))
                     });
                     if fits {
-                        let c = Callable {
+                        // The bound of an async function type only says what the output does.
+                        let is_own = matches!(
+                            self.sema.tys.kind(f.ret),
+                            TyKind::Proj(FN_ONCE, _, args) if args[0] == Arg::Ty(f.callee)
+                        );
+                        let ret = match is_own {
+                            true => f.ret,
+                            false => self.normalize_at(f.ret, depth + 1),
+                        };
+                        return Answer::Yes(Callable {
                             kind: f.kind,
                             params: f.params,
-                            ret: self.normalize(f.ret),
-                        };
-                        return Answer::Yes(c);
+                            ret,
+                        });
                     }
                 }
                 match kind {
@@ -1160,22 +1196,26 @@ impl<'a> Cx<'a> {
                 Answer::No => Projected::No,
             };
         }
-        let mut found: Vec<(Ty, Ty)> = Vec::new();
-        for p in self.bounds_for(self_ty) {
-            if let Pred::Proj(q, ty) = p
-                && matches!(self.sema.tys.kind(q), TyKind::Proj(t, n, _) if (*t, *n) == (trait_id, name))
-                && !found.contains(&(q, ty))
-                && self.probe(|s| s.unify(q, proj))
-            {
-                found.push((q, ty));
+        let (scope, own) = (self.scope_bounds(self_ty), self.bounds_of(self_ty));
+        for bounds in [&scope[..], &own[..]] {
+            let mut found: Vec<(Ty, Ty)> = Vec::new();
+            for p in bounds {
+                if let &Pred::Proj(q, ty) = p
+                    && matches!(self.sema.tys.kind(q), TyKind::Proj(t, n, _) if (*t, *n) == (trait_id, name))
+                    && !found.contains(&(q, ty))
+                    && self.probe(|s| s.unify(q, proj))
+                {
+                    found.push((q, ty));
+                }
             }
-        }
-        if let [(q, ty)] = found[..] {
-            self.unify(q, proj);
-            return Projected::Ty(self.normalize_at(ty, depth + 1));
-        }
-        if !found.is_empty() {
-            return Projected::Maybe;
+            match found[..] {
+                [] => {}
+                [(q, ty)] => {
+                    self.unify(q, proj);
+                    return Projected::Ty(self.normalize_at(ty, depth + 1));
+                }
+                _ => return Projected::Maybe,
+            }
         }
         let Ok(info) = self.sema.trait_info(trait_id) else {
             return Projected::No;

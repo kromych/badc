@@ -201,7 +201,7 @@ impl Lowerer<'_> {
                 }
                 return self.aggregate(ty, 0, fields, span);
             }
-            ExprKind::Try(x) => return self.try_expr(x, span),
+            ExprKind::Try(x) => return self.try_expr(x, ty, span),
             ExprKind::Yeet(value) => return self.yeet(value.as_deref(), span),
             ExprKind::TryBlock(t) => {
                 let id = self.sema.fresh_label_id();
@@ -813,7 +813,7 @@ impl Lowerer<'_> {
     }
 
     /// `x?`.
-    fn try_expr(&mut self, x: &Expr, span: Span) -> Res<HirExpr> {
+    fn try_expr(&mut self, x: &Expr, whole: TypeId, span: Span) -> Res<HirExpr> {
         let v = self.expr(x)?;
         let from = v.ty;
         let (exit, to) = self.failure_target();
@@ -856,12 +856,13 @@ impl Lowerer<'_> {
             body,
             span,
         };
+        let found = self.coerce(local(id, ty, span), whole)?;
         let kind = HirExprKind::Match(Box::new(HirMatch {
             scrutinee: Box::new(v),
-            arms: alloc::vec![of(good, local(id, ty, span)), of(bad, fail(exit, value))],
+            arms: alloc::vec![of(good, found), of(bad, fail(exit, value))],
             drop_before_else: false,
         }));
-        Ok(hir(kind, ty, span))
+        Ok(hir(kind, whole, span))
     }
 
     /// The label of the innermost `try` block, if there is one, and the type of its value or that

@@ -669,12 +669,12 @@ impl Sema {
 
     pub(crate) fn resolve_extern_crate(&self, mod_id: usize, name: &str) -> Option<usize> {
         let root = self.modules[mod_id].crate_root;
-        if let Some(deps) = self.crate_root_deps.get(&root)
-            && let Some(&target) = deps.get(name)
-        {
-            return Some(target);
-        }
-        self.extern_crates.get(name).copied()
+        let names = self.extern_names.get(&root);
+        let known = names.and_then(|names| names.roots.get(name));
+        // The library has this one.
+        let is_complete = names.is_some_and(|names| names.is_complete) && name != "proc_macro";
+        let any = || self.extern_crates.get(name).filter(|_| !is_complete);
+        known.or_else(any).copied()
     }
 
     pub(crate) fn resolve_module_path(&self, segs: &[String], from_mod: usize) -> Option<usize> {

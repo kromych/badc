@@ -14,6 +14,7 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::Context;
 use crate::rust::macro_names::{MacroKind, MacroRef, ProcMacro, TextScope};
 use crate::rust::macros::Input;
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{Delim, Token, TokenKind};
 
@@ -98,7 +99,7 @@ impl<'a> Parser<'a> {
 
     pub(super) fn find_macro(&self, call: &MacroCall) -> Result<MacroRef, RustError> {
         let found = self.env.called_macro(call, &self.place);
-        let what = || format!("macro `{}`", call.path.join("::"));
+        let what = || format!("macro `{}`", names::path(&call.path));
         found.ok_or_else(|| unknown_macro(&what(), call.site.span))
     }
 
@@ -192,7 +193,7 @@ impl<'a> Parser<'a> {
         if self.at_eof() {
             return Ok(parsed);
         }
-        let (name, rest) = (segs.join("::"), self.cur().kind.to_source_string());
+        let (name, rest) = (names::path(&segs), self.cur().kind.to_source_string());
         let message = format!("the expansion of `{name}!` does not end before `{rest}`");
         Err(RustError::new(Phase::Macro, self.cur().span, message))
     }
@@ -619,7 +620,7 @@ fn unknown_macro(what: &str, span: Span) -> RustError {
 }
 
 pub(super) fn misplaced_macro(call: &MacroCall, place: &str) -> RustError {
-    let message = format!("`{}!` does not expand to {place}", call.path.join("::"));
+    let message = format!("`{}!` does not expand to {place}", names::path(&call.path));
     RustError::new(Phase::Macro, call.site.span, message)
 }
 

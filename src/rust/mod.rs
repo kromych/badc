@@ -139,9 +139,17 @@ pub struct CrateGraph {
     pub crates: Vec<ast::Crate>,
     /// The names of the crates with their places in `crates`.
     pub extern_crates: BTreeMap<String, usize>,
-    /// The names that a crate, or the one to compile (`None`), uses for others, with the names
-    /// of those in `extern_crates`.
-    pub extern_crate_deps: BTreeMap<(Option<String>, String), String>,
+    /// The names by which a crate, or the one to compile (`None`), knows others.
+    pub crate_names: BTreeMap<Option<String>, CrateNames>,
+}
+
+/// The names of other crates that the paths of one crate can begin with.
+#[derive(Debug, Clone, Default)]
+pub struct CrateNames {
+    /// Names with those of the crates in `extern_crates`.
+    pub known: BTreeMap<String, String>,
+    /// There are no others. Otherwise each name in `extern_crates` is one, too.
+    pub is_complete: bool,
 }
 
 /// Parses `source` as a crate without dependencies.
@@ -158,7 +166,7 @@ pub fn parse_source(source: &str, opts: &CompileOptions) -> Result<CrateGraph, E
             sources,
             crates: vec![ast],
             extern_crates: BTreeMap::new(),
-            extern_crate_deps: BTreeMap::new(),
+            crate_names: BTreeMap::new(),
         }),
         Err(list) => Err(Errors { list, sources }),
     }

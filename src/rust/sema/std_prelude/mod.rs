@@ -19,6 +19,11 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("std/fs_path.rs", include_str!("fs_path.rs")),
     ("std/process_env.rs", include_str!("process_env.rs")),
     ("std/thread_net.rs", include_str!("thread_net.rs")),
+    ("std/futex.rs", include_str!("futex.rs")),
+    ("std/locks.rs", include_str!("locks.rs")),
+    ("std/sync.rs", include_str!("sync.rs")),
+    ("std/channel.rs", include_str!("channel.rs")),
+    ("std/thread.rs", include_str!("thread.rs")),
     ("std/panicking.rs", include_str!("panicking.rs")),
     ("std/random.rs", include_str!("random.rs")),
     (

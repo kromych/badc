@@ -399,7 +399,7 @@ fn decode_literal(
             let int_suffix = if suffix.is_empty() {
                 None
             } else {
-                match IntSuffix::parse(suffix) {
+                match IntSuffix::named(suffix) {
                     Some(s) => Some(s),
                     None => {
                         return Ok(TokenKind::UnknownSuffixedLit(format!("{body}{suffix}")));

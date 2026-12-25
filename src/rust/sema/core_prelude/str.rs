@@ -3994,6 +3994,7 @@ pub mod ascii {
 
     impl [Char] {
         #[inline]
+        #[unstable(feature = "ascii_char")]
         pub const fn as_str(&self) -> &str {
             let bytes: &[u8] = unsafe {
                 crate::slice::from_raw_parts(self.as_ptr() as *const u8, self.len())
@@ -4001,6 +4002,7 @@ pub mod ascii {
             unsafe { crate::str::from_utf8_unchecked(bytes) }
         }
         #[inline]
+        #[unstable(feature = "maybe_uninit_as_bytes")]
         pub const fn as_bytes(&self) -> &[u8] {
             unsafe { crate::slice::from_raw_parts(self.as_ptr() as *const u8, self.len()) }
         }
@@ -4022,6 +4024,7 @@ pub mod ascii {
 
     impl [u8] {
         #[inline]
+        #[unstable(feature = "ascii_char")]
         pub const fn as_ascii(&self) -> Option<&[Char]> {
             let mut i: usize = 0;
             while i < self.len() {

@@ -264,6 +264,7 @@ mod __primitive {
                     }
                 }
                 #[track_caller]
+                #[unstable(feature = "clamp_magnitude")]
                 pub fn clamp_magnitude(self, limit: $t) -> $t {
                     assert!(limit >= 0.0, "limit must be non-negative and not NaN");
                     self.clamp(-limit.abs(), limit.abs())
@@ -488,6 +489,7 @@ mod __primitive {
                 pub const fn cast<U>(self) -> *$m U {
                     self as *$m U
                 }
+                #[unstable(feature = "pointer_try_cast_aligned")]
                 pub fn try_cast_aligned<U>(self) -> Option<*$m U> {
                     if self.is_aligned_to(crate::mem::align_of::<U>()) {
                         Some(self as *$m U)
@@ -589,6 +591,7 @@ mod __primitive {
                     self.is_aligned_to(crate::mem::align_of::<T>())
                 }
                 #[track_caller]
+                #[unstable(feature = "pointer_is_aligned_to")]
                 pub fn is_aligned_to(self, align: usize) -> bool {
                     if !align.is_power_of_two() {
                         panic!("is_aligned_to: align is not a power-of-two");
@@ -597,6 +600,7 @@ mod __primitive {
                 }
             }
             impl<T> *$m T {
+                #[unstable(feature = "ptr_cast_array")]
                 pub const fn cast_array<const N: usize>(self) -> *$m [T; N] {
                     self as *$m [T; N]
                 }
@@ -686,9 +690,11 @@ mod __primitive {
         pub const fn as_array<const N: usize>(self) -> Option<*const [T; N]> {
             if self.len() == N { Some(self as *const [T; N]) } else { None }
         }
+        #[unstable(feature = "slice_ptr_get")]
         pub const fn as_ptr(self) -> *const T {
             self as *const T
         }
+        #[unstable(feature = "slice_ptr_get")]
         pub unsafe fn get_unchecked<I: crate::slice::SliceIndex<[T]>>(
             self,
             index: I,
@@ -701,19 +707,23 @@ mod __primitive {
             if self.len() == N { Some(self as *mut [T; N]) } else { None }
         }
         #[track_caller]
+        #[unstable(feature = "raw_slice_split")]
         pub unsafe fn split_at_mut(self, mid: usize) -> (*mut [T], *mut [T]) {
             assert!(mid <= self.len());
             unsafe { self.split_at_mut_unchecked(mid) }
         }
+        #[unstable(feature = "raw_slice_split")]
         pub unsafe fn split_at_mut_unchecked(self, mid: usize) -> (*mut [T], *mut [T]) {
             let start = self as *mut T;
             let rest = unsafe { start.add(mid) };
             let first = crate::ptr::slice_from_raw_parts_mut(start, mid);
             (first, crate::ptr::slice_from_raw_parts_mut(rest, self.len() - mid))
         }
+        #[unstable(feature = "slice_ptr_get")]
         pub const fn as_mut_ptr(self) -> *mut T {
             self as *mut T
         }
+        #[unstable(feature = "slice_ptr_get")]
         pub unsafe fn get_unchecked_mut<I: crate::slice::SliceIndex<[T]>>(
             self,
             index: I,

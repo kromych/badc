@@ -28,6 +28,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("core/iter_new.rs", include_str!("iter_new.rs")),
     ("core/array.rs", include_str!("array.rs")),
     ("core/ops_num.rs", include_str!("ops_num.rs")),
+    ("core/nonzero_new.rs", include_str!("nonzero_new.rs")),
     ("core/range_new.rs", include_str!("range_new.rs")),
     ("core/primitive.rs", include_str!("primitive.rs")),
     ("core/num_parse.rs", include_str!("num_parse.rs")),

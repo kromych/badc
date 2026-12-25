@@ -552,6 +552,8 @@ pub mod process {
     }
 
     pub fn exit(code: i32) -> ! {
+        #[cfg(badc_next)]
+        crate::thread::__at_exit::run();
         unsafe { c_exit(code) }
     }
     pub fn abort() -> ! {
@@ -569,6 +571,7 @@ pub mod process {
     impl ExitCode {
         pub const SUCCESS: ExitCode = ExitCode(0);
         pub const FAILURE: ExitCode = ExitCode(1);
+        #[unstable(feature = "exitcode_exit_method")]
         pub fn exit_process(self) -> ! { exit(self.0 as i32) }
     }
     impl crate::convert::From<u8> for ExitCode {
@@ -1942,7 +1945,10 @@ pub mod rt {
     pub fn lang_start<T: crate::process::Termination>(main: fn() -> T) -> i32 {
         #[cfg(all(badc_next, any(unix, windows)))]
         crate::__std_panicking::enter_main();
-        main().report().0 as i32
+        #[cfg(badc_next)]
+        return crate::thread::__run_main(|| main().report().0 as i32);
+        #[cfg(not(badc_next))]
+        return main().report().0 as i32;
     }
 
     /// `panic!` with a value that is not a format string.
@@ -2017,6 +2023,7 @@ pub mod any {
                     }
                 }
                 /// The value must have the type `T`.
+                #[unstable(feature = "downcast_unchecked")]
                 pub unsafe fn downcast_unchecked<T: Any>(self) -> crate::boxed::Box<T> {
                     let raw = crate::boxed::Box::into_raw(self);
                     unsafe { crate::boxed::Box::from_raw(raw as *mut T) }

@@ -200,6 +200,14 @@ impl CLibrary {
     }
 }
 
+/// The initialized data that a relocation is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Image {
+    Data,
+    /// The first values of the thread-local objects.
+    ThreadLocal,
+}
+
 /// Alignment, bytes, and relocations.
 pub(crate) type ConstBlob = (usize, Vec<u8>, Vec<HirReloc>);
 
@@ -223,6 +231,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) code_relocs: Vec<CodeReloc>,
     pub(crate) tls_data: Vec<u8>,
     pub(crate) tls_data_relocs: Vec<DataReloc>,
+    pub(crate) tls_extern_data_relocs: Vec<ExternDataReloc>,
+    pub(crate) tls_code_relocs: Vec<CodeReloc>,
     pub(crate) tls_init_size: usize,
     pub(crate) tls_align: usize,
     pub(crate) global_offsets: Vec<Option<i64>>,
@@ -305,6 +315,8 @@ impl<'a> ModuleIrGen<'a> {
             code_relocs: Vec::new(),
             tls_data: Vec::new(),
             tls_data_relocs: Vec::new(),
+            tls_extern_data_relocs: Vec::new(),
+            tls_code_relocs: Vec::new(),
             tls_init_size: 0,
             tls_align: 8,
             global_offsets: vec![None; hir.globals.len()],
@@ -532,12 +544,13 @@ impl<'a> ModuleIrGen<'a> {
         }
         let is_const = relocs.is_empty();
         let off = self.alloc_data(bytes, align, is_const);
-        self.apply_hir_relocs(off, relocs);
+        self.apply_hir_relocs(Image::Data, off, relocs);
         self.const_blobs.insert(key, (off, None));
         off
     }
 
-    pub(crate) fn apply_hir_relocs(&mut self, base_off: i64, relocs: &[HirReloc]) {
+    /// Writes the pointers of the object at `base` of `image`.
+    pub(crate) fn apply_hir_relocs(&mut self, image: Image, base: i64, relocs: &[HirReloc]) {
         for r in relocs {
             match r {
                 HirReloc::Global {
@@ -545,27 +558,23 @@ impl<'a> ModuleIrGen<'a> {
                     target,
                     addend,
                 } => {
-                    let slot_off = base_off + (*offset as i64);
-                    if let Some(goff) = self.global_offsets[target.0 as usize] {
-                        let target_off = goff + *addend;
-                        let s = slot_off as usize;
-                        if s + 8 <= self.data.len() {
-                            self.data[s..s + 8].copy_from_slice(&(target_off as u64).to_le_bytes());
-                        }
-                        self.data_relocs.push(DataReloc {
-                            data_offset: slot_off as u64,
-                            target_offset: target_off as u64,
-                            target_anchor: goff as u64,
-                            target_sym: self.global_sym_indices[target.0 as usize],
-                        });
-                    } else if let Some(g) = self.hir.globals.get(target.0 as usize)
+                    let at = base + *offset as i64;
+                    let index = target.0 as usize;
+                    if let Some(object) = self.global_offsets[index] {
+                        let sym = self.global_sym_indices[index];
+                        self.point_to_data(image, at, object, *addend, sym);
+                    } else if let Some(g) = self.hir.globals.get(index)
                         && g.is_extern()
                     {
-                        self.extern_data_relocs.push(ExternDataReloc {
-                            data_offset: slot_off as u64,
+                        let reloc = ExternDataReloc {
+                            data_offset: at as u64,
                             symbol_name: g.symbol(),
                             addend: *addend,
-                        });
+                        };
+                        match image {
+                            Image::Data => self.extern_data_relocs.push(reloc),
+                            Image::ThreadLocal => self.tls_extern_data_relocs.push(reloc),
+                        }
                     }
                 }
                 HirReloc::Bytes {
@@ -573,82 +582,98 @@ impl<'a> ModuleIrGen<'a> {
                     bytes,
                     align,
                     addend,
-                    mutable,
+                    mutable: true,
                     sub_relocs,
                 } => {
-                    let blob_off = if !mutable {
-                        let rc_key = (
-                            Rc::as_ptr(bytes) as usize,
-                            Rc::as_ptr(sub_relocs) as usize,
-                            *align,
-                        );
-                        if let Some(&(off, _)) = self.const_rc_blob_cache.get(&rc_key) {
-                            off
-                        } else {
-                            let off = self.alloc_const_blob(bytes, *align, sub_relocs);
-                            let shared = (Rc::clone(bytes), Rc::clone(sub_relocs));
-                            self.const_rc_blob_cache.insert(rc_key, (off, shared));
-                            off
-                        }
-                    } else {
-                        let off = self.alloc_data(bytes, *align, false);
-                        self.apply_hir_relocs(off, sub_relocs);
+                    let object = self.alloc_data(bytes, *align, false);
+                    self.apply_hir_relocs(Image::Data, object, sub_relocs);
+                    self.point_to_data(image, base + *offset as i64, object, *addend, None);
+                }
+                HirReloc::Bytes {
+                    offset,
+                    bytes,
+                    align,
+                    addend,
+                    mutable: false,
+                    sub_relocs,
+                } => {
+                    let key = (
+                        Rc::as_ptr(bytes) as usize,
+                        Rc::as_ptr(sub_relocs) as usize,
+                        *align,
+                    );
+                    let found = self.const_rc_blob_cache.get(&key).map(|(off, _)| *off);
+                    let object = found.unwrap_or_else(|| {
+                        let off = self.alloc_const_blob(bytes, *align, sub_relocs);
+                        let shared = (Rc::clone(bytes), Rc::clone(sub_relocs));
+                        self.const_rc_blob_cache.insert(key, (off, shared));
                         off
-                    };
-                    let slot_off = base_off + (*offset as i64);
-                    let target_off = blob_off + *addend;
-                    let s = slot_off as usize;
-                    if s + 8 <= self.data.len() {
-                        self.data[s..s + 8].copy_from_slice(&(target_off as u64).to_le_bytes());
-                    }
-                    self.data_relocs.push(DataReloc {
-                        data_offset: slot_off as u64,
-                        target_offset: target_off as u64,
-                        target_anchor: blob_off as u64,
-                        target_sym: None,
                     });
+                    self.point_to_data(image, base + *offset as i64, object, *addend, None);
                 }
                 HirReloc::Fn { offset, target } => {
                     if let Some(&pc) = self.fn_ent_pcs.get(target) {
-                        let slot_off = base_off + (*offset as i64);
-                        let s = slot_off as usize;
-                        if s + 8 <= self.data.len() {
-                            self.data[s..s + 8]
-                                .copy_from_slice(&((CODE_BASE + pc) as u64).to_le_bytes());
-                        }
-                        self.code_relocs.push(CodeReloc {
-                            data_offset: slot_off as u64,
-                            target_ent_pc: pc as u64,
-                            addend: 0,
-                        });
+                        self.point_to_code(image, base + *offset as i64, pc);
                     }
                 }
                 HirReloc::ExternFn { offset, target } => {
                     if let Some(&pc) = self.extern_fn_pcs.get(target) {
-                        let slot_off = base_off + *offset as i64;
-                        self.code_relocs.push(CodeReloc {
-                            data_offset: slot_off as u64,
-                            target_ent_pc: pc as u64,
-                            addend: 0,
-                        });
+                        self.point_to_code(image, base + *offset as i64, pc);
                     }
                 }
                 HirReloc::Vtable { offset, target } => {
-                    let vt_off = self.vtable_offsets[target.0 as usize];
-                    let slot_off = base_off + (*offset as i64);
-                    let s = slot_off as usize;
-                    if s + 8 <= self.data.len() {
-                        self.data[s..s + 8].copy_from_slice(&(vt_off as u64).to_le_bytes());
-                    }
-                    self.data_relocs.push(DataReloc {
-                        data_offset: slot_off as u64,
-                        target_offset: vt_off as u64,
-                        target_anchor: vt_off as u64,
-                        target_sym: None,
-                    });
+                    let object = self.vtable_offsets[target.0 as usize];
+                    self.point_to_data(image, base + *offset as i64, object, 0, None);
                 }
             }
         }
+    }
+
+    /// Writes the value of a pointer that a relocation is for.
+    fn write_pointer(&mut self, image: Image, at: i64, value: u64) {
+        let data = match image {
+            Image::Data => &mut self.data,
+            Image::ThreadLocal => &mut self.tls_data,
+        };
+        let at = at as usize;
+        data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// Makes `at` a pointer to the byte `addend` of the object at `object` of the data.
+    fn point_to_data(
+        &mut self,
+        image: Image,
+        at: i64,
+        object: i64,
+        addend: i64,
+        target_sym: Option<u32>,
+    ) {
+        let target_offset = (object + addend) as u64;
+        self.write_pointer(image, at, target_offset);
+        let relocs = match image {
+            Image::Data => &mut self.data_relocs,
+            Image::ThreadLocal => &mut self.tls_data_relocs,
+        };
+        relocs.push(DataReloc {
+            data_offset: at as u64,
+            target_offset,
+            target_anchor: object as u64,
+            target_sym,
+        });
+    }
+
+    /// Makes `at` a pointer to the function at `pc`.
+    fn point_to_code(&mut self, image: Image, at: i64, pc: usize) {
+        self.write_pointer(image, at, (CODE_BASE + pc) as u64);
+        let relocs = match image {
+            Image::Data => &mut self.code_relocs,
+            Image::ThreadLocal => &mut self.tls_code_relocs,
+        };
+        relocs.push(CodeReloc {
+            data_offset: at as u64,
+            target_ent_pc: pc as u64,
+            addend: 0,
+        });
     }
 
     fn layout_vtables(&mut self) {
@@ -697,7 +722,7 @@ impl<'a> ModuleIrGen<'a> {
                 }
             }
             if !relocs.is_empty() {
-                self.apply_hir_relocs(off, &relocs);
+                self.apply_hir_relocs(Image::Data, off, &relocs);
             }
         }
     }
@@ -784,7 +809,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn layout_globals(&mut self) {
-        let mut deferred_relocs: Vec<(i64, Vec<HirReloc>)> = Vec::new();
+        let mut deferred_relocs: Vec<(Image, i64, Vec<HirReloc>)> = Vec::new();
         // Lay out globals without a custom `#[link_section]` first, then group
         // custom-section globals by section name in deterministic order so each
         // custom section occupies a single contiguous range in `data`.
@@ -885,6 +910,7 @@ impl<'a> ModuleIrGen<'a> {
                 self.tls_align = self.tls_align.max(al);
                 self.global_offsets[i] = Some(off);
                 self.global_is_tls[i] = true;
+                deferred_relocs.push((Image::ThreadLocal, off, relocs));
             } else {
                 let key = (al, bytes, relocs);
                 if g.is_made
@@ -897,7 +923,7 @@ impl<'a> ModuleIrGen<'a> {
                 let off = self.alloc_data(&key.1, al, is_const);
                 self.global_offsets[i] = Some(off);
                 if !key.2.is_empty() {
-                    deferred_relocs.push((off, key.2.clone()));
+                    deferred_relocs.push((Image::Data, off, key.2.clone()));
                 }
                 if g.is_made {
                     let symbol = self.symbols.len() as u32;
@@ -949,8 +975,8 @@ impl<'a> ModuleIrGen<'a> {
                 self.exported_objects.push(g.symbol());
             }
         }
-        for (off, relocs) in deferred_relocs {
-            self.apply_hir_relocs(off, &relocs);
+        for (image, off, relocs) in deferred_relocs {
+            self.apply_hir_relocs(image, off, &relocs);
         }
     }
 
@@ -1773,8 +1799,8 @@ impl<'a> ModuleIrGen<'a> {
             no_plt_calls: false,
             fp_contract_fast: false,
             tls_data_relocs: self.tls_data_relocs,
-            tls_extern_data_relocs: Vec::new(),
-            tls_code_relocs: Vec::new(),
+            tls_extern_data_relocs: self.tls_extern_data_relocs,
+            tls_code_relocs: self.tls_code_relocs,
             exports: self.exports,
             exported_objects: self.exported_objects,
             dylibs,

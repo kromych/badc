@@ -1377,6 +1377,7 @@ pub mod str {
     }
 
     impl<'a> Lines<'a> {
+        #[unstable(feature = "str_lines_remainder")]
         pub fn remainder(&self) -> Option<&'a str> {
             self.0.remainder()
         }
@@ -1531,6 +1532,7 @@ pub mod str {
     pub const fn is_empty(s: &str) -> bool {
         s.len() == 0
     }
+    #[unstable(feature = "str_as_str")]
     pub const fn as_str(s: &str) -> &str {
         s
     }
@@ -1825,6 +1827,7 @@ pub mod str {
     pub const fn eq_ignore_ascii_case(s: &str, other: &str) -> bool {
         s.as_bytes().eq_ignore_ascii_case(other.as_bytes())
     }
+    #[unstable(feature = "casefold")]
     pub fn eq_ignore_case_unnormalized(s: &str, other: &str) -> bool {
         let folded = chars(s).flat_map(char::to_casefold_unnormalized);
         folded.eq(chars(other).flat_map(char::to_casefold_unnormalized))
@@ -1837,6 +1840,7 @@ pub mod str {
         // SAFETY: ASCII letters replace ASCII letters.
         unsafe { s.as_bytes_mut() }.make_ascii_lowercase()
     }
+    #[unstable(feature = "str_copy_from_str")]
     pub fn copy_from_str(s: &mut str, src: &str) {
         // SAFETY: the whole string is replaced.
         unsafe { s.as_bytes_mut() }.copy_from_slice(src.as_bytes())
@@ -1909,6 +1913,7 @@ pub mod str {
         }
         result
     }
+    #[unstable(feature = "casefold")]
     pub fn to_casefold_unnormalized(s: &str) -> String {
         let mut result = String::with_capacity(s.len());
         for c in chars(s) {
@@ -1917,6 +1922,7 @@ pub mod str {
         result
     }
     /// Converts the first cased character to titlecase and those after it to lowercase.
+    #[unstable(feature = "titlecase")]
     pub fn word_to_titlecase(s: &str) -> String {
         let mut result = String::with_capacity(s.len());
         let mut in_word = false;

@@ -376,7 +376,10 @@ impl<'a> Parser<'a> {
         let blocks = self.blocks.borrow_mut().split_off(outer);
         let (mut kind, span) = item?;
         match &mut kind {
-            ItemKind::Fn(decl) => old_checker::legacy_consts(decl, &attrs),
+            ItemKind::Fn(decl) => {
+                decl.unstable = unstable_feature(&attrs);
+                old_checker::legacy_consts(decl, &attrs);
+            }
             ItemKind::Trait(decl) => decl.message = unimplemented_message(&attrs),
             _ => {}
         }
@@ -814,22 +817,12 @@ impl<'a> Parser<'a> {
             };
             let wrapped_body = body.map(|blk| {
                 let bsp = blk.span;
-                // The temporaries of the body end before the parameters.
-                let blk = match moved.is_empty() {
-                    true => blk,
-                    false => Block {
-                        items: None,
-                        stmts: moved,
-                        tail: Some(Box::new(block_expr(blk))),
-                        span: Span::DUMMY,
-                    },
-                };
                 let async_expr = Expr {
                     kind: ExprKind::Async(Box::new(AsyncExpr {
                         is_move: true,
                         // The result of the function tells it to the new checker.
                         ret: (!crate::rust::next()).then(|| Box::new(out_te.clone())),
-                        body: blk,
+                        body: async_body(moved, blk),
                         capture_all_locals: true,
                     })),
                     span: start.merge(bsp),
@@ -859,6 +852,7 @@ impl<'a> Parser<'a> {
             ret,
             body: body.map(alloc::rc::Rc::new),
             span: start.merge(end),
+            unstable: None,
         })
     }
 
@@ -1258,7 +1252,9 @@ impl<'a> Parser<'a> {
                 span: start.merge(self.expect(&TokenKind::Semi)?),
             }
         } else {
-            TraitItem::Fn(self.parse_fn_decl_ex(false, true, start)?)
+            let mut decl = self.parse_fn_decl_ex(false, true, start)?;
+            decl.unstable = unstable_feature(&attrs);
+            TraitItem::Fn(decl)
         };
         items.push((attrs, item));
         Ok(())
@@ -1466,34 +1462,44 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
-        let leading_abs = self.eat(&TokenKind::ColonColon);
-        let tree = self.parse_use_tree_inner()?;
+        let tree = self.parse_use_subtree(true)?;
         self.env.note_imports(&tree);
-        if leading_abs {
-            Ok(UseTree::Path {
-                prefix: String::new(),
-                rest: Box::new(tree),
-            })
-        } else {
-            Ok(tree)
-        }
+        Ok(tree)
     }
 
-    fn parse_use_tree_inner(&mut self) -> Result<UseTree, RustError> {
+    /// Parses a part of an import. No segment comes before the first one.
+    fn parse_use_subtree(&mut self, is_first: bool) -> Result<UseTree, RustError> {
         while matches!(
             self.cur().kind,
             TokenKind::FragOpen(_) | TokenKind::FragClose(_)
         ) {
             self.bump();
         }
-        let _ = self.eat(&TokenKind::ColonColon);
+        let is_relative = matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Star);
+        let root = match self.eat_path_root() {
+            None if is_first && is_relative && self.starts_at_root(self.cur().span) => {
+                Some(String::from(names::ROOT))
+            }
+            root => root.filter(|_| is_first),
+        };
+        let tree = self.parse_use_tree_after(is_first && root.is_none())?;
+        Ok(match root {
+            Some(prefix) => UseTree::Path {
+                prefix,
+                rest: Box::new(tree),
+            },
+            None => tree,
+        })
+    }
+
+    fn parse_use_tree_after(&mut self, is_first: bool) -> Result<UseTree, RustError> {
         if self.eat(&TokenKind::Star) {
             return Ok(UseTree::Glob);
         }
         if self.eat(&TokenKind::LBrace) {
             let mut list = Vec::new();
             while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                list.push(self.parse_use_tree_inner()?);
+                list.push(self.parse_use_subtree(is_first)?);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -1513,7 +1519,7 @@ impl<'a> Parser<'a> {
             self.bump();
         }
         if self.eat(&TokenKind::ColonColon) {
-            let rest = Box::new(self.parse_use_tree_inner()?);
+            let rest = Box::new(self.parse_use_subtree(false)?);
             let tree = UseTree::Path { prefix: seg, rest };
             // The root of another crate has two segments.
             Ok(root.into_iter().fold(tree, |tree, prefix| UseTree::Path {
@@ -1540,51 +1546,68 @@ impl<'a> Parser<'a> {
 fn moved_params(params: &mut [FnParam]) -> Vec<Stmt> {
     let mut stmts = Vec::with_capacity(params.len());
     for (i, param) in params.iter_mut().enumerate() {
-        let (mut pat, span) = match param {
+        match param {
             FnParam::SelfParam {
                 is_ref,
                 is_mut,
                 span,
             } => {
                 let is_mut = !*is_ref && core::mem::replace(is_mut, false);
-                (variable("self", is_mut, *span), *span)
+                let mut pat = variable("self", is_mut, *span);
+                move_param(i, &mut pat, *span, &mut stmts);
             }
-            FnParam::Typed { pat, span, .. } => (pat.clone(), *span),
-        };
-        let mut declare = |pat: Pat, name: &str| {
-            let segs = vec![String::from(name)];
-            let args = PathArgs::EMPTY;
-            let init = ExprKind::Path { segs, args };
-            stmts.push(Stmt {
-                kind: StmtKind::Let(Box::new(LetStmt {
-                    pat,
-                    ty: None,
-                    init: Some(Expr { kind: init, span }),
-                    else_blk: None,
-                    is_super: false,
-                })),
-                span,
-            });
-        };
-        let name = match &mut pat.kind {
-            PatKind::Ident {
-                by_ref: false,
-                subpat: None,
-                name,
-                ..
-            } => name.clone(),
-            _ => {
-                let name = names::unique("", i as u32);
-                declare(variable(&name, false, span), &name);
-                name
-            }
-        };
-        if let FnParam::Typed { pat, .. } = param {
-            *pat = variable(&name, false, span);
+            FnParam::Typed { pat, span, .. } => move_param(i, pat, *span, &mut stmts),
         }
-        declare(pat, &name);
     }
     stmts
+}
+
+/// Adds the statement that moves the parameter `index` into the variables of the pattern `param`,
+/// which becomes that of one variable.
+pub(super) fn move_param(index: usize, param: &mut Pat, span: Span, stmts: &mut Vec<Stmt>) {
+    let mut declare = |pat: Pat, name: &str| {
+        let segs = vec![String::from(name)];
+        let args = PathArgs::EMPTY;
+        let init = ExprKind::Path { segs, args };
+        stmts.push(Stmt {
+            kind: StmtKind::Let(Box::new(LetStmt {
+                pat,
+                ty: None,
+                init: Some(Expr { kind: init, span }),
+                else_blk: None,
+                is_super: false,
+            })),
+            span,
+        });
+    };
+    let name = match &param.kind {
+        PatKind::Ident {
+            by_ref: false,
+            subpat: None,
+            name,
+            ..
+        } => name.clone(),
+        _ => {
+            let name = names::unique("", index as u32);
+            declare(variable(&name, false, span), &name);
+            name
+        }
+    };
+    let pat = core::mem::replace(param, variable(&name, false, span));
+    declare(pat, &name);
+}
+
+/// The body of an `async` function or closure. Its temporaries end before the parameters.
+pub(super) fn async_body(params: Vec<Stmt>, body: Block) -> Block {
+    match params.is_empty() {
+        true => body,
+        false => Block {
+            items: None,
+            stmts: params,
+            tail: Some(Box::new(block_expr(body))),
+            span: Span::DUMMY,
+        },
+    }
 }
 
 fn variable(name: &str, is_mut: bool, span: Span) -> Pat {
@@ -1606,6 +1629,18 @@ fn block_expr(b: Block) -> Expr {
             block: Box::new(b),
         },
     }
+}
+
+/// The feature in `#[unstable(feature = "name")]`.
+fn unstable_feature(attrs: &[Attr]) -> Option<Rc<str>> {
+    let attr = attrs.iter().find(|a| a.path == ["unstable"])?;
+    let AttrArgs::List(list) = &attr.args else {
+        return None;
+    };
+    list.iter().find_map(|m| match m {
+        AttrMeta::NameValue { key, val } if key == "feature" => Some(val.as_str().into()),
+        _ => None,
+    })
 }
 
 pub(super) fn has_attr(attrs: &[Attr], name: &str) -> bool {

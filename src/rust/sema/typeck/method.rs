@@ -1,5 +1,6 @@
 //! Lookup of methods and associated items.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::super::builtin_methods::BuiltinClass;
@@ -10,7 +11,7 @@ use super::defs::*;
 use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
-use crate::rust::span::Span;
+use crate::rust::span::{Edition, Origin, Span};
 use crate::rust::types::{FloatKind, IntKind, int_type};
 
 /// An associated item that a name can mean.
@@ -24,6 +25,20 @@ enum Candidate {
     Bound(TraitRef, u32),
     Trait(TraitId, u32),
 }
+
+impl Candidate {
+    fn def(&self) -> Def {
+        match self {
+            Self::Fn(def) => *def,
+            Self::Impl(idx, item) => Def::Inherent(*idx, *item),
+            Self::Bound(tr, item) => Def::Trait(tr.trait_id, *item),
+            Self::Trait(tid, item) => Def::Trait(*tid, *item),
+        }
+    }
+}
+
+/// A method, how the receiver reaches its first parameter, and the type of that.
+pub(super) type Method = (Assoc, Adjust, Ty);
 
 /// An item with the arguments of everything that encloses it, and its own.
 #[derive(Debug, Clone)]
@@ -228,8 +243,43 @@ impl Checker<'_> {
             Candidate::Bound(tr, item) => {
                 self.trait_candidate(tr.trait_id, *item, Some(tr), ty, mode)
             }
+            Candidate::Trait(tid, _) if mode == Mode::Method && self.is_later_impl(*tid, ty) => {
+                None
+            }
             Candidate::Trait(tid, item) => self.trait_candidate(*tid, *item, None, ty, mode),
         }
+    }
+
+    /// Whether the method of the trait `tid` for `ty` came with a later edition: in the earlier
+    /// ones `x.into_iter()` for an array or a boxed slice means that of the reference to it.
+    fn is_later_impl(&self, tid: TraitId, ty: Ty) -> bool {
+        if Some(tid) != self.lang.into_iterator {
+            return false;
+        }
+        let first = match self.kind(ty) {
+            TyKind::Array(..) => Edition::E2021,
+            TyKind::Adt(AdtId::Generic(id), args) if Some(id) == self.lang.boxed => {
+                match args[0].ty().map(|t| self.kind(t)) {
+                    Some(TyKind::Slice(_)) => Edition::E2024,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        // The end of the call is where its method is written.
+        let end = self.span.end;
+        let name = Span {
+            start: end.saturating_sub(1),
+            end,
+        };
+        self.sema.sources.edition(name) < first
+    }
+
+    /// The feature that the crate must turn on to use the function, and has not.
+    fn missing_feature(&self, def: Def) -> Option<Rc<str>> {
+        let krate = self.krate.as_ref()?;
+        let feature = self.sema.fn_decl(def)?.unstable.as_ref()?;
+        (!krate.features.contains(&**feature)).then(|| Rc::clone(feature))
     }
 
     /// The type under the references and boxes of a receiver.
@@ -342,8 +392,16 @@ impl Checker<'_> {
         }
     }
 
-    /// The method that `x.name()` calls for an `x` of type `recv`.
-    pub(super) fn find_method(&mut self, recv: Ty, name: &str) -> Res<Option<(Assoc, Adjust, Ty)>> {
+    /// The method that `x.name()` calls for an `x` of type `recv`. One that needs a feature is
+    /// not in the way of others.
+    pub(super) fn find_method(&mut self, recv: Ty, name: &str) -> Res<Option<Method>> {
+        match self.method_among(recv, name, false)? {
+            Some(found) => Ok(Some(found)),
+            None => self.method_among(recv, name, true),
+        }
+    }
+
+    fn method_among(&mut self, recv: Ty, name: &str, all: bool) -> Res<Option<Method>> {
         let recv = self.structural(recv)?;
         let mut steps = self.derefs(recv);
         let last = steps[steps.len() - 1];
@@ -357,7 +415,11 @@ impl Checker<'_> {
         for &t in &steps {
             self.inherent(t, name, &mut inherent);
         }
-        let extension = self.extension(name);
+        let mut extension = self.extension(name);
+        if !all {
+            inherent.retain(|c| self.missing_feature(c.def()).is_none());
+            extension.retain(|c| self.missing_feature(c.def()).is_none());
+        }
         for (i, &step) in steps.iter().enumerate() {
             let unsize = slice.is_some() && i == steps.len() - 1;
             let derefs = (i - usize::from(unsize)) as u32;
@@ -451,6 +513,13 @@ impl Checker<'_> {
         given: &[GenericArg],
         hidden: &[u32],
     ) -> Res<()> {
+        if let Some(feature) = self.missing_feature(self.sema.def(def))
+            && self.sema.sources.origin(self.span) != Origin::Library
+        {
+            return self.err(alloc::format!(
+                "use of unstable library feature `{feature}`"
+            ));
+        }
         let info = self.sema.def_info(def)?;
         if !given.is_empty() {
             let own = info.generics.parent..info.generics.params.len();

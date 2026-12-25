@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use badc::rust::span::CrateText;
 use badc::rust::{
-    CfgContext, CompileOptions, CrateGraph, Errors, MacroNames, Next, Origin, ParseEnv, ParseHost,
-    ProcMacro, RustError, Source, SourceMap,
+    CfgContext, CompileOptions, CrateGraph, CrateNames, Errors, MacroNames, Next, Origin, ParseEnv,
+    ParseHost, ProcMacro, RustError, Source, SourceMap,
 };
 
 use super::args::Cli;
@@ -157,10 +157,11 @@ impl<'a> Loader<'a> {
         if let Some(name) = &front.rust_crate_name {
             extern_crates.entry(name.clone()).or_insert(0);
         }
-        let deps = front.rust_extern_deps.iter();
-        let deps = deps.map(|(owner, alias, target)| {
-            let owner = (!owner.is_empty()).then(|| owner.clone());
-            ((owner, alias.clone()), target.clone())
+        let owners = front.rust_extern_deps.iter().map(|(owner, ..)| owner);
+        let owners = owners.chain(front.rust_extern_lists.iter().map(|(owner, _)| owner));
+        let crate_names = owners.map(|owner| {
+            let key = (!owner.is_empty()).then(|| owner.clone());
+            (key, crate_names(self.cli, owner))
         });
         let stats = LoadStats {
             files: self.sources.all().len(),
@@ -170,7 +171,7 @@ impl<'a> Loader<'a> {
             sources: Rc::clone(&self.sources),
             crates,
             extern_crates,
-            extern_crate_deps: deps.collect(),
+            crate_names: crate_names.collect(),
         };
         Ok((graph, stats))
     }
@@ -230,10 +231,12 @@ impl<'a> Loader<'a> {
                 None if front.rust_crate_name.is_some() => names.name_crate(&own_name, "crate"),
                 None => {}
             }
-            for (owner, alias, target) in &front.rust_extern_deps {
-                if owner == name.unwrap_or_default() {
-                    names.add_extern(parse.root, alias, target);
-                }
+            let known = crate_names(self.cli, name.unwrap_or_default());
+            for (alias, target) in &known.known {
+                names.add_extern(parse.root, alias, target);
+            }
+            if known.is_complete {
+                names.close_externs(parse.root);
             }
         }
         let krate = parse.parse(source);
@@ -270,6 +273,25 @@ impl<'a> Loader<'a> {
         }
         cfg
     }
+}
+
+/// The names that the options give the crate `owner`, or with "" the one to compile, for others.
+pub(super) fn crate_names(cli: &Cli, owner: &str) -> CrateNames {
+    let front = &cli.front;
+    let mut names = CrateNames::default();
+    for (of, list) in &front.rust_extern_lists {
+        if of == owner {
+            names.is_complete = true;
+            let list = list.iter().map(|name| (name.clone(), name.clone()));
+            names.known.extend(list);
+        }
+    }
+    for (of, alias, target) in &front.rust_extern_deps {
+        if of == owner {
+            names.known.insert(alias.clone(), target.clone());
+        }
+    }
+    names
 }
 
 /// The name of a crate for which there is no `--crate-name`.

@@ -15,6 +15,7 @@ use super::ast::{UseTree, Vis};
 use super::diag::RustError;
 use super::hygiene::{Context, Contexts, MacroId};
 use super::macros::{MacroDef, RuleKind, parse_macro_items};
+use super::names;
 use super::span::SourceMap;
 
 /// The macros of the standard prelude.
@@ -401,6 +402,10 @@ struct Module {
     macro_use: Vec<(Vec<String>, Option<Vec<String>>)>,
     /// For a crate root: names of other crates that differ from their keys in `crates`.
     externs: BTreeMap<String, String>,
+    /// For a crate root: whether `externs` has all names of other crates.
+    knows_externs: bool,
+    /// For a crate root: the names of the crate in itself, by `extern crate self as name;`.
+    self_names: BTreeSet<String>,
     /// For a crate root: whether the crate is the standard library.
     is_std: bool,
 }
@@ -510,6 +515,12 @@ impl MacroNames {
     }
 
     /// Makes the crate `key` available as `name` in the crate of `m`.
+    /// The crate of `m` knows no other crates than those added so far and to come.
+    pub fn close_externs(&mut self, m: ModId) {
+        let root = self.root(m);
+        self.module_mut(root).knows_externs = true;
+    }
+
     pub fn add_extern(&mut self, m: ModId, name: &str, key: &str) {
         let root = self.root(m);
         self.module_mut(root)
@@ -622,9 +633,13 @@ impl MacroNames {
             return;
         }
         // At the crate root the name also joins the extern prelude.
-        if self.module(m).parent.is_none() && name != "self" {
-            let key = self.extern_key(m, name);
-            self.add_extern(m, local, &key);
+        if self.module(m).parent.is_none() {
+            if name == "self" {
+                self.module_mut(m).self_names.insert(local.into());
+            } else {
+                let key = self.extern_key(m, name);
+                self.add_extern(m, local, &key);
+            }
         }
         self.module_mut(m).imports.push(Import {
             path,
@@ -836,6 +851,14 @@ impl MacroNames {
         prelude_macro(name, search.kind)
     }
 
+    /// What `name` means at the root of the crate, for the default checker without editions.
+    fn old_root(&self, at: ModId, name: &str, search: &mut Search) -> Option<Scope> {
+        match super::next() {
+            true => None,
+            false => self.child_scope(self.root(at), name, at, search),
+        }
+    }
+
     /// The module or crate that `path` names in `at`.
     fn scope(&self, at: ModId, path: &[String], search: &mut Search) -> Option<Scope> {
         let (first, mut rest) = path.split_first()?;
@@ -844,17 +867,23 @@ impl MacroNames {
             "" => {
                 let (name, after) = rest.split_first()?;
                 rest = after;
-                // Before the 2018 edition such a path starts at the crate root.
                 self.krate(at, name)
-                    .or_else(|| self.child_scope(self.root(at), name, at, search))?
+                    .or_else(|| self.old_root(at, name, search))?
             }
+            names::ROOT => {
+                let (name, after) = rest.split_first()?;
+                rest = after;
+                self.child_scope(self.root(at), name, at, search)
+                    .or_else(|| self.krate(at, name))?
+            }
+            first if let Some(key) = names::crate_key(first) => self.crate_scope(key)?,
             "crate" => Scope::Module(self.root(at)),
             "self" => Scope::Module(at),
             "super" => Scope::Module(self.module(at).parent?),
             name => self
                 .lexical_child(at, name, search)
                 .or_else(|| self.krate(at, name))
-                .or_else(|| self.child_scope(self.root(at), name, at, search))?,
+                .or_else(|| self.old_root(at, name, search))?,
         };
         for seg in rest {
             cur = match cur {
@@ -939,11 +968,27 @@ impl MacroNames {
 
     /// The crate that `name` stands for in the crate of `at`.
     fn krate(&self, at: ModId, name: &str) -> Option<Scope> {
-        let key = self.extern_key(at, name);
-        if let Some(&root) = self.crates.get(&key) {
-            return Some(Scope::Module(root));
+        let own = self.root(at);
+        let root = self.module(own);
+        if root.self_names.contains(name) {
+            return Some(Scope::Module(own));
         }
-        matches!(key.as_str(), "std" | "core" | "alloc").then(|| Scope::Std(alloc::vec![key]))
+        let key = self.extern_key(at, name);
+        let is_known = !root.knows_externs || root.externs.contains_key(name);
+        match key.as_str() {
+            _ if is_known => self.crate_scope(&key),
+            "std" | "core" | "alloc" => Some(Scope::Std(alloc::vec![key])),
+            _ => None,
+        }
+    }
+
+    /// The crate `key`.
+    fn crate_scope(&self, key: &str) -> Option<Scope> {
+        match self.crates.get(key) {
+            Some(&root) => Some(Scope::Module(root)),
+            None => matches!(key, "std" | "core" | "alloc")
+                .then(|| Scope::Std(alloc::vec![String::from(key)])),
+        }
     }
 }
 
@@ -1297,7 +1342,10 @@ mod tests {
         let root = names.crate_root("a");
         let (m, n) = (names.child(root, "m"), names.child(root, "n"));
         names.declare(m, "x", MacroRef::Rules(def("x")), Vis::PubCrate);
-        assert_eq!(found(&names, n, "::m::x").as_deref(), Some("x"));
-        assert_eq!(found(&names, n, "m::x").as_deref(), Some("x"));
+        let path = alloc::format!("{}::m::x", crate::rust::names::ROOT);
+        assert_eq!(found(&names, n, &path).as_deref(), Some("x"));
+        let is_found = !crate::rust::next();
+        assert_eq!(found(&names, n, "::m::x").is_some(), is_found);
+        assert_eq!(found(&names, n, "m::x").is_some(), is_found);
     }
 }

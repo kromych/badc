@@ -2023,6 +2023,7 @@ impl Sema {
                         ret: None,
                         body: Some(alloc::rc::Rc::new(body_block)),
                         span: expr.span,
+                        unstable: None,
                     };
                     self.mono_worklist.push_back(crate::rust::sema::PendingFn {
                         mod_id,

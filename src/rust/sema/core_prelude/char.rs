@@ -482,9 +482,11 @@ impl char {
     pub const fn is_uppercase(self) -> bool {
         self.is_ascii_uppercase() || !self.is_ascii() && crate::char::__has(crate::unicode_tables::UPPERCASE, self)
     }
+    #[unstable(feature = "titlecase")]
     pub fn is_titlecase(self) -> bool {
         crate::char::__has(crate::unicode_tables::TITLECASE, self)
     }
+    #[unstable(feature = "titlecase")]
     pub fn case(self) -> Option<crate::char::CharCase> {
         if self.is_lowercase() {
             Some(crate::char::CharCase::Lower)
@@ -496,12 +498,15 @@ impl char {
             None
         }
     }
+    #[unstable(feature = "titlecase")]
     pub fn is_cased(self) -> bool {
         self.case().is_some()
     }
+    #[unstable(feature = "case_ignorable")]
     pub fn is_case_ignorable(self) -> bool {
         crate::char::__has(crate::unicode_tables::CASE_IGNORABLE, self)
     }
+    #[unstable(feature = "default_ignorable")]
     pub fn is_default_ignorable(self) -> bool {
         crate::char::__has(crate::unicode_tables::DEFAULT_IGNORABLE, self)
     }
@@ -531,9 +536,11 @@ impl char {
     pub fn to_uppercase(self) -> crate::char::ToUppercase {
         crate::char::ToUppercase::__of(self)
     }
+    #[unstable(feature = "titlecase")]
     pub fn to_titlecase(self) -> crate::char::ToTitlecase {
         crate::char::ToTitlecase::__of(self)
     }
+    #[unstable(feature = "casefold")]
     pub fn to_casefold_unnormalized(self) -> crate::char::ToCasefold {
         crate::char::ToCasefold::__of(self)
     }
@@ -571,6 +578,7 @@ impl char {
     pub const fn is_ascii_digit(&self) -> bool {
         matches!(*self, '0'..='9')
     }
+    #[unstable(feature = "is_ascii_octdigit")]
     pub const fn is_ascii_octdigit(&self) -> bool {
         matches!(*self, '0'..='7')
     }

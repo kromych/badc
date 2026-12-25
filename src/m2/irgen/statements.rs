@@ -589,7 +589,12 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     .mcpy(dst_addr, src_addr, t.size as i64, t.align.max(1) as u32);
             }
             TypedExprKind::Call { callee, args } => {
-                let _ = self.emit_call_raw(callee, args, value.ty, Some(dst_addr));
+                self.emit_call_raw(
+                    callee,
+                    args,
+                    value.ty,
+                    super::calls::ResultPlace::Destination(dst_addr),
+                );
             }
             TypedExprKind::Convert {
                 expr: inner,

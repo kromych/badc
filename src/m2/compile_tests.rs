@@ -284,6 +284,48 @@ END Nested.
 }
 
 #[test]
+fn frame_reuse_keeps_captured_and_returned_values_live() {
+    use crate::badc_codegen::ssa;
+    let src = "
+MODULE Frame;
+TYPE Wide = RECORD x, y, z, w, u, v: INTEGER END;
+PROCEDURE Make(n: INTEGER): Wide;
+BEGIN RETURN Wide{n, 2, 3, 4, 5, 6} END Make;
+PROCEDURE Chain(n: INTEGER): INTEGER;
+VAR a, b, c, d, e: INTEGER;
+BEGIN
+  a := n + 1; b := a + 2; c := b + 3; d := c + 4; e := d + 5;
+  RETURN e
+END Chain;
+PROCEDURE Outer(n: INTEGER): INTEGER;
+VAR x, y: Wide;
+  PROCEDURE Set(VAR dst: Wide);
+  BEGIN dst := Make(n); INC(n) END Set;
+BEGIN
+  Set(x); Set(y);
+  RETURN Chain(x.x) + y.x + x.v + n
+END Outer;
+BEGIN HALT(Outer(1)) END Frame.";
+    run_all_backends(src, 16 + 2 + 6 + 3);
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::WindowsX64] {
+        let prog = compile_with_options(src, CompileOptions::for_target(target)).unwrap();
+        let mut funcs = ssa::bodies::prebuilt(&prog).to_vec();
+        let idx = funcs
+            .iter()
+            .position(|f| f.name.ends_with("Chain"))
+            .expect("Chain");
+        let before = funcs[idx].locals;
+        ssa::slot_coalesce::run_with_parameters(
+            &mut funcs,
+            false,
+            Default::default(),
+            &prog.variables,
+        );
+        assert!(funcs[idx].locals < before, "{target:?}: {before} cells");
+    }
+}
+
+#[test]
 fn exec_records_variants_with_and_constructors() {
     let src = "
 MODULE Records;

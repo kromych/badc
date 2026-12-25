@@ -852,7 +852,9 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             build_proc_abi(&self.typed.types, &self.abi, proc)
         };
-        let mut b = SsaBuilder::hand_built(ent_pc, abi.params.len(), false);
+        // All locals, including the capture frame, use the builder's
+        // allocator. Static links and VAR arguments escape through addresses.
+        let mut b = SsaBuilder::with_movable_slots(ent_pc, abi.params.len(), false, 0);
         b.set_name(proc.name.clone());
         b.set_conv(CallConv::Target);
         b.set_end_pc(ent_pc + 1);

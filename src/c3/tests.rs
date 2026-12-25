@@ -776,16 +776,34 @@ fn constant_union_reads_take_the_initialized_member() {
         "x << WF.m",
         "x << WG.m",
     ];
-    let not_folded = [
-        "x << ((Un){ .a = 40 }).a",
-        "x << ((Un){ .a = 40 }).x",
-        "x << ((Ar){ .arr = { 40, 1 } }).y",
-        "x << ((Same){ .p = 40 }).r",
-        "x << ((Wk){ .q = 1, .m = 40 }).k",
-        "x << ((Same){ 40 }).r",
-        "x << WF.k",
-        "x << WG.k",
-    ];
+    for (read, name) in [
+        ("((Un){ .a = 40 }).a", "a"),
+        ("((Un){ .a = 40 }).x", "x"),
+        ("((Un){ .a = 40 }).b", "b"),
+        ("((Ar){ .arr = { 40, 1 } }).y", "y"),
+        ("((Same){ .p = 40 }).r", "r"),
+        ("((Wk){ .q = 1, .m = 40 }).k", "k"),
+        ("((Same){ 40 }).r", "r"),
+    ] {
+        let src = format!("{decls}fn int f(int x) => x << {read};");
+        let errs = analyze(&src).expect_err(read);
+        assert_eq!(errs.len(), 1, "{read}: {errs:?}");
+        assert_eq!(
+            errs[0].message,
+            format!("Could not fold to member '{name}' -- it wasn't the last assigned member.")
+        );
+    }
+    for read in [
+        "((Same){ .p = x }).r",
+        "((Same){ .p = g }).r",
+        "((Ar){ .arr = { 40, x } }).y",
+        "((Wk){ .q = 1 }).k",
+        "WF.k",
+        "WG.k",
+    ] {
+        let src = format!("{decls}int g; fn int f(int x) => x << {read};");
+        analyze(&src).unwrap_or_else(|e| panic!("{read}: {e:?}"));
+    }
     let checked = |body: &str| {
         let src = format!("{decls}fn int f(int x) => {body};\nfn int main() => f(1);\n");
         let errs = analyze(&src).err().unwrap_or_default();
@@ -795,9 +813,6 @@ fn constant_union_reads_take_the_initialized_member() {
     };
     for body in folded {
         assert!(checked(body), "{body} folds");
-    }
-    for body in not_folded {
-        assert!(!checked(body), "{body} does not fold");
     }
 }
 

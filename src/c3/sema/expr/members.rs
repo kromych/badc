@@ -995,6 +995,14 @@ impl Analyzer {
             .lookup_field(oty, name)
             .or_else(|| self.types.lookup_field(inline_unw_oty, name))
         {
+            if self.inactive_literal_member(&obj, name) {
+                self.err(
+                    span,
+                    format!(
+                        "Could not fold to member '{name}' -- it wasn't the last assigned member."
+                    ),
+                );
+            }
             let member = self.types.member_index(oty, name);
             return TypedExpr {
                 kind: TypedExprKind::Field {

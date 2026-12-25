@@ -231,7 +231,7 @@ impl Checker<'_> {
             ExprKind::Call { callee, args } => self.call(callee, args, exp),
             ExprKind::MethodCall(m) => self.method_call(key, m, exp),
             ExprKind::Field { base, field } => self.field(e, base, field),
-            ExprKind::Index { base, index } => self.index(e, base, index),
+            ExprKind::Index { base, index, .. } => self.index(e, base, index),
             ExprKind::Tuple(es) => {
                 let wanted = match exp.only_has() {
                     Some(t) => {

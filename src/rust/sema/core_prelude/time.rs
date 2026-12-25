@@ -75,6 +75,7 @@ pub mod time {
             let unit = NANOS_PER_SEC as u64;
             Duration::of(nanos / unit, (nanos % unit) as u32)
         }
+        #[track_caller]
         pub const fn from_nanos_u128(nanos: u128) -> Duration {
             let unit = NANOS_PER_SEC as u128;
             if nanos / unit > u64::MAX as u128 {
@@ -359,11 +360,13 @@ pub mod time {
     }
     const impl Div<u32> for Duration {
         type Output = Duration;
+        #[track_caller]
         fn div(self, rhs: u32) -> Duration {
             self.checked_div(rhs).expect("divide by zero error when dividing duration by scalar")
         }
     }
     const impl DivAssign<u32> for Duration {
+        #[track_caller]
         fn div_assign(&mut self, rhs: u32) {
             *self = *self / rhs;
         }
@@ -598,6 +601,7 @@ pub mod time {
             }
             impl Add<Duration> for $Point {
                 type Output = $Point;
+                #[track_caller]
                 fn add(self, other: Duration) -> $Point {
                     self.checked_add(other)
                         .expect(concat!("overflow when adding duration to ", $what))
@@ -610,6 +614,7 @@ pub mod time {
             }
             impl Sub<Duration> for $Point {
                 type Output = $Point;
+                #[track_caller]
                 fn sub(self, other: Duration) -> $Point {
                     self.checked_sub(other)
                         .expect(concat!("overflow when subtracting duration from ", $what))
@@ -656,6 +661,7 @@ pub mod time {
     }
     impl Sub<Instant> for Instant {
         type Output = Duration;
+        #[track_caller]
         fn sub(self, other: Instant) -> Duration {
             self.duration_since(other)
         }

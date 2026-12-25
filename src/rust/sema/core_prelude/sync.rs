@@ -484,6 +484,8 @@ macro_rules! __shared_pointer {
 pub mod sync {
     pub mod atomic {
         use crate::cell::UnsafeCell;
+        use crate::ops::FnMut;
+        use crate::option::Option;
         use crate::result::Result;
 
         #[non_exhaustive]
@@ -496,788 +498,364 @@ pub mod sync {
             SeqCst,
         }
 
+        // The last argument of these is an `Ordering` as a number.
         #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_fence_acquire() {}
+        const unsafe fn __atomic_load<T, const ORDER: u8>(p: *const T) -> T;
         #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_fence_release() {}
+        const unsafe fn __atomic_store<T, const ORDER: u8>(p: *mut T, value: T);
         #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_fence_acqrel() {}
+        const unsafe fn __atomic_swap<T, const ORDER: u8>(p: *mut T, value: T) -> T;
         #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_fence_seqcst() {}
+        const unsafe fn __atomic_add<T, const ORDER: u8>(p: *mut T, value: T) -> T;
         #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_compiler_fence() {}
+        const unsafe fn __atomic_sub<T, const ORDER: u8>(p: *mut T, value: T) -> T;
+        #[rustc_intrinsic]
+        const unsafe fn __atomic_and<T, const ORDER: u8>(p: *mut T, value: T) -> T;
+        #[rustc_intrinsic]
+        const unsafe fn __atomic_or<T, const ORDER: u8>(p: *mut T, value: T) -> T;
+        #[rustc_intrinsic]
+        const unsafe fn __atomic_xor<T, const ORDER: u8>(p: *mut T, value: T) -> T;
+        /// Stores `new` if the value is `old`; returns the value found.
+        #[rustc_intrinsic]
+        const unsafe fn __atomic_cas<T, const ORDER: u8>(p: *mut T, old: T, new: T) -> T;
+        #[rustc_intrinsic]
+        const unsafe fn __atomic_fence<const ORDER: u8>();
+        #[rustc_intrinsic]
+        const unsafe fn __compiler_fence();
 
-        #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_load_relaxed<T>(p: *const T) -> T { unsafe { *p } }
-        #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_load_acquire<T>(p: *const T) -> T { unsafe { *p } }
-        #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_load_seqcst<T>(p: *const T) -> T { unsafe { *p } }
-
-        #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_store_relaxed<T>(p: *mut T, v: T) { unsafe { *p = v; } }
-        #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_store_release<T>(p: *mut T, v: T) { unsafe { *p = v; } }
-        #[rustc_intrinsic]
-        #[inline(always)]
-        unsafe fn __atomic_store_seqcst<T>(p: *mut T, v: T) { unsafe { *p = v; } }
-
-        macro_rules! decl_atomic_rmw_stubs {
-            ($($op:ident),*) => {
-                $(
-                    #[rustc_intrinsic]
-                    #[inline(always)]
-                    unsafe fn $op<T>(p: *mut T, v: T) -> T {
-                        unsafe { let old = *p; *p = v; old }
-                    }
-                )*
+        /// Calls the operation with each of the orderings that it can have.
+        macro_rules! at_order {
+            ($order:expr, $f:ident $args:tt, [$($may:ident)*] $(, $not:ident $message:literal)*) => {
+                match $order {
+                    $(Ordering::$may => unsafe { $f::<_, { Ordering::$may as u8 }> $args },)*
+                    $(Ordering::$not => panic!($message),)*
+                }
             };
         }
-        decl_atomic_rmw_stubs!(
-            __atomic_xchg_relaxed, __atomic_xchg_acquire, __atomic_xchg_release, __atomic_xchg_acqrel, __atomic_xchg_seqcst,
-            __atomic_add_relaxed, __atomic_add_acquire, __atomic_add_release, __atomic_add_acqrel, __atomic_add_seqcst,
-            __atomic_sub_relaxed, __atomic_sub_acquire, __atomic_sub_release, __atomic_sub_acqrel, __atomic_sub_seqcst,
-            __atomic_and_relaxed, __atomic_and_acquire, __atomic_and_release, __atomic_and_acqrel, __atomic_and_seqcst,
-            __atomic_or_relaxed, __atomic_or_acquire, __atomic_or_release, __atomic_or_acqrel, __atomic_or_seqcst,
-            __atomic_xor_relaxed, __atomic_xor_acquire, __atomic_xor_release, __atomic_xor_acqrel, __atomic_xor_seqcst
-        );
 
-        macro_rules! decl_atomic_cas_stubs {
-            ($($op:ident),*) => {
-                $(
-                    #[rustc_intrinsic]
-                    #[inline(always)]
-                    unsafe fn $op<T>(p: *mut T, _cur: T, new: T) -> T {
-                        unsafe { let old = *p; *p = new; old }
-                    }
-                )*
-            };
+        #[inline]
+        const unsafe fn load<T>(p: *const T, order: Ordering) -> T {
+            at_order!(order, __atomic_load(p), [Relaxed Acquire SeqCst],
+                Release "there is no such thing as a release load",
+                AcqRel "there is no such thing as an acquire-release load")
         }
-        decl_atomic_cas_stubs!(
-            __atomic_cas_relaxed, __atomic_cas_acquire, __atomic_cas_release, __atomic_cas_acqrel, __atomic_cas_seqcst
-        );
+        #[inline]
+        const unsafe fn store<T>(p: *mut T, value: T, order: Ordering) {
+            at_order!(order, __atomic_store(p, value), [Relaxed Release SeqCst],
+                Acquire "there is no such thing as an acquire store",
+                AcqRel "there is no such thing as an acquire-release store")
+        }
+        macro_rules! updates {
+            ($($name:ident $f:ident;)*) => {$(
+                #[inline]
+                const unsafe fn $name<T>(p: *mut T, value: T, order: Ordering) -> T {
+                    at_order!(order, $f(p, value), [Relaxed Acquire Release AcqRel SeqCst])
+                }
+            )*};
+        }
+        updates! {
+            swap __atomic_swap;
+            add __atomic_add;
+            sub __atomic_sub;
+            and __atomic_and;
+            or __atomic_or;
+            xor __atomic_xor;
+        }
+        #[inline]
+        const unsafe fn cas<T>(p: *mut T, old: T, new: T, order: Ordering) -> T {
+            at_order!(order, __atomic_cas(p, old, new), [Relaxed Acquire Release AcqRel SeqCst])
+        }
+
+        /// The ordering for both results of a comparison, which the operations need: it is at
+        /// least as strong as each of the two.
+        #[inline]
+        const fn stronger(success: Ordering, failure: Ordering) -> Ordering {
+            use Ordering::*;
+            match (success, failure) {
+                (_, AcqRel) => panic!("there is no such thing as an acquire-release failure ordering"),
+                (_, Release) => panic!("there is no such thing as a release failure ordering"),
+                (SeqCst, _) | (_, SeqCst) => SeqCst,
+                (AcqRel, _) | (Release, Acquire) => AcqRel,
+                (Release, Relaxed) => Release,
+                (Acquire, _) | (_, Acquire) => Acquire,
+                (Relaxed, Relaxed) => Relaxed,
+            }
+        }
 
         #[inline]
         pub const fn fence(order: Ordering) {
-            unsafe {
-                match order {
-                    Ordering::Relaxed => {}
-                    Ordering::Acquire => __atomic_fence_acquire(),
-                    Ordering::Release => __atomic_fence_release(),
-                    Ordering::AcqRel => __atomic_fence_acqrel(),
-                    Ordering::SeqCst => __atomic_fence_seqcst(),
-                }
+            match order {
+                Ordering::Acquire => unsafe { __atomic_fence::<{ Ordering::Acquire as u8 }>() },
+                Ordering::Release => unsafe { __atomic_fence::<{ Ordering::Release as u8 }>() },
+                Ordering::AcqRel => unsafe { __atomic_fence::<{ Ordering::AcqRel as u8 }>() },
+                Ordering::SeqCst => unsafe { __atomic_fence::<{ Ordering::SeqCst as u8 }>() },
+                Ordering::Relaxed => panic!("there is no such thing as a relaxed fence"),
             }
         }
         #[inline]
-        pub const fn compiler_fence(_order: Ordering) {
-            unsafe { __atomic_compiler_fence(); }
+        pub const fn compiler_fence(order: Ordering) {
+            if let Ordering::Relaxed = order {
+                panic!("there is no such thing as a relaxed fence");
+            }
+            unsafe { __compiler_fence() }
         }
 
-        #[inline]
-        fn __combine_cas_order(success: Ordering, failure: Ordering) -> Ordering {
-            match (success, failure) {
-                (Ordering::SeqCst, _) | (_, Ordering::SeqCst) => Ordering::SeqCst,
-                (Ordering::AcqRel, _) => Ordering::AcqRel,
-                (Ordering::Release, Ordering::Acquire) => Ordering::AcqRel,
-                (Ordering::Release, _) => Ordering::Release,
-                (Ordering::Acquire, _) | (_, Ordering::Acquire) => Ordering::Acquire,
-                _ => Ordering::Relaxed,
-            }
+        /// Replaces the value, by `$next` for the current one, until no other thread is faster.
+        macro_rules! retry {
+            ($self:ident, $order:ident, |$now:ident| $next:expr) => {{
+                let mut $now = $self.load(Ordering::Relaxed);
+                loop {
+                    match $self.compare_exchange_weak($now, $next, $order, Ordering::Relaxed) {
+                        Result::Ok(old) => return old,
+                        Result::Err(found) => $now = found,
+                    }
+                }
+            }};
         }
 
-        #[repr(transparent)]
-        pub struct AtomicBool {
-            v: UnsafeCell<bool>,
-        }
-        impl AtomicBool {
-            #[inline]
-            pub const fn new(v: bool) -> AtomicBool {
-                AtomicBool { v: UnsafeCell::new(v) }
-            }
-            #[inline]
-            pub const fn as_ptr(&self) -> *mut bool {
-                self.v.get()
-            }
-            #[inline]
-            pub const unsafe fn from_ptr<'a>(ptr: *mut bool) -> &'a AtomicBool {
-                unsafe { &*(ptr as *const AtomicBool) }
-            }
-            #[inline]
-            pub const fn load(&self, order: Ordering) -> bool {
-                let p = self.v.get() as *const bool;
-                unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_load_relaxed(p),
-                        Ordering::Acquire => __atomic_load_acquire(p),
-                        _ => __atomic_load_seqcst(p),
-                    }
-                }
-            }
-            #[inline]
-            pub const fn store(&self, val: bool, order: Ordering) {
-                let p = self.v.get();
-                unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_store_relaxed(p, val),
-                        Ordering::Release => __atomic_store_release(p, val),
-                        _ => __atomic_store_seqcst(p, val),
-                    }
-                }
-            }
-            #[inline]
-            pub const fn swap(&self, val: bool, order: Ordering) -> bool {
-                let p = self.v.get();
-                unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_xchg_relaxed(p, val),
-                        Ordering::Acquire => __atomic_xchg_acquire(p, val),
-                        Ordering::Release => __atomic_xchg_release(p, val),
-                        Ordering::AcqRel => __atomic_xchg_acqrel(p, val),
-                        Ordering::SeqCst => __atomic_xchg_seqcst(p, val),
-                    }
-                }
-            }
-            #[inline]
-            pub const fn compare_exchange(&self, current: bool, new: bool, s: Ordering, f: Ordering) -> Result<bool, bool> {
-                let p = self.v.get();
-                let ord = __combine_cas_order(s, f);
-                let prev = unsafe {
-                    match ord {
-                        Ordering::Relaxed => __atomic_cas_relaxed(p, current, new),
-                        Ordering::Acquire => __atomic_cas_acquire(p, current, new),
-                        Ordering::Release => __atomic_cas_release(p, current, new),
-                        Ordering::AcqRel => __atomic_cas_acqrel(p, current, new),
-                        Ordering::SeqCst => __atomic_cas_seqcst(p, current, new),
-                    }
-                };
-                if prev == current {
-                    Result::Ok(prev)
-                } else {
-                    Result::Err(prev)
-                }
-            }
-            #[inline]
-            pub const fn compare_exchange_weak(&self, current: bool, new: bool, s: Ordering, f: Ordering) -> Result<bool, bool> {
-                self.compare_exchange(current, new, s, f)
-            }
-            #[inline]
-            pub const fn compare_and_swap(&self, current: bool, new: bool, order: Ordering) -> bool {
-                match self.compare_exchange(current, new, order, order) {
-                    Result::Ok(v) | Result::Err(v) => v,
-                }
-            }
-            #[inline]
-            pub const fn fetch_and(&self, val: bool, order: Ordering) -> bool {
-                let mut cur = self.load(Ordering::Relaxed);
-                loop {
-                    let next = cur & val;
-                    match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
-                        Result::Ok(prev) => return prev,
-                        Result::Err(observed) => cur = observed,
-                    }
-                }
-            }
-            #[inline]
-            pub const fn fetch_nand(&self, val: bool, order: Ordering) -> bool {
-                let mut cur = self.load(Ordering::Relaxed);
-                loop {
-                    let next = !(cur & val);
-                    match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
-                        Result::Ok(prev) => return prev,
-                        Result::Err(observed) => cur = observed,
-                    }
-                }
-            }
-            #[inline]
-            pub const fn fetch_or(&self, val: bool, order: Ordering) -> bool {
-                let mut cur = self.load(Ordering::Relaxed);
-                loop {
-                    let next = cur | val;
-                    match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
-                        Result::Ok(prev) => return prev,
-                        Result::Err(observed) => cur = observed,
-                    }
-                }
-            }
-            #[inline]
-            pub const fn fetch_xor(&self, val: bool, order: Ordering) -> bool {
-                let mut cur = self.load(Ordering::Relaxed);
-                loop {
-                    let next = cur ^ val;
-                    match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
-                        Result::Ok(prev) => return prev,
-                        Result::Err(observed) => cur = observed,
-                    }
-                }
-            }
-            pub fn fetch_update<F: FnMut(bool) -> crate::option::Option<bool>>(
-                &self,
-                set_order: Ordering,
-                fetch_order: Ordering,
-                mut f: F,
-            ) -> Result<bool, bool> {
-                let mut prev = self.load(fetch_order);
-                loop {
-                    match f(prev) {
-                        crate::option::Option::Some(next) => {
-                            match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
-                                Result::Ok(v) => return Result::Ok(v),
-                                Result::Err(cur) => prev = cur,
-                            }
-                        }
-                        crate::option::Option::None => return Result::Err(prev),
-                    }
-                }
-            }
-            pub fn try_update<F: FnMut(bool) -> crate::option::Option<bool>>(
-                &self,
-                set_order: Ordering,
-                fetch_order: Ordering,
-                f: F,
-            ) -> Result<bool, bool> {
-                self.fetch_update(set_order, fetch_order, f)
-            }
-            pub fn update<F: FnMut(bool) -> bool>(
-                &self,
-                set_order: Ordering,
-                fetch_order: Ordering,
-                mut f: F,
-            ) -> bool {
-                let mut prev = self.load(fetch_order);
-                loop {
-                    let next = f(prev);
-                    match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
-                        Result::Ok(v) => return v,
-                        Result::Err(cur) => prev = cur,
-                    }
-                }
-            }
-            #[inline]
-            pub const fn into_inner(self) -> bool {
-                self.v.into_inner()
-            }
-            #[inline]
-            pub const fn get_mut(&mut self) -> &mut bool {
-                self.v.get_mut()
-            }
-        }
-
-        macro_rules! impl_atomic_int {
-            ($name:ident, $ty:ty) => {
+        /// A type and what all atomic types have in common.
+        macro_rules! atomic_type {
+            ([$($param:ident)?] $name:ident($value:ty)) => {
                 #[repr(transparent)]
-                pub struct $name {
-                    v: UnsafeCell<$ty>,
+                pub struct $name$(<$param>)? {
+                    v: UnsafeCell<$value>,
                 }
-                impl $name {
+                impl$(<$param>)? $name$(<$param>)? {
                     #[inline]
-                    pub const fn new(v: $ty) -> $name {
-                        $name { v: UnsafeCell::new(v) }
+                    pub const fn new(v: $value) -> Self { Self { v: UnsafeCell::new(v) } }
+                    #[inline]
+                    pub const unsafe fn from_ptr<'a>(ptr: *mut $value) -> &'a Self {
+                        unsafe { &*(ptr as *const Self) }
                     }
                     #[inline]
-                    pub fn load(&self, order: Ordering) -> $ty {
-                        let p = self.v.get() as *const $ty;
-                        unsafe {
-                            match order {
-                                Ordering::Relaxed => __atomic_load_relaxed(p),
-                                Ordering::Acquire => __atomic_load_acquire(p),
-                                _ => __atomic_load_seqcst(p),
-                            }
-                        }
+                    pub const fn as_ptr(&self) -> *mut $value { self.v.get() }
+                    #[inline]
+                    pub const fn get_mut(&mut self) -> &mut $value { self.v.get_mut() }
+                    #[inline]
+                    pub const fn from_mut(v: &mut $value) -> &mut Self {
+                        unsafe { &mut *(v as *mut $value as *mut Self) }
                     }
                     #[inline]
-                    pub fn store(&self, val: $ty, order: Ordering) {
-                        let p = self.v.get();
-                        unsafe {
-                            match order {
-                                Ordering::Relaxed => __atomic_store_relaxed(p, val),
-                                Ordering::Release => __atomic_store_release(p, val),
-                                _ => __atomic_store_seqcst(p, val),
-                            }
-                        }
+                    pub const fn get_mut_slice(this: &mut [Self]) -> &mut [$value] {
+                        unsafe { &mut *(this as *mut [Self] as *mut [$value]) }
                     }
                     #[inline]
-                    pub fn swap(&self, val: $ty, order: Ordering) -> $ty {
-                        let p = self.v.get();
-                        unsafe {
-                            match order {
-                                Ordering::Relaxed => __atomic_xchg_relaxed(p, val),
-                                Ordering::Acquire => __atomic_xchg_acquire(p, val),
-                                Ordering::Release => __atomic_xchg_release(p, val),
-                                Ordering::AcqRel => __atomic_xchg_acqrel(p, val),
-                                Ordering::SeqCst => __atomic_xchg_seqcst(p, val),
-                            }
-                        }
+                    pub const fn from_mut_slice(v: &mut [$value]) -> &mut [Self] {
+                        unsafe { &mut *(v as *mut [$value] as *mut [Self]) }
                     }
                     #[inline]
-                    pub fn fetch_add(&self, val: $ty, order: Ordering) -> $ty {
-                        let p = self.v.get();
-                        unsafe {
-                            match order {
-                                Ordering::Relaxed => __atomic_add_relaxed(p, val),
-                                Ordering::Acquire => __atomic_add_acquire(p, val),
-                                Ordering::Release => __atomic_add_release(p, val),
-                                Ordering::AcqRel => __atomic_add_acqrel(p, val),
-                                Ordering::SeqCst => __atomic_add_seqcst(p, val),
-                            }
-                        }
+                    pub const fn into_inner(self) -> $value { self.v.into_inner() }
+                    #[inline]
+                    pub const fn load(&self, order: Ordering) -> $value {
+                        unsafe { load(self.as_ptr(), order) }
                     }
                     #[inline]
-                    pub fn fetch_sub(&self, val: $ty, order: Ordering) -> $ty {
-                        let p = self.v.get();
-                        unsafe {
-                            match order {
-                                Ordering::Relaxed => __atomic_sub_relaxed(p, val),
-                                Ordering::Acquire => __atomic_sub_acquire(p, val),
-                                Ordering::Release => __atomic_sub_release(p, val),
-                                Ordering::AcqRel => __atomic_sub_acqrel(p, val),
-                                Ordering::SeqCst => __atomic_sub_seqcst(p, val),
-                            }
-                        }
+                    pub const fn store(&self, value: $value, order: Ordering) {
+                        unsafe { store(self.as_ptr(), value, order) }
                     }
                     #[inline]
-                    pub fn fetch_and(&self, val: $ty, order: Ordering) -> $ty {
-                        let p = self.v.get();
-                        unsafe {
-                            match order {
-                                Ordering::Relaxed => __atomic_and_relaxed(p, val),
-                                Ordering::Acquire => __atomic_and_acquire(p, val),
-                                Ordering::Release => __atomic_and_release(p, val),
-                                Ordering::AcqRel => __atomic_and_acqrel(p, val),
-                                Ordering::SeqCst => __atomic_and_seqcst(p, val),
-                            }
-                        }
+                    pub const fn swap(&self, value: $value, order: Ordering) -> $value {
+                        unsafe { swap(self.as_ptr(), value, order) }
                     }
                     #[inline]
-                    pub fn fetch_or(&self, val: $ty, order: Ordering) -> $ty {
-                        let p = self.v.get();
-                        unsafe {
-                            match order {
-                                Ordering::Relaxed => __atomic_or_relaxed(p, val),
-                                Ordering::Acquire => __atomic_or_acquire(p, val),
-                                Ordering::Release => __atomic_or_release(p, val),
-                                Ordering::AcqRel => __atomic_or_acqrel(p, val),
-                                Ordering::SeqCst => __atomic_or_seqcst(p, val),
-                            }
-                        }
+                    pub const fn compare_exchange(
+                        &self,
+                        current: $value,
+                        new: $value,
+                        success: Ordering,
+                        failure: Ordering,
+                    ) -> Result<$value, $value> {
+                        let order = stronger(success, failure);
+                        let found = unsafe { cas(self.as_ptr(), current, new, order) };
+                        if found == current { Result::Ok(found) } else { Result::Err(found) }
                     }
                     #[inline]
-                    pub fn fetch_xor(&self, val: $ty, order: Ordering) -> $ty {
-                        let p = self.v.get();
-                        unsafe {
-                            match order {
-                                Ordering::Relaxed => __atomic_xor_relaxed(p, val),
-                                Ordering::Acquire => __atomic_xor_acquire(p, val),
-                                Ordering::Release => __atomic_xor_release(p, val),
-                                Ordering::AcqRel => __atomic_xor_acqrel(p, val),
-                                Ordering::SeqCst => __atomic_xor_seqcst(p, val),
-                            }
-                        }
+                    pub const fn compare_exchange_weak(
+                        &self,
+                        current: $value,
+                        new: $value,
+                        success: Ordering,
+                        failure: Ordering,
+                    ) -> Result<$value, $value> {
+                        self.compare_exchange(current, new, success, failure)
                     }
                     #[inline]
-                    pub fn fetch_nand(&self, val: $ty, order: Ordering) -> $ty {
-                        let mut cur = self.load(Ordering::Relaxed);
-                        loop {
-                            let next = !(cur & val);
-                            match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
-                                Result::Ok(prev) => return prev,
-                                Result::Err(observed) => cur = observed,
-                            }
-                        }
-                    }
-                    #[inline]
-                    pub fn fetch_max(&self, val: $ty, order: Ordering) -> $ty {
-                        let mut cur = self.load(Ordering::Relaxed);
-                        loop {
-                            let next = if val > cur { val } else { cur };
-                            match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
-                                Result::Ok(prev) => return prev,
-                                Result::Err(observed) => cur = observed,
-                            }
-                        }
-                    }
-                    #[inline]
-                    pub fn fetch_min(&self, val: $ty, order: Ordering) -> $ty {
-                        let mut cur = self.load(Ordering::Relaxed);
-                        loop {
-                            let next = if val < cur { val } else { cur };
-                            match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
-                                Result::Ok(prev) => return prev,
-                                Result::Err(observed) => cur = observed,
-                            }
-                        }
-                    }
-                    #[inline]
-                    pub fn compare_exchange(&self, current: $ty, new: $ty, s: Ordering, f: Ordering) -> Result<$ty, $ty> {
-                        let p = self.v.get();
-                        let ord = __combine_cas_order(s, f);
-                        let prev = unsafe {
-                            match ord {
-                                Ordering::Relaxed => __atomic_cas_relaxed(p, current, new),
-                                Ordering::Acquire => __atomic_cas_acquire(p, current, new),
-                                Ordering::Release => __atomic_cas_release(p, current, new),
-                                Ordering::AcqRel => __atomic_cas_acqrel(p, current, new),
-                                Ordering::SeqCst => __atomic_cas_seqcst(p, current, new),
-                            }
+                    pub const fn compare_and_swap(&self, current: $value, new: $value, order: Ordering) -> $value {
+                        let failure = match order {
+                            Ordering::Release => Ordering::Relaxed,
+                            Ordering::AcqRel => Ordering::Acquire,
+                            order => order,
                         };
-                        if prev == current {
-                            Result::Ok(prev)
-                        } else {
-                            Result::Err(prev)
-                        }
-                    }
-                    #[inline]
-                    pub fn compare_exchange_weak(&self, current: $ty, new: $ty, s: Ordering, f: Ordering) -> Result<$ty, $ty> {
-                        self.compare_exchange(current, new, s, f)
-                    }
-                    #[inline]
-                    pub fn compare_and_swap(&self, current: $ty, new: $ty, order: Ordering) -> $ty {
-                        match self.compare_exchange(current, new, order, order) {
+                        match self.compare_exchange(current, new, order, failure) {
                             Result::Ok(v) | Result::Err(v) => v,
                         }
                     }
-                    pub fn fetch_update<F: FnMut($ty) -> crate::option::Option<$ty>>(
+                    #[inline]
+                    pub fn try_update(
                         &self,
                         set_order: Ordering,
                         fetch_order: Ordering,
-                        mut f: F,
-                    ) -> Result<$ty, $ty> {
-                        let mut prev = self.load(fetch_order);
-                        loop {
-                            match f(prev) {
-                                crate::option::Option::Some(next) => {
-                                    match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
-                                        Result::Ok(v) => return Result::Ok(v),
-                                        Result::Err(cur) => prev = cur,
-                                    }
-                                }
-                                crate::option::Option::None => return Result::Err(prev),
+                        mut f: impl FnMut($value) -> Option<$value>,
+                    ) -> Result<$value, $value> {
+                        let mut now = self.load(fetch_order);
+                        while let Option::Some(next) = f(now) {
+                            match self.compare_exchange_weak(now, next, set_order, fetch_order) {
+                                Result::Err(found) => now = found,
+                                done => return done,
                             }
                         }
+                        Result::Err(now)
                     }
-                    pub fn try_update<F: FnMut($ty) -> crate::option::Option<$ty>>(
+                    #[inline]
+                    pub fn fetch_update<F: FnMut($value) -> Option<$value>>(
                         &self,
                         set_order: Ordering,
                         fetch_order: Ordering,
                         f: F,
-                    ) -> Result<$ty, $ty> {
-                        self.fetch_update(set_order, fetch_order, f)
+                    ) -> Result<$value, $value> {
+                        self.try_update(set_order, fetch_order, f)
                     }
-                    pub fn update<F: FnMut($ty) -> $ty>(
+                    #[inline]
+                    pub fn update(
                         &self,
                         set_order: Ordering,
                         fetch_order: Ordering,
-                        mut f: F,
-                    ) -> $ty {
-                        let mut prev = self.load(fetch_order);
+                        mut f: impl FnMut($value) -> $value,
+                    ) -> $value {
+                        let mut now = self.load(fetch_order);
                         loop {
-                            let next = f(prev);
-                            match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
-                                Result::Ok(v) => return v,
-                                Result::Err(cur) => prev = cur,
+                            match self.compare_exchange_weak(now, f(now), set_order, fetch_order) {
+                                Result::Ok(old) => return old,
+                                Result::Err(found) => now = found,
                             }
                         }
                     }
+                }
+                const impl$(<$param>)? crate::convert::From<$value> for $name$(<$param>)? {
                     #[inline]
-                    pub fn into_inner(self) -> $ty {
-                        self.v.into_inner()
+                    fn from(v: $value) -> Self { Self::new(v) }
+                }
+            };
+        }
+
+        atomic_type!([] AtomicBool(bool));
+        impl AtomicBool {
+            #[inline]
+            pub const fn fetch_and(&self, value: bool, order: Ordering) -> bool {
+                unsafe { and(self.as_ptr(), value, order) }
+            }
+            #[inline]
+            pub const fn fetch_or(&self, value: bool, order: Ordering) -> bool {
+                unsafe { or(self.as_ptr(), value, order) }
+            }
+            #[inline]
+            pub const fn fetch_xor(&self, value: bool, order: Ordering) -> bool {
+                unsafe { xor(self.as_ptr(), value, order) }
+            }
+            #[inline]
+            pub const fn fetch_not(&self, order: Ordering) -> bool { self.fetch_xor(true, order) }
+            #[inline]
+            pub const fn fetch_nand(&self, value: bool, order: Ordering) -> bool {
+                match value {
+                    true => self.fetch_xor(true, order),
+                    false => self.swap(true, order),
+                }
+            }
+        }
+
+        macro_rules! atomic_ints {
+            ($($name:ident $int:ident)*) => {$(
+                atomic_type!([] $name($int));
+                impl $name {
+                    #[inline]
+                    pub const fn fetch_add(&self, value: $int, order: Ordering) -> $int {
+                        unsafe { add(self.as_ptr(), value, order) }
                     }
                     #[inline]
-                    pub fn get_mut(&mut self) -> &mut $ty {
-                        self.v.get_mut()
+                    pub const fn fetch_sub(&self, value: $int, order: Ordering) -> $int {
+                        unsafe { sub(self.as_ptr(), value, order) }
                     }
                     #[inline]
-                    pub const fn as_ptr(&self) -> *mut $ty {
-                        self.v.get()
+                    pub const fn fetch_and(&self, value: $int, order: Ordering) -> $int {
+                        unsafe { and(self.as_ptr(), value, order) }
                     }
                     #[inline]
-                    pub unsafe fn from_ptr(ptr: *mut $ty) -> &$name {
-                        unsafe { &*(ptr as *const $name) }
+                    pub const fn fetch_or(&self, value: $int, order: Ordering) -> $int {
+                        unsafe { or(self.as_ptr(), value, order) }
+                    }
+                    #[inline]
+                    pub const fn fetch_xor(&self, value: $int, order: Ordering) -> $int {
+                        unsafe { xor(self.as_ptr(), value, order) }
+                    }
+                    #[inline]
+                    pub const fn fetch_nand(&self, value: $int, order: Ordering) -> $int {
+                        retry!(self, order, |now| !(now & value))
+                    }
+                    #[inline]
+                    pub const fn fetch_max(&self, value: $int, order: Ordering) -> $int {
+                        retry!(self, order, |now| if now > value { now } else { value })
+                    }
+                    #[inline]
+                    pub const fn fetch_min(&self, value: $int, order: Ordering) -> $int {
+                        retry!(self, order, |now| if now < value { now } else { value })
                     }
                 }
-                impl crate::default::Default for $name {
+                const impl crate::default::Default for $name {
                     #[inline]
-                    fn default() -> $name {
-                        $name::new(0)
-                    }
-                }
-                impl crate::convert::From<$ty> for $name {
-                    #[inline]
-                    fn from(v: $ty) -> $name {
-                        $name::new(v)
-                    }
+                    fn default() -> $name { $name::new(0) }
                 }
                 impl crate::fmt::Debug for $name {
                     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
                         crate::fmt::Debug::fmt(&self.load(Ordering::Relaxed), f)
                     }
                 }
-            };
+            )*};
+        }
+        atomic_ints! {
+            AtomicI8 i8 AtomicU8 u8 AtomicI16 i16 AtomicU16 u16 AtomicI32 i32 AtomicU32 u32
+            AtomicI64 i64 AtomicU64 u64 AtomicIsize isize AtomicUsize usize
         }
 
-        impl_atomic_int!(AtomicI8, i8);
-        impl_atomic_int!(AtomicU8, u8);
-        impl_atomic_int!(AtomicI16, i16);
-        impl_atomic_int!(AtomicU16, u16);
-        impl_atomic_int!(AtomicI32, i32);
-        impl_atomic_int!(AtomicU32, u32);
-        impl_atomic_int!(AtomicI64, i64);
-        impl_atomic_int!(AtomicU64, u64);
-        impl_atomic_int!(AtomicIsize, isize);
-        impl_atomic_int!(AtomicUsize, usize);
-
-        #[repr(transparent)]
-        pub struct AtomicPtr<T> {
-            p: UnsafeCell<*mut T>,
-        }
+        atomic_type!([T] AtomicPtr(*mut T));
         impl<T> AtomicPtr<T> {
+            /// The address as a number.
             #[inline]
-            pub const fn new(p: *mut T) -> AtomicPtr<T> {
-                AtomicPtr { p: UnsafeCell::new(p) }
-            }
+            const fn bits(&self) -> *mut usize { self.as_ptr() as *mut usize }
             #[inline]
-            pub const fn as_ptr(&self) -> *mut *mut T {
-                self.p.get()
-            }
-            #[inline]
-            pub const fn get_mut(&mut self) -> &mut *mut T {
-                self.p.get_mut()
+            pub const fn fetch_ptr_add(&self, count: usize, order: Ordering) -> *mut T {
+                self.fetch_byte_add(count.wrapping_mul(crate::mem::size_of::<T>()), order)
             }
             #[inline]
-            pub const fn into_inner(self) -> *mut T {
-                self.p.into_inner()
+            pub const fn fetch_ptr_sub(&self, count: usize, order: Ordering) -> *mut T {
+                self.fetch_byte_sub(count.wrapping_mul(crate::mem::size_of::<T>()), order)
             }
             #[inline]
-            pub const unsafe fn from_ptr(ptr: *mut *mut T) -> &AtomicPtr<T> {
-                unsafe { &*(ptr as *const AtomicPtr<T>) }
+            pub const fn fetch_byte_add(&self, count: usize, order: Ordering) -> *mut T {
+                unsafe { add(self.bits(), count, order) as *mut T }
             }
             #[inline]
-            pub const fn load(&self, order: Ordering) -> *mut T {
-                let p = self.p.get() as *const usize;
-                let v = unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_load_relaxed(p),
-                        Ordering::Acquire => __atomic_load_acquire(p),
-                        _ => __atomic_load_seqcst(p),
-                    }
-                };
-                v as *mut T
+            pub const fn fetch_byte_sub(&self, count: usize, order: Ordering) -> *mut T {
+                unsafe { sub(self.bits(), count, order) as *mut T }
             }
             #[inline]
-            pub const fn store(&self, ptr: *mut T, order: Ordering) {
-                let p = self.p.get() as *mut usize;
-                let val = ptr as usize;
-                unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_store_relaxed(p, val),
-                        Ordering::Release => __atomic_store_release(p, val),
-                        _ => __atomic_store_seqcst(p, val),
-                    }
-                }
+            pub const fn fetch_or(&self, bits: usize, order: Ordering) -> *mut T {
+                unsafe { or(self.bits(), bits, order) as *mut T }
             }
             #[inline]
-            pub const fn swap(&self, ptr: *mut T, order: Ordering) -> *mut T {
-                let p = self.p.get() as *mut usize;
-                let val = ptr as usize;
-                let old = unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_xchg_relaxed(p, val),
-                        Ordering::Acquire => __atomic_xchg_acquire(p, val),
-                        Ordering::Release => __atomic_xchg_release(p, val),
-                        Ordering::AcqRel => __atomic_xchg_acqrel(p, val),
-                        Ordering::SeqCst => __atomic_xchg_seqcst(p, val),
-                    }
-                };
-                old as *mut T
+            pub const fn fetch_and(&self, bits: usize, order: Ordering) -> *mut T {
+                unsafe { and(self.bits(), bits, order) as *mut T }
             }
             #[inline]
-            pub fn compare_exchange(
-                &self,
-                current: *mut T,
-                new: *mut T,
-                success: Ordering,
-                failure: Ordering,
-            ) -> crate::result::Result<*mut T, *mut T> {
-                let p = self.p.get() as *mut usize;
-                let cur_u = current as usize;
-                let new_u = new as usize;
-                let ord = __combine_cas_order(success, failure);
-                let prev = unsafe {
-                    match ord {
-                        Ordering::Relaxed => __atomic_cas_relaxed(p, cur_u, new_u),
-                        Ordering::Acquire => __atomic_cas_acquire(p, cur_u, new_u),
-                        Ordering::Release => __atomic_cas_release(p, cur_u, new_u),
-                        Ordering::AcqRel => __atomic_cas_acqrel(p, cur_u, new_u),
-                        Ordering::SeqCst => __atomic_cas_seqcst(p, cur_u, new_u),
-                    }
-                };
-                if prev == cur_u {
-                    crate::result::Result::Ok(prev as *mut T)
-                } else {
-                    crate::result::Result::Err(prev as *mut T)
-                }
-            }
-            #[inline]
-            pub fn compare_exchange_weak(
-                &self,
-                current: *mut T,
-                new: *mut T,
-                success: Ordering,
-                failure: Ordering,
-            ) -> crate::result::Result<*mut T, *mut T> {
-                self.compare_exchange(current, new, success, failure)
-            }
-            #[inline]
-            pub fn compare_and_swap(&self, current: *mut T, new: *mut T, order: Ordering) -> *mut T {
-                match self.compare_exchange(current, new, order, order) {
-                    crate::result::Result::Ok(v) | crate::result::Result::Err(v) => v,
-                }
-            }
-            pub fn fetch_update<F: FnMut(*mut T) -> crate::option::Option<*mut T>>(
-                &self,
-                set_order: Ordering,
-                fetch_order: Ordering,
-                mut f: F,
-            ) -> crate::result::Result<*mut T, *mut T> {
-                let mut prev = self.load(fetch_order);
-                loop {
-                    match f(prev) {
-                        crate::option::Option::Some(next) => {
-                            match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
-                                crate::result::Result::Ok(v) => return crate::result::Result::Ok(v),
-                                crate::result::Result::Err(cur) => prev = cur,
-                            }
-                        }
-                        crate::option::Option::None => return crate::result::Result::Err(prev),
-                    }
-                }
-            }
-            pub fn update<F: FnMut(*mut T) -> *mut T>(
-                &self,
-                set_order: Ordering,
-                fetch_order: Ordering,
-                mut f: F,
-            ) -> *mut T {
-                let mut prev = self.load(fetch_order);
-                loop {
-                    let next = f(prev);
-                    match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
-                        crate::result::Result::Ok(v) => return v,
-                        crate::result::Result::Err(cur) => prev = cur,
-                    }
-                }
-            }
-            #[inline]
-            pub fn fetch_byte_add(&self, val: usize, order: Ordering) -> *mut T {
-                let p = self.p.get() as *mut usize;
-                let old = unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_add_relaxed(p, val),
-                        Ordering::Acquire => __atomic_add_acquire(p, val),
-                        Ordering::Release => __atomic_add_release(p, val),
-                        Ordering::AcqRel => __atomic_add_acqrel(p, val),
-                        Ordering::SeqCst => __atomic_add_seqcst(p, val),
-                    }
-                };
-                old as *mut T
-            }
-            #[inline]
-            pub fn fetch_byte_sub(&self, val: usize, order: Ordering) -> *mut T {
-                let p = self.p.get() as *mut usize;
-                let old = unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_sub_relaxed(p, val),
-                        Ordering::Acquire => __atomic_sub_acquire(p, val),
-                        Ordering::Release => __atomic_sub_release(p, val),
-                        Ordering::AcqRel => __atomic_sub_acqrel(p, val),
-                        Ordering::SeqCst => __atomic_sub_seqcst(p, val),
-                    }
-                };
-                old as *mut T
-            }
-            #[inline]
-            pub fn fetch_ptr_add(&self, val: usize, order: Ordering) -> *mut T {
-                self.fetch_byte_add(val.wrapping_mul(crate::mem::size_of::<T>()), order)
-            }
-            #[inline]
-            pub fn fetch_ptr_sub(&self, val: usize, order: Ordering) -> *mut T {
-                self.fetch_byte_sub(val.wrapping_mul(crate::mem::size_of::<T>()), order)
-            }
-            #[inline]
-            pub fn fetch_and(&self, val: usize, order: Ordering) -> *mut T {
-                let p = self.p.get() as *mut usize;
-                let old = unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_and_relaxed(p, val),
-                        Ordering::Acquire => __atomic_and_acquire(p, val),
-                        Ordering::Release => __atomic_and_release(p, val),
-                        Ordering::AcqRel => __atomic_and_acqrel(p, val),
-                        Ordering::SeqCst => __atomic_and_seqcst(p, val),
-                    }
-                };
-                old as *mut T
-            }
-            #[inline]
-            pub fn fetch_or(&self, val: usize, order: Ordering) -> *mut T {
-                let p = self.p.get() as *mut usize;
-                let old = unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_or_relaxed(p, val),
-                        Ordering::Acquire => __atomic_or_acquire(p, val),
-                        Ordering::Release => __atomic_or_release(p, val),
-                        Ordering::AcqRel => __atomic_or_acqrel(p, val),
-                        Ordering::SeqCst => __atomic_or_seqcst(p, val),
-                    }
-                };
-                old as *mut T
-            }
-            #[inline]
-            pub fn fetch_xor(&self, val: usize, order: Ordering) -> *mut T {
-                let p = self.p.get() as *mut usize;
-                let old = unsafe {
-                    match order {
-                        Ordering::Relaxed => __atomic_xor_relaxed(p, val),
-                        Ordering::Acquire => __atomic_xor_acquire(p, val),
-                        Ordering::Release => __atomic_xor_release(p, val),
-                        Ordering::AcqRel => __atomic_xor_acqrel(p, val),
-                        Ordering::SeqCst => __atomic_xor_seqcst(p, val),
-                    }
-                };
-                old as *mut T
-            }
-            pub fn try_update<F: FnMut(*mut T) -> crate::option::Option<*mut T>>(
-                &self,
-                set_order: Ordering,
-                fetch_order: Ordering,
-                f: F,
-            ) -> crate::result::Result<*mut T, *mut T> {
-                self.fetch_update(set_order, fetch_order, f)
+            pub const fn fetch_xor(&self, bits: usize, order: Ordering) -> *mut T {
+                unsafe { xor(self.bits(), bits, order) as *mut T }
             }
         }
-        impl<T> crate::default::Default for AtomicPtr<T> {
-            fn default() -> AtomicPtr<T> {
-                AtomicPtr::new(0 as *mut T)
-            }
+        const impl<T> crate::default::Default for AtomicPtr<T> {
+            fn default() -> AtomicPtr<T> { AtomicPtr::new(crate::ptr::null_mut()) }
         }
         impl<T> crate::fmt::Debug for AtomicPtr<T> {
             fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                crate::fmt::Debug::fmt(&(self.load(Ordering::Relaxed) as usize), f)
-            }
-        }
-        const impl<T> crate::convert::From<*mut T> for AtomicPtr<T> {
-            #[inline]
-            fn from(p: *mut T) -> AtomicPtr<T> {
-                AtomicPtr::new(p)
+                crate::fmt::Debug::fmt(&self.load(Ordering::Relaxed), f)
             }
         }
 
@@ -1285,12 +863,6 @@ pub mod sync {
         impl crate::default::Default for AtomicBool {
             fn default() -> AtomicBool {
                 AtomicBool::new(false)
-            }
-        }
-        const impl crate::convert::From<bool> for AtomicBool {
-            #[inline]
-            fn from(b: bool) -> AtomicBool {
-                AtomicBool::new(b)
             }
         }
         impl crate::fmt::Debug for AtomicBool {

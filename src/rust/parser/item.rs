@@ -24,6 +24,16 @@ use crate::rust::names;
 use crate::rust::span::{Edition, Span};
 use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
 
+/// Where a function is declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FnPlace {
+    /// A module, a block, or an impl.
+    Item,
+    Trait,
+    /// An `extern` block.
+    Extern,
+}
+
 /// What a module contains.
 pub(super) struct Contents {
     /// The inner attributes.
@@ -533,7 +543,7 @@ impl<'a> Parser<'a> {
         }
         // Function declaration: `[const] [unsafe] [extern ["C"]] fn ...`
         if self.is_fn_start() {
-            let decl = self.parse_fn_decl(false, start)?;
+            let decl = self.parse_fn_decl(FnPlace::Item, start)?;
             let span = decl.span;
             return Ok((ItemKind::Fn(Box::new(decl)), span));
         }
@@ -589,15 +599,6 @@ impl<'a> Parser<'a> {
         self.peek(idx).kind == TokenKind::Kw(Kw::Fn)
     }
 
-    /// Parses a function whose item begins at `start`.
-    pub(super) fn parse_fn_decl(
-        &mut self,
-        is_extern_item: bool,
-        start: Span,
-    ) -> Result<FnDecl, RustError> {
-        self.parse_fn_decl_ex(is_extern_item, false, start)
-    }
-
     /// Takes the `...` that ends the parameters of a C-variadic function. The parameter begins
     /// at `start`.
     fn parse_variadic_end(&mut self, start: Span) -> Result<(), RustError> {
@@ -641,12 +642,135 @@ impl<'a> Parser<'a> {
         Err(RustError::new(Phase::Parse, span, message))
     }
 
-    fn parse_fn_decl_ex(
+    /// The parameters of a function with their parentheses, and whether `...` ends them. Each
+    /// `impl Trait` in their types becomes a parameter in `generics`.
+    fn parse_params(
         &mut self,
-        is_extern_item: bool,
-        allow_anon_param: bool,
-        start: Span,
-    ) -> Result<FnDecl, RustError> {
+        place: FnPlace,
+        generics: &mut Vec<GenericParam>,
+    ) -> Result<(Vec<FnParam>, bool), RustError> {
+        self.expect(&TokenKind::LParen)?;
+        let types_alone = place == FnPlace::Trait && self.cur().span.edition() == Edition::E2015;
+        let (mut params, mut is_variadic) = (Vec::new(), false);
+        let mut counter = 0;
+        while !self.at(&TokenKind::RParen) && !self.at_eof() {
+            let attrs = self.parse_outer_attrs()?;
+            let is_enabled = self.env.cfg.attrs_enabled(&attrs);
+            let skips = self.skip_macros;
+            self.skip_macros |= !is_enabled;
+            let start = self.cur().span;
+            let param = match self.at(&TokenKind::DotDotDot) {
+                true => self.parse_variadic_end(start).map(|()| None),
+                false => self.parse_param(params.is_empty(), types_alone).map(Some),
+            };
+            self.skip_macros = skips;
+            let param = param?;
+            if is_enabled {
+                is_variadic = matches!(param, Some(FnParam::Variadic { .. }) | None);
+                match param {
+                    None if place != FnPlace::Extern => {
+                        let message = "missing pattern for `...` argument";
+                        return Err(RustError::new(Phase::Parse, start, message));
+                    }
+                    Some(FnParam::Typed { pat, ty, span }) => {
+                        let ty = self.desugar_arg_impl(ty, generics, &mut counter);
+                        params.push(FnParam::Typed { pat, ty, span });
+                    }
+                    // Only a body can use the list.
+                    param => params.extend(param.filter(|p| {
+                        place != FnPlace::Extern || !matches!(p, FnParam::Variadic { .. })
+                    })),
+                }
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen)?;
+        Ok((params, is_variadic))
+    }
+
+    /// A parameter. The first one can be `self`. With `types_alone`, a type without a pattern is
+    /// one, too.
+    fn parse_param(&mut self, is_first: bool, types_alone: bool) -> Result<FnParam, RustError> {
+        let start = self.cur().span;
+        if is_first && self.is_self_param() {
+            let is_ref = self.eat(&TokenKind::And);
+            if is_ref && matches!(self.cur().kind, TokenKind::Lifetime(_)) {
+                self.advance();
+            }
+            let is_mut = self.eat_kw(Kw::Mut);
+            return Ok(FnParam::SelfParam {
+                is_ref,
+                is_mut,
+                span: start.merge(self.expect_kw(Kw::SelfLower)?),
+            });
+        }
+        if is_first && self.is_typed_self_param() {
+            let is_mut = self.eat_kw(Kw::Mut);
+            let pat = Pat {
+                kind: PatKind::Ident {
+                    is_mut,
+                    by_ref: false,
+                    name: String::from("self"),
+                    subpat: None,
+                },
+                span: start.merge(self.expect_kw(Kw::SelfLower)?),
+            };
+            self.expect(&TokenKind::Colon)?;
+            let ty = self.parse_type()?;
+            let span = start.merge(ty.span);
+            let is_self = |t: &TypeExpr| t.as_ident() == Some("Self");
+            let (is_ref, is_mut) = match &ty.kind {
+                TypeExprKind::Ref { mutable, inner } if is_self(inner) && !is_mut => {
+                    (true, *mutable)
+                }
+                _ if is_self(&ty) => (false, is_mut),
+                _ => return Ok(FnParam::Typed { pat, ty, span }),
+            };
+            return Ok(FnParam::SelfParam {
+                is_ref,
+                is_mut,
+                span,
+            });
+        }
+        if types_alone && !self.is_plain_param() {
+            let ty = self.parse_type()?;
+            let span = start.merge(ty.span);
+            if self.at(&TokenKind::Colon) {
+                let message = "patterns aren't allowed in methods without bodies";
+                return Err(RustError::new(Phase::Parse, span, message));
+            }
+            let kind = PatKind::Wildcard;
+            let pat = Pat { kind, span: start };
+            return Ok(FnParam::Typed { pat, ty, span });
+        }
+        let pat = self.parse_pat()?;
+        self.expect(&TokenKind::Colon)?;
+        let end = self.cur().span;
+        if self.at(&TokenKind::DotDotDot) {
+            self.parse_variadic_end(start)?;
+            let span = start.merge(end);
+            return Ok(FnParam::Variadic { pat, span });
+        }
+        let ty = self.parse_type()?;
+        let span = start.merge(ty.span);
+        Ok(FnParam::Typed { pat, ty, span })
+    }
+
+    /// Whether a parameter with a name comes next, where a type alone can be one.
+    fn is_plain_param(&self) -> bool {
+        use TokenKind::{And, AndAnd, Colon, FragOpen, Ident};
+        let name = match self.cur().kind {
+            FragOpen(FragGroup::Pat) => return true,
+            And | AndAnd | TokenKind::Kw(Kw::Mut) => 1,
+            _ => 0,
+        };
+        matches!(self.peek(name).kind, Ident(_)) && self.peek(name + 1).kind == Colon
+    }
+
+    /// Parses a function whose item begins at `start`.
+    fn parse_fn_decl(&mut self, place: FnPlace, start: Span) -> Result<FnDecl, RustError> {
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "final") {
             self.advance();
         }
@@ -667,172 +791,8 @@ impl<'a> Parser<'a> {
         self.expect_kw(Kw::Fn)?;
         let (name, name_span) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
-        self.expect(&TokenKind::LParen)?;
-
-        let mut params = Vec::new();
-        let mut unnamed_variadic = None;
-        let mut impl_param_idx = 0usize;
-        while !self.at(&TokenKind::RParen) && !self.at_eof() {
-            let pattrs = self.parse_outer_attrs()?;
-            let param_enabled = self.env.cfg.attrs_enabled(&pattrs);
-            let prev_skip = self.skip_macros;
-            if !param_enabled {
-                self.skip_macros = true;
-            }
-            let pspan = self.cur().span;
-            if self.at(&TokenKind::DotDotDot) {
-                self.skip_macros = prev_skip;
-                call.is_variadic = true;
-                self.parse_variadic_end(pspan)?;
-                unnamed_variadic = Some(pspan);
-                break;
-            }
-            // Self receiver: `self`, `mut self`, `&self`, `&mut self`.
-            if params.is_empty() && self.is_self_param() {
-                let is_ref = self.eat(&TokenKind::And);
-                if is_ref && matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                    self.advance();
-                }
-                let is_mut = self.eat_kw(Kw::Mut);
-                let sp = self.expect_kw(Kw::SelfLower)?;
-                self.skip_macros = prev_skip;
-                if param_enabled {
-                    params.push(FnParam::SelfParam {
-                        is_ref,
-                        is_mut,
-                        span: pspan.merge(sp),
-                    });
-                }
-            } else if params.is_empty() && self.is_typed_self_param() {
-                let is_mut = self.eat_kw(Kw::Mut);
-                let sp = self.expect_kw(Kw::SelfLower)?;
-                self.expect(&TokenKind::Colon)?;
-                let raw_ty = self.parse_type();
-                self.skip_macros = prev_skip;
-                let raw_ty = raw_ty?;
-                let end = raw_ty.span;
-                if param_enabled {
-                    let is_self_path = |t: &TypeExpr| {
-                        matches!(
-                            &t.kind,
-                            TypeExprKind::Path { segs, args }
-                                if segs.len() == 1 && segs[0] == "Self" && args.is_empty()
-                        )
-                    };
-                    if is_self_path(&raw_ty) {
-                        params.push(FnParam::SelfParam {
-                            is_ref: false,
-                            is_mut,
-                            span: pspan.merge(end),
-                        });
-                    } else if let TypeExprKind::Ref { mutable, inner } = &raw_ty.kind
-                        && is_self_path(inner)
-                        && !is_mut
-                    {
-                        params.push(FnParam::SelfParam {
-                            is_ref: true,
-                            is_mut: *mutable,
-                            span: pspan.merge(end),
-                        });
-                    } else {
-                        let ty = self.desugar_arg_impl(raw_ty, &mut generics, &mut impl_param_idx);
-                        params.push(FnParam::Typed {
-                            pat: Pat {
-                                kind: PatKind::Ident {
-                                    is_mut,
-                                    by_ref: false,
-                                    name: String::from("self"),
-                                    subpat: None,
-                                },
-                                span: pspan.merge(sp),
-                            },
-                            ty,
-                            span: pspan.merge(end),
-                        });
-                    }
-                }
-            } else {
-                let (save_pos, bound) = (self.cursor.mark(), self.bound.len());
-                let mut anon_ty: Option<TypeExpr> = None;
-                let mut parsed_pat: Option<Pat> = None;
-                match self.parse_pat() {
-                    Ok(p) => {
-                        if self.eat(&TokenKind::Colon) {
-                            parsed_pat = Some(p);
-                        } else if allow_anon_param {
-                            self.cursor.reset(save_pos);
-                            self.bound.truncate(bound);
-                            let rt = self.parse_type();
-                            self.skip_macros = prev_skip;
-                            anon_ty = Some(rt?);
-                        } else {
-                            let err = self.expect(&TokenKind::Colon).unwrap_err();
-                            self.skip_macros = prev_skip;
-                            return Err(err);
-                        }
-                    }
-                    Err(e) => {
-                        if allow_anon_param {
-                            self.cursor.reset(save_pos);
-                            self.bound.truncate(bound);
-                            let rt = self.parse_type();
-                            self.skip_macros = prev_skip;
-                            anon_ty = Some(rt?);
-                        } else {
-                            self.skip_macros = prev_skip;
-                            return Err(e);
-                        }
-                    }
-                }
-                if let Some(raw_ty) = anon_ty {
-                    let end = raw_ty.span;
-                    if param_enabled {
-                        let ty = self.desugar_arg_impl(raw_ty, &mut generics, &mut impl_param_idx);
-                        params.push(FnParam::Typed {
-                            pat: Pat {
-                                kind: PatKind::Wildcard,
-                                span: pspan,
-                            },
-                            ty,
-                            span: pspan.merge(end),
-                        });
-                    }
-                } else {
-                    let pat = parsed_pat.unwrap();
-                    if self.at(&TokenKind::DotDotDot) {
-                        self.skip_macros = prev_skip;
-                        call.is_variadic = true;
-                        let span = pspan.merge(self.cur().span);
-                        self.parse_variadic_end(pspan)?;
-                        if !is_extern_item {
-                            params.push(FnParam::Variadic { pat, span });
-                        }
-                        break;
-                    }
-                    let raw_ty = self.parse_type();
-                    self.skip_macros = prev_skip;
-                    let raw_ty = raw_ty?;
-                    let end = raw_ty.span;
-                    if param_enabled {
-                        // Desugar argument-position `impl Fn(...)` and `impl Trait` (including inside `&mut impl Write`).
-                        let ty = self.desugar_arg_impl(raw_ty, &mut generics, &mut impl_param_idx);
-                        params.push(FnParam::Typed {
-                            pat,
-                            ty,
-                            span: pspan.merge(end),
-                        });
-                    }
-                }
-            }
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
-        self.expect(&TokenKind::RParen)?;
-        if let Some(span) = unnamed_variadic.filter(|_| !is_extern_item) {
-            let message = "missing pattern for `...` argument";
-            return Err(RustError::new(Phase::Parse, span, message));
-        }
+        let mut params;
+        (params, call.is_variadic) = self.parse_params(place, &mut generics)?;
         if is_async && call.is_variadic {
             let message = "functions cannot be both `async` and C-variadic";
             return Err(RustError::new(Phase::Parse, start, message));
@@ -843,10 +803,10 @@ impl<'a> Parser<'a> {
             None
         };
         let where_clause = self.parse_where_clause()?;
-        let (body, end) = if is_extern_item || self.at(&TokenKind::Semi) {
+        let (body, end) = if place == FnPlace::Extern || self.at(&TokenKind::Semi) {
             let end = self.expect(&TokenKind::Semi)?;
             if !self.skip_macros {
-                check_plain_params(&params, is_extern_item)?;
+                check_plain_params(&params, place)?;
             }
             (None, end)
         } else {
@@ -1207,7 +1167,7 @@ impl<'a> Parser<'a> {
                 span,
             )
         } else {
-            let mut decl = self.parse_fn_decl(true, start)?;
+            let mut decl = self.parse_fn_decl(FnPlace::Extern, start)?;
             decl.call.is_unsafe = !is_safe;
             let span = decl.span;
             (ItemKind::Fn(Box::new(decl)), span)
@@ -1304,8 +1264,7 @@ impl<'a> Parser<'a> {
                 span: start.merge(self.expect(&TokenKind::Semi)?),
             }
         } else {
-            let allows_types_alone = start.edition() == Edition::E2015;
-            let mut decl = self.parse_fn_decl_ex(false, allows_types_alone, start)?;
+            let mut decl = self.parse_fn_decl(FnPlace::Trait, start)?;
             Self::check_variadic(&decl, &attrs)?;
             decl.unstable = unstable_feature(&attrs);
             TraitItem::Fn(decl)
@@ -1574,10 +1533,10 @@ impl<'a> Parser<'a> {
 }
 
 /// Checks that the parameters of a function without a body have no patterns.
-fn check_plain_params(params: &[FnParam], is_extern_item: bool) -> Result<(), RustError> {
-    let (place, allows_mut) = match is_extern_item {
-        true => ("foreign function declarations", false),
-        false => ("functions without bodies", true),
+fn check_plain_params(params: &[FnParam], place: FnPlace) -> Result<(), RustError> {
+    let (place, allows_mut) = match place {
+        FnPlace::Extern => ("foreign function declarations", false),
+        FnPlace::Item | FnPlace::Trait => ("functions without bodies", true),
     };
     for param in params {
         let (FnParam::Typed { pat, .. } | FnParam::Variadic { pat, .. }) = param else {

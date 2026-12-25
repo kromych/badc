@@ -49,7 +49,7 @@ mod __index {
     }
 
     /// What ranges select a part of.
-    trait Sequence {
+    pub(crate) trait Sequence {
         /// The number of elements, or of bytes.
         fn count(&self) -> usize;
         /// Whether a part can start or end at a position up to `count`.

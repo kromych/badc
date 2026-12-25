@@ -1321,6 +1321,12 @@ pub enum UnaryOp {
     RawAddrOfMut,
 }
 
+impl UnaryOp {
+    pub fn is_borrow(self) -> bool {
+        !matches!(self, Self::Neg | Self::Not | Self::Deref)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOpKind {
     Add,
@@ -1359,6 +1365,13 @@ impl BinOpKind {
 pub enum FieldName {
     Named(String),
     Index(u32),
+}
+
+impl FieldName {
+    /// Whether `e.name` waits for the future `e`.
+    pub fn is_await(&self) -> bool {
+        matches!(self, Self::Named(n) if n == "await")
+    }
 }
 
 impl core::fmt::Display for FieldName {
@@ -1616,7 +1629,7 @@ impl Expr {
                 m.args.iter().for_each(|e| f(E(e)));
             }
             ExprKind::Field { base, .. } => f(E(base)),
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 f(E(base));
                 f(E(index));
             }
@@ -1754,6 +1767,7 @@ pub enum ExprKind {
     Index {
         base: Box<Expr>,
         index: Box<Expr>,
+        brackets: Span,
     },
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),

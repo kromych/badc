@@ -483,6 +483,19 @@ impl<'a> Lower<'a> {
         match (&te.kind, &mut self.holes) {
             (TypeExprKind::Infer, Some(infer)) => Ok(infer.fresh_const()),
             (TypeExprKind::Path { segs, .. }, _) => {
+                // What can be a type is one.
+                let is_type = match &segs[..] {
+                    [name] => {
+                        let mod_id = self.scope.mod_id;
+                        matches!(self.find_param(name, te.span)?, Some(Arg::Ty(_)))
+                            || self.sema.name_if_usable::<TypeName>(segs, mod_id).is_some()
+                    }
+                    _ => self.ty(te).map(|_| true)?,
+                };
+                if is_type {
+                    let message = "type provided when a constant was expected";
+                    return self.err(te.span, String::from(message));
+                }
                 let kind = ExprKind::Path {
                     segs: segs.clone(),
                     args: crate::rust::ast::PathArgs::EMPTY,

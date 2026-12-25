@@ -877,7 +877,9 @@ impl Machine<'_> {
                 Image::zero(size)
             }
             HirExprKind::Panic(message) => return self.fail(e.span, message.clone()),
-            HirExprKind::AtomicOp(_) => return self.unsupported("atomic operations", e.span),
+            HirExprKind::Atomic { .. } | HirExprKind::CompilerFence | HirExprKind::SpinLoop => {
+                return self.unsupported("atomic operations", e.span);
+            }
             HirExprKind::Await(_) => return self.unsupported("`.await`", e.span),
             HirExprKind::NakedAsm(_) | HirExprKind::InlineAsm(_) => {
                 return self.unsupported("assembly", e.span);

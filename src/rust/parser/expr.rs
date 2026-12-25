@@ -717,7 +717,8 @@ impl<'a> Parser<'a> {
                 };
                 continue;
             }
-            if self.eat(&TokenKind::LBracket) {
+            if self.at(&TokenKind::LBracket) {
+                let open = self.advance();
                 let index = self.parse_expr()?;
                 let end = self.expect(&TokenKind::RBracket)?;
                 let span = base.span.merge(end);
@@ -725,6 +726,7 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Index {
                         base: Box::new(base),
                         index: Box::new(index),
+                        brackets: open.merge(end),
                     },
                     span,
                 };

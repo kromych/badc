@@ -230,14 +230,7 @@ impl<'a> Moves<'a> {
             return self.place(e);
         }
         match &e.kind {
-            HirExprKind::Unary {
-                op:
-                    UnaryOp::AddrOf
-                    | UnaryOp::AddrOfMut
-                    | UnaryOp::RawAddrOfConst
-                    | UnaryOp::RawAddrOfMut,
-                expr,
-            } => self.place(expr),
+            HirExprKind::Unary { op, expr } if op.is_borrow() => self.place(expr),
             HirExprKind::Assign { lhs, rhs } | HirExprKind::CompoundAssign { lhs, rhs, .. } => {
                 self.value(rhs);
                 self.place(lhs);

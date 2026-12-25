@@ -1,8 +1,6 @@
 //! The temporaries and the variables that a `let` extends: they live as long as its variables.
 
-use super::super::typeck::body::Value;
-use super::super::typeck::defs::Def;
-use super::place::is_await;
+use super::super::typeck::extend::{Part, extended_with};
 use super::*;
 
 impl Lowerer<'_> {
@@ -25,39 +23,20 @@ impl Lowerer<'_> {
 
     /// Notes the temporaries that `e` extends as the initializer of a `let`.
     fn extend(&mut self, e: &Expr) {
-        match &e.kind {
-            ExprKind::Unary {
-                op:
-                    UnaryOp::AddrOf
-                    | UnaryOp::AddrOfMut
-                    | UnaryOp::RawAddrOfConst
-                    | UnaryOp::RawAddrOfMut,
-                expr,
-            } => {
-                self.extend(expr);
-                self.extend_place(expr);
+        let types = Rc::clone(&self.types);
+        let mut parts = Vec::new();
+        types.extending_parts(self.sema, e, &mut |p| parts.push(p));
+        for part in parts {
+            match part {
+                Part::Expr(e) => self.extend(e),
+                Part::Block(b) => self.extend_block(b),
             }
-            ExprKind::StructLit(s) => s.fields.iter().for_each(|(_, e)| self.extend(e)),
-            ExprKind::Tuple(es) | ExprKind::Array(es) => es.iter().for_each(|e| self.extend(e)),
-            ExprKind::Call { callee, args } if self.is_constructor(callee) => {
-                args.iter().for_each(|e| self.extend(e));
-            }
-            ExprKind::Cast { expr, .. } => self.extend(expr),
-            ExprKind::Block { block, .. } => self.extend_block(block),
-            ExprKind::If {
-                then_blk,
-                else_expr,
-                ..
-            } => self.extend_branches(then_blk, else_expr.as_deref()),
-            ExprKind::IfLet(i) => self.extend_branches(&i.then_blk, i.else_expr.as_deref()),
-            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| self.extend(&a.body)),
-            _ => {}
         }
-    }
-
-    fn extend_branches(&mut self, then: &Block, otherwise: Option<&Expr>) {
-        self.extend_block(then);
-        otherwise.into_iter().for_each(|e| self.extend(e));
+        if let ExprKind::Unary { op, expr } = &e.kind
+            && op.is_borrow()
+        {
+            self.extend_place(expr);
+        }
     }
 
     fn extend_block(&mut self, b: &Block) {
@@ -75,28 +54,10 @@ impl Lowerer<'_> {
 
     /// Notes that the temporary is extended whose place, or a part of it, `e` is.
     fn extend_place(&mut self, e: &Expr) {
-        let mut e = e;
-        loop {
+        let mut next = Some(e);
+        while let Some(e) = next {
             self.extended.insert(expr_key(e));
-            e = match &e.kind {
-                ExprKind::Unary {
-                    op: UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::Deref,
-                    expr,
-                } => expr,
-                ExprKind::Field { base, field } if !is_await(field) => base,
-                ExprKind::Index { base, .. } => base,
-                _ => return,
-            };
-        }
-    }
-
-    fn is_constructor(&self, callee: &Expr) -> bool {
-        match self.types.values.get(&expr_key(callee)) {
-            Some(Value::Fn(def, _)) => {
-                matches!(callee.kind, ExprKind::Path { .. })
-                    && matches!(self.sema.def(*def), Def::Ctor(..))
-            }
-            _ => false,
+            next = extended_with(e);
         }
     }
 }

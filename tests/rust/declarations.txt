@@ -366,3 +366,31 @@ fn main() {
 }
 -- prints
 3
+== patterns of parameters in a trait, edition 2015
+trait Shape {
+    fn area((a, b): (i32, i32)) -> i32 {
+        a * b
+    }
+}
+fn main() {}
+-- error
+2:13 patterns aren't allowed in methods without bodies
+== parameters with and without names in a trait, edition 2015
+trait Mixed {
+    fn sum(&self, u8, _: u8, &x: &u8, mut y: u8) -> u8 {
+        y += x;
+        y
+    }
+    fn pass(&self, (u8, u8), Option<u8>, &str) -> u8;
+}
+struct Unit;
+impl Mixed for Unit {
+    fn pass(&self, pair: (u8, u8), more: Option<u8>, text: &str) -> u8 {
+        pair.0 + pair.1 + more.unwrap_or(0) + text.len() as u8
+    }
+}
+fn main() {
+    println!("{} {}", Unit.sum(1, 2, &3, 4), Unit.pass((1, 2), Some(3), "four"));
+}
+-- prints
+7 10

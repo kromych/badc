@@ -206,6 +206,17 @@ impl Lowerer<'_> {
         values: Vec<HirExpr>,
     ) -> Res<HirExpr> {
         let span = values.first().map_or(Span::DUMMY, |v| v.span);
+        self.call_trait_at(path, tys, values, span)
+    }
+
+    /// [`Self::call_trait`] at the place `span`.
+    pub(super) fn call_trait_at(
+        &mut self,
+        path: (&str, &str, &str),
+        tys: &[TypeId],
+        values: Vec<HirExpr>,
+        span: Span,
+    ) -> Res<HirExpr> {
         let def = self.sema.core_method(path).map_err(|e| e.or_at(span))?;
         let args = tys.iter().map(|&t| Arg::Ty(self.sema.ty_of(t))).collect();
         self.call_fn(def, &args, values, span)

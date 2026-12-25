@@ -327,7 +327,6 @@ pub mod vec {
                 Some(element)
             }
         }
-        #[track_caller]
         pub fn swap_remove(&mut self, index: usize) -> T {
             let len = self.len;
             assert!(index < len, "swap_remove index (is {index}) should be < len (is {len})");
@@ -412,7 +411,6 @@ pub mod vec {
             self.dedup_by(|a, b| key(a) == key(b));
         }
 
-        #[track_caller]
         pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> Drain<'_, T> {
             let Range { start, end } = slice::range(range, ..self.len);
             let tail_len = self.len - end;
@@ -421,7 +419,6 @@ pub mod vec {
             let iter = unsafe { slice::from_raw_parts(self.buf.as_ptr().add(start), end - start) };
             Drain { tail_start: end, tail_len, iter: iter.iter(), vec: NonNull::from(self) }
         }
-        #[track_caller]
         pub fn splice<R, I>(&mut self, range: R, replace_with: I) -> Splice<'_, I::IntoIter>
         where
             R: RangeBounds<usize>,
@@ -470,7 +467,6 @@ pub mod vec {
                 self.push(element.clone());
             }
         }
-        #[track_caller]
         pub fn extend_from_within<R: RangeBounds<usize>>(&mut self, src: R) {
             let range = slice::range(src, ..self.len);
             self.reserve(range.len());

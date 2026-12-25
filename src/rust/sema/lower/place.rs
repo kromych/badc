@@ -31,10 +31,6 @@ impl Place {
     }
 }
 
-pub(super) fn is_await(field: &FieldName) -> bool {
-    matches!(field, FieldName::Named(n) if n == "await")
-}
-
 /// `e` as a value, which is not the place from which it is read.
 pub(super) fn as_value(e: HirExpr) -> HirExpr {
     match e.is_place() {
@@ -128,14 +124,18 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            ExprKind::Field { base, field } if !is_await(field) => {
+            ExprKind::Field { base, field } if !field.is_await() => {
                 let Some(&(index, derefs)) = self.types.fields.get(&expr_key(e)) else {
                     return self.err(e.span, "the field was not checked");
                 };
                 let base = self.derefs(base, derefs, mutable)?;
                 self.step(base, Step::Field(index))
             }
-            ExprKind::Index { base, index } => self.index(e, base, index, mutable),
+            ExprKind::Index {
+                base,
+                index,
+                brackets,
+            } => self.index(e, base, index, *brackets, mutable),
             ExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr,
@@ -284,7 +284,14 @@ impl Lowerer<'_> {
         matches!(self.sema.types.get(ty), TypeKind::Ref { mutable: m, .. } if *m || !mutable)
     }
 
-    fn index(&mut self, e: &Expr, base: &Expr, index: &Expr, mutable: bool) -> Res<Place> {
+    fn index(
+        &mut self,
+        e: &Expr,
+        base: &Expr,
+        index: &Expr,
+        brackets: Span,
+        mutable: bool,
+    ) -> Res<Place> {
         let Some(&(overloaded, derefs)) = self.types.fields.get(&expr_key(e)) else {
             return self.err(e.span, "the index was not checked");
         };
@@ -318,11 +325,8 @@ impl Lowerer<'_> {
             true => ("IndexMut", "index_mut"),
             false => ("Index", "index"),
         };
-        let elem = self.call_trait(("ops", name, method), &tys, alloc::vec![recv, index])?;
-        let elem = HirExpr {
-            span: e.span,
-            ..elem
-        };
+        let method = ("ops", name, method);
+        let elem = self.call_trait_at(method, &tys, alloc::vec![recv, index], brackets)?;
         Ok(Place::Hir(self.hir_step(elem, Step::Deref)?))
     }
 

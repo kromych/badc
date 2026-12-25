@@ -354,8 +354,8 @@ pub mod __deque {
         pub fn back_mut(&mut self) -> Option<&mut T> { self.get_mut(self.len.wrapping_sub(1)) }
 
         pub fn swap(&mut self, i: usize, j: usize) {
-            assert!(i < self.len);
-            assert!(j < self.len);
+            assert!(i < self.len());
+            assert!(j < self.len());
             unsafe { ptr::swap(self.slot(i), self.slot(j)) };
         }
 
@@ -530,7 +530,7 @@ pub mod __deque {
         }
 
         pub fn rotate_left(&mut self, n: usize) {
-            assert!(n <= self.len);
+            assert!(n <= self.len());
             let k = self.len - n;
             unsafe {
                 if n <= k { self.rotate_left_by(n) } else { self.rotate_right_by(k) }
@@ -538,7 +538,7 @@ pub mod __deque {
         }
 
         pub fn rotate_right(&mut self, n: usize) {
-            assert!(n <= self.len);
+            assert!(n <= self.len());
             let k = self.len - n;
             unsafe {
                 if n <= k { self.rotate_right_by(n) } else { self.rotate_left_by(k) }
@@ -755,12 +755,12 @@ pub mod __deque {
     impl<T> crate::ops::Index<usize> for VecDeque<T> {
         type Output = T;
         fn index(&self, index: usize) -> &T {
-            self.get(index).expect("Out of bounds access")
+            self.get(index).expect("out of bounds access")
         }
     }
     impl<T> crate::ops::IndexMut<usize> for VecDeque<T> {
         fn index_mut(&mut self, index: usize) -> &mut T {
-            self.get_mut(index).expect("Out of bounds access")
+            self.get_mut(index).expect("out of bounds access")
         }
     }
     impl<T> crate::default::Default for VecDeque<T> {

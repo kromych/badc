@@ -114,3 +114,11 @@ fn main() {
 5 2 2
 "a"1 0 0 None Some(3)
 Ok([1, 2]) 0
+== a type where a constant is expected
+type N = u32; struct Foo<const N: usize>; fn foo<const N: usize>() -> Foo<N> { todo!() } fn main() {}
+-- error
+1:75 type provided when a constant was expected
+== a type parameter where a constant is expected
+struct Foo<const N: usize>; fn foo<T>() -> Foo<T> { todo!() } fn main() {}
+-- error
+1:48 type provided when a constant was expected

@@ -12,6 +12,7 @@ use super::body::*;
 use super::capture::{binds_mut, positions, taken};
 use super::defs::*;
 use super::expr::{is_rest, takes_apart};
+use super::extend::FinalBorrows;
 use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -207,7 +208,20 @@ pub(super) fn build(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
     b.params(decl.params)?;
     match decl.body {
         Body::Block(block) => b.block(block)?,
-        Body::Value(e) => b.consume(e)?,
+        Body::Value(e) => {
+            let is_static_mut = match decl.def.map(|id| b.cx.sema.def(id)) {
+                Some(Def::Static(id)) => b.cx.sema.globals[id.0 as usize].is_mut,
+                _ => false,
+            };
+            let cx = &mut *b.cx;
+            let mut borrows = FinalBorrows {
+                cx,
+                out,
+                is_static_mut,
+            };
+            borrows.check(e)?;
+            b.consume(e)?;
+        }
     }
     b.mark_last_calls();
     Ok(b.flow)
@@ -502,7 +516,7 @@ impl Builder<'_, '_> {
                 }
                 Ok(place)
             }
-            ExprKind::Index { base, index } => {
+            ExprKind::Index { base, index, .. } => {
                 let place = self.place_or_value(base, mutable)?;
                 let known = self.out.fields.get(&key).copied();
                 let (is_overloaded, derefs) = known.unwrap_or_default();
@@ -906,7 +920,16 @@ impl Builder<'_, '_> {
             | ExprKind::Path { .. }
             | ExprKind::QualifiedPath(_)
             | ExprKind::OffsetOf { .. } => {}
-            ExprKind::ConstBlock(block) => self.block(block)?,
+            ExprKind::ConstBlock(block) => {
+                let (cx, out) = (&mut *self.cx, self.out);
+                let mut borrows = FinalBorrows {
+                    cx,
+                    out,
+                    is_static_mut: false,
+                };
+                borrows.block(block)?;
+                self.block(block)?;
+            }
             ExprKind::Block {
                 is_unsafe: true,
                 block,

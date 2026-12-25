@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use crate::hash::HashSet;
 
 use crate::badc_codegen::ir::{
-    ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, AtomicRmwOp, BinOp, BlockId,
-    FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, MemOrder, OwnedParam, StoreKind, ValueId,
+    ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, BlockId, FpCastKind, FpMask,
+    FunctionSsa, InstSrc, LoadKind, MemOrder, OwnedParam, StoreKind, ValueId,
 };
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::ssa::build::SsaBuilder;
@@ -27,6 +27,7 @@ use super::abi::RustReturnAbi;
 use super::int128::*;
 use super::{ModuleIrGen, load_kind_for, store_kind_for};
 
+mod atomic;
 mod ops;
 mod variant;
 use ops::*;
@@ -1169,6 +1170,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         expr: &HirExpr,
         mutable: bool,
     ) -> (ValueId, bool /*packed*/) {
+        self.with_src(expr.span, |ir| ir.place_addr(expr, mutable))
+    }
+
+    fn place_addr(&mut self, expr: &HirExpr, mutable: bool) -> (ValueId, bool /*packed*/) {
         match &expr.kind {
             HirExprKind::ConstBytes(cb)
                 if !mutable && !self.types().has_interior_mutability(expr.ty) =>
@@ -1302,10 +1307,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.terminated {
             return IrVal::Void;
         }
-        // What the expression does with the values of its operands belongs to its own place.
+        self.with_src(expr.span, |ir| ir.eval_expr_kind(expr, dst))
+    }
+
+    /// Runs `f` for the code of an expression at `span`. What that does with the values of its
+    /// operands belongs to its own place.
+    fn with_src<R>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> R) -> R {
         let outer = self.span;
-        self.set_src(expr.span);
-        let value = self.eval_expr_kind(expr, dst);
+        self.set_src(span);
+        let value = f(self);
         if self.span != outer {
             self.set_src(outer);
         }
@@ -1607,9 +1617,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::Unary { op, expr: inner } => match op {
                 UnaryOp::Neg => {
-                    // A negated literal is a single value.
-                    let checked =
-                        self.overflow_checks && !matches!(inner.kind, HirExprKind::IntLit(_));
                     let v = self.eval_expr(inner);
                     if self.terminated {
                         return IrVal::Void;
@@ -1620,7 +1627,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     ) {
                         let a = self.materialize_addr(v, ty);
                         let (lo, hi) = load_i128(&mut self.b, a);
-                        if checked {
+                        if self.overflow_checks {
                             let lo_zero = self.b.binop_imm(BinOp::Eq, lo, 0);
                             let hi_min = self.b.binop_imm(BinOp::Eq, hi, i64::MIN);
                             let min = self.b.binop(BinOp::And, lo_zero, hi_min);
@@ -1636,7 +1643,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         IrVal::Scalar(if ty == TY_F32 { self.b.mark_f32(r) } else { r })
                     } else {
                         let s = self.as_scalar(v, ty);
-                        if checked && let Some(kind) = self.types().int_kind(ty) {
+                        if self.overflow_checks
+                            && let Some(kind) = self.types().int_kind(ty)
+                        {
                             let min = self.b.binop_imm(BinOp::Eq, s, kind.min_val() as i64);
                             self.trap_if(min, Check::NegOverflow, &[]);
                         }
@@ -1864,130 +1873,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.store_irval_to_addr(dst_addr, rv, val_ty, *unaligned);
                 IrVal::Void
             }
-            HirExprKind::AtomicOp(ao) => {
-                let HirAtomicOpExpr {
-                    op,
-                    order,
-                    ptr,
-                    val,
-                    val2,
-                    elem_ty,
-                } = ao.as_ref();
-                let ord = match order {
-                    HirMemOrder::Relaxed => MemOrder::Relaxed,
-                    HirMemOrder::Acquire => MemOrder::Acquire,
-                    HirMemOrder::Release => MemOrder::Release,
-                    HirMemOrder::AcqRel => MemOrder::AcqRel,
-                    HirMemOrder::SeqCst => MemOrder::SeqCst,
-                };
-                match op {
-                    HirAtomicOp::CpuRelax => {
-                        let _ = self.b.intrinsic(Intrinsic::CpuRelax as i64, Vec::new());
-                        IrVal::Void
-                    }
-                    HirAtomicOp::CompilerFence => {
-                        let _ = self
-                            .b
-                            .intrinsic(Intrinsic::AtomicSignalFence as i64, Vec::new());
-                        IrVal::Void
-                    }
-                    HirAtomicOp::Fence => {
-                        let intr = match ord {
-                            MemOrder::Acquire => Some(Intrinsic::AtomicAcquireFence),
-                            MemOrder::Release => Some(Intrinsic::AtomicReleaseFence),
-                            MemOrder::AcqRel | MemOrder::SeqCst => {
-                                Some(Intrinsic::AtomicThreadFence)
-                            }
-                            MemOrder::Relaxed => None,
-                        };
-                        if let Some(i) = intr {
-                            let _ = self.b.intrinsic(i as i64, Vec::new());
-                        }
-                        IrVal::Void
-                    }
-                    HirAtomicOp::Load => {
-                        let pe = ptr.as_deref().expect("atomic load ptr");
-                        let pv = self.eval_expr(pe);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let addr = self.as_scalar(pv, pe.ty);
-                        let width = self.types().size_of(*elem_ty).clamp(1, 8) as u8;
-                        let raw = self.b.atomic_load(addr, width, ord);
-                        IrVal::Scalar(self.normalize_int(raw, *elem_ty))
-                    }
-                    HirAtomicOp::Store => {
-                        let pe = ptr.as_deref().expect("atomic store ptr");
-                        let pv = self.eval_expr(pe);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let addr = self.as_scalar(pv, pe.ty);
-                        let ve = val.as_deref().expect("atomic store val");
-                        let vv = self.eval_expr(ve);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let sval = self.as_scalar(vv, *elem_ty);
-                        let width = self.types().size_of(*elem_ty).clamp(1, 8) as u8;
-                        self.b.atomic_store(addr, sval, width, ord);
-                        IrVal::Void
-                    }
-                    HirAtomicOp::Xchg
-                    | HirAtomicOp::Add
-                    | HirAtomicOp::Sub
-                    | HirAtomicOp::And
-                    | HirAtomicOp::Or
-                    | HirAtomicOp::Xor => {
-                        let pe = ptr.as_deref().expect("atomic rmw ptr");
-                        let pv = self.eval_expr(pe);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let addr = self.as_scalar(pv, pe.ty);
-                        let ve = val.as_deref().expect("atomic rmw val");
-                        let vv = self.eval_expr(ve);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let sval = self.as_scalar(vv, *elem_ty);
-                        let width = self.types().size_of(*elem_ty).clamp(1, 8) as u8;
-                        let rmw = match op {
-                            HirAtomicOp::Xchg => AtomicRmwOp::Xchg,
-                            HirAtomicOp::Add => AtomicRmwOp::Add,
-                            HirAtomicOp::Sub => AtomicRmwOp::Sub,
-                            HirAtomicOp::And => AtomicRmwOp::And,
-                            HirAtomicOp::Or => AtomicRmwOp::Or,
-                            HirAtomicOp::Xor => AtomicRmwOp::Xor,
-                            _ => unreachable!(),
-                        };
-                        let raw = self.b.atomic_rmw(rmw, addr, sval, width, ord);
-                        IrVal::Scalar(self.normalize_int(raw, *elem_ty))
-                    }
-                    HirAtomicOp::Cas => {
-                        let pe = ptr.as_deref().expect("atomic cas ptr");
-                        let pv = self.eval_expr(pe);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let addr = self.as_scalar(pv, pe.ty);
-                        let ve1 = val.as_deref().expect("atomic cas expected");
-                        let vv1 = self.eval_expr(ve1);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let exp_v = self.as_scalar(vv1, *elem_ty);
-                        let ve2 = val2.as_deref().expect("atomic cas desired");
-                        let vv2 = self.eval_expr(ve2);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let des_v = self.as_scalar(vv2, *elem_ty);
-                        let width = self.types().size_of(*elem_ty).clamp(1, 8) as u8;
-                        let raw = self.b.atomic_cas(addr, exp_v, des_v, width, ord);
-                        IrVal::Scalar(self.normalize_int(raw, *elem_ty))
-                    }
-                }
+            HirExprKind::Atomic { kind, order } => self.atomic(kind, *order),
+            HirExprKind::CompilerFence => {
+                let fence = Intrinsic::AtomicSignalFence;
+                self.b.intrinsic(fence as i64, Vec::new());
+                IrVal::Void
+            }
+            HirExprKind::SpinLoop => {
+                self.b.intrinsic(Intrinsic::CpuRelax as i64, Vec::new());
+                IrVal::Void
             }
             HirExprKind::DropBoxDyn { ptr: fat, free_mem } => {
                 let fv = self.eval_expr(fat);

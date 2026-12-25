@@ -15,6 +15,7 @@ use super::ast::{BinOpKind, UnaryOp};
 use super::names;
 use super::span::{SourceMap, Span};
 use super::types::{TY_UNIT, TypeId, TypeKind, TypeTable};
+use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
 use crate::rust::call_kind::{Abi, CallKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -854,29 +855,30 @@ pub enum BuiltinFloatOp {
     FromBits,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HirAtomicOp {
-    Load,
-    Store,
-    Xchg,
-    Add,
-    Sub,
-    And,
-    Or,
-    Xor,
-    Cas,
+/// An access to memory that other threads can access at the same time, or a limit for the order
+/// of accesses.
+#[derive(Debug, Clone)]
+pub enum HirAtomic {
+    Load {
+        ptr: Box<HirExpr>,
+    },
+    Store {
+        ptr: Box<HirExpr>,
+        value: Box<HirExpr>,
+    },
+    /// Replaces the value in memory; the result is that value.
+    Update {
+        op: AtomicRmwOp,
+        ptr: Box<HirExpr>,
+        value: Box<HirExpr>,
+    },
+    /// Stores `new` if the value in memory, which is the result, is `old`.
+    CompareExchange {
+        ptr: Box<HirExpr>,
+        old: Box<HirExpr>,
+        new: Box<HirExpr>,
+    },
     Fence,
-    CompilerFence,
-    CpuRelax,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HirMemOrder {
-    Relaxed,
-    Acquire,
-    Release,
-    AcqRel,
-    SeqCst,
 }
 
 #[derive(Debug, Clone)]
@@ -945,6 +947,8 @@ impl HirExpr {
             | K::ExternFnRef(_)
             | K::ConstBytes(_)
             | K::VaStart
+            | K::CompilerFence
+            | K::SpinLoop
             | K::CallerLocation => false,
             K::Unary { expr, .. }
             | K::Cast { expr }
@@ -1129,16 +1133,6 @@ pub struct HirEnumInit {
 }
 
 #[derive(Debug, Clone)]
-pub struct HirAtomicOpExpr {
-    pub op: HirAtomicOp,
-    pub order: HirMemOrder,
-    pub ptr: Option<Box<HirExpr>>,
-    pub val: Option<Box<HirExpr>>,
-    pub val2: Option<Box<HirExpr>>,
-    pub elem_ty: TypeId,
-}
-
-#[derive(Debug, Clone)]
 pub struct HirAwait {
     pub into_fut: Box<HirExpr>,
     /// What drops the values in scope when the coroutine is dropped while it waits here.
@@ -1318,7 +1312,13 @@ pub enum HirExprKind {
         unaligned: bool,
     },
     /// Hardware atomic access, RMW, CAS, fence, or spin-loop hint.
-    AtomicOp(Box<HirAtomicOpExpr>),
+    Atomic {
+        kind: Box<HirAtomic>,
+        order: MemOrder,
+    },
+    /// A fence for the compiler only.
+    CompilerFence,
+    SpinLoop,
     /// Suspend-capable `.await` inside a lowered async coroutine state machine.
     Await(Box<HirAwait>),
     /// Whether the value matches the pattern, whose names are variables from there on. It is a
@@ -1421,6 +1421,8 @@ macro_rules! each_part {
                     | K::ExternFnRef(_)
                     | K::ConstBytes(_)
                     | K::Panic(_)
+                    | K::CompilerFence
+                    | K::SpinLoop
                     | K::CallerLocation
                     | K::VaStart
                     | K::Continue { .. }
@@ -1523,12 +1525,20 @@ macro_rules! each_part {
                             f($Part::Expr(e));
                         }
                     }
-                    K::AtomicOp(a) => {
-                        let HirAtomicOpExpr { ptr, val, val2, .. } = & $($mutable)? **a;
-                        for e in [ptr, val, val2].into_iter().flatten() {
-                            f($Part::Expr(e));
+                    K::Atomic { kind, .. } => match & $($mutable)? **kind {
+                        HirAtomic::Load { ptr } => f($Part::Expr(ptr)),
+                        HirAtomic::Store { ptr, value }
+                        | HirAtomic::Update { ptr, value, .. } => {
+                            f($Part::Expr(ptr));
+                            f($Part::Expr(value));
                         }
-                    }
+                        HirAtomic::CompareExchange { ptr, old, new } => {
+                            f($Part::Expr(ptr));
+                            f($Part::Expr(old));
+                            f($Part::Expr(new));
+                        }
+                        HirAtomic::Fence => {}
+                    },
                     K::Then(t) => {
                         f($Part::Expr(& $($mutable)? t.value));
                         f($Part::Block(& $($mutable)? t.last));

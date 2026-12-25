@@ -363,10 +363,12 @@ pub mod string {
             self.vec.shrink_to(min_capacity);
         }
 
+        #[track_caller]
         pub fn insert(&mut self, idx: usize, ch: char) {
             self.insert_str(idx, ch.encode_utf8(&mut [0u8; 4]));
         }
 
+        #[track_caller]
         pub fn insert_str(&mut self, idx: usize, string: &str) {
             assert!(self.is_char_boundary(idx));
             let (len, n) = (self.len(), string.len());
@@ -379,6 +381,7 @@ pub mod string {
             }
         }
 
+        #[track_caller]
         pub fn remove(&mut self, idx: usize) -> char {
             let Option::Some(ch) = self.as_str()[idx..].chars().next() else {
                 panic!("cannot remove a char from the end of a string");
@@ -427,6 +430,7 @@ pub mod string {
             }
         }
 
+        #[track_caller]
         pub fn extend_from_within<R: crate::ops::RangeBounds<usize>>(&mut self, src: R) {
             let src = crate::slice::range(src, ..self.len());
             assert!(self.is_char_boundary(src.start));
@@ -477,6 +481,7 @@ pub mod string {
             }
         }
 
+        #[track_caller]
         pub fn truncate(&mut self, new_len: usize) {
             if new_len <= self.len() {
                 assert!(self.is_char_boundary(new_len));
@@ -484,16 +489,24 @@ pub mod string {
             }
         }
 
+        #[track_caller]
         pub fn replace_range<R: crate::ops::RangeBounds<usize>>(&mut self, range: R, replace_with: &str) {
             let range = crate::slice::range(range, ..self.len());
-            assert!(self.is_char_boundary(range.start));
-            assert!(self.is_char_boundary(range.end));
+            assert!(
+                self.is_char_boundary(range.start),
+                "start of range should be a character boundary"
+            );
+            assert!(
+                self.is_char_boundary(range.end),
+                "end of range should be a character boundary"
+            );
             let tail = self.split_off(range.end);
             self.vec.truncate(range.start);
             self.push_str(replace_with);
             self.push_str(&tail);
         }
 
+        #[track_caller]
         pub fn split_off(&mut self, at: usize) -> String {
             assert!(self.is_char_boundary(at));
             String {
@@ -737,6 +750,7 @@ pub mod string {
     }
 
     impl String {
+        #[track_caller]
         pub fn drain<R: crate::ops::RangeBounds<usize>>(&mut self, range: R) -> Drain {
             let len = self.len();
             let crate::ops::Range { start, end } = crate::slice::range(range, ..len);
@@ -868,27 +882,9 @@ pub mod string {
     }
 
     impl crate::cmp::Ord for String {
+        #[inline]
         fn cmp(&self, other: &String) -> crate::cmp::Ordering {
-            let a = self.as_bytes();
-            let b = other.as_bytes();
-            let n = if a.len() < b.len() { a.len() } else { b.len() };
-            let mut i: usize = 0;
-            while i < n {
-                if a[i] < b[i] {
-                    return crate::cmp::Ordering::Less;
-                }
-                if a[i] > b[i] {
-                    return crate::cmp::Ordering::Greater;
-                }
-                i += 1;
-            }
-            if a.len() < b.len() {
-                crate::cmp::Ordering::Less
-            } else if a.len() > b.len() {
-                crate::cmp::Ordering::Greater
-            } else {
-                crate::cmp::Ordering::Equal
-            }
+            crate::cmp::Ord::cmp(self.as_str(), other.as_str())
         }
     }
 }

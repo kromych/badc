@@ -500,3 +500,67 @@ fn main() {
 -- prints
 S([1, 1, 1]) 4 [3, 3, 3]
 [4, 4]
+== a mutable borrow that a constant keeps
+const C: &u8 = &mut 0; fn main() {}
+-- error
+1:16 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow of an empty array that a constant keeps
+const C: &[u8] = &mut []; fn main() {}
+-- error
+1:18 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow that a static keeps
+static S: &mut [u8] = &mut [1, 2]; static mut T: &mut [u8] = &mut [1, 2]; fn main() {}
+-- error
+1:23 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow in a constant block
+fn main() { let _: &u8 = const { &mut 0 }; }
+-- error
+1:34 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow in a field of a constant
+const C: (&u8, u8) = (&mut 5, 1); fn main() {}
+-- error
+1:23 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow behind another one in a constant
+const C: &u8 = &mut *&mut 5; fn main() {}
+-- error
+1:22 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a cell that a constant borrows
+use std::sync::atomic::AtomicU8; const C: &AtomicU8 = &AtomicU8::new(0); fn main() {}
+-- error
+1:55 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a cell in a field that a constant borrows
+use std::cell::Cell; const C: &(u8, Option<Cell<u8>>) = &(1, Some(Cell::new(1))); fn main() {}
+-- error
+1:57 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a cell from a function that a constant borrows
+use std::cell::Cell; const fn f() -> Cell<u8> { Cell::new(1) } const C: &Cell<u8> = match 1 { _ => &f() }; fn main() {}
+-- error
+1:100 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a cell that a static mut borrows
+use std::sync::atomic::AtomicU8; static mut S: &AtomicU8 = &AtomicU8::new(0); fn main() {}
+-- error
+1:60 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== borrows in constants
+use std::cell::Cell;
+const EMPTY: &Option<Cell<u8>> = &None;
+const PAIR: &(u8, Option<Cell<u8>>) = &(1, None);
+const COUNTED: u8 = {
+    let x = &mut 5;
+    *x += 1;
+    *x
+};
+const READ: u8 = *&mut 7;
+static mut OWNED: &mut [u8] = &mut [1, 2, 3];
+fn main() {
+    println!("{} {} {COUNTED} {READ}", EMPTY.is_none(), PAIR.0);
+    let owned = unsafe { &mut *&raw mut OWNED };
+    owned[1] = 9;
+    println!("{owned:?}");
+}
+-- prints
+true 1 6 7
+[1, 9, 3]
+== closures that constants borrow
+struct D { f: &'static (dyn Fn() -> u8 + Send + Sync), g: &'static dyn Fn(u8) -> u8 } static A: &D2 = &D2 { f: &|| 5 }; struct D2 { f: &'static (dyn Fn() -> u8 + Send + Sync) } const B: &D = &D { f: &|| 5, g: &|x| x + 1 }; fn main() { println!("{} {} {}", (A.f)(), (B.f)(), (B.g)(3)); }
+-- prints
+5 5 4

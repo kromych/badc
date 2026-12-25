@@ -2,7 +2,6 @@
 
 use alloc::vec::Vec;
 
-use crate::rust::ast::UnaryOp;
 use crate::rust::hir::*;
 use crate::rust::sema::Sema;
 
@@ -115,14 +114,7 @@ impl Uses<'_> {
             }
             // What one turn leaves, the next one can use.
             HirExprKind::Loop { body, .. } if waits(body) => self.block(body),
-            HirExprKind::Unary {
-                op:
-                    UnaryOp::AddrOf
-                    | UnaryOp::AddrOfMut
-                    | UnaryOp::RawAddrOfConst
-                    | UnaryOp::RawAddrOfMut,
-                expr,
-            } => self.borrowed(expr),
+            HirExprKind::Unary { op, expr } if op.is_borrow() => self.borrowed(expr),
             HirExprKind::Let(l) if l.pat.borrows() => self.borrowed(&l.scrutinee),
             HirExprKind::Match(m) if m.arms.iter().any(|a| a.pat.borrows()) => {
                 self.borrowed(&m.scrutinee);

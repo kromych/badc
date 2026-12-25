@@ -8,10 +8,11 @@ mod __num_parse {
     macro_rules! integers {
         ($($t:ident)*) => {$(
             impl $t {
-                #[track_caller]
                 pub const fn from_str_radix(src: &str, radix: u32) -> Result<$t, ParseIntError> {
                     if radix < 2 || radix > 36 {
-                        panic!("from_ascii_radix: radix must lie in the range `[2, 36]`");
+                        panic!(
+                            "from_ascii_bytes_radix: radix must lie in the range `[2, 36]` - found {radix}"
+                        );
                     }
                     let is_signed = $t::MIN != 0;
                     let mut is_negative = false;

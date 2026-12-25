@@ -222,6 +222,10 @@ impl Checker<'_> {
             }
             let t = self.expr(operand, hint)?;
             let is_raw = matches!(op, UnaryOp::RawAddrOfConst | UnaryOp::RawAddrOfMut);
+            if is_raw && self.out.temporary(operand).is_some() {
+                self.cx.span = operand.span;
+                return self.err("cannot take address of a temporary");
+            }
             let kind = match is_raw {
                 true => TyKind::Ptr(mutable, t),
                 false => TyKind::Ref(mutable, t),

@@ -1894,7 +1894,7 @@ pub(crate) enum BitCountOp {
 /// `Xchg` discards the prior contents in the new value; the others
 /// combine the prior contents with the operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum AtomicRmwOp {
+pub enum AtomicRmwOp {
     Xchg,
     Add,
     Sub,
@@ -1906,7 +1906,7 @@ pub(crate) enum AtomicRmwOp {
 /// C11 7.17.1 memory order of an atomic access or fence. `consume`
 /// is folded into `Acquire` where the order is parsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum MemOrder {
+pub enum MemOrder {
     Relaxed,
     Acquire,
     Release,

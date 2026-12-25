@@ -251,7 +251,6 @@ mod __primitive {
                     right ^= (((right >> ($signed::BITS - 1)) as $bits) >> 1) as $signed;
                     left.cmp(&right)
                 }
-                #[track_caller]
                 pub const fn clamp(self, min: $t, max: $t) -> $t {
                     if !(min <= max) {
                         panic!("min > max, or either was NaN. min = {:?}, max = {:?}", min, max);

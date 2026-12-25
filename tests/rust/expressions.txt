@@ -704,3 +704,11 @@ fn main() {
 }
 -- prints
 1 3 [6, 7] [2, 2]
+== a raw pointer to a temporary
+fn main() { let x = &raw const 5; let y = &raw mut (1, 2).0; }
+-- error
+1:32 cannot take address of a temporary
+== a raw pointer to an element of a temporary
+fn f() -> Box<u8> { Box::new(1) } fn main() { let x = &raw const *f(); let y = &raw const [1, 2][0]; }
+-- error
+1:91 cannot take address of a temporary

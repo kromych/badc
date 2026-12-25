@@ -106,34 +106,40 @@ pub mod ops {
                     type Output = $t;
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn $op(self, rhs: $t) -> $t { self $sym rhs }
                 }
                 impl $Op<&$t> for $t {
                     type Output = $t;
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn $op(self, rhs: &$t) -> $t { self $sym *rhs }
                 }
                 impl $Op<$t> for &$t {
                     type Output = $t;
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn $op(self, rhs: $t) -> $t { *self $sym rhs }
                 }
                 impl $Op<&$t> for &$t {
                     type Output = $t;
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn $op(self, rhs: &$t) -> $t { *self $sym *rhs }
                 }
                 impl $Assign for $t {
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn $assign(&mut self, rhs: $t) { *self $asg rhs; }
                 }
                 impl $Assign<&$t> for $t {
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn $assign(&mut self, rhs: &$t) { *self $asg *rhs; }
                 }
             )+
@@ -181,34 +187,40 @@ pub mod ops {
                     type Output = $t;
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn shl(self, rhs: N) -> $t { self << rhs.__count() }
                 }
                 impl<N: __ShiftCount> Shl<N> for &$t {
                     type Output = $t;
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn shl(self, rhs: N) -> $t { *self << rhs.__count() }
                 }
                 impl<N: __ShiftCount> Shr<N> for $t {
                     type Output = $t;
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn shr(self, rhs: N) -> $t { self >> rhs.__count() }
                 }
                 impl<N: __ShiftCount> Shr<N> for &$t {
                     type Output = $t;
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn shr(self, rhs: N) -> $t { *self >> rhs.__count() }
                 }
                 impl<N: __ShiftCount> ShlAssign<N> for $t {
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn shl_assign(&mut self, rhs: N) { *self <<= rhs.__count(); }
                 }
                 impl<N: __ShiftCount> ShrAssign<N> for $t {
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn shr_assign(&mut self, rhs: N) { *self >>= rhs.__count(); }
                 }
             )+
@@ -223,6 +235,7 @@ pub mod ops {
                     type Output = $t;
                     #[inline]
                     #[rustc_inherit_overflow_checks]
+                    #[track_caller]
                     fn $op(self) -> $t { $sym self }
                 }
                 impl $Op for &$t {
@@ -266,11 +279,13 @@ pub mod ops {
     #[diagnostic::on_unimplemented(message = "the type `{Self}` cannot be indexed by `{Idx}`")]
     pub trait Index<Idx: ?Sized> {
         type Output: ?Sized;
+        #[track_caller]
         fn index(&self, index: Idx) -> &Self::Output;
     }
 
     #[diagnostic::on_unimplemented(message = "the type `{Self}` cannot be mutably indexed by `{Idx}`")]
     pub trait IndexMut<Idx: ?Sized>: Index<Idx> {
+        #[track_caller]
         fn index_mut(&mut self, index: Idx) -> &mut Self::Output;
     }
 

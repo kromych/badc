@@ -51,6 +51,8 @@ pub(crate) struct Lang {
     pub coerce_unsized: Option<TraitId>,
     pub fn_ptr: Option<TraitId>,
     unpin: Option<TraitId>,
+    /// Holds for the types whose values do not change behind a shared reference.
+    pub freeze: Option<TraitId>,
     pub sync: Option<TraitId>,
     phantom_data: Option<AdtId>,
     pub maybe_uninit: Option<AdtId>,
@@ -214,6 +216,7 @@ impl Lang {
             coerce_unsized: get("ops", "CoerceUnsized"),
             fn_ptr: get("ops", "FnPtr"),
             unpin: get("marker", "Unpin"),
+            freeze: get("marker", "Freeze"),
             sync: get("marker", "Sync"),
             phantom_data: sema.core_adt("marker", "PhantomData"),
             maybe_uninit: sema.core_adt("mem", "MaybeUninit"),

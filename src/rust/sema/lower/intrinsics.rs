@@ -1,7 +1,9 @@
 //! The functions with the attribute `rustc_intrinsic`, which the compiler expands at the call.
 
 use super::super::generics::GenericTypeKind;
+use super::super::typeck::ty::{Arg, Const};
 use super::*;
+use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
 use crate::rust::ast::AdtBody;
 
 impl Lowerer<'_> {
@@ -18,8 +20,8 @@ impl Lowerer<'_> {
         for t in args.iter().filter_map(|a| a.ty()) {
             tys.push(self.sema.type_id_of(t)?);
         }
-        if let Some((op, order)) = atomic(name) {
-            return Ok(self.atomic(op, order, values, ret, span));
+        if let Some(kind) = self.atomic(name, args, &mut values, span)? {
+            return Ok(hir(kind, ret, span));
         }
         if let Some(op) = int_op(name) {
             let rhs = (values.len() > 1).then(|| Box::new(values.remove(1)));
@@ -140,15 +142,8 @@ impl Lowerer<'_> {
             // The word after the address in a wide pointer.
             "ptr_metadata" | "slice_len" => HirExprKind::SliceLen(Box::new(values.remove(0))),
             "slice_ptr" => HirExprKind::SlicePtr(Box::new(values.remove(0))),
-            "spin_loop" => {
-                return Ok(self.atomic(
-                    HirAtomicOp::CpuRelax,
-                    HirMemOrder::Relaxed,
-                    values,
-                    ret,
-                    span,
-                ));
-            }
+            "__compiler_fence" => HirExprKind::CompilerFence,
+            "spin_loop" => HirExprKind::SpinLoop,
             _ => {
                 let msg = alloc::format!("the intrinsic `{name}` is not known");
                 return self.err(span, msg);
@@ -177,26 +172,55 @@ impl Lowerer<'_> {
         Ok(hir(kind, TY_NEVER, span))
     }
 
+    /// The atomic operation `name` with the ordering that is the last of `args`, if it is one.
     fn atomic(
         &mut self,
-        op: HirAtomicOp,
-        order: HirMemOrder,
-        values: Vec<HirExpr>,
-        ret: TypeId,
+        name: &str,
+        args: &Args,
+        values: &mut Vec<HirExpr>,
         span: Span,
-    ) -> HirExpr {
-        let ptr_ty = values.first().map(|p| p.ty);
-        let elem_ty = ptr_ty.and_then(|t| self.sema.types.deref_inner(t));
-        let mut values = values.into_iter().map(Box::new);
-        let kind = HirExprKind::AtomicOp(Box::new(HirAtomicOpExpr {
-            op,
-            order,
-            ptr: values.next(),
-            val: values.next(),
-            val2: values.next(),
-            elem_ty: elem_ty.unwrap_or(TY_UNIT),
-        }));
-        hir(kind, ret, span)
+    ) -> Res<Option<HirExprKind>> {
+        let Some(name) = name.strip_prefix("__atomic_") else {
+            return Ok(None);
+        };
+        let orders = [
+            MemOrder::Relaxed,
+            MemOrder::Release,
+            MemOrder::Acquire,
+            MemOrder::AcqRel,
+            MemOrder::SeqCst,
+        ];
+        let order = match args.last() {
+            Some(Arg::Const(Const::Value(n))) => usize::try_from(*n).ok(),
+            _ => None,
+        };
+        let Some(&order) = order.and_then(|n| orders.get(n)) else {
+            return self.err(span, "the atomic operation has no ordering");
+        };
+        let mut next = || Box::new(values.remove(0));
+        let update = |op, ptr, value| HirAtomic::Update { op, ptr, value };
+        let kind = match name {
+            "fence" => HirAtomic::Fence,
+            "load" => HirAtomic::Load { ptr: next() },
+            "store" => HirAtomic::Store {
+                ptr: next(),
+                value: next(),
+            },
+            "cas" => HirAtomic::CompareExchange {
+                ptr: next(),
+                old: next(),
+                new: next(),
+            },
+            "swap" => update(AtomicRmwOp::Xchg, next(), next()),
+            "add" => update(AtomicRmwOp::Add, next(), next()),
+            "sub" => update(AtomicRmwOp::Sub, next(), next()),
+            "and" => update(AtomicRmwOp::And, next(), next()),
+            "or" => update(AtomicRmwOp::Or, next(), next()),
+            "xor" => update(AtomicRmwOp::Xor, next(), next()),
+            _ => return Ok(None),
+        };
+        let kind = Box::new(kind);
+        Ok(Some(HirExprKind::Atomic { kind, order }))
     }
 
     /// The word at `index` of the vtable whose address is `vtable`.
@@ -344,35 +368,4 @@ fn unchecked_op(name: &str) -> Option<BinOpKind> {
         "unchecked_shr" => BinOpKind::Shr,
         _ => return None,
     })
-}
-
-/// The operation and the ordering in names such as `__atomic_load_acquire`.
-pub(in super::super) fn atomic(name: &str) -> Option<(HirAtomicOp, HirMemOrder)> {
-    let rest = name.strip_prefix("__atomic_")?;
-    if rest == "compiler_fence" {
-        return Some((HirAtomicOp::CompilerFence, HirMemOrder::SeqCst));
-    }
-    let (op, order) = rest.rsplit_once('_')?;
-    let order = match order {
-        "relaxed" => HirMemOrder::Relaxed,
-        "acquire" => HirMemOrder::Acquire,
-        "release" => HirMemOrder::Release,
-        "acqrel" => HirMemOrder::AcqRel,
-        "seqcst" => HirMemOrder::SeqCst,
-        _ => return None,
-    };
-    let op = match op {
-        "load" => HirAtomicOp::Load,
-        "store" => HirAtomicOp::Store,
-        "xchg" => HirAtomicOp::Xchg,
-        "add" => HirAtomicOp::Add,
-        "sub" => HirAtomicOp::Sub,
-        "and" => HirAtomicOp::And,
-        "or" => HirAtomicOp::Or,
-        "xor" => HirAtomicOp::Xor,
-        "cas" => HirAtomicOp::Cas,
-        "fence" => HirAtomicOp::Fence,
-        _ => return None,
-    };
-    Some((op, order))
 }

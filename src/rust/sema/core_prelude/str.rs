@@ -1639,13 +1639,13 @@ pub mod str {
         pub const fn split_at(&self, mid: usize) -> (&str, &str) {
             match self.split_at_checked(mid) {
                 Some(parts) => parts,
-                None => panic!("failed to slice string"),
+                None => crate::__index::Sequence::fail(self, 0, mid),
             }
         }
         pub const fn split_at_mut(&mut self, mid: usize) -> (&mut str, &mut str) {
             match self.split_at_mut_checked(mid) {
                 Some(parts) => parts,
-                None => panic!("failed to slice string"),
+                None => crate::__index::Sequence::fail(self, 0, mid),
             }
         }
         pub const fn split_at_checked(&self, mid: usize) -> Option<(&str, &str)> {
@@ -1894,6 +1894,7 @@ pub mod str {
             unsafe { self.as_bytes_mut() }.make_ascii_lowercase()
         }
         #[unstable(feature = "str_copy_from_str")]
+        #[track_caller]
         pub fn copy_from_str(&mut self, src: &str) {
             // SAFETY: the whole string is replaced.
             unsafe { self.as_bytes_mut() }.copy_from_slice(src.as_bytes())

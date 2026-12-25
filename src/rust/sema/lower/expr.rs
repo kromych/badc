@@ -169,10 +169,7 @@ impl Lowerer<'_> {
                     Some(v) => v,
                     None => self.expr(expr)?,
                 };
-                return Ok(HirExpr {
-                    span,
-                    ..self.cast_to(v, ty)?
-                });
+                return self.cast_to(v, ty);
             }
             ExprKind::Call { callee, args } => return self.call(e, callee, args),
             ExprKind::MethodCall(m) => return self.method_call(e, m),

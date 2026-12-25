@@ -1164,14 +1164,7 @@ impl Drops<'_> {
                 let to = self.labeled(label_id);
                 return self.jump(None, to, |_| K::Continue { label_id }, span);
             }
-            K::Unary {
-                op:
-                    op @ (UnaryOp::AddrOf
-                    | UnaryOp::AddrOfMut
-                    | UnaryOp::RawAddrOfConst
-                    | UnaryOp::RawAddrOfMut),
-                expr,
-            } => {
+            K::Unary { op, expr } if op.is_borrow() => {
                 let expr = Box::new(self.place(*expr, Use::borrowed(), &mut out)?);
                 K::Unary { op, expr }
             }

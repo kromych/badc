@@ -1,3 +1,4 @@
+#[track_caller]
 const fn __positive_log(log: crate::option::Option<u32>) -> u32 {
     match log {
         crate::option::Option::Some(n) => n,
@@ -9,19 +10,14 @@ macro_rules! impl_int_pow {
     ($($t:ty)*) => {$(
         impl $t {
             #[rustc_inherit_overflow_checks]
-            pub const fn pow(self, mut exp: u32) -> $t {
-                let mut base = self;
-                let mut acc: $t = 1;
-                while exp > 0 {
-                    if (exp & 1) == 1 {
-                        acc = acc * base;
-                    }
-                    exp >>= 1;
-                    if exp > 0 {
-                        base = base * base;
-                    }
+            pub const fn pow(self, exp: u32) -> $t {
+                if !crate::intrinsics::overflow_checks() {
+                    return self.wrapping_pow(exp);
                 }
-                acc
+                match self.checked_pow(exp) {
+                    crate::option::Option::Some(n) => n,
+                    crate::option::Option::None => panic!("attempt to exponentiate with overflow"),
+                }
             }
             pub const fn overflowing_pow(self, mut exp: u32) -> ($t, bool) {
                 let mut base = self;
@@ -49,67 +45,81 @@ macro_rules! impl_int_pow {
                 let (r, overflowed) = self.overflowing_pow(exp);
                 if overflowed { crate::option::Option::None } else { crate::option::Option::Some(r) }
             }
+            #[track_caller]
             pub const fn strict_add(self, rhs: $t) -> $t {
                 let (r, overflowed) = self.overflowing_add(rhs);
                 if overflowed { panic!("attempt to add with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_sub(self, rhs: $t) -> $t {
                 let (r, overflowed) = self.overflowing_sub(rhs);
                 if overflowed { panic!("attempt to subtract with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_mul(self, rhs: $t) -> $t {
                 let (r, overflowed) = self.overflowing_mul(rhs);
                 if overflowed { panic!("attempt to multiply with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_div(self, rhs: $t) -> $t {
                 let (r, overflowed) = self.overflowing_div(rhs);
                 if overflowed { panic!("attempt to divide with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_rem(self, rhs: $t) -> $t {
                 let (r, overflowed) = self.overflowing_rem(rhs);
                 if overflowed { panic!("attempt to calculate the remainder with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_shl(self, rhs: u32) -> $t {
                 let (r, overflowed) = self.overflowing_shl(rhs);
                 if overflowed { panic!("attempt to shift left with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_shr(self, rhs: u32) -> $t {
                 let (r, overflowed) = self.overflowing_shr(rhs);
                 if overflowed { panic!("attempt to shift right with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_neg(self) -> $t {
                 let (r, overflowed) = self.overflowing_neg();
                 if overflowed { panic!("attempt to negate with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_pow(self, exp: u32) -> $t {
                 let (r, overflowed) = self.overflowing_pow(exp);
                 if overflowed { panic!("attempt to multiply with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_div_euclid(self, rhs: $t) -> $t {
                 let (r, overflowed) = self.overflowing_div_euclid(rhs);
                 if overflowed { panic!("attempt to divide with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn strict_rem_euclid(self, rhs: $t) -> $t {
                 let (r, overflowed) = self.overflowing_rem_euclid(rhs);
                 if overflowed { panic!("attempt to calculate the remainder with overflow") }
                 r
             }
+            #[track_caller]
             pub const fn ilog2(self) -> u32 {
                 __positive_log(self.checked_ilog2())
             }
+            #[track_caller]
             pub const fn ilog10(self) -> u32 {
                 __positive_log(self.checked_ilog10())
             }
+            #[track_caller]
             pub const fn ilog(self, base: $t) -> u32 {
                 assert!(base >= 2, "base of integer logarithm must be at least 2");
                 __positive_log(self.checked_ilog(base))
@@ -122,9 +132,11 @@ impl_int_pow!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize);
 macro_rules! impl_uint_ext {
     ($t:ty, $s:ty, $bits:expr, $bytes:expr) => {
         impl $t {
+            #[track_caller]
             pub const fn wrapping_div(self, rhs: $t) -> $t {
                 self / rhs
             }
+            #[track_caller]
             pub const fn wrapping_rem(self, rhs: $t) -> $t {
                 self % rhs
             }
@@ -149,6 +161,7 @@ macro_rules! impl_uint_ext {
                 let (res, overflowed) = self.overflowing_add(rhs as $t);
                 (res, overflowed != (rhs < 0))
             }
+            #[track_caller]
             pub const fn strict_add_signed(self, rhs: $s) -> $t {
                 match self.checked_add_signed(rhs) {
                     crate::option::Option::Some(v) => v,
@@ -176,6 +189,7 @@ macro_rules! impl_uint_ext {
                     crate::option::Option::None => if rhs < 0 { <$t>::MAX } else { 0 },
                 }
             }
+            #[track_caller]
             pub const fn strict_sub_signed(self, rhs: $s) -> $t {
                 match self.checked_sub_signed(rhs) {
                     crate::option::Option::Some(v) => v,
@@ -240,6 +254,7 @@ macro_rules! impl_uint_ext {
                     crate::option::Option::None => <$t>::MAX,
                 }
             }
+            #[track_caller]
             pub const fn saturating_div(self, rhs: $t) -> $t {
                 self / rhs
             }
@@ -269,15 +284,19 @@ macro_rules! impl_uint_ext {
                 let ov = self != 0 && rhs != 0 && (self > (<$t>::MAX / rhs));
                 (r, ov)
             }
+            #[track_caller]
             pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) {
                 (self / rhs, false)
             }
+            #[track_caller]
             pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) {
                 (self % rhs, false)
             }
+            #[track_caller]
             pub const fn overflowing_div_euclid(self, rhs: $t) -> ($t, bool) {
                 (self / rhs, false)
             }
+            #[track_caller]
             pub const fn overflowing_rem_euclid(self, rhs: $t) -> ($t, bool) {
                 (self % rhs, false)
             }
@@ -302,20 +321,25 @@ macro_rules! impl_uint_ext {
                     crate::option::Option::None => <$t>::MAX,
                 }
             }
+            #[track_caller]
             pub const fn div_ceil(self, rhs: $t) -> $t {
                 let q = self / rhs;
                 let r = self % rhs;
                 if r > 0 { q + 1 } else { q }
             }
+            #[track_caller]
             pub const fn div_euclid(self, rhs: $t) -> $t {
                 self / rhs
             }
+            #[track_caller]
             pub const fn rem_euclid(self, rhs: $t) -> $t {
                 self % rhs
             }
+            #[track_caller]
             pub const fn wrapping_div_euclid(self, rhs: $t) -> $t {
                 self / rhs
             }
+            #[track_caller]
             pub const fn wrapping_rem_euclid(self, rhs: $t) -> $t {
                 self % rhs
             }
@@ -414,6 +438,7 @@ macro_rules! impl_uint_ext {
                 }
                 crate::option::Option::Some(n)
             }
+            #[track_caller]
             pub const fn isqrt(self) -> $t {
                 if self < 2 {
                     return self;
@@ -503,9 +528,11 @@ macro_rules! impl_sint_ext {
                     (other as $u).wrapping_sub(self as $u)
                 }
             }
+            #[track_caller]
             pub const fn wrapping_div(self, rhs: $t) -> $t {
                 if self == <$t>::MIN && rhs == -1 { self } else { self / rhs }
             }
+            #[track_caller]
             pub const fn wrapping_rem(self, rhs: $t) -> $t {
                 if self == <$t>::MIN && rhs == -1 { 0 } else { self % rhs }
             }
@@ -553,12 +580,14 @@ macro_rules! impl_sint_ext {
                 let (r, overflowed) = self.overflowing_sub(rhs);
                 (r, overflowed ^ (rhs < 0))
             }
+            #[track_caller]
             pub const fn strict_add_unsigned(self, rhs: $u) -> $t {
                 match self.checked_add_unsigned(rhs) {
                     crate::option::Option::Some(v) => v,
                     crate::option::Option::None => panic!("attempt to add with overflow"),
                 }
             }
+            #[track_caller]
             pub const fn strict_sub_unsigned(self, rhs: $u) -> $t {
                 match self.checked_sub_unsigned(rhs) {
                     crate::option::Option::Some(v) => v,
@@ -647,6 +676,7 @@ macro_rules! impl_sint_ext {
                 };
                 (r, ov)
             }
+            #[track_caller]
             pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) {
                 if self == <$t>::MIN && rhs == -1 {
                     (<$t>::MIN, true)
@@ -654,6 +684,7 @@ macro_rules! impl_sint_ext {
                     (self / rhs, false)
                 }
             }
+            #[track_caller]
             pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) {
                 if self == <$t>::MIN && rhs == -1 {
                     (0, true)
@@ -661,6 +692,7 @@ macro_rules! impl_sint_ext {
                     (self % rhs, false)
                 }
             }
+            #[track_caller]
             pub const fn overflowing_div_euclid(self, rhs: $t) -> ($t, bool) {
                 if self == <$t>::MIN && rhs == -1 {
                     (<$t>::MIN, true)
@@ -668,6 +700,7 @@ macro_rules! impl_sint_ext {
                     (self.div_euclid(rhs), false)
                 }
             }
+            #[track_caller]
             pub const fn overflowing_rem_euclid(self, rhs: $t) -> ($t, bool) {
                 if self == <$t>::MIN && rhs == -1 {
                     (0, true)
@@ -724,6 +757,7 @@ macro_rules! impl_sint_ext {
                     }
                 }
             }
+            #[track_caller]
             pub const fn saturating_div(self, rhs: $t) -> $t {
                 if self == <$t>::MIN && rhs == -1 { <$t>::MAX } else { self / rhs }
             }
@@ -800,6 +834,7 @@ macro_rules! impl_sint_ext {
             pub const fn wrapping_abs(self) -> $t {
                 if self < 0 { self.wrapping_neg() } else { self }
             }
+            #[track_caller]
             pub const fn div_euclid(self, rhs: $t) -> $t {
                 let q = self / rhs;
                 if self % rhs < 0 {
@@ -808,6 +843,7 @@ macro_rules! impl_sint_ext {
                     q
                 }
             }
+            #[track_caller]
             pub const fn rem_euclid(self, rhs: $t) -> $t {
                 let r = self % rhs;
                 if r < 0 {
@@ -816,6 +852,7 @@ macro_rules! impl_sint_ext {
                     r
                 }
             }
+            #[track_caller]
             pub const fn wrapping_div_euclid(self, rhs: $t) -> $t {
                 if self == <$t>::MIN && rhs == -1 {
                     <$t>::MIN
@@ -823,6 +860,7 @@ macro_rules! impl_sint_ext {
                     self.div_euclid(rhs)
                 }
             }
+            #[track_caller]
             pub const fn wrapping_rem_euclid(self, rhs: $t) -> $t {
                 if self == <$t>::MIN && rhs == -1 {
                     0
@@ -848,6 +886,7 @@ macro_rules! impl_sint_ext {
             pub const fn abs(self) -> $t {
                 if self < 0 { -self } else { self }
             }
+            #[track_caller]
             pub const fn strict_abs(self) -> $t {
                 let (r, overflowed) = self.overflowing_abs();
                 if overflowed { panic!("attempt to negate with overflow") }
@@ -871,6 +910,7 @@ macro_rules! impl_sint_ext {
                     (self as $u).checked_ilog(base as $u)
                 }
             }
+            #[track_caller]
             pub const fn isqrt(self) -> $t {
                 if self < 0 {
                     panic!("argument of integer square root cannot be negative");

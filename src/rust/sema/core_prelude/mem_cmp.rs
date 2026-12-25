@@ -32,6 +32,15 @@ pub mod marker {
     pub unsafe auto trait Sync {}
     #[diagnostic::on_unimplemented(message = "`{Self}` cannot be unpinned")]
     pub auto trait Unpin {}
+    /// Holds for the types whose values do not change behind a shared reference.
+    #[unstable(feature = "freeze")]
+    pub unsafe auto trait Freeze {}
+    impl<T: ?Sized> !Freeze for crate::cell::UnsafeCell<T> {}
+    unsafe impl<T: ?Sized> Freeze for PhantomData<T> {}
+    unsafe impl<T: ?Sized> Freeze for *const T {}
+    unsafe impl<T: ?Sized> Freeze for *mut T {}
+    unsafe impl<T: ?Sized> Freeze for &T {}
+    unsafe impl<T: ?Sized> Freeze for &mut T {}
     pub struct PhantomData<T: ?Sized>;
     impl<T: ?Sized> crate::marker::Copy for PhantomData<T> {}
     unsafe impl<T: ?Sized> crate::clone::TrivialClone for PhantomData<T> {}
@@ -266,6 +275,12 @@ pub mod cmp {
                     } else {
                         Ordering::Greater
                     }
+                }
+                #[inline]
+                #[track_caller]
+                fn clamp(self, min: $t, max: $t) -> $t {
+                    assert!(min <= max, "min > max. min = {min:?}, max = {max:?}");
+                    if self < min { min } else if self > max { max } else { self }
                 }
             }
         )* };
@@ -1291,10 +1306,12 @@ pub mod cell {
             self.value.into_inner()
         }
         #[inline]
+        #[track_caller]
         pub const fn replace(&self, t: T) -> T {
             crate::mem::replace(&mut *self.borrow_mut(), t)
         }
         #[inline]
+        #[track_caller]
         pub fn replace_with<F: FnOnce(&mut T) -> T>(&self, f: F) -> T {
             let mut dst = self.borrow_mut();
             let replacement = f(&mut *dst);
@@ -1314,6 +1331,7 @@ pub mod cell {
     }
     impl<T: ?Sized> RefCell<T> {
         #[inline]
+        #[track_caller]
         pub const fn borrow(&self) -> Ref<'_, T> {
             match self.try_borrow() {
                 crate::result::Result::Ok(b) => b,
@@ -1330,6 +1348,7 @@ pub mod cell {
             }
         }
         #[inline]
+        #[track_caller]
         pub const fn borrow_mut(&self) -> RefMut<'_, T> {
             match self.try_borrow_mut() {
                 crate::result::Result::Ok(b) => b,
@@ -1378,6 +1397,7 @@ pub mod cell {
         }
     }
     impl<T: crate::clone::Clone> crate::clone::Clone for RefCell<T> {
+        #[track_caller]
         fn clone(&self) -> RefCell<T> {
             RefCell::new(crate::clone::Clone::clone(&*self.borrow()))
         }

@@ -167,7 +167,6 @@ impl Walk<'_> {
                 dmc.param_tys.iter().for_each(|&t| self.visit_type(t));
                 self.visit_type(dmc.ret_ty);
             }
-            HirExprKind::AtomicOp(ao) => self.visit_type(ao.elem_ty),
             HirExprKind::Await(aw) => {
                 self.visit_type(aw.fut_ty);
                 self.visit_type(aw.poll_ret_ty);

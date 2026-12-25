@@ -9,6 +9,7 @@ pub(crate) mod defs;
 mod dyn_traits;
 mod exhaustive;
 pub(crate) mod expr;
+pub(crate) mod extend;
 mod fields;
 mod flow;
 mod impl_items;

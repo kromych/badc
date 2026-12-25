@@ -86,7 +86,9 @@ pub(crate) use frame::{
 pub(crate) use function::emit_function;
 use function::*;
 use inline_asm::*;
-pub(crate) use inline_asm::{encode_x86_file_asm_section_code, jcc_cond, short_branch_opcode};
+pub(crate) use inline_asm::{
+    asm_mem_size, encode_x86_file_asm_section_code, jcc_cond, short_branch_opcode,
+};
 use inst::*;
 use intrinsic::*;
 use mem::*;

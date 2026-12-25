@@ -610,6 +610,35 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
     }
 }
 
+#[cfg(feature = "native-emit")]
+#[test]
+fn the_interpreter_checks_x86_operands_with_the_native_encoder() {
+    use crate::{Compiler, NativeOptions, Target};
+    for template in ["add %2, %1, %0", "xor %0", "inc %1, %0", "bswap %1, %0"] {
+        let src = format!(
+            "int main(void) {{ unsigned long out = 0, a = 20, b = 22; \
+             __asm__(\"{template}\" : \"+r\"(out) : \"r\"(a), \"r\"(b)); return (int)out; }}"
+        );
+        let target = Target::LinuxX64;
+        let program = Compiler::with_options(src.clone(), target, Default::default())
+            .compile()
+            .expect(&src);
+        let native = crate::badc_backend::object::emit_native_single_tu_for_test(
+            &program,
+            target,
+            NativeOptions::default(),
+        )
+        .expect_err(&src)
+        .to_string();
+        let err = super::Vm::new(program).run().expect_err(&src).to_string();
+        let why = &err[err.find("inline asm:").expect(&err)..];
+        assert!(
+            native.contains(why),
+            "{src}: native {native}, interpreter {err}"
+        );
+    }
+}
+
 /// An AArch64 template the native lowering refuses, the interpreter refuses
 /// with the same diagnostic: an immediate the instruction cannot encode, an
 /// immediate in a register-only slot, registers of different widths.

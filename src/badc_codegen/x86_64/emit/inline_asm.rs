@@ -29,7 +29,7 @@ pub(super) struct AsmGotoCtx<'a> {
 /// else a GP register operand of the same instruction but a shift's count,
 /// `%cl`, else the one width the catalog gives the instruction's memory
 /// operand. `None` leaves the choice to the caller's default.
-fn asm_mem_size(
+pub(crate) fn asm_mem_size(
     modifier: Option<super::super::ir::AsmRegSize>,
     insn: &super::asm::AsmInsn,
     operands: &[super::super::ir::AsmOperand],

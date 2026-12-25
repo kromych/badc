@@ -1548,6 +1548,10 @@ fn main() {
                     && d.bindings.iter().any(|b| b.real_symbol == "fmaf")),
                 "{target:?}: expected fmaf bound to ucrtbase"
             );
+            if crate::rust::next() {
+                // The library formats without the C functions.
+                continue;
+            }
             assert!(
                 prog.extern_function_imports
                     .iter()

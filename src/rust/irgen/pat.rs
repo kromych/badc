@@ -128,7 +128,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 && pat_has_or(&arm.pat)
             {
                 // Backtrack across every expanded or-pattern alternative when a guard fails.
-                let expanded = expand_or_pats(&arm.pat);
+                let expanded = arm.pat.alternatives();
                 let bb_body = self.b.new_block();
                 let mut any_hit_body = false;
                 for (ai, ep) in expanded.iter().enumerate() {
@@ -1698,102 +1698,4 @@ fn merge_scalar_or_ranges(alts: &[HirPat], signed: bool) -> Option<Vec<(i64, i64
 
 fn pat_has_or(pat: &HirPat) -> bool {
     pat.any(&mut |p| matches!(p.kind, HirPatKind::Or(_)))
-}
-
-fn expand_or_pats(pat: &HirPat) -> Vec<HirPat> {
-    if !pat_has_or(pat) {
-        return vec![pat.clone()];
-    }
-    match &pat.kind {
-        HirPatKind::Or(alts) => alts.iter().flat_map(expand_or_pats).collect(),
-        HirPatKind::Binding {
-            local,
-            by_ref,
-            subpat: Some(sub),
-        } => expand_or_pats(sub)
-            .into_iter()
-            .map(|s| HirPat {
-                kind: HirPatKind::Binding {
-                    local: *local,
-                    by_ref: *by_ref,
-                    subpat: Some(Box::new(s)),
-                },
-                ty: pat.ty,
-                span: pat.span,
-            })
-            .collect(),
-        HirPatKind::Deref(inner) => expand_or_pats(inner)
-            .into_iter()
-            .map(|p| HirPat {
-                kind: HirPatKind::Deref(Box::new(p)),
-                ty: pat.ty,
-                span: pat.span,
-            })
-            .collect(),
-        HirPatKind::Overloaded { deref, pat: inner } => expand_or_pats(inner)
-            .into_iter()
-            .map(|p| HirPat {
-                kind: HirPatKind::Overloaded {
-                    deref: *deref,
-                    pat: Box::new(p),
-                },
-                ty: pat.ty,
-                span: pat.span,
-            })
-            .collect(),
-        HirPatKind::EnumVariant(ev) => expand_indexed_pats(&ev.fields)
-            .into_iter()
-            .map(|fs| HirPat {
-                kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
-                    variant_idx: ev.variant_idx,
-                    discriminant: ev.discriminant,
-                    fields: fs,
-                })),
-                ty: pat.ty,
-                span: pat.span,
-            })
-            .collect(),
-        HirPatKind::Struct { fields } => expand_indexed_pats(fields)
-            .into_iter()
-            .map(|fs| HirPat {
-                kind: HirPatKind::Struct { fields: fs },
-                ty: pat.ty,
-                span: pat.span,
-            })
-            .collect(),
-        HirPatKind::Tuple { elems } => expand_indexed_pats(elems)
-            .into_iter()
-            .map(|es| HirPat {
-                kind: HirPatKind::Tuple { elems: es },
-                ty: pat.ty,
-                span: pat.span,
-            })
-            .collect(),
-        HirPatKind::Array { elems } => expand_indexed_pats(elems)
-            .into_iter()
-            .map(|es| HirPat {
-                kind: HirPatKind::Array { elems: es },
-                ty: pat.ty,
-                span: pat.span,
-            })
-            .collect(),
-        _ => vec![pat.clone()],
-    }
-}
-
-fn expand_indexed_pats(items: &[(usize, HirPat)]) -> Vec<Vec<(usize, HirPat)>> {
-    let mut acc: Vec<Vec<(usize, HirPat)>> = vec![Vec::new()];
-    for (idx, p) in items {
-        let alts = expand_or_pats(p);
-        let mut next = Vec::with_capacity(acc.len() * alts.len());
-        for prefix in &acc {
-            for a in &alts {
-                let mut row = prefix.clone();
-                row.push((*idx, a.clone()));
-                next.push(row);
-            }
-        }
-        acc = next;
-    }
-    acc
 }

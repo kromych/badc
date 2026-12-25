@@ -216,7 +216,7 @@ impl<'a> DropElaborator<'a> {
             ty,
             is_mut,
             is_param: false,
-            is_super: false,
+            lives: Lives::Block,
             span,
         });
         id
@@ -941,13 +941,11 @@ impl<'a> DropElaborator<'a> {
                     out.extend(tdrops);
                 }
             }
-            HirStmt::StorageDead { local, span } => {
-                out.push(HirStmt::StorageDead { local, span });
-            }
+            HirStmt::StorageDead { .. } | HirStmt::LetElse(_) => out.push(stmt),
             HirStmt::Let { pat, init, span } => {
                 let is_super = pat.any(&mut |p| {
                     matches!(p.kind, HirPatKind::Binding { local, .. }
-                        if self.hfn.locals[local.0 as usize].is_super)
+                        if self.hfn.locals[local.0 as usize].lives != Lives::Block)
                 });
                 let block_scope_idx = if is_super {
                     super_scope
@@ -1288,10 +1286,12 @@ impl<'a> DropElaborator<'a> {
                     poll_dyn_slot,
                     poll_ret_ty,
                     await_idx,
+                    cancel: _,
                 } = *aw;
                 let efut = self.elaborate_expr(*into_fut, None)?;
                 Ok(HirExpr {
                     kind: HirExprKind::Await(Box::new(HirAwait {
+                        cancel: HirBlock::empty(Span::DUMMY),
                         into_fut: Box::new(efut),
                         fut_ty,
                         poll_fn,
@@ -2778,10 +2778,12 @@ impl<'a> DropElaborator<'a> {
                     poll_dyn_slot,
                     poll_ret_ty,
                     await_idx,
+                    cancel: _,
                 } = *aw;
                 let efut = self.elaborate_expr(*into_fut, None)?;
                 Ok(HirExpr {
                     kind: HirExprKind::Await(Box::new(HirAwait {
+                        cancel: HirBlock::empty(Span::DUMMY),
                         into_fut: Box::new(efut),
                         fut_ty,
                         poll_fn,

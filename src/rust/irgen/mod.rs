@@ -200,6 +200,9 @@ impl CLibrary {
     }
 }
 
+/// Alignment, bytes, and relocations.
+pub(crate) type ConstBlob = (usize, Vec<u8>, Vec<HirReloc>);
+
 pub(crate) struct ModuleIrGen<'a> {
     pub(crate) hir: &'a HirProgram,
     pub(crate) target: Target,
@@ -227,8 +230,9 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) global_sym_indices: Vec<Option<u32>>,
     pub(crate) vtable_offsets: Vec<i64>,
     pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
-    /// The offsets of read-only data by alignment, bytes, and relocations.
-    pub(crate) const_blobs: hashbrown::HashMap<(usize, Vec<u8>, Vec<HirReloc>), i64>,
+    /// The offsets, and the symbols if there are any, of read-only data by alignment, bytes, and
+    /// relocations.
+    pub(crate) const_blobs: hashbrown::HashMap<ConstBlob, (i64, Option<u32>)>,
     /// The offsets of shared buffers by address and alignment, with the buffers.
     pub(crate) const_rc_blob_cache: BTreeMap<(usize, usize, usize), (i64, SharedBytes)>,
     /// The constants of type `Location` by the position that they describe.
@@ -523,13 +527,13 @@ impl<'a> ModuleIrGen<'a> {
         relocs: &[HirReloc],
     ) -> i64 {
         let key = (align, bytes.to_vec(), relocs.to_vec());
-        if let Some(&off) = self.const_blobs.get(&key) {
+        if let Some(&(off, _)) = self.const_blobs.get(&key) {
             return off;
         }
         let is_const = relocs.is_empty();
         let off = self.alloc_data(bytes, align, is_const);
         self.apply_hir_relocs(off, relocs);
-        self.const_blobs.insert(key, off);
+        self.const_blobs.insert(key, (off, None));
         off
     }
 
@@ -882,10 +886,22 @@ impl<'a> ModuleIrGen<'a> {
                 self.global_offsets[i] = Some(off);
                 self.global_is_tls[i] = true;
             } else {
-                let off = self.alloc_data(&bytes, al, is_const);
+                let key = (al, bytes, relocs);
+                if g.is_made
+                    && let Some(&(off, symbol)) = self.const_blobs.get(&key)
+                {
+                    self.global_offsets[i] = Some(off);
+                    self.global_sym_indices[i] = symbol;
+                    continue;
+                }
+                let off = self.alloc_data(&key.1, al, is_const);
                 self.global_offsets[i] = Some(off);
-                if !relocs.is_empty() {
-                    deferred_relocs.push((off, relocs));
+                if !key.2.is_empty() {
+                    deferred_relocs.push((off, key.2.clone()));
+                }
+                if g.is_made {
+                    let symbol = self.symbols.len() as u32;
+                    self.const_blobs.insert(key, (off, Some(symbol)));
                 }
             }
             let off = self.global_offsets[i].unwrap_or(0);
@@ -2227,22 +2243,16 @@ impl ReachState<'_> {
         }
     }
 
-    fn visit_block(&mut self, blk: &crate::rust::hir::HirBlock) {
-        for st in &blk.stmts {
-            match st {
-                crate::rust::hir::HirStmt::Let { pat, init, .. } => {
-                    self.visit_pat(pat);
-                    if let Some(e) = init {
-                        self.visit_expr(e);
-                    }
-                }
-                crate::rust::hir::HirStmt::Expr { expr, .. } => self.visit_expr(expr),
-                crate::rust::hir::HirStmt::StorageDead { .. } => {}
-            }
+    fn visit_part(&mut self, part: HirPart<'_>) {
+        match part {
+            HirPart::Expr(e) => self.visit_expr(e),
+            HirPart::Block(b) => self.visit_block(b),
+            HirPart::Pat(p) => self.visit_pat(p),
         }
-        if let Some(t) = &blk.tail {
-            self.visit_expr(t);
-        }
+    }
+
+    fn visit_block(&mut self, b: &HirBlock) {
+        b.each_part(&mut |part| self.visit_part(part));
     }
 
     fn visit_pat(&mut self, pat: &HirPat) {
@@ -2269,205 +2279,26 @@ impl ReachState<'_> {
             HirExprKind::ExternFnRef(eid) => self.mark_ext(*eid),
             HirExprKind::Global(gid) => self.mark_glo(*gid),
             HirExprKind::ConstBytes(cb) => self.visit_relocs(&cb.relocs),
-            HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
-                self.visit_block(block);
-            }
-            HirExprKind::If {
-                cond,
-                then_blk,
-                else_expr,
-            } => {
-                self.visit_expr(cond);
-                self.visit_block(then_blk);
-                if let Some(ee) = else_expr {
-                    self.visit_expr(ee);
-                }
-            }
-            HirExprKind::Match(m) => {
-                self.visit_expr(&m.scrutinee);
-                for a in &m.arms {
-                    self.visit_pat(&a.pat);
-                    if let Some(g) = &a.guard {
-                        self.visit_expr(g);
-                    }
-                    self.visit_expr(&a.body);
-                }
-            }
-            HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
-                if let Some(v) = value {
-                    self.visit_expr(v);
-                }
-            }
-            HirExprKind::UnsizeToDyn { expr, vtable } => {
-                self.mark_vt(*vtable);
-                self.visit_expr(expr);
-            }
-            HirExprKind::Unary { expr, .. }
-            | HirExprKind::Cast { expr }
-            | HirExprKind::DynUpcast { expr, .. }
-            | HirExprKind::Transmute(expr)
-            | HirExprKind::UnionInit { value: expr, .. }
-            | HirExprKind::ArrayRepeat { value: expr, .. }
-            | HirExprKind::Field { base: expr, .. }
-            | HirExprKind::UnionField { base: expr, .. }
-            | HirExprKind::ArrayToSlice {
-                array_ptr: expr, ..
-            }
-            | HirExprKind::DropBoxDyn { ptr: expr, .. }
-            | HirExprKind::SliceLen(expr)
-            | HirExprKind::SlicePtr(expr) => self.visit_expr(expr),
-            HirExprKind::Binary { lhs, rhs, .. }
-            | HirExprKind::Assign { lhs, rhs }
-            | HirExprKind::CompoundAssign { lhs, rhs, .. }
-            | HirExprKind::Index {
-                base: lhs,
-                index: rhs,
-            }
-            | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
-            | HirExprKind::PtrWrite {
-                dst: lhs, val: rhs, ..
-            } => {
-                self.visit_expr(lhs);
-                self.visit_expr(rhs);
-            }
-            HirExprKind::AssertEq(ae) => {
-                self.visit_expr(&ae.lhs);
-                self.visit_expr(&ae.rhs);
-            }
-            HirExprKind::AtomicOp(ao) => {
-                if let Some(p) = &ao.ptr {
-                    self.visit_expr(p);
-                }
-                if let Some(v) = &ao.val {
-                    self.visit_expr(v);
-                }
-                if let Some(v2) = &ao.val2 {
-                    self.visit_expr(v2);
-                }
-            }
-            HirExprKind::CallDirect { callee, args } => {
-                self.mark_fn(*callee);
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
-            HirExprKind::CallExtern { callee, args } => {
-                self.mark_ext(*callee);
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
-            HirExprKind::CallIndirect(ci) => {
-                self.visit_expr(&ci.callee);
-                for a in &ci.args {
-                    self.visit_expr(a);
-                }
-            }
-            HirExprKind::DynMethodCall(dmc) => {
-                self.visit_expr(&dmc.receiver);
-                for a in &dmc.args {
-                    self.visit_expr(a);
-                }
-            }
-            HirExprKind::StructInit { fields } => {
-                for (_, fe) in fields {
-                    self.visit_expr(fe);
-                }
-            }
-            HirExprKind::EnumInit(ei) => {
-                for (_, fe) in &ei.fields {
-                    self.visit_expr(fe);
-                }
-            }
-            HirExprKind::TupleInit(es) | HirExprKind::ArrayInit(es) => {
-                for x in es {
-                    self.visit_expr(x);
-                }
-            }
-            HirExprKind::FormatPrint(fp) => {
-                for x in &fp.args {
-                    self.visit_expr(x);
-                }
-            }
-            HirExprKind::Panic(p) => {
-                for x in &p.args {
-                    self.visit_expr(x);
-                }
-            }
-            HirExprKind::Slice {
-                base, start, end, ..
-            } => {
-                self.visit_expr(base);
-                if let Some(s) = start {
-                    self.visit_expr(s);
-                }
-                if let Some(en) = end {
-                    self.visit_expr(en);
-                }
-            }
-            HirExprKind::BuiltinInt { lhs, rhs, .. }
-            | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
-                self.visit_expr(lhs);
-                if let Some(r) = rhs {
-                    self.visit_expr(r);
-                }
-            }
-            HirExprKind::Await(aw) => {
-                self.visit_expr(&aw.into_fut);
-                if let Some(fid) = &aw.poll_fn {
-                    self.mark_fn(*fid);
-                }
-            }
-            HirExprKind::InlineAsm(asm) => {
-                for op in &asm.operands {
-                    match op {
-                        HirAsmOperand::In { expr, .. } => self.visit_expr(expr),
-                        HirAsmOperand::Out { place: Some(p), .. } => self.visit_expr(p),
-                        HirAsmOperand::Out { place: None, .. } => {}
-                        HirAsmOperand::InOut {
-                            in_expr, out_place, ..
-                        } => {
-                            self.visit_expr(in_expr);
-                            if let Some(p) = out_place {
-                                self.visit_expr(p);
-                            }
-                        }
-                    }
-                }
-                for blk in &asm.labels {
-                    self.visit_block(blk);
-                }
-                for &fid in &asm.sym_fns {
-                    self.asm_sym_fns.insert(fid);
-                    self.mark_fn(fid);
-                }
-                for &gid in &asm.sym_globals {
-                    self.asm_sym_globals.insert(gid);
-                    self.mark_glo(gid);
-                }
-            }
-            HirExprKind::NakedAsm(na) => {
-                for &fid in &na.sym_fns {
-                    self.asm_sym_fns.insert(fid);
-                    self.mark_fn(fid);
-                }
-                for &gid in &na.sym_globals {
-                    self.asm_sym_globals.insert(gid);
-                    self.mark_glo(gid);
-                }
-            }
-            HirExprKind::Unit
-            | HirExprKind::IntLit(_)
-            | HirExprKind::FloatLit(_)
-            | HirExprKind::BoolLit(_)
-            | HirExprKind::CharLit(_)
-            | HirExprKind::SizeOf(_)
-            | HirExprKind::AlignOf(_)
-            | HirExprKind::StrLit(_)
-            | HirExprKind::ByteStrLit(_)
-            | HirExprKind::CallerLocation
-            | HirExprKind::Local(_)
-            | HirExprKind::Continue { .. } => {}
+            HirExprKind::UnsizeToDyn { vtable, .. } => self.mark_vt(*vtable),
+            HirExprKind::CallDirect { callee, .. } => self.mark_fn(*callee),
+            HirExprKind::CallExtern { callee, .. } => self.mark_ext(*callee),
+            HirExprKind::Await(aw) => aw.poll_fn.into_iter().for_each(|f| self.mark_fn(f)),
+            HirExprKind::InlineAsm(asm) => self.mark_asm(&asm.sym_fns, &asm.sym_globals),
+            HirExprKind::NakedAsm(na) => self.mark_asm(&na.sym_fns, &na.sym_globals),
+            _ => {}
+        }
+        e.each_part(&mut |part| self.visit_part(part));
+    }
+
+    /// What assembly refers to.
+    fn mark_asm(&mut self, fns: &[FnId], globals: &[GlobalId]) {
+        for &fid in fns {
+            self.asm_sym_fns.insert(fid);
+            self.mark_fn(fid);
+        }
+        for &gid in globals {
+            self.asm_sym_globals.insert(gid);
+            self.mark_glo(gid);
         }
     }
 }

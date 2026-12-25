@@ -39,7 +39,7 @@ use super::diag::{Phase, RustError};
 use super::hygiene::{Contexts, Hygiene, MacroId};
 use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
 use super::macros::{self, FragSpec, MAX_MACRO_DEPTH, MacroDef};
-use super::span::{Origin, Source, SourceMap, Span};
+use super::span::{CrateText, Origin, Source, SourceMap, Span};
 use super::token::{Delim, Kw, Token, TokenKind};
 
 pub use cfg::CfgContext;
@@ -89,7 +89,7 @@ pub struct ParseEnv<'a> {
     /// The name that `$crate` in other crates refers to.
     pub crate_name: Option<&'a str>,
     /// The part of the compilation that the crate is.
-    pub origin: Origin,
+    pub part: CrateText,
     /// Access to files, the environment, and procedural macros.
     pub host: Option<&'a dyn ParseHost>,
     /// The root module of the crate.
@@ -123,7 +123,7 @@ impl<'a> ParseEnv<'a> {
             names,
             cfg,
             crate_name: None,
-            origin: Origin::Own,
+            part: Origin::Own.into(),
             host: None,
             root,
             files: RefCell::default(),

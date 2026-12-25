@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use badc::rust::span::CrateText;
 use badc::rust::{
     CfgContext, CompileOptions, CrateGraph, Errors, MacroNames, Next, Origin, ParseEnv, ParseHost,
     ProcMacro, RustError, Source, SourceMap,
@@ -135,14 +136,22 @@ impl<'a> Loader<'a> {
                 extern_crates.insert(name.clone(), index);
                 continue;
             }
-            let source = self
-                .root_source(path, Origin::Extern, stdin)
-                .map_err(&fail)?;
+            let editions = front.rust_extern_editions.iter().rev();
+            let mut editions = editions.filter(|(of, _)| of == name);
+            let text = CrateText {
+                origin: Origin::Extern,
+                edition: editions.next().map(|e| e.1).unwrap_or_default(),
+            };
+            let source = self.root_source(path, text, stdin).map_err(&fail)?;
             externs.push(self.parse(&source, Some(name)).map_err(&fail)?);
             loaded.insert(file, (externs.len(), name));
             extern_crates.insert(name.clone(), externs.len());
         }
-        let source = self.root_source(root, Origin::Own, stdin).map_err(&fail)?;
+        let text = CrateText {
+            origin: Origin::Own,
+            edition: front.rust_edition,
+        };
+        let source = self.root_source(root, text, stdin).map_err(&fail)?;
         let mut crates = vec![self.parse(&source, None).map_err(&fail)?];
         crates.append(&mut externs);
         if let Some(name) = &front.rust_crate_name {
@@ -170,7 +179,7 @@ impl<'a> Loader<'a> {
     fn root_source(
         &self,
         path: &str,
-        origin: Origin,
+        of: CrateText,
         stdin: &StdinSource,
     ) -> Result<Rc<Source>, Vec<RustError>> {
         let (name, text) = match path {
@@ -183,7 +192,7 @@ impl<'a> Loader<'a> {
                 }
             },
         };
-        Ok(self.sources.add(name, text, origin)?)
+        Ok(self.sources.add(name, text, of)?)
     }
 
     /// Parses the crate `name` of an `--extern` option, or the one to compile.
@@ -206,7 +215,10 @@ impl<'a> Loader<'a> {
 
         let mut parse = ParseEnv::new(&self.sources, &self.names, &cfg);
         parse.host = Some(&host);
-        parse.origin = source.origin;
+        parse.part = CrateText {
+            origin: source.origin,
+            edition: source.edition,
+        };
         let own_name = front.rust_crate_name.clone();
         let own_name = own_name.unwrap_or_else(|| crate_name_of(&source.name));
         parse.crate_name = Some(name.unwrap_or(&own_name));

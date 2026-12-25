@@ -35,7 +35,7 @@ impl Sema {
             ty: TY_USIZE,
             is_mut: true,
             is_param: false,
-            is_super: false,
+            lives: Lives::Block,
             span,
         });
         let eptr_ty = self.types.intern_ptr(true, elem);
@@ -210,7 +210,7 @@ impl Sema {
             ty: ptr_ty,
             is_mut: false,
             is_param: true,
-            is_super: false,
+            lives: Lives::Block,
             span,
         }];
         let mut stmts = Vec::new();
@@ -263,7 +263,7 @@ impl Sema {
                         ty: fat_ptr_ty,
                         is_mut: false,
                         is_param: false,
-                        is_super: false,
+                        lives: Lives::Block,
                         span,
                     });
                     stmts.push(HirStmt::Let {
@@ -286,7 +286,7 @@ impl Sema {
                         ty: TY_USIZE,
                         is_mut: false,
                         is_param: false,
-                        is_super: false,
+                        lives: Lives::Block,
                         span,
                     });
                     stmts.push(HirStmt::Let {
@@ -442,7 +442,7 @@ impl Sema {
                     ty: TY_USIZE,
                     is_mut: false,
                     is_param: false,
-                    is_super: false,
+                    lives: Lives::Block,
                     span,
                 });
                 stmts.push(HirStmt::Let {
@@ -561,7 +561,7 @@ impl Sema {
                                     ty: fi.ty,
                                     is_mut: true,
                                     is_param: false,
-                                    is_super: false,
+                                    lives: Lives::Block,
                                     span,
                                 });
                                 stmts.push(HirStmt::Let {
@@ -678,7 +678,7 @@ impl Sema {
                             ty: TY_USIZE,
                             is_mut: true,
                             is_param: false,
-                            is_super: false,
+                            lives: Lives::Block,
                             span,
                         });
                         let eptr_ty = self.types.intern_ptr(true, elem);
@@ -878,7 +878,7 @@ impl Sema {
                                     ty: ref_ty,
                                     is_mut: false,
                                     is_param: false,
-                                    is_super: false,
+                                    lives: Lives::Block,
                                     span,
                                 });
                                 pat_fields.push((

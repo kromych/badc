@@ -2198,7 +2198,7 @@ impl<'a> BodyChecker<'a> {
             ty,
             is_mut,
             is_param,
-            is_super: false,
+            lives: Lives::Block,
             span,
         });
         id

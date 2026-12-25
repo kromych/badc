@@ -20,6 +20,9 @@ pub(super) const NAMES: &[&str] = &[
     "srand",
     "strerror",
     "perror",
+    "CCRandomGenerateBytes",
+    "BCryptGenRandom",
+    "syscall",
 ];
 
 /// The generator `rand` draws from, in the target's C library's form.
@@ -372,6 +375,38 @@ pub(super) fn call<H: Host>(
             mem.rand.seed(arg(name, args, 0)? as u32);
             Ok(0)
         }
+        "CCRandomGenerateBytes" => {
+            let (at, count) = (arg(name, args, 0)?, arg(name, args, 1)?);
+            const CC_RNG_FAILURE: i64 = -4307;
+            let is_filled = fill_random(mem, host, at, count)?;
+            Ok(if is_filled { 0 } else { CC_RNG_FAILURE })
+        }
+        "BCryptGenRandom" => {
+            let (at, count) = (arg(name, args, 1)?, arg(name, args, 2)?);
+            const STATUS_UNSUCCESSFUL: i32 = 0xc000_0001_u32 as i32;
+            let is_filled = fill_random(mem, host, at, i64::from(count as u32))?;
+            Ok(if is_filled {
+                0
+            } else {
+                i64::from(STATUS_UNSUCCESSFUL)
+            })
+        }
+        // Linux: `getrandom` is the one system call there is.
+        "syscall" => {
+            const ENOSYS: i32 = 38;
+            let getrandom = match mem.target.is_aarch64() {
+                true => 278,
+                false => 318,
+            };
+            if arg(name, args, 0)? == getrandom {
+                let (at, count) = (arg(name, args, 1)?, arg(name, args, 2)?);
+                if fill_random(mem, host, at, count)? {
+                    return Ok(count);
+                }
+            }
+            mem.set_errno(ENOSYS);
+            Ok(-1)
+        }
         // Each message is installed once and stays where it is.
         "strerror" => {
             let errnum = arg(name, args, 0)? as i32;
@@ -402,6 +437,28 @@ pub(super) fn call<H: Host>(
             Ok(0)
         }
     })())
+}
+
+/// Fills `count` bytes at `at` with random ones, if the host has them.
+fn fill_random(
+    mem: &mut Memory,
+    host: &mut impl Host,
+    at: i64,
+    count: i64,
+) -> Result<bool, C5Error> {
+    let mut at = super::host_index(at);
+    let mut left = usize::try_from(count).unwrap_or(0);
+    let mut bytes = [0u8; 256];
+    while left > 0 {
+        let part = &mut bytes[..left.min(256)];
+        if !host.random(part) {
+            return Ok(false);
+        }
+        mem.write_checked(at, part)?;
+        at += part.len();
+        left -= part.len();
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

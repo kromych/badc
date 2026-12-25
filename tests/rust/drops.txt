@@ -1,0 +1,381 @@
+== operands that are evaluated when a later one leaves the expression
+use std::cell::RefCell;
+thread_local! { static LOG: RefCell<String> = const { RefCell::new(String::new()) } }
+fn log(s: &str) { LOG.with(|l| l.borrow_mut().push_str(s)); }
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { log("~"); log(self.0); } }
+fn mk(s: &'static str) -> D { log("+"); log(s); D(s) }
+fn two(a: D, b: D) -> D { log("two "); drop(a); drop(b); D("t") }
+fn take(a: D, n: u8) -> u8 { log("take "); drop(a); n }
+fn fail(x: bool) -> Result<u8, u8> { if x { Err(1) } else { Ok(2) } }
+fn failo(x: bool) -> Option<u8> { if x { None } else { Some(2) } }
+fn call_arg(x: bool) -> Result<u8, u8> { let _g = mk("g"); Ok(take(mk("a"), fail(x)?)) }
+fn tuple(x: bool) -> Result<(D, u8), u8> { Ok((mk("a"), fail(x)?)) }
+fn array(x: bool) -> Option<usize> { let v = [mk("a"), mk("b"), D({ failo(x)?; "c" })]; Some(v.len()) }
+struct S { a: D, b: D, n: u8 }
+fn strukt(x: bool) -> Result<u8, u8> { let s = S { b: mk("b"), a: mk("a"), n: fail(x)? }; Ok(s.n) }
+fn method(x: bool) -> Option<u8> { mk("r").eat(mk("a"), failo(x)?) }
+impl D { fn eat(self, o: D, n: u8) -> Option<u8> { log("eat "); drop(o); drop(self); Some(n) } fn peek(&self, n: u8) -> u8 { log("peek "); n } }
+fn borrowed(x: bool) -> Option<u8> { Some(mk("r").peek(failo(x)?)) }
+fn nested(x: bool) -> Option<u8> { let _d = two(mk("a"), two(mk("b"), { failo(x)?; mk("c") })); Some(1) }
+fn boxed(x: bool) -> Option<u8> { let _b = (Box::new(mk("a")), vec![mk("b"), mk("c")], failo(x)?); Some(1) }
+fn looped(x: u8) -> u8 { let mut n = 0; loop { let _i = mk("i"); n += 1; take(mk("a"), if n > x { break } else { n }); } n }
+fn binop(x: bool) -> Option<u8> { Some(mk("l").peek(1) + failo(x)?) }
+fn matched(x: bool) -> Option<u8> { match (mk("m"), failo(x)?) { (ref d, n) => Some(d.peek(n)) } }
+fn assign(x: bool) -> Option<u8> { let mut d = mk("old"); d = { let e = mk("new"); failo(x)?; e }; Some(d.peek(3)) }
+fn upd(x: bool) -> Option<u8> { let s = S { a: mk("x"), ..S { a: mk("y"), b: mk("z"), n: failo(x)? } }; Some(s.n) }
+fn closure(x: bool) -> Option<u8> { let d = mk("d"); let f = move |n| d.peek(n); Some(f(failo(x)?)) }
+macro_rules! t { ($($n:ident $a:expr, $b:expr;)*) => { $( for x in [$a, $b] { let r = format!("{:?}", { let r = $n(x); std::mem::discriminant(&Some(&r)); size(&r) }); println!("{} {:?}: {} {}", stringify!($n), x, LOG.with(|l| std::mem::take(&mut *l.borrow_mut())), r); } )* } }
+fn size<T>(_: &T) -> usize { std::mem::size_of::<T>() }
+fn main() { t! { call_arg false, true; tuple false, true; array false, true; strukt false, true; method false, true; borrowed false, true; nested false, true; boxed false, true; looped 0, 1; binop false, true; matched false, true; assign false, true; upd false, true; closure false, true; } }
+-- prints
+call_arg false: +g+atake ~a~g 2
+call_arg true: +g+a~a~g 2
+tuple false: +a~a 24
+tuple true: +a~a 24
+array false: +a+b~a~b~c 16
+array true: +a+b~b~a 16
+strukt false: +b+a~a~b 2
+strukt true: +b+a~a~b 2
+method false: +r+aeat ~a~r 2
+method true: +r+a~a~r 2
+borrowed false: +rpeek ~r 2
+borrowed true: +r~r 2
+nested false: +a+b+ctwo ~b~ctwo ~a~t~t 2
+nested true: +a+b~b~a 2
+boxed false: +a+b+c~a~b~c 2
+boxed true: +a+b+c~b~c~a 2
+looped 0: +i+a~a~i 1
+looped 1: +i+atake ~a~i+i+a~a~i 1
+binop false: +lpeek ~l 2
+binop true: +lpeek ~l 2
+matched false: +mpeek ~m 2
+matched true: +m~m 2
+assign false: +old+new~oldpeek ~new 2
+assign true: +old+new~new~old 2
+upd false: +x+y+z~y~x~z 2
+upd true: +x+y+z~z~y~x 2
+closure false: +dpeek ~d 2
+closure true: +d~d 2
+== scopes of temporaries
+use std::cell::RefCell; use std::ops::{Deref, Index};
+thread_local! { static LOG: RefCell<String> = const { RefCell::new(String::new()) } }
+fn log(s: &str) { LOG.with(|l| l.borrow_mut().push_str(s)); } fn say(what: &str) { println!("{what}: {}", LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))); }
+struct D(&'static str, [u8; 2], (u8, u8)); impl Drop for D { fn drop(&mut self) { log("~"); log(self.0); } }
+fn mk(s: &'static str) -> D { log("+"); log(s); D(s, [1, 2], (3, 4)) }
+struct P(D); impl Deref for P { type Target = D; fn deref(&self) -> &D { &self.0 } } impl Index<usize> for P { type Output = D; fn index(&self, _: usize) -> &D { &self.0 } }
+fn id<T>(t: T) -> T { t } struct W<'a> { d: &'a D, n: u8 } struct T<'a>(&'a D, u8);
+impl D { fn me(&self) -> &D { self } }
+fn main() {
+    { let x = &mk("a"); log("."); let _ = x; } say("ref");
+    { let x = &mk("a").2; log("."); let _ = x.0; } say("field");
+    { let x = &mk("a").1[1]; log("."); let _ = *x; } say("index");
+    { let x = &P(mk("a"))[0]; log("."); let _ = x.0; } say("overloaded index");
+    { let x = &*P(mk("a")); log("."); let _ = x.0; } say("overloaded deref");
+    { let x = &P(mk("a")).2; log("."); let _ = x.0; } say("auto deref");
+    { let x = &*&P(mk("a")).2.0; log("."); let _ = *x; } say("nested");
+    { let x: &str = &String::from("q"); log(x); log("."); } say("string");
+    { let x = Some(&mk("a")); log("."); let _ = x; } say("some");
+    { let x = (&mk("a"), 1, [&mk("b")]); log("."); let _ = x.1; } say("tuple");
+    { let x = W { d: &mk("a"), n: 1 }; log("."); let _ = (x.n, x.d); } say("struct");
+    { let x = T(&mk("a"), 1); log("."); let _ = (x.1, x.0); } say("tuple struct");
+    { let x = { let _y = mk("y"); &mk("a") }; log("."); let _ = x; } say("block");
+    for c in [true, false] { let x = if c { &mk("a") } else { &mk("b") }; log("."); let _ = x; log("!"); } say("if");
+    for c in [1, 2, 3] { let x = match c { 1 => &mk("a"), 2 => { let _z = mk("z"); &mk("b") } _ => &mk("c") }; log("."); let _ = x; log("!"); } say("match");
+    { let x = &mk("a") as &D as *const D; log("."); let _ = x; } say("cast");
+    { let x: &dyn std::any::Any = &5u8; let y: &[D] = &[mk("a"), mk("b")]; log("."); let _ = (x, y); } say("unsize");
+    { let ref x = mk("a"); log("."); let _ = x; } say("ref pattern");
+    { let D(n, ..) = &mk("a"); log("."); let _ = n; } say("pattern");
+    { let _ = mk("a"); log("."); let _ = &mk("b"); log(","); let _b = &mk("c"); log("."); } say("wildcard");
+    { let x = id(&mk("a")).0; log("."); let _ = x; } say("call");
+    { let x = mk("a").me().0; log("."); let _ = x; } say("method");
+    { id(mk("a").me()).me(); log("."); } say("statement");
+    { match mk("a").me().2.0 { 3 => log("arm"), _ => {} } log("."); } say("match statement");
+    { if mk("a").me().2.0 == 3 { log("then"); } log("."); } say("if statement");
+    { if let 3 = mk("a").me().2.0 { log("then"); } else { log("else"); } log("."); } say("if let");
+    { if let 4 = mk("a").me().2.0 { log("then"); } else { log("else"); } log("."); } say("if let else");
+    { if let 3 = mk("a").me().2.0 && let 4 = mk("b").me().2.1 && mk("c").2.0 == 3 { log("then"); } else { log("else"); } log("."); } say("chain");
+    { if let 3 = mk("a").me().2.0 && let 5 = mk("b").me().2.1 { log("then"); } else { log("else"); } log("."); } say("chain else");
+    { let mut n = 0; while let 3 = mk("w").me().2.0 && n < 2 { n += 1; log("body"); } log("."); } say("while let");
+    { let mut n = 0; while mk("w").2.0 == 3 && n < 1 { n += 1; log("body"); } log("."); } say("while");
+    { let b = mk("a").2.0 == 3 && mk("b").2.0 == 4 || mk("c").2.0 == 3; log("."); let _ = b; } say("lazy");
+    { let r = { let _l = mk("l"); mk("t").me().2.0 }; log("."); let _ = r; } say("tail");
+    { let D(_, _, (a, _)) = mk("a") else { return }; log("."); let _ = a; } say("let else");
+    { match mk("s") { d if { log("guard"); d.2.0 == 9 } => log("one"), D(_, _, (3, _)) if mk("g").2.0 == 3 => log("two"), _ => log("three") } log("."); } say("guard");
+}
+-- prints
+ref: +a.~a
+field: +a.~a
+index: +a.~a
+overloaded index: +a.~a
+overloaded deref: +a.~a
+auto deref: +a.~a
+nested: +a.~a
+string: q.
+some: +a.~a
+tuple: +a+b.~b~a
+struct: +a.~a
+tuple struct: +a.~a
+block: +y+a~y.~a
+if: +a.!~a+b.!~b
+match: +a.!~a+z+b~z.!~b+c.!~c
+cast: +a.~a
+unsize: +a+b.~a~b
+ref pattern: +a.~a
+pattern: +a.~a
+wildcard: +a~a.+b,+c.~c~b
+call: +a~a.
+method: +a~a.
+statement: +a~a.
+match statement: +aarm~a.
+if statement: +a~athen.
+if let: +athen~a.
+if let else: +a~aelse.
+chain: +a+b+c~cthen~b~a.
+chain else: +a+b~b~aelse.
+while let: +wbody~w+wbody~w+w~w.
+while: +w~wbody+w~w.
+lazy: +a~a+b~b+c~c.
+tail: +l+t~t~l.
+let else: +a~a.
+guard: +sguard+g~gtwo~s.
+== scopes of temporaries, edition 2021
+use std::cell::RefCell; use std::ops::{Deref, Index};
+thread_local! { static LOG: RefCell<String> = const { RefCell::new(String::new()) } }
+fn log(s: &str) { LOG.with(|l| l.borrow_mut().push_str(s)); } fn say(what: &str) { println!("{what}: {}", LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))); }
+struct D(&'static str, [u8; 2], (u8, u8)); impl Drop for D { fn drop(&mut self) { log("~"); log(self.0); } }
+fn mk(s: &'static str) -> D { log("+"); log(s); D(s, [1, 2], (3, 4)) }
+struct P(D); impl Deref for P { type Target = D; fn deref(&self) -> &D { &self.0 } } impl Index<usize> for P { type Output = D; fn index(&self, _: usize) -> &D { &self.0 } }
+fn id<T>(t: T) -> T { t } struct W<'a> { d: &'a D, n: u8 } struct T<'a>(&'a D, u8);
+impl D { fn me(&self) -> &D { self } }
+fn main() {
+    { let x = &mk("a"); log("."); let _ = x; } say("ref");
+    { let x = &mk("a").2; log("."); let _ = x.0; } say("field");
+    { let x = &mk("a").1[1]; log("."); let _ = *x; } say("index");
+    { let x = &P(mk("a"))[0]; log("."); let _ = x.0; } say("overloaded index");
+    { let x = &*P(mk("a")); log("."); let _ = x.0; } say("overloaded deref");
+    { let x = &P(mk("a")).2; log("."); let _ = x.0; } say("auto deref");
+    { let x = &*&P(mk("a")).2.0; log("."); let _ = *x; } say("nested");
+    { let x: &str = &String::from("q"); log(x); log("."); } say("string");
+    { let x = Some(&mk("a")); log("."); let _ = x; } say("some");
+    { let x = (&mk("a"), 1, [&mk("b")]); log("."); let _ = x.1; } say("tuple");
+    { let x = W { d: &mk("a"), n: 1 }; log("."); let _ = (x.n, x.d); } say("struct");
+    { let x = T(&mk("a"), 1); log("."); let _ = (x.1, x.0); } say("tuple struct");
+    { let x = { let _y = mk("y"); &mk("a") }; log("."); let _ = x; } say("block");
+    for c in [true, false] { let x = if c { &mk("a") } else { &mk("b") }; log("."); let _ = x; log("!"); } say("if");
+    for c in [1, 2, 3] { let x = match c { 1 => &mk("a"), 2 => { let _z = mk("z"); &mk("b") } _ => &mk("c") }; log("."); let _ = x; log("!"); } say("match");
+    { let x = &mk("a") as &D as *const D; log("."); let _ = x; } say("cast");
+    { let x: &dyn std::any::Any = &5u8; let y: &[D] = &[mk("a"), mk("b")]; log("."); let _ = (x, y); } say("unsize");
+    { let ref x = mk("a"); log("."); let _ = x; } say("ref pattern");
+    { let D(n, ..) = &mk("a"); log("."); let _ = n; } say("pattern");
+    { let _ = mk("a"); log("."); let _ = &mk("b"); log(","); let _b = &mk("c"); log("."); } say("wildcard");
+    { let x = id(&mk("a")).0; log("."); let _ = x; } say("call");
+    { let x = mk("a").me().0; log("."); let _ = x; } say("method");
+    { id(mk("a").me()).me(); log("."); } say("statement");
+    { match mk("a").me().2.0 { 3 => log("arm"), _ => {} } log("."); } say("match statement");
+    { if mk("a").me().2.0 == 3 { log("then"); } log("."); } say("if statement");
+    { if let 3 = mk("a").me().2.0 { log("then"); } else { log("else"); } log("."); } say("if let");
+    { if let 4 = mk("a").me().2.0 { log("then"); } else { log("else"); } log("."); } say("if let else");
+    { if let 3 = mk("a").me().2.0 { log("then"); } else { log("else"); } log("."); } say("chain");
+    { if let 3 = mk("a").me().2.0 { log("then"); } else { log("else"); } log("."); } say("chain else");
+    { let mut n = 0; while let 3 = mk("w").me().2.0 { if n >= 2 { break; } n += 1; log("body"); } log("."); } say("while let");
+    { let mut n = 0; while mk("w").2.0 == 3 && n < 1 { n += 1; log("body"); } log("."); } say("while");
+    { let b = mk("a").2.0 == 3 && mk("b").2.0 == 4 || mk("c").2.0 == 3; log("."); let _ = b; } say("lazy");
+    { let r = { let _l = mk("l"); mk("t").me().2.0 }; log("."); let _ = r; } say("tail");
+    { let D(_, _, (a, _)) = mk("a") else { return }; log("."); let _ = a; } say("let else");
+    { match mk("s") { d if { log("guard"); d.2.0 == 9 } => log("one"), D(_, _, (3, _)) if mk("g").2.0 == 3 => log("two"), _ => log("three") } log("."); } say("guard");
+}
+-- prints
+ref: +a.~a
+field: +a.~a
+index: +a.~a
+overloaded index: +a.~a
+overloaded deref: +a.~a
+auto deref: +a.~a
+nested: +a.~a
+string: q.
+some: +a.~a
+tuple: +a+b.~b~a
+struct: +a.~a
+tuple struct: +a.~a
+block: +y+a~y.~a
+if: +a.!~a+b.!~b
+match: +a.!~a+z+b~z.!~b+c.!~c
+cast: +a.~a
+unsize: +a+b.~a~b
+ref pattern: +a.~a
+pattern: +a.~a
+wildcard: +a~a.+b,+c.~c~b
+call: +a~a.
+method: +a~a.
+statement: +a~a.
+match statement: +aarm~a.
+if statement: +a~athen.
+if let: +athen~a.
+if let else: +aelse~a.
+chain: +athen~a.
+chain else: +athen~a.
+while let: +wbody~w+wbody~w+w~w.
+while: +w~wbody+w~w.
+lazy: +a~a+b~b+c~c.
+tail: +l+t~l~t.
+let else: +a~a.
+guard: +sguard+g~gtwo~s.
+== futures that are dropped while they wait
+use std::cell::RefCell; use std::future::Future; use std::pin::{Pin, pin}; use std::task::{Context, Poll, Waker};
+thread_local! { static LOG: RefCell<String> = const { RefCell::new(String::new()) } }
+fn log(s: &str) { LOG.with(|l| l.borrow_mut().push_str(s)); }
+struct D(&'static str, u8); impl Drop for D { fn drop(&mut self) { log("~"); log(self.0); } }
+fn mk(s: &'static str) -> D { log("+"); log(s); D(s, 1) }
+impl D { fn n(&self) -> u8 { self.1 } fn me(&self) -> &D { self } }
+struct Y(u8, D); fn y(n: u8) -> Y { Y(n, D("y", 0)) }
+impl Future for Y { type Output = u8; fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u8> { if self.0 == 0 { log("!"); Poll::Ready(1) } else { self.0 -= 1; log("."); Poll::Pending } } }
+fn three(a: D, b: u8, c: D) -> u8 { log("three "); a.n() + b + c.n() }
+fn run<F: Future>(name: &str, mk: impl Fn() -> F) {
+    for limit in 0..9 {
+        let done = { let mut f = Box::pin(mk()); let mut n = 0; loop { if n == limit { log("|"); break false; } match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { Poll::Ready(_) => { log("="); break true; } Poll::Pending => n += 1 } } };
+        println!("{name} {limit}: {}", LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))); if done { break; }
+    }
+}
+async fn params(a: D, _: D, _b: D) -> u8 { y(1).await + a.n() }
+async fn inner(d: D) -> u8 { let e = mk("e"); let n = y(1).await; drop(d); y(1).await + e.n() + n }
+fn main() {
+    run("args", || async { three(mk("a"), y(1).await, mk("c")) });
+    run("temp", || async { let n = mk("t").me().n() + y(1).await; log("s"); n });
+    run("locals", || async { let _a = mk("a"); let _b = mk("b"); y(1).await; let _c = mk("c"); y(1).await; });
+    run("moved", || async { let a = mk("a"); let b = mk("b"); y(1).await; drop(a); y(1).await; b.n() });
+    run("maybe", || async { let a = mk("a"); if y(1).await == 1 { drop(a); y(1).await; } else { log("else"); } log("end"); });
+    run("capture", || { let (a, b) = (mk("a"), mk("b")); async move { y(1).await; log("u"); drop(b); y(1).await; a.n() } });
+    run("ref capture", || { let (a, b) = (mk("a"), mk("b")); async move { y(1).await + a.n() + b.n() } });
+    run("params", || params(mk("a"), mk("b"), mk("c")));
+    run("nested", || async { inner(mk("x")).await + inner(mk("z")).await });
+    run("match", || async { match (mk("m"), y(1).await) { (D(n, _), 1) => { y(1).await; log(n); 1 } _ => 2 } });
+    run("guard", || async { match mk("m") { d if y(1).await == 2 => d.n(), D(_, 1) if y(1).await == 1 => { log("second"); 2 } _ => 3 } });
+    run("loop", || async { for i in 0..2 { let _d = mk("d"); if i == 1 { y(1).await; break; } y(1).await; } log("after"); });
+    run("question", || async { let r: Result<u8, u8> = async { let _q = mk("q"); let n = three(mk("a"), if y(1).await == 1 { Err(7)? } else { 1 }, mk("c")); Ok(n) }.await; r.is_ok() });
+    run("struct", || async { struct S { a: D, n: u8, b: D } let s = S { b: mk("b"), n: y(1).await, a: mk("a") }; y(1).await; s.n + s.a.n() + s.b.n() });
+    run("assign", || async { let mut d = mk("old"); d = { y(1).await; mk("new") }; y(1).await; d.n() });
+    run("index", || async { let a = [1u8, 2, 3]; let i = 1usize; a[i] + a[y(1).await as usize] + [mk("i").n(), 5][y(0).await as usize] });
+    run("lazy", || async { let b = mk("a").n() == 1 && y(1).await == 1 && mk("b").n() == 2 || y(1).await == 1; log("s"); b });
+    run("if let", || async { if let 1 = mk("a").n() && let 1 = y(1).await && let D(_, 1) = mk("b") { y(1).await; log("then"); } else { log("else"); } log("s"); });
+    run("extend", || async { let x = &mk("x"); let v = Some(&mk("v")); y(1).await; x.n() + v.unwrap().n() });
+    run("string", || async { let s = String::from("ab"); let t = format!("{s}{}{}", y(1).await, mk("f").n()); y(1).await; log(&t); });
+    run("large", || async { let mut a = [0u8; 100]; for i in 0..3 { a[i * 7] = y(0).await + i as u8; } log(&format!("{}", a.iter().map(|&x| x as u32).sum::<u32>())); });
+    run("never", || async { let _a = mk("a"); std::future::pending::<()>().await; });
+    run("select", || async { let mut a = pin!(inner(mk("p"))); let mut b = pin!(y(2)); std::future::poll_fn(|cx| { if let Poll::Ready(n) = a.as_mut().poll(cx) { return Poll::Ready(n); } b.as_mut().poll(cx) }).await });
+}
+-- prints
+args 0: |
+args 1: +a.|~y~a
+args 2: +a.!~y+cthree ~c~a=
+temp 0: |
+temp 1: +t.|~y~t
+temp 2: +t.!~y~ts=
+locals 0: |
+locals 1: +a+b.|~y~b~a
+locals 2: +a+b.!~y+c.|~y~c~b~a
+locals 3: +a+b.!~y+c.!~y~c~b~a=
+moved 0: |
+moved 1: +a+b.|~y~b~a
+moved 2: +a+b.!~y~a.|~y~b
+moved 3: +a+b.!~y~a.!~y~b=
+maybe 0: |
+maybe 1: +a.|~y~a
+maybe 2: +a.!~y~a.|~y
+maybe 3: +a.!~y~a.!~yend=
+capture 0: +a+b|~b~a
+capture 1: +a+b.|~y~b~a
+capture 2: +a+b.!~yu~b.|~y~a
+capture 3: +a+b.!~yu~b.!~y~a=
+ref capture 0: +a+b|~a~b
+ref capture 1: +a+b.|~y~a~b
+ref capture 2: +a+b.!~y~a~b=
+params 0: +a+b+c|~a~b~c
+params 1: +a+b+c.|~y~c~b~a
+params 2: +a+b+c.!~y~c~b~a=
+nested 0: |
+nested 1: +x+e.|~y~e~x
+nested 2: +x+e.!~y~x.|~y~e
+nested 3: +x+e.!~y~x.!~y~e+z+e.|~y~e~z
+nested 4: +x+e.!~y~x.!~y~e+z+e.!~y~z.|~y~e
+nested 5: +x+e.!~y~x.!~y~e+z+e.!~y~z.!~y~e=
+match 0: |
+match 1: +m.|~y~m
+match 2: +m.!~y.|~y~m
+match 3: +m.!~y.!~ym~m=
+guard 0: |
+guard 1: +m.|~y~m
+guard 2: +m.!~y.|~y~m
+guard 3: +m.!~y.!~ysecond~m=
+loop 0: |
+loop 1: +d.|~y~d
+loop 2: +d.!~y~d+d.|~y~d
+loop 3: +d.!~y~d+d.!~y~dafter=
+question 0: |
+question 1: +q+a.|~y~a~q
+question 2: +q+a.!~y~a~q=
+struct 0: |
+struct 1: +b.|~y~b
+struct 2: +b.!~y+a.|~y~a~b
+struct 3: +b.!~y+a.!~y~a~b=
+assign 0: |
+assign 1: +old.|~y~old
+assign 2: +old.!~y+new~old.|~y~new
+assign 3: +old.!~y+new~old.!~y~new=
+index 0: |
+index 1: .|~y
+index 2: .!~y+i!~y~i=
+lazy 0: |
+lazy 1: +a~a.|~y
+lazy 2: +a~a.!~y+b~b.|~y
+lazy 3: +a~a.!~y+b~b.!~ys=
+if let 0: |
+if let 1: +a.|~y~a
+if let 2: +a.!~y+b.|~y~b~a
+if let 3: +a.!~y+b.!~ythen~b~as=
+extend 0: |
+extend 1: +x+v.|~y~v~x
+extend 2: +x+v.!~y~v~x=
+string 0: |
+string 1: .|~y
+string 2: .!~y+f~f.|~y
+string 3: .!~y+f~f.!~yab11=
+large 0: |
+large 1: !~y!~y!~y6=
+never 0: |
+never 1: +a|~a
+never 2: +a|~a
+never 3: +a|~a
+never 4: +a|~a
+never 5: +a|~a
+never 6: +a|~a
+never 7: +a|~a
+never 8: +a|~a
+select 0: |
+select 1: +p+e..|~y~y~e~p
+select 2: +p+e..!~y~p..|~y~y~e
+select 3: +p+e..!~y~p..!~y~e~y=
+== moves out of boxes by patterns
+#![feature(deref_patterns)]
+struct D(u8); impl Drop for D { fn drop(&mut self) { println!("~{}", self.0); } }
+fn main() {
+    let c: Box<Option<D>> = Box::new(Some(D(2))); match c { Some(x) => println!("b{}", x.0), None => {} } println!("--");
+    let d = Box::new((D(3), D(4))); match d { (x, _) => println!("c{}", x.0) } println!("--");
+    let e = Box::new((1u8, D(5))); match e { (x, ref y) => println!("d{x}{}", y.0) } println!("--");
+    match Box::new((D(6), D(7))) { (x, _) => println!("e{}", x.0) } println!("--");
+}
+-- prints
+b2
+~2
+--
+c3
+~3
+--
+d15
+--
+e6
+~6
+~7
+--
+~5
+~4

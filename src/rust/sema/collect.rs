@@ -246,6 +246,7 @@ impl Sema {
                         ty: TY_UNIT,
                         is_mut: s.is_mut,
                         is_thread_local: has_attr(&item.attrs, "thread_local"),
+                        is_made: false,
                         def,
                         span: s.span,
                     });
@@ -369,6 +370,7 @@ impl Sema {
                                     ty: TY_UNIT,
                                     is_mut: es.is_mut,
                                     is_thread_local: has_attr(&eitem.attrs, "thread_local"),
+                                    is_made: false,
                                     def: HirGlobalDef::Extern(link_name),
                                     span: es.span,
                                 });

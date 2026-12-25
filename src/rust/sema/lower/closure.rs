@@ -357,6 +357,7 @@ impl Lowerer<'_> {
             output_ty: output,
             capture_drop_flags: Vec::new(),
             body_drop_flags: Vec::new(),
+            unresumed: None,
         });
         self.sema.completed_hir_fns.push(hf);
 

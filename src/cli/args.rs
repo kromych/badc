@@ -225,6 +225,10 @@ pub(crate) struct FrontEnd {
     /// `--extern-cfg <crate>:<flag|key="val">`: per-dependency Rust cfg predicate.
     #[cfg(feature = "rust")]
     pub(crate) rust_extern_cfgs: Vec<(String, String, Option<String>)>,
+    /// `--edition`: the edition of the crate to compile.
+    pub(crate) rust_edition: badc::rust::span::Edition,
+    /// `--extern-edition <crate>:<edition>`: the editions of other crates.
+    pub(crate) rust_extern_editions: Vec<(String, badc::rust::span::Edition)>,
     /// `--extern-env <crate>:<KEY>=<VAL>`: per-dependency env var for `env!`/`option_env!`.
     #[cfg(feature = "rust")]
     pub(crate) rust_extern_envs: Vec<(String, String, String)>,
@@ -898,6 +902,29 @@ fn push_rust_extern(out: &mut Vec<(String, String)>, spec: &str) -> Result<(), P
         )));
     }
     out.push((name.to_string(), path.to_string()));
+    Ok(())
+}
+
+#[cfg(feature = "rust")]
+fn rust_edition(year: &str) -> Result<badc::rust::span::Edition, ParseError> {
+    badc::rust::span::Edition::named(year).ok_or_else(|| {
+        ParseError::diag(format!(
+            "badc: error: the edition is one of 2015, 2018, 2021, and 2024, got `{year}`"
+        ))
+    })
+}
+
+#[cfg(feature = "rust")]
+fn push_rust_extern_edition(
+    out: &mut Vec<(String, badc::rust::span::Edition)>,
+    spec: &str,
+) -> Result<(), ParseError> {
+    let Some((name, year)) = spec.split_once(':').filter(|(name, _)| !name.is_empty()) else {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern-edition` requires `<crate>:<edition>`, got `{spec}`"
+        )));
+    };
+    out.push((name.to_string(), rust_edition(year)?));
     Ok(())
 }
 
@@ -2145,6 +2172,28 @@ impl Parser {
             #[cfg(feature = "rust")]
             s if s.starts_with("--extern=") => {
                 push_rust_extern(&mut front.rust_externs, &s["--extern=".len()..])?;
+            }
+            #[cfg(feature = "rust")]
+            "--edition" => {
+                let year = operand(iter, "badc: error: --edition requires 2015|2018|2021|2024")?;
+                front.rust_edition = rust_edition(&year)?;
+            }
+            #[cfg(feature = "rust")]
+            s if s.starts_with("--edition=") => {
+                front.rust_edition = rust_edition(&s["--edition=".len()..])?;
+            }
+            #[cfg(feature = "rust")]
+            "--extern-edition" => {
+                let spec = operand(
+                    iter,
+                    "badc: error: --extern-edition requires <crate>:<edition>",
+                )?;
+                push_rust_extern_edition(&mut front.rust_extern_editions, &spec)?;
+            }
+            #[cfg(feature = "rust")]
+            s if s.starts_with("--extern-edition=") => {
+                let spec = &s["--extern-edition=".len()..];
+                push_rust_extern_edition(&mut front.rust_extern_editions, spec)?;
             }
             #[cfg(feature = "rust")]
             "--extern-cfg" => {

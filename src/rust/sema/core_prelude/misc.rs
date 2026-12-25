@@ -1300,6 +1300,22 @@ impl f16 {
         f16(sign | (kept as u16 + up as u16))
     }
 }
+/// A floating-point type that the compiler casts by way of `f64`.
+#[cfg(badc_next)]
+pub mod __float {
+    pub trait CastFloat {
+        fn to_f64(self) -> f64;
+        fn from_f64(v: f64) -> Self;
+    }
+    const impl CastFloat for crate::f16 {
+        fn to_f64(self) -> f64 {
+            self.__to_f64()
+        }
+        fn from_f64(v: f64) -> Self {
+            crate::f16::__from_f64(v)
+        }
+    }
+}
 impl crate::str::FromStr for f16 {
     type Err = crate::num::ParseFloatError;
     fn from_str(s: &str) -> crate::result::Result<f16, crate::num::ParseFloatError> {

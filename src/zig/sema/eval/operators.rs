@@ -14,6 +14,24 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 impl Sema {
+    pub(in crate::zig::sema) fn check_negation(
+        &mut self,
+        file: FileId,
+        at: Span,
+        ty: TypeId,
+    ) -> bool {
+        let elem = self.types.scalar_type(ty);
+        if elem == TypeId::COMPTIME_INT
+            || self.types.is_float(elem)
+            || matches!(self.types.int_info(elem), Some((true, _)))
+        {
+            return true;
+        }
+        let tn = self.types.type_name(ty);
+        self.err(file, at, format!("negation of type `{tn}`"));
+        false
+    }
+
     pub(in crate::zig::sema) fn eval_unary_val(
         &mut self,
         file: FileId,
@@ -21,6 +39,9 @@ impl Sema {
         op: UnaryOp,
         val: TypedComptime,
     ) -> EvalFlow {
+        if op == UnaryOp::Neg && !self.check_negation(file, span, val.ty) {
+            return EvalFlow::Err;
+        }
         let is_vector = matches!(self.types.get(val.ty), TypeKind::Vector(_));
         if matches!(val.val, ComptimeVal::RuntimeValue) {
             let res_ty = if op == UnaryOp::Not && !is_vector {

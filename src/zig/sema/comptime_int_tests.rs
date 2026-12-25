@@ -367,12 +367,15 @@ fn comptime_integer_comparisons_casts_and_unary_operators_on_edge_values() {
                     None => Err(format!("type `{b}` cannot represent integer value `{xs}`")),
                 };
                 cases.push(Case { expr: cast, want });
-                if sa == sb && bb <= ba {
+                if bb <= ba {
                     let expr = format!("@as({b}, @truncate(@as({a}, {xs})))");
-                    cases.push(Case {
-                        expr,
-                        want: Ok((String::from(b), wide_bits(x, sb, bb).text())),
-                    });
+                    let want = if sa == sb {
+                        Ok((String::from(b), wide_bits(x, sb, bb).text()))
+                    } else {
+                        let sign = if sb { "signed" } else { "unsigned" };
+                        Err(format!("expected {sign} integer type, found `{a}`"))
+                    };
+                    cases.push(Case { expr, want });
                 }
                 if ba == bb {
                     let expr = format!("@as({b}, @bitCast(@as({a}, {xs})))");
@@ -401,15 +404,16 @@ fn comptime_integer_comparisons_casts_and_unary_operators_on_edge_values() {
                     wide_bits(Wide::U(!v), false, bits),
                 ),
             };
-            if signed {
-                let want = neg.map(|v| (String::from(t), v.text()));
-                let want =
-                    want.ok_or_else(|| format!("overflow of integer type `{t}` with value `"));
-                cases.push(Case {
-                    expr: format!("-@as({t}, {xs})"),
-                    want,
-                });
-            }
+            let want = if signed {
+                neg.map(|v| (String::from(t), v.text()))
+                    .ok_or_else(|| format!("overflow of integer type `{t}` with value `"))
+            } else {
+                Err(format!("negation of type `{t}`"))
+            };
+            cases.push(Case {
+                expr: format!("-@as({t}, {xs})"),
+                want,
+            });
             cases.push(Case {
                 expr: format!("-%@as({t}, {xs})"),
                 want: Ok((String::from(t), wrap.text())),

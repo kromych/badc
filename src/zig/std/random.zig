@@ -34,9 +34,10 @@ pub const Random = struct {
         if (@typeInfo(T).int.bits == 128) {
             const lo: u128 = self.nextU64();
             const hi: u128 = self.nextU64();
-            return @truncate((hi << 64) | lo);
+            return @bitCast((hi << 64) | lo);
         }
-        return @truncate(self.nextU64());
+        const U = @Int(.unsigned, @bitSizeOf(T));
+        return @bitCast(@as(U, @truncate(self.nextU64())));
     }
 
     pub fn bytes(self: *Random, buf: []u8) void {

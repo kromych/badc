@@ -782,3 +782,43 @@ fn known_array_indices_are_checked_before_lowering() {
     }
     analyze_source("export fn f(a: *[3:0]u8) u8 { return a[3]; }").expect("sentinel");
 }
+
+#[test]
+fn truncation_and_negation_observe_integer_signedness() {
+    for (ty, init, operation, want) in [
+        (
+            "u16",
+            "3",
+            "@as(i8, @truncate(x))",
+            "expected signed integer type",
+        ),
+        (
+            "i16",
+            "3",
+            "@as(u8, @truncate(x))",
+            "expected unsigned integer type",
+        ),
+        (
+            "@Vector(2,u16)",
+            "@splat(3)",
+            "@as(@Vector(2,i8), @truncate(x))",
+            "expected signed integer type",
+        ),
+        ("u8", "0", "-x", "negation of type `u8`"),
+        ("@Vector(2,u8)", "@splat(1)", "-x", "negation of type"),
+    ] {
+        for src in [
+            format!("comptime {{ const x: {ty} = {init}; _ = {operation}; }}"),
+            format!(
+                "fn f(x: {ty}) void {{ _ = {operation}; }} export fn g() void {{ f({init}); }}"
+            ),
+        ] {
+            let errs = analyze_source(&src).expect_err(&src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(want)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+    analyze_source("export fn f(x: u16) u8 { return @truncate(-%x); }").expect("wrapping negation");
+}

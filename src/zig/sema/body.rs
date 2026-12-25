@@ -2189,6 +2189,9 @@ impl<'a> FnAnalyzer<'a> {
         }
         // The operand has no result type, as AstGen evaluates it.
         let inner = self.check_expr(operand, None);
+        if op == UnaryOp::Neg && !self.sema.check_negation(self.file, span, inner.ty) {
+            return self.void_expr(span);
+        }
         let hop = match op {
             UnaryOp::Not => HirUnaryOp::Not,
             UnaryOp::Neg => HirUnaryOp::Neg,

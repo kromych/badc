@@ -12258,23 +12258,23 @@ pub fn main() u8 {
 
 #[test]
 fn a_container_constant_that_cannot_be_evaluated_is_reported_at_its_declaration() {
-    let errs = compile_errors(
-        r#"
-const low: u8 = @truncate(@as(f32, 1.0));
-pub fn main() u8 {
-    return low;
-}
-"#,
-    );
-    assert!(
-        errs.iter()
-            .any(|e| e.message.contains("unable to evaluate the value of `low`")),
-        "{errs:?}"
-    );
-    assert!(
-        !errs.iter().any(|e| e.message.contains("undeclared")),
-        "{errs:?}"
-    );
+    for (init, want) in [
+        (
+            "@truncate(@as(f32, 1.0))",
+            "expected integer or vector, found `f32`",
+        ),
+        ("@truncate(source)", "unable to evaluate the value of `low`"),
+    ] {
+        let src = format!(
+            "extern var source: u32; const low: u8 = {init}; pub fn main() u8 {{ return low; }}"
+        );
+        let errs = compile_errors(&src);
+        assert!(errs.iter().any(|e| e.message.contains(want)), "{errs:?}");
+        assert!(
+            !errs.iter().any(|e| e.message.contains("undeclared")),
+            "{errs:?}"
+        );
+    }
 }
 
 #[test]
@@ -25051,4 +25051,25 @@ fn an_else_if_chain_longer_than_the_parser_depth_takes_its_arm() {
     let run = move || run_zig_both(&src, 42);
     let thread = std::thread::Builder::new().stack_size(64 << 20).spawn(run);
     thread.expect("spawn").join().expect("the chain runs");
+}
+
+#[test]
+fn signed_integer_io_and_random_values_preserve_their_bits() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var bytes: [2]u8 = .{ 255, 254 };
+    if (std.mem.readInt(i16, &bytes, .big) != -2) return 1;
+    std.mem.writeInt(i16, &bytes, -129, .little);
+    if (bytes[0] != 127 or bytes[1] != 255) return 2;
+    var a = std.Random{ .state = 17 };
+    var b = std.Random{ .state = 17 };
+    if (a.int(i8) != @as(i8, @bitCast(b.int(u8)))) return 3;
+    if (a.int(i128) != @as(i128, @bitCast(b.int(u128)))) return 4;
+    return 0;
+}
+"#,
+        0,
+    );
 }

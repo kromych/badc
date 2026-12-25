@@ -182,6 +182,20 @@ impl Sema {
         if !valid {
             return false;
         }
+        if name == "truncate"
+            && let Some((signed, _)) = self.types.int_info(self.types.scalar_type(dst))
+            && let Some((from_signed, _)) = self.types.int_info(self.types.scalar_type(src))
+            && signed != from_signed
+        {
+            let sign = if signed { "signed" } else { "unsigned" };
+            let tn = self.types.type_name(src);
+            self.err(
+                file,
+                at,
+                format!("expected {sign} integer type, found `{tn}`"),
+            );
+            return false;
+        }
         let lanes = |ty| match self.types.get(ty) {
             TypeKind::Vector(v) => Some(v.len),
             _ => None,

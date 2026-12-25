@@ -463,12 +463,14 @@ pub const mem = struct {
                 acc = (acc << 8) | @as(u128, bytes[i]);
             }
         }
-        return @truncate(acc);
+        const U = @Int(.unsigned, @bitSizeOf(T));
+        return @bitCast(@as(U, @truncate(acc)));
     }
 
     pub inline fn writeInt(comptime T: type, buf: *[@divExact(@typeInfo(T).int.bits, 8)]u8, value: T, endian: builtin.Endian) void {
         const n = @divExact(@typeInfo(T).int.bits, 8);
-        const uval: u128 = @intCast(value);
+        const U = @Int(.unsigned, @bitSizeOf(T));
+        const uval: u128 = @as(U, @bitCast(value));
         if (endian == .big) {
             var i: usize = 0;
             while (i < n) : (i += 1) {

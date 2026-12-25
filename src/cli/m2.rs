@@ -855,7 +855,6 @@ fn write_relocatable(cli: &Cli, program: badc::Program, primary_path: &str) {
             if let Err(e) = std::io::stdout().write_all(&bytes) {
                 fail(format!("badc: error: failed to write the listing: {e}"));
             }
-            return;
         }
         Some(out) => write_output(out, &bytes, cli.target, cli.quiet, false),
         None => {

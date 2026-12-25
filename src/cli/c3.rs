@@ -65,6 +65,13 @@ pub(crate) fn run_c3(
         }
     }
     apply_manifest_bundle(&mut cli, &mut c3_sources, &mut inputs, &bundle);
+    if inputs
+        .sources
+        .iter()
+        .any(|src| super::programs::frontend(cli.front.source_kind(src)).is_some())
+    {
+        super::programs::check_mixed(&cli);
+    }
     cli.front.c3_defines_reach_c =
         (inputs.sources.iter()).any(|s| cli.front.source_kind(s).takes_macros());
 
@@ -120,6 +127,12 @@ fn apply_manifest_bundle(
     }
     let mut seen_c: BTreeSet<String> = inputs.sources.iter().cloned().collect();
     for src in &bundle.c_sources {
+        if super::programs::frontend(cli.front.source_kind(src)).is_some() {
+            eprint_diagnostic(format!(
+                "badc: error: `{src}` in c-sources requires its own frontend"
+            ));
+            std::process::exit(1);
+        }
         if seen_c.insert(src.clone()) {
             let idx = inputs.sources.len();
             inputs.sources.push(src.clone());

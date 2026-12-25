@@ -7,7 +7,7 @@ use super::options::{Mode, SourceKind};
 
 type Run = fn(Cli, Inputs, &StdinSource, Objects);
 
-fn frontend(kind: SourceKind) -> Option<Run> {
+pub(super) fn frontend(kind: SourceKind) -> Option<Run> {
     match kind {
         #[cfg(feature = "modula2")]
         SourceKind::Modula2 { .. } => Some(super::m2::run_modula2),
@@ -27,18 +27,31 @@ pub(super) fn select(cli: &Cli, inputs: &Inputs) -> Option<Run> {
         frontend(kind).map(|run| (std::mem::discriminant(&kind), run))
     });
     let (kind, run) = groups.next()?;
-    if !cli.syntax_only
-        && !cli.compile_only
-        && !matches!(cli.mode, Mode::NativeExecutable | Mode::SharedLibrary)
-        && groups.any(|(other, _)| other != kind)
-    {
-        eprint_diagnostic(format!(
-            "badc: error: {} cannot combine multiple whole-program languages",
-            cli.mode.flag_name()
-        ));
-        std::process::exit(1);
+    if groups.any(|(other, _)| other != kind) {
+        check_mixed(cli);
     }
     Some(run)
+}
+
+pub(super) fn check_mixed(cli: &Cli) {
+    let why = if !cli.syntax_only
+        && !matches!(cli.mode, Mode::NativeExecutable | Mode::SharedLibrary)
+    {
+        cli.mode.flag_name()
+    } else if cli.compile_only && cli.output_path.is_some() {
+        "-c or -S with one output path"
+    } else if cli.deps.is_some() || cli.dump_records || cli.dump_prototypes || cli.dump_enumerators
+    {
+        "dependency and C metadata options"
+    } else if let Some(flag) = &cli.codegen.code_mode_flag {
+        flag.as_str()
+    } else {
+        return;
+    };
+    eprint_diagnostic(format!(
+        "badc: error: {why} cannot combine multiple whole-program languages"
+    ));
+    std::process::exit(1);
 }
 
 #[derive(Default)]

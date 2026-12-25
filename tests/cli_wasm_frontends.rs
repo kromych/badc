@@ -2342,3 +2342,29 @@ fn mixed_program_groups_compile_and_link() {
         assert_eq!(out.stdout.trim(), "5");
     }
 }
+
+#[test]
+fn unsupported_mixed_modes_fail_before_emitting_objects() {
+    let dir = tempdir("mixed-options");
+    write_src(&dir, "one.zig", "export fn one() i32 { return 1; }");
+    write_src(&dir, "two.c3", "module two; fn int two() => 2;");
+    for flags in [
+        &["-c", "-o", "only.o"][..],
+        &["-c", "-MMD", "-MF", "missing.d"],
+        &["--interp"],
+        &["--jit"],
+        &["--ar"],
+    ] {
+        let mut args = vec!["one.zig", "two.c3"];
+        args.extend_from_slice(flags);
+        let out = run_badc(&dir, &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.code() == Some(1) && err.contains("cannot combine"),
+            "{args:?}: {err}"
+        );
+        for obj in ["only.o", "one.o", "two.o"] {
+            assert!(!dir.join(obj).exists(), "{args:?}: {obj}");
+        }
+    }
+}

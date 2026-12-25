@@ -2496,3 +2496,37 @@ fn library_nostrip_retains_weak_code_and_data() {
     }
     assert!(!obj.symbols.iter().any(|s| s.name == "absent"));
 }
+
+#[test]
+fn project_c_sources_cannot_reintroduce_a_whole_program_input() {
+    let dir = TempDir::new("badc-c3-project-sources");
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/unit.c3"), "module unit; fn int value() => 5;").unwrap();
+    std::fs::write(
+        dir.join("project.json"),
+        r#"{
+        "sources": ["src/*.c3"],
+        "targets": {
+            "invalid": {"type":"executable", "c-sources":["src/*.c3"]},
+            "lib": {"type":"static-lib"}
+        }
+    }"#,
+    )
+    .unwrap();
+    let check = |args: &[&str], message: &str| {
+        let out = badc()
+            .current_dir(&dir)
+            .args(["--c3-project", "."])
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.code() == Some(1) && err.contains(message),
+            "{args:?}: {err}"
+        );
+    };
+    check(&["--c3-target=invalid", "-fsyntax-only"], "in c-sources");
+    #[cfg(feature = "zig")]
+    check(&["--c3-target=lib", "other.zig"], "cannot combine");
+}

@@ -3,49 +3,62 @@
 use alloc::format;
 use alloc::string::String;
 
+use crate::badc_codegen::target::{CallConv, Target};
+
 /// A calling convention, by its name.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Abi(u8);
 
-/// The names, that of Rust functions first, and whether it is one of C functions.
-const NAMES: [(&str, bool); 37] = [
-    ("Rust", false),
-    ("C", true),
-    ("C-unwind", true),
-    ("system", true),
-    ("system-unwind", true),
-    ("cdecl", true),
-    ("cdecl-unwind", true),
-    ("stdcall", true),
-    ("stdcall-unwind", true),
-    ("fastcall", true),
-    ("fastcall-unwind", true),
-    ("thiscall", true),
-    ("thiscall-unwind", true),
-    ("vectorcall", true),
-    ("vectorcall-unwind", true),
-    ("win64", true),
-    ("win64-unwind", true),
-    ("sysv64", true),
-    ("sysv64-unwind", true),
-    ("aapcs", true),
-    ("aapcs-unwind", true),
-    ("efiapi", true),
-    ("rust-call", false),
-    ("rust-cold", false),
-    ("rust-intrinsic", false),
-    ("rust-preserve-none", false),
-    ("unadjusted", false),
-    ("custom", false),
-    ("x86-interrupt", false),
-    ("avr-interrupt", false),
-    ("avr-non-blocking-interrupt", false),
-    ("msp430-interrupt", false),
-    ("riscv-interrupt-m", false),
-    ("riscv-interrupt-s", false),
-    ("ptx-kernel", false),
-    ("gpu-kernel", false),
-    ("C-cmse-nonsecure-call", false),
+/// The targets of a calling convention.
+#[derive(Clone, Copy)]
+enum On {
+    Every,
+    X8664,
+    /// Those of Windows, where it is that of C.
+    Windows,
+    NotWasm,
+    Never,
+}
+
+/// The names, that of Rust functions first, whether it is one of C functions, and the targets.
+const NAMES: [(&str, bool, On); 37] = [
+    ("Rust", false, On::Every),
+    ("C", true, On::Every),
+    ("C-unwind", true, On::Every),
+    ("system", true, On::Every),
+    ("system-unwind", true, On::Every),
+    ("cdecl", true, On::Every),
+    ("cdecl-unwind", true, On::Every),
+    ("stdcall", true, On::Windows),
+    ("stdcall-unwind", true, On::Windows),
+    ("fastcall", true, On::Windows),
+    ("fastcall-unwind", true, On::Windows),
+    ("thiscall", true, On::Never),
+    ("thiscall-unwind", true, On::Never),
+    ("vectorcall", true, On::X8664),
+    ("vectorcall-unwind", true, On::X8664),
+    ("win64", true, On::X8664),
+    ("win64-unwind", true, On::X8664),
+    ("sysv64", true, On::X8664),
+    ("sysv64-unwind", true, On::X8664),
+    ("aapcs", true, On::Never),
+    ("aapcs-unwind", true, On::Never),
+    ("efiapi", true, On::NotWasm),
+    ("rust-call", false, On::Every),
+    ("rust-cold", false, On::Every),
+    ("rust-intrinsic", false, On::Every),
+    ("rust-preserve-none", false, On::Every),
+    ("unadjusted", false, On::Every),
+    ("custom", false, On::Every),
+    ("x86-interrupt", false, On::X8664),
+    ("avr-interrupt", false, On::Never),
+    ("avr-non-blocking-interrupt", false, On::Never),
+    ("msp430-interrupt", false, On::Never),
+    ("riscv-interrupt-m", false, On::Never),
+    ("riscv-interrupt-s", false, On::Never),
+    ("ptx-kernel", false, On::Never),
+    ("gpu-kernel", false, On::Never),
+    ("C-cmse-nonsecure-call", false, On::Never),
 ];
 
 impl Abi {
@@ -54,7 +67,7 @@ impl Abi {
     pub const C: Self = Self(1);
 
     pub fn named(name: &str) -> Option<Self> {
-        let at = NAMES.iter().position(|(n, _)| *n == name)?;
+        let at = NAMES.iter().position(|(n, ..)| *n == name)?;
         Some(Self(at as u8))
     }
 
@@ -64,6 +77,25 @@ impl Abi {
 
     pub fn is_c(self) -> bool {
         NAMES[usize::from(self.0)].1
+    }
+
+    pub(crate) fn is_supported(self, target: Target) -> bool {
+        match NAMES[usize::from(self.0)].2 {
+            On::Every => true,
+            On::X8664 => target.is_x86_64(),
+            On::Windows => target.is_windows(),
+            On::NotWasm => !target.is_wasm(),
+            On::Never => false,
+        }
+    }
+
+    /// The convention of the calls. Two of x86-64 do not depend on the target.
+    pub(crate) fn conv(self) -> CallConv {
+        match self.name() {
+            "sysv64" | "sysv64-unwind" => CallConv::SysV,
+            "win64" | "win64-unwind" | "efiapi" => CallConv::Ms,
+            _ => CallConv::Target,
+        }
     }
 }
 

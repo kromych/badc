@@ -6,12 +6,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{BinOp, BlockId, FpCastKind, LoadKind, StoreKind, ValueId};
-use crate::badc_codegen::target::CallConv;
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
-use super::call::CallTarget;
 use super::expr::{AggDst, FnIrGen, IrVal, Test, switch_key};
 use super::int128::*;
 
@@ -664,20 +662,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirPatKind::Overloaded { deref, pat: inner } => {
                 let place = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                let abi = self.m.fn_abis[deref].clone();
-                let target = CallTarget::Direct(self.m.fn_ent_pcs[deref]);
-                let conv = CallConv::Target;
-                let pointer = self.emit_call_with_first_ptr(
-                    target,
-                    &abi,
-                    &[ty],
-                    Some(place),
-                    &[],
-                    inner.ty,
-                    false,
-                    conv,
-                    None,
-                );
+                let mut callee = self.callee(*deref);
+                callee.first = Some(place);
+                let pointer = self.emit_call(callee, &[], inner.ty, None);
                 self.emit_pat_with_addr(pointer, None, inner.ty, inner, fail_bb);
             }
             HirPatKind::Or(alts) => {

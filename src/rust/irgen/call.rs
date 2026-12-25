@@ -2,18 +2,30 @@
 
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{ArgWidths, FpMask, StoreKind, ValueId};
-use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::target::Target;
+use crate::rust::call_kind::Abi;
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
 use super::expr::{AggDst, FnIrGen, IrVal};
-use super::{AbiSig, load_kind_for, store_kind_for};
+use super::{AbiSig, compute_abi_sig, load_kind_for, store_kind_for};
 
 pub(super) enum CallTarget {
     Direct(usize),
     ExtBinding(i64),
     Indirect(ValueId),
+}
+
+/// What a call needs to know of the function.
+pub(super) struct Callee {
+    target: CallTarget,
+    abi: AbiSig,
+    params: Vec<TypeId>,
+    /// The value of the first parameter, if that is a pointer without an expression.
+    pub first: Option<ValueId>,
+    is_variadic: bool,
 }
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
@@ -31,44 +43,148 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.eval_expr_into(e, Some(AggDst::FreshSlot(slot)))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn emit_call_common(
-        &mut self,
-        target: CallTarget,
-        abi: &AbiSig,
-        param_tys: &[TypeId],
-        args: &[HirExpr],
-        ret_ty: TypeId,
-        is_variadic: bool,
-        conv: CallConv,
-        ret_dst_slot: Option<i64>,
-    ) -> IrVal {
-        self.emit_call_with_first_ptr(
-            target,
-            abi,
-            param_tys,
-            None,
-            args,
-            ret_ty,
-            is_variadic,
-            conv,
-            ret_dst_slot,
-        )
+    /// The value of `e` if that is a call. A result in memory goes to `slot`, if there is one.
+    pub(super) fn eval_call(&mut self, e: &HirExpr, slot: Option<i64>) -> Option<IrVal> {
+        let (callee, args) = match &e.kind {
+            HirExprKind::CallDirect { callee, args } => (self.callee(*callee), args),
+            HirExprKind::CallExtern { callee, args } => {
+                if let Some(value) = self.eval_frame_jump(*callee, args) {
+                    return Some(value);
+                }
+                (self.foreign_callee(*callee), args)
+            }
+            HirExprKind::CallIndirect(call) => {
+                let TypeKind::FnPtr(f) = self.types().get(call.callee.ty).clone() else {
+                    return Some(IrVal::Void);
+                };
+                let function = self.eval_expr(&call.callee);
+                if self.terminated {
+                    return Some(IrVal::Void);
+                }
+                let function = self.as_scalar(function, call.callee.ty);
+                let conv = f.call.abi.conv();
+                let callee = Callee {
+                    target: CallTarget::Indirect(function),
+                    abi: compute_abi_sig(self.types(), self.m.target, conv, &f.params, f.ret),
+                    params: f.params.to_vec(),
+                    first: None,
+                    is_variadic: f.call.is_variadic,
+                };
+                (callee, &call.args)
+            }
+            HirExprKind::DynMethodCall(call) => {
+                let object = self.eval_expr(&call.receiver);
+                if self.terminated {
+                    return Some(IrVal::Void);
+                }
+                let object = self.materialize_addr(object, call.receiver.ty);
+                let mut params = alloc::vec![call.self_param_ty];
+                params.extend_from_slice(&call.param_tys);
+                let callee = self.slot_callee(object, call.slot, call.abi, params, call.ret_ty);
+                (callee, &call.args)
+            }
+            _ => return None,
+        };
+        Some(self.emit_call(callee, args, e.ty, slot))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn emit_call_with_first_ptr(
+    /// The two functions of the library that save and restore a frame of Windows on AArch64.
+    fn eval_frame_jump(&mut self, f: ExternFnId, args: &[HirExpr]) -> Option<IrVal> {
+        if self.m.target != Target::WindowsAarch64 {
+            return None;
+        }
+        let intrinsic = match self.m.hir.extern_fns[f.0 as usize].link_name.as_str() {
+            "__c5_aarch64_setjmp" => Intrinsic::SetjmpAArch64,
+            "__c5_aarch64_longjmp" => Intrinsic::LongjmpAArch64,
+            _ => return None,
+        };
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            let value = self.eval_expr(arg);
+            if self.terminated {
+                return Some(IrVal::Void);
+            }
+            values.push(self.as_scalar(value, arg.ty));
+        }
+        let result = self.b.intrinsic(intrinsic as i64, values);
+        if matches!(intrinsic, Intrinsic::LongjmpAArch64) {
+            self.end_code();
+            return Some(IrVal::Void);
+        }
+        Some(IrVal::Scalar(result))
+    }
+
+    /// The function `id` of the program.
+    pub(super) fn callee(&mut self, id: FnId) -> Callee {
+        let params = &self.m.hir.fns[id.0 as usize].params;
+        Callee {
+            target: CallTarget::Direct(self.m.entry_of(id)),
+            abi: self.m.fn_abis[&id].clone(),
+            params: params.iter().map(|&(_, ty)| ty).collect(),
+            first: None,
+            is_variadic: false,
+        }
+    }
+
+    fn foreign_callee(&mut self, id: ExternFnId) -> Callee {
+        let f = &self.m.hir.extern_fns[id.0 as usize];
+        if crate::badc_codegen::ir::returns_twice_fn_name(&f.link_name) {
+            self.b.mark_returns_twice();
+        }
+        let target = match self.m.extern_fn_bindings.get(&id) {
+            Some(&binding) => CallTarget::ExtBinding(binding),
+            None => CallTarget::Direct(self.m.extern_fn_pcs[&id]),
+        };
+        Callee {
+            target,
+            abi: self.m.extern_fn_abis[&id].clone(),
+            params: f.params.clone(),
+            first: None,
+            is_variadic: f.call.is_variadic,
+        }
+    }
+
+    /// The function in a slot of the vtable of the object whose pointer is at `object`. It gets
+    /// the pointer without the vtable.
+    pub(super) fn slot_callee(
         &mut self,
-        target: CallTarget,
-        abi: &AbiSig,
-        param_tys: &[TypeId],
-        first_raw_ptr: Option<ValueId>,
+        object: ValueId,
+        slot: usize,
+        abi: Abi,
+        params: Vec<TypeId>,
+        ret: TypeId,
+    ) -> Callee {
+        let data = self.b.load(object, LoadKind::I64);
+        let vtable = self.b.binop_imm(BinOp::Add, object, 8);
+        let vtable = self.b.load(vtable, LoadKind::I64);
+        let at = self
+            .b
+            .binop_imm(BinOp::Add, vtable, ((3 + slot) * 8) as i64);
+        let function = self.b.load(at, LoadKind::I64);
+        Callee {
+            target: CallTarget::Indirect(function),
+            abi: compute_abi_sig(self.types(), self.m.target, abi.conv(), &params, ret),
+            params,
+            first: Some(data),
+            is_variadic: false,
+        }
+    }
+
+    pub(super) fn emit_call(
+        &mut self,
+        callee: Callee,
         args: &[HirExpr],
         ret_ty: TypeId,
-        is_variadic: bool,
-        conv: CallConv,
         ret_dst_slot: Option<i64>,
     ) -> IrVal {
+        let Callee {
+            target,
+            abi,
+            params: param_tys,
+            first: first_raw_ptr,
+            is_variadic,
+        } = callee;
+        let conv = abi.conv;
         let mut call_args = Vec::new();
         let mut arg_aggs: Vec<Option<u32>> = Vec::new();
         let mut fp_mask = FpMask::EMPTY;
@@ -167,7 +283,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     .call(pc, call_args, fixed_count, abi.ret_is_fp, fp_mask, conv)
             }
             CallTarget::ExtBinding(bidx) => {
-                self.b.call_ext(bidx, call_args, fp_mask, abi.ret_is_fp)
+                let call = self.b.call_ext(bidx, call_args, fp_mask, abi.ret_is_fp);
+                self.b.set_call_conv(call, conv);
+                call
             }
             CallTarget::Indirect(fptr) => self.b.call_indirect(
                 fptr,

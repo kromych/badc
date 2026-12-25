@@ -118,7 +118,7 @@ impl Sema {
             name: decl.name.clone(),
             link_name: self.link_name(path, &decl.name, attrs),
             link_section: self.code_section(attrs, decl.name_span)?,
-            is_c_abi: decl.call.abi.is_c(),
+            abi: decl.call.abi,
             inline: inline_of(attrs),
             is_cold: has_attr(attrs, "cold"),
             is_promotable: has_attr(attrs, "rustc_promotable"),

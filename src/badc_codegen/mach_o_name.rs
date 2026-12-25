@@ -237,7 +237,7 @@ impl<'a> MachOSection<'a> {
     }
 
     /// The type's assembler name.
-    pub(crate) fn kind_name(&self) -> &'static str {
+    pub fn kind_name(&self) -> &'static str {
         SECTION_TYPES
             .get(self.kind() as usize)
             .copied()

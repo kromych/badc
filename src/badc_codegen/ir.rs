@@ -2698,6 +2698,9 @@ pub struct FunctionSsa {
     /// Aggregate parameters the caller passes as the address of a copy the
     /// callee owns, copied into their slot groups on entry.
     pub owned_params: Vec<OwnedParam>,
+    /// The slots of variables that share no storage without -O, where a
+    /// debugger shows them. The other movable slots share it in any case.
+    pub unshared: Vec<i64>,
     /// Automatic objects whose required alignment exceeds the 8-byte frame
     /// slot (C11 6.7.5 `_Alignas` / GNU `aligned`, or a type whose natural
     /// alignment is 16). The prologue reserves a `frame_align`-aligned
@@ -3144,7 +3147,7 @@ pub(crate) fn sp_asm_reachers(funcs: &[FunctionSsa]) -> alloc::collections::BTre
 /// name and an `asm` label alike. The AArch64 inline setjmp an in-process
 /// image takes is an intrinsic, recognized structurally by
 /// `codegen::ssa::reg_alloc::is_setjmp_barrier`.
-pub(crate) fn returns_twice_fn_name(name: &str) -> bool {
+pub fn returns_twice_fn_name(name: &str) -> bool {
     matches!(
         name,
         "setjmp"
@@ -3295,11 +3298,12 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             computed_goto_targets: _,
             label_data_relocs,
             jump_tables: _,
-            synthetic_base: _,
             multi_cell_slots: _,
             array_slots: _,
             vector_objects: _,
             owned_params: _,
+            unshared: _,
+            synthetic_base: _,
             result_param: _,
             over_aligned: _,
             frame_align: _,

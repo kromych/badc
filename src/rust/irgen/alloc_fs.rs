@@ -106,7 +106,7 @@ impl<'a> ModuleIrGen<'a> {
         };
 
         let pc = pcs.alloc_aligned;
-        let mut b = SsaBuilder::new(pc, 2, false);
+        let mut b = SsaBuilder::with_movable_slots(pc, 2, false, 0);
         b.set_name(String::from("freestanding.alloc_aligned"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
@@ -280,7 +280,7 @@ impl<'a> ModuleIrGen<'a> {
         });
 
         let pc = pcs.free;
-        let mut b = SsaBuilder::new(pc, 1, false);
+        let mut b = SsaBuilder::with_movable_slots(pc, 1, false, 0);
         b.set_name(String::from("freestanding.free"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
@@ -351,7 +351,7 @@ impl<'a> ModuleIrGen<'a> {
 
     fn emit_fs_malloc(&mut self, pcs: FreestandingAllocPcs) {
         let pc = pcs.malloc;
-        let mut b = SsaBuilder::new(pc, 1, false);
+        let mut b = SsaBuilder::with_movable_slots(pc, 1, false, 0);
         b.set_name(String::from("freestanding.malloc"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
@@ -383,7 +383,7 @@ impl<'a> ModuleIrGen<'a> {
 
     fn emit_fs_calloc(&mut self, pcs: FreestandingAllocPcs) {
         let pc = pcs.calloc;
-        let mut b = SsaBuilder::new(pc, 2, false);
+        let mut b = SsaBuilder::with_movable_slots(pc, 2, false, 0);
         b.set_name(String::from("freestanding.calloc"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
@@ -449,7 +449,7 @@ impl<'a> ModuleIrGen<'a> {
 
     fn emit_fs_realloc(&mut self, pcs: FreestandingAllocPcs) {
         let pc = pcs.realloc;
-        let mut b = SsaBuilder::new(pc, 2, false);
+        let mut b = SsaBuilder::with_movable_slots(pc, 2, false, 0);
         b.set_name(String::from("freestanding.realloc"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
@@ -599,7 +599,7 @@ impl<'a> ModuleIrGen<'a> {
 
     fn emit_fs_posix_memalign(&mut self, pcs: FreestandingAllocPcs) {
         let pc = pcs.posix_memalign;
-        let mut b = SsaBuilder::new(pc, 3, false);
+        let mut b = SsaBuilder::with_movable_slots(pc, 3, false, 0);
         b.set_name(String::from("freestanding.posix_memalign"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);

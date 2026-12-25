@@ -50,3 +50,9 @@ pub(crate) use sink::*;
 pub(crate) use source::*;
 pub use template::*;
 pub use text::*;
+
+/// The text of file-scope assembly as [`crate::badc_codegen::program::Program`]
+/// keeps it, prepared by `prepare_file_asm_text`.
+pub fn file_asm_text(text: &str, comments: AsmComments) -> alloc::string::String {
+    prepare_file_asm_text(text, comments).text
+}

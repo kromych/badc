@@ -693,7 +693,7 @@ pub(crate) fn rewrite_multidef_local_labels(text: &str) -> Option<alloc::string:
 ///   (`mov x0, #1`) and starts a comment only as the first token of a
 ///   statement, which is where the `#`-prefixed line markers appear.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum AsmComments {
+pub enum AsmComments {
     X86,
     A64,
 }

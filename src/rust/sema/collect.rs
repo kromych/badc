@@ -158,7 +158,7 @@ impl Sema {
                                     link_name,
                                     params: Vec::new(),
                                     ret: TY_UNIT,
-                                    is_variadic: ef.call.is_variadic,
+                                    call: ef.call,
                                     link_lib,
                                     link_kind,
                                     is_system: self.sources.origin(ef.span) == Origin::Library,

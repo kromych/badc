@@ -1070,6 +1070,11 @@ fn coalesce_with_parameters(
         return Moves::default();
     }
     let movable = |off: i64| off < 0 && -off > floor && -off <= total;
+    // Without -O a debugger finds each of these variables in its own storage.
+    let variables = match compact {
+        true => Vec::new(),
+        false => f.unshared.clone(),
+    };
 
     // A dynamic-sp function (alloca / VLA) coalesces like any other: the
     // runtime allocations are sp-carved below the frame, disjoint from the
@@ -1194,7 +1199,7 @@ fn coalesce_with_parameters(
     // instruction: the prologue stores of the indirect-result pointer, of a
     // narrow float parameter, and of a by-value aggregate parameter all
     // land here, so their lifetime starts at entry, as a filter funclet's
-    // access does.
+    // access does. The variables of an unoptimized frame stay with them.
     let mut field_slots: BTreeSet<i64> = BTreeSet::new();
     if movable(f.indirect_result_slot) {
         field_slots.insert(f.indirect_result_slot);
@@ -1204,6 +1209,7 @@ fn coalesce_with_parameters(
         .iter()
         .chain(&f.funclet_slots)
         .chain(params)
+        .chain(&variables)
     {
         if movable(s) {
             field_slots.insert(s);
@@ -2189,8 +2195,8 @@ mod tests {
     fn one_block(insts: Vec<Inst>, ret: ValueId, locals: i64) -> FunctionSsa {
         let n = insts.len() as u32;
         FunctionSsa {
-            locals,
             synthetic_base: 1,
+            locals,
             inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); n as usize],
             f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
@@ -3101,8 +3107,8 @@ mod tests {
     ) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
-            locals,
             synthetic_base: 1,
+            locals,
             inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); n],
             f32_values: alloc::vec![false; n].into(),
             blocks: blocks

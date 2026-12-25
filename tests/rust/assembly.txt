@@ -245,3 +245,120 @@ fn main() {
 3 3 Five { n: [1, 2, 3, 4, 5] }
 3 3 (Five { n: [1, 2, 3, 4, 5] }, 2)
 3 Five { n: [1, 2, 3, 4, 5] } 1
+== the two conventions of x86-64 on every system
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pair {
+    a: i64,
+    b: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Large {
+    n: [i64; 4],
+}
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! in_convention {
+    ($module:ident, $abi:literal) => {
+        mod $module {
+            use super::{Large, Pair};
+            use std::hint::black_box;
+
+            pub type Many = extern $abi fn(i64, f64, i64, i64, f32, i64, i64, i64, u8) -> f64;
+
+            pub extern $abi fn many(
+                a: i64, b: f64, c: i64, d: i64, e: f32, f: i64, g: i64, h: i64, i: u8,
+            ) -> f64 {
+                black_box(());
+                a as f64 + 2.0 * b + 3.0 * c as f64 + 4.0 * d as f64 + 5.0 * f64::from(e)
+                    + 6.0 * f as f64 + 7.0 * g as f64 + 8.0 * h as f64 + 9.0 * f64::from(i)
+            }
+
+            pub extern $abi fn pair(k: i64, p: Pair, x: f64) -> Pair {
+                Pair { a: p.a * 10 + k, b: p.b + x }
+            }
+
+            pub extern $abi fn large(k: i64, l: Large, m: i64) -> Large {
+                Large { n: [l.n[3] + k, l.n[2], l.n[1], l.n[0] + m] }
+            }
+
+            pub trait Method {
+                extern $abi fn method(&self, a: f64, b: i64, c: f64) -> f64;
+            }
+
+            impl Method for f64 {
+                extern $abi fn method(&self, a: f64, b: i64, c: f64) -> f64 {
+                    self + 2.0 * a + 3.0 * b as f64 + 4.0 * c
+                }
+            }
+
+            pub fn run() {
+                let call: Many = black_box(many);
+                println!("{}", many(1, 2.0, 3, 4, 5.0, 6, 7, 8, 9));
+                println!("{}", call(9, 8.0, 7, 6, 5.0, 4, 3, 2, 1));
+                let l = Large { n: [1, 2, 3, 4] };
+                println!("{:?} {:?}", pair(1, Pair { a: 2, b: 0.5 }, 0.25), large(10, l, 20));
+                let object: &dyn Method = black_box(&0.5);
+                println!("{} {l:?}", object.method(1.5, 2, 2.5));
+            }
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+in_convention!(system_v, "sysv64");
+#[cfg(target_arch = "x86_64")]
+in_convention!(microsoft, "win64");
+#[cfg(target_arch = "x86_64")]
+in_convention!(firmware, "efiapi");
+
+/// The arguments arrive where the convention puts them.
+#[cfg(target_arch = "x86_64")]
+mod registers {
+    use std::arch::naked_asm;
+
+    #[unsafe(naked)]
+    pub extern "sysv64" fn second_in_system_v(_a: u64, _b: u64) -> u64 {
+        naked_asm!("mov rax, rsi", "ret")
+    }
+
+    #[unsafe(naked)]
+    pub extern "win64" fn second_in_microsoft(_a: u64, _b: u64) -> u64 {
+        naked_asm!("mov rax, rdx", "ret")
+    }
+}
+
+fn main() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        system_v::run();
+        microsoft::run();
+        firmware::run();
+        use registers::{second_in_microsoft, second_in_system_v};
+        println!("{} {}", second_in_system_v(1, 42), second_in_microsoft(1, 42));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    for _ in 0..3 {
+        println!("285\n165");
+        println!("Pair {{ a: 21, b: 0.75 }} Large {{ n: [14, 3, 2, 21] }}");
+        println!("19.5 Large {{ n: [1, 2, 3, 4] }}");
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    println!("42 42");
+}
+-- prints
+285
+165
+Pair { a: 21, b: 0.75 } Large { n: [14, 3, 2, 21] }
+19.5 Large { n: [1, 2, 3, 4] }
+285
+165
+Pair { a: 21, b: 0.75 } Large { n: [14, 3, 2, 21] }
+19.5 Large { n: [1, 2, 3, 4] }
+285
+165
+Pair { a: 21, b: 0.75 } Large { n: [14, 3, 2, 21] }
+19.5 Large { n: [1, 2, 3, 4] }
+42 42

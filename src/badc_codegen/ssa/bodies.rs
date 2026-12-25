@@ -69,7 +69,7 @@ pub trait FunctionBodies: DataOffsets + core::fmt::Debug + Send + core::any::Any
 }
 
 /// Bodies in SSA, and what their program keeps of them.
-pub(crate) struct TakenSsa {
+pub struct TakenSsa {
     funcs: Vec<FunctionSsa>,
     left: TakenBodies,
 }

@@ -15,6 +15,7 @@ use super::ast::{BinOpKind, UnaryOp};
 use super::names;
 use super::span::{SourceMap, Span};
 use super::types::{TY_UNIT, TypeId, TypeKind, TypeTable};
+use crate::rust::call_kind::{Abi, CallKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FnId(pub u32);
@@ -309,7 +310,7 @@ pub struct FnHead {
     pub link_name: LinkName,
     /// The section of `#[link_section]`.
     pub link_section: Option<String>,
-    pub is_c_abi: bool,
+    pub abi: Abi,
     pub inline: Inline,
     pub is_cold: bool,
     /// A call with constant arguments is a constant, also outside of constants.
@@ -323,7 +324,7 @@ impl FnHead {
             name: name.into(),
             link_name: LinkName::Internal(name.into()),
             link_section: None,
-            is_c_abi: false,
+            abi: Abi::RUST,
             inline: Inline::Auto,
             is_cold: false,
             is_promotable: false,
@@ -389,7 +390,7 @@ pub struct HirExternFn {
     pub link_name: String,
     pub params: Vec<TypeId>,
     pub ret: TypeId,
-    pub is_variadic: bool,
+    pub call: CallKind,
     pub link_lib: Option<String>,
     pub link_kind: Option<String>,
     /// Declared by the bundled library, whose functions the system provides.
@@ -1072,6 +1073,7 @@ pub struct HirCallIndirect {
 
 #[derive(Debug, Clone)]
 pub struct HirDynMethodCall {
+    pub abi: Abi,
     pub receiver: Box<HirExpr>,
     pub slot: usize,
     pub args: Vec<HirExpr>,

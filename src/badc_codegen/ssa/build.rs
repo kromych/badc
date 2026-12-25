@@ -352,11 +352,12 @@ impl SsaBuilder {
             computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
             jump_tables: Default::default(),
-            synthetic_base: -1,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
             vector_objects: Vec::new(),
             owned_params: Vec::new(),
+            synthetic_base: -1,
+            unshared: Vec::new(),
             result_param: false,
             over_aligned: Vec::new(),
             frame_align: 0,
@@ -820,6 +821,22 @@ impl SsaBuilder {
     /// than 16 bytes.
     pub fn set_indirect_result_slot(&mut self, slot: i64) {
         self.func.indirect_result_slot = slot;
+    }
+
+    /// Record the slots of the variables, which share no storage without -O.
+    pub fn set_unshared(&mut self, slots: Vec<i64>) {
+        self.func.unshared = slots;
+    }
+
+    /// Record the convention of the call `v` of a library function.
+    pub fn set_call_conv(
+        &mut self,
+        v: ValueId,
+        conv: crate::badc_codegen::target::CallConv,
+    ) {
+        if let Some(call) = self.func.insts[v as usize].call_operands_mut() {
+            call.callee_conv = conv;
+        }
     }
 
     /// Record that the first parameter is the address of the memory for the

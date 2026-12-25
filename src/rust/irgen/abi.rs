@@ -1,5 +1,6 @@
 //! Target C ABI classification for Rust aggregate parameters and return values.
 
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::Target;
@@ -8,7 +9,7 @@ use crate::badc_codegen::abi_classify::{
 };
 use crate::badc_codegen::ir::AggDesc;
 
-use crate::rust::types::{FloatKind, IntKind, Tag, TypeId, TypeKind, TypeTable, int_type};
+use crate::rust::types::{FloatKind, TypeId, TypeKind, TypeTable, int_type};
 
 #[derive(Debug, Clone)]
 pub(crate) enum RustReturnAbi {
@@ -46,7 +47,7 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     let member_align = member_align_of(types, ty);
     let mut fields = Vec::new();
     if size <= 64 {
-        flatten_type_fields(types, ty, 0, true, 0, &mut fields);
+        flatten(types, ty, 0, &mut fields);
     } else {
         let mut off = 0u32;
         while off < size {
@@ -146,210 +147,96 @@ fn member_align_of(types: &TypeTable, ty: TypeId) -> u32 {
     }
 }
 
-fn flatten_type_fields(
-    types: &TypeTable,
-    ty: TypeId,
-    base_off: u32,
-    checked: bool,
-    depth: u32,
-    out: &mut Vec<FlatField>,
-) {
-    if depth >= 32 || out.len() >= 128 || base_off > 64 {
-        return;
-    }
-    let bound = |align: u32| if checked { align } else { 1 };
+/// The groups of values, with their offsets, of which a value of the type `ty` consists: one
+/// for each field of a union and each variant of an enum. The state of a coroutine has none.
+fn groups(types: &TypeTable, ty: TypeId) -> Vec<Vec<(u64, TypeId)>> {
     match types.get(ty) {
-        TypeKind::Unit
-        | TypeKind::Never
-        | TypeKind::Str
-        | TypeKind::Slice(_)
-        | TypeKind::DynTrait(_) => {}
-        TypeKind::Bool => out.push(FlatField {
-            offset: base_off,
-            size: 1,
-            kind: ScalarKind::Int,
-            align: 1,
-            no_class: false,
-        }),
-        TypeKind::Char => out.push(FlatField {
-            offset: base_off,
-            size: 4,
-            kind: ScalarKind::Int,
-            align: bound(4),
-            no_class: false,
-        }),
-        TypeKind::Int(IntKind::I128 | IntKind::U128) => {
-            out.push(FlatField {
-                offset: base_off,
-                size: 8,
-                kind: ScalarKind::Int,
-                align: bound(8),
-                no_class: false,
-            });
-            out.push(FlatField {
-                offset: base_off + 8,
-                size: 8,
-                kind: ScalarKind::Int,
-                align: bound(8),
-                no_class: false,
-            });
-        }
-        TypeKind::Int(k) => {
-            let sz = k.bytes() as u32;
-            out.push(FlatField {
-                offset: base_off,
-                size: sz,
-                kind: ScalarKind::Int,
-                align: bound(sz),
-                no_class: false,
-            });
-        }
-        TypeKind::Float(FloatKind::F32) => out.push(FlatField {
-            offset: base_off,
-            size: 4,
-            kind: ScalarKind::F32,
-            align: bound(4),
-            no_class: false,
-        }),
-        TypeKind::Float(FloatKind::F64) => out.push(FlatField {
-            offset: base_off,
-            size: 8,
-            kind: ScalarKind::F64,
-            align: bound(8),
-            no_class: false,
-        }),
-        TypeKind::Ptr { .. } | TypeKind::Ref { .. } => {
-            if types.is_fat_ptr(ty) {
-                out.push(FlatField {
-                    offset: base_off,
-                    size: 8,
-                    kind: ScalarKind::Int,
-                    align: bound(8),
-                    no_class: false,
-                });
-                out.push(FlatField {
-                    offset: base_off + 8,
-                    size: 8,
-                    kind: ScalarKind::Int,
-                    align: bound(8),
-                    no_class: false,
-                });
-            } else {
-                out.push(FlatField {
-                    offset: base_off,
-                    size: 8,
-                    kind: ScalarKind::Int,
-                    align: bound(8),
-                    no_class: false,
-                });
-            }
-        }
-        TypeKind::FnPtr(_) => out.push(FlatField {
-            offset: base_off,
-            size: 8,
-            kind: ScalarKind::Int,
-            align: bound(8),
-            no_class: false,
-        }),
-        TypeKind::Struct(s) => {
-            if s.repr.packed.is_some() {
-                push_int_chunks(base_off, s.size as u32, 1, out);
-                return;
-            }
-            // The fields are not all that the state of a coroutine holds.
-            if types.frame(ty).is_some() {
-                let al = s.align.clamp(1, 8) as u32;
-                push_int_chunks(base_off, s.size as u32, bound(al), out);
-                return;
-            }
-            for f in &s.fields {
-                if out.len() >= 64 {
-                    break;
-                }
-                flatten_type_fields(
-                    types,
-                    f.ty,
-                    base_off.saturating_add(f.offset as u32),
-                    checked,
-                    depth + 1,
-                    out,
-                );
-            }
-        }
+        _ if types.frame(ty).is_some() => Vec::new(),
+        TypeKind::Struct(s) => vec![s.fields.iter().map(|f| (f.offset, f.ty)).collect()],
         TypeKind::Tuple(t) => {
-            for (&et, &off) in t.elems.iter().zip(t.offsets.iter()) {
-                if out.len() >= 64 {
-                    break;
-                }
-                flatten_type_fields(
-                    types,
-                    et,
-                    base_off.saturating_add(off as u32),
-                    checked,
-                    depth + 1,
-                    out,
-                );
-            }
+            let elems = t.offsets.iter().copied().zip(t.elems.iter().copied());
+            vec![elems.collect()]
         }
-        TypeKind::Array { elem, len } => {
-            let esz = types.size_of(*elem) as u32;
-            for i in 0..(*len).min(64) as u32 {
-                if out.len() >= 64 {
-                    break;
-                }
-                flatten_type_fields(
-                    types,
-                    *elem,
-                    base_off.saturating_add(i.saturating_mul(esz)),
-                    checked && i == 0,
-                    depth + 1,
-                    out,
-                );
-            }
-        }
-        TypeKind::Union(u) => {
-            let al = u.align.clamp(1, 8) as u32;
-            push_int_chunks(base_off, u.size as u32, bound(al), out);
-        }
+        TypeKind::Union(u) => u.fields.iter().map(|f| vec![(0, f.ty)]).collect(),
         TypeKind::Enum(e) => {
-            if let Some(kind) = e.scalar() {
-                flatten_type_fields(types, int_type(kind), base_off, checked, depth + 1, out);
-            } else if let Tag::Only(Some(only)) = *e.tag {
-                for f in &e.variants[only].fields {
-                    if out.len() >= 64 {
-                        break;
-                    }
-                    flatten_type_fields(
-                        types,
-                        f.ty,
-                        base_off.saturating_add(f.offset as u32),
-                        checked,
-                        depth + 1,
-                        out,
-                    );
-                }
-            } else {
-                // Integers hold the parts of every variant.
-                let al = e.align.clamp(1, 8) as u32;
-                push_int_chunks(base_off, e.size as u32, bound(al), out);
+            let tag = e.tag_place().map(|(offset, kind)| (offset, int_type(kind)));
+            let variants = e.variants.iter();
+            let fields = variants.map(|v| v.fields.iter().map(|f| (f.offset, f.ty)));
+            fields
+                .map(|fields| tag.into_iter().chain(fields).collect())
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Adds the scalars at `offset` that a value of the type `ty` can consist of.
+fn flatten(types: &TypeTable, ty: TypeId, offset: u64, out: &mut Vec<FlatField>) {
+    let mut push = |at: u64, size: u64, kind| {
+        let (offset, size) = ((offset + at) as u32, size as u32);
+        let field = FlatField {
+            offset,
+            size,
+            kind,
+            align: size,
+            no_class: false,
+        };
+        if !out.contains(&field) {
+            out.push(field);
+        }
+    };
+    let size = types.size_of(ty);
+    let mut words = || {
+        let starts = (0..size).step_by(8);
+        starts.for_each(|at| push(at, (size - at).min(8), ScalarKind::Int));
+    };
+    match types.get(ty) {
+        TypeKind::Float(FloatKind::F32) => push(0, 4, ScalarKind::F32),
+        TypeKind::Float(FloatKind::F64) => push(0, 8, ScalarKind::F64),
+        TypeKind::Bool
+        | TypeKind::Char
+        | TypeKind::Int(_)
+        | TypeKind::Ptr { .. }
+        | TypeKind::Ref { .. }
+        | TypeKind::FnPtr(_) => words(),
+        _ if types.frame(ty).is_some() => words(),
+        TypeKind::Array { elem, len } => {
+            let size = types.size_of(*elem);
+            let elems = if size == 0 { 0 } else { *len };
+            (0..elems).for_each(|i| flatten(types, *elem, offset + i * size, out));
+        }
+        _ => {
+            for (at, ty) in groups(types, ty).into_iter().flatten() {
+                flatten(types, ty, offset + at, out);
             }
         }
     }
 }
 
-fn push_int_chunks(base_off: u32, size: u32, align: u32, out: &mut Vec<FlatField>) {
-    let mut off = 0u32;
-    while off < size {
-        let chunk = (size - off).min(8);
-        out.push(FlatField {
-            offset: base_off + off,
-            size: chunk,
-            kind: ScalarKind::Int,
-            align: align.min(chunk).max(1),
-            no_class: false,
-        });
-        off += chunk;
+/// How many values of the floating-point type `base` a value of the type `ty` consists of, if
+/// there is nothing else in it (AAPCS64 5.9.5.1).
+fn floats(types: &TypeTable, ty: TypeId, base: &mut Option<FloatKind>) -> Option<u64> {
+    let size = types.size_of(ty);
+    if size == 0 {
+        return Some(0);
     }
+    let count = match types.get(ty) {
+        TypeKind::Float(kind) => u64::from(*base.get_or_insert(*kind) == *kind),
+        TypeKind::Array { elem, len } => floats(types, *elem, base)? * len,
+        _ => {
+            let mut most = 0;
+            for group in groups(types, ty) {
+                let mut count = 0;
+                for (_, ty) in group {
+                    count += floats(types, ty, base)?;
+                }
+                most = count.max(most);
+            }
+            most
+        }
+    };
+    let width = base.map_or(0, |kind| kind.bytes());
+    (count * width == size).then_some(count)
 }
 
 fn homogeneous_aggregate(
@@ -357,93 +244,14 @@ fn homogeneous_aggregate(
     target: Target,
     ty: TypeId,
 ) -> Option<HomogeneousAggregate> {
-    if !target.is_aarch64() {
-        return None;
-    }
-    let mut base: Option<(ScalarKind, u32)> = None;
-    let mut count = 0u32;
-    if !collect_hfa(types, ty, 0, &mut base, &mut count, 0) {
-        return None;
-    }
-    let (kind, width) = base?;
-    if count == 0 || count > 4 {
-        return None;
-    }
-    if u64::from(count) * u64::from(width) != types.size_of(ty) {
-        return None;
-    }
-    HomogeneousAggregate::new(kind, width, count)
-}
-
-fn collect_hfa(
-    types: &TypeTable,
-    ty: TypeId,
-    base_off: u64,
-    base: &mut Option<(ScalarKind, u32)>,
-    count: &mut u32,
-    depth: u32,
-) -> bool {
-    if depth >= 16 || *count > 4 {
-        return false;
-    }
-    if types.is_zero_sized(ty) {
-        return true;
-    }
-    match types.get(ty) {
-        TypeKind::Float(fk) => {
-            let (k, w) = match fk {
-                FloatKind::F32 => (ScalarKind::F32, 4u32),
-                FloatKind::F64 => (ScalarKind::F64, 8u32),
-            };
-            if let Some((bk, bw)) = *base {
-                if bk != k || bw != w {
-                    return false;
-                }
-            } else {
-                *base = Some((k, w));
-            }
-            if base_off != u64::from(*count) * u64::from(w) {
-                return false;
-            }
-            *count += 1;
-            true
-        }
-        TypeKind::Struct(s) if s.repr.packed.is_none() => {
-            for f in &s.fields {
-                if !collect_hfa(types, f.ty, base_off + f.offset, base, count, depth + 1) {
-                    return false;
-                }
-            }
-            true
-        }
-        TypeKind::Tuple(t) => {
-            for (&et, &off) in t.elems.iter().zip(t.offsets.iter()) {
-                if !collect_hfa(types, et, base_off + off, base, count, depth + 1) {
-                    return false;
-                }
-            }
-            true
-        }
-        TypeKind::Array { elem, len } => {
-            let esz = types.size_of(*elem);
-            for i in 0..*len {
-                if !collect_hfa(types, *elem, base_off + i * esz, base, count, depth + 1) {
-                    return false;
-                }
-            }
-            true
-        }
-        TypeKind::Enum(e) if matches!(*e.tag, Tag::Only(Some(_))) => {
-            let Tag::Only(Some(only)) = *e.tag else {
-                return false;
-            };
-            for f in &e.variants[only].fields {
-                if !collect_hfa(types, f.ty, base_off + f.offset, base, count, depth + 1) {
-                    return false;
-                }
-            }
-            true
-        }
-        _ => false,
-    }
+    let mut base = None;
+    let count = target
+        .is_aarch64()
+        .then(|| floats(types, ty, &mut base))??;
+    let kind = match base? {
+        FloatKind::F32 => ScalarKind::F32,
+        FloatKind::F64 => ScalarKind::F64,
+    };
+    let is_short = (1..=4).contains(&count);
+    is_short.then(|| HomogeneousAggregate::new(kind, base?.bytes() as u32, count as u32))?
 }

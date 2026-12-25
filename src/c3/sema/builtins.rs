@@ -101,7 +101,7 @@ impl Analyzer {
             "LINE_RAW" => {
                 let line = self
                     .unit_line_maps
-                    .get(self.cur_unit_idx)
+                    .get(self.diagnostic_unit())
                     .map(|m| m.line_col(span.start).line)
                     .unwrap_or_else(|| span.start.max(1));
                 return Some(ConstVal::Int(i128::from(line)));
@@ -469,6 +469,15 @@ impl Analyzer {
             return TypedExpr {
                 kind: TypedExprKind::StringLit(Vec::new()),
                 ty: TypeId::STRING,
+                span,
+            };
+        }
+        if self.errors.len() > before_eval {
+            // Constant evaluation already diagnosed an invalid operand.
+            // Checking it again as a runtime argument repeats that error.
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
                 span,
             };
         }

@@ -56,6 +56,98 @@ fn c3_duplicate_globals_report_both_declarations_in_each_object_mode() {
 }
 
 #[test]
+fn c3_macro_errors_use_the_definition_and_the_call_site() {
+    let dir = TempDir::new("badc-c3-macro-diagnostics");
+    std::fs::write(
+        dir.join("helper.c3"),
+        "module helper;\n\n\n\nmacro int fail() => missing;\nmacro int @pass(#x) => #x;\n",
+    )
+    .unwrap();
+    for (expr, location) in [
+        ("helper::fail()", "helper.c3:5:21"),
+        ("helper::@pass(missing)", "app.c3:3:29"),
+    ] {
+        let call = format!("fn int f() => {expr};");
+        std::fs::write(
+            dir.join("app.c3"),
+            format!("module app;\nimport helper;\n{call}\n"),
+        )
+        .unwrap();
+        let out = badc()
+            .current_dir(&dir)
+            .args(["-fsyntax-only", "--c3-no-stdlib", "app.c3", "helper.c3"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(&format!("{location}: error: undefined identifier")),
+            "{err}"
+        );
+        assert!(err.contains(&call), "{err}");
+        if expr == "helper::fail()" {
+            assert!(err.contains("macro int fail() => missing;"), "{err}");
+            assert!(
+                err.contains("app.c3:3:15: note: Macro called here."),
+                "{err}"
+            );
+        }
+        assert_eq!(err.matches("error:").count(), 1, "{err}");
+    }
+}
+
+#[test]
+fn c3_macro_raw_line_uses_the_definition_file() {
+    let dir = TempDir::new("badc-c3-macro-lines");
+    std::fs::write(
+        dir.join("helper.c3"),
+        "module helper;\n\n\nmacro int loc() => $$LINE_RAW;\nmacro int caller_line() => $$LINE;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("app.c3"),
+        "module app;\nimport helper;\nfn int f() { $assert helper::loc() == 4; \
+         $assert helper::caller_line() == 3; return 0; }\n",
+    )
+    .unwrap();
+    let out = badc()
+        .current_dir(&dir)
+        .args(["-fsyntax-only", "--c3-no-stdlib", "app.c3", "helper.c3"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn c3_macro_errors_stop_after_a_failed_constant_argument() {
+    let dir = TempDir::new("badc-c3-macro-arguments");
+    std::fs::write(
+        dir.join("app.c3"),
+        "module app;\nmacro foo()\n{\n    var h = $$str_hash(~\"\");\n}\n\
+         macro bool @contains($needle, ...) @const { return $needle == $vaarg[0]; }\n\
+         fn void f() { @contains($$asin(foo()), 1, 2, ); }\n",
+    )
+    .unwrap();
+    let out = badc()
+        .current_dir(&dir)
+        .args(["-fsyntax-only", "--c3-no-stdlib", "app.c3"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("app.c3:4:24: error: cannot apply"), "{err}");
+    assert!(
+        err.contains("app.c3:7:32: note: Macro called here."),
+        "{err}"
+    );
+    assert_eq!(err.matches("error:").count(), 1, "{err}");
+}
+
+#[test]
 fn c3_interface_diagnostics_belong_to_the_declaring_file() {
     let dir = TempDir::new("badc-c3-interface-context");
     let src = dir.join("claims.c3");

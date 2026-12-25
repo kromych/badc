@@ -1150,13 +1150,21 @@ impl Analyzer {
         self.modules.insert(String::from("__prelude__"), prelude);
     }
 
+    /// Macro bodies belong to the defining file. Deferred arguments restore
+    /// the caller's owner stack while their own expressions are checked.
+    fn diagnostic_unit(&self) -> usize {
+        if self.macro_owner_stack.is_empty() {
+            self.cur_unit_idx
+        } else {
+            self.eff_unit_idx()
+        }
+    }
+
     /// `file:line:col` of `span` in the current unit.
     pub(crate) fn source_position(&self, span: Span) -> String {
-        let file = self
-            .unit_files
-            .get(self.cur_unit_idx)
-            .map_or("", String::as_str);
-        match self.unit_line_maps.get(self.cur_unit_idx) {
+        let ui = self.diagnostic_unit();
+        let file = self.unit_files.get(ui).map_or("", String::as_str);
+        match self.unit_line_maps.get(ui) {
             Some(m) => {
                 let lc = m.line_col(span.start);
                 format!("{file}:{}:{}", lc.line, lc.col)
@@ -1171,8 +1179,17 @@ impl Analyzer {
     }
 
     pub(crate) fn err(&mut self, span: Span, msg: impl Into<String>) {
+        self.err_in_unit(self.diagnostic_unit(), span, msg);
+        if !self.macro_owner_stack.is_empty()
+            && let Some((call, _, caller)) = self.macro_call_site
+        {
+            self.note_last(caller, call, "Macro called here.");
+        }
+    }
+
+    fn err_in_unit(&mut self, unit: usize, span: Span, msg: impl Into<String>) {
         let mut e = C3Error::new(Phase::Sema, span, msg);
-        if let Some(fname) = self.unit_files.get(self.cur_unit_idx)
+        if let Some(fname) = self.unit_files.get(unit)
             && !fname.is_empty()
         {
             e = e.with_file(fname.clone());
@@ -1180,10 +1197,24 @@ impl Analyzer {
         self.errors.push(e);
     }
 
+    fn note_last(&mut self, unit: usize, span: Span, message: &str) {
+        let Some(map) = self.unit_line_maps.get(unit) else {
+            return;
+        };
+        let file = self.unit_files.get(unit).map_or("", String::as_str);
+        let src = self.unit_sources.get(unit).map_or("", String::as_str);
+        let (loc, source_line) = super::diag::locate(span, file, src, map);
+        self.errors.last_mut().unwrap().note = Some(Box::new(crate::diag::Note {
+            loc: Some(loc),
+            text: String::from(message),
+            source_line,
+        }));
+    }
+
     /// Reports the cataloged warning `code` at `span` in the current unit, at
     /// the level the `-W` options give it.
     pub(crate) fn warn(&mut self, code: crate::diag::Code, span: Span, msg: impl Into<String>) {
-        let ui = self.cur_unit_idx;
+        let ui = self.diagnostic_unit();
         let file = self.unit_files.get(ui).map_or("", String::as_str);
         let source = self.unit_sources.get(ui).map_or("", String::as_str);
         let Some(map) = self.unit_line_maps.get(ui) else {

@@ -1520,17 +1520,7 @@ impl Analyzer {
             Ok(keep) => keep,
             Err((unit, prev, message)) => {
                 self.err(span, message);
-                if let Some(map) = self.unit_line_maps.get(unit) {
-                    let file = self.unit_files.get(unit).map_or("", String::as_str);
-                    let src = self.unit_sources.get(unit).map_or("", String::as_str);
-                    let (loc, source_line) = crate::c3::diag::locate(prev, file, src, map);
-                    self.errors.last_mut().unwrap().note =
-                        Some(alloc::boxed::Box::new(crate::diag::Note {
-                            loc: Some(loc),
-                            text: String::from("Previous declaration here."),
-                            source_line,
-                        }));
-                }
+                self.note_last(unit, prev, "Previous declaration here.");
                 false
             }
         }

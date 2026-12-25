@@ -296,6 +296,7 @@ impl Analyzer {
     pub(crate) fn check_macro_requires(
         &mut self,
         mdecl: &MacroDecl,
+        caller_unit: usize,
         call_span: Span,
         allow_runtime_asserts: bool,
     ) -> Vec<TypedStmt> {
@@ -319,7 +320,7 @@ impl Analyzer {
                     } else {
                         format!("@require \"{}\" violated.", c.cond_text)
                     };
-                    self.err(call_span, msg);
+                    self.err_in_unit(caller_unit, call_span, msg);
                 }
                 continue;
             }

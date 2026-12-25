@@ -428,6 +428,23 @@ impl EmbeddedSources<'_> {
             .map(|e| (e.image, e.ssa_dump))
     }
 
+    /// The object of a source that the driver has made.
+    fn object(&self, label: &str, src: String) -> badc::NativeObject {
+        let object = self
+            .compile(label, src, &[], false)
+            .and_then(|(bytes, _)| badc::parse_native_elf(&bytes));
+        match object {
+            Ok(mut o) => {
+                o.source = label.to_string();
+                o
+            }
+            Err(e) => {
+                eprint_error("", &e);
+                std::process::exit(1);
+            }
+        }
+    }
+
     /// What an embedded source compiles under. The embedded runtime gates
     /// its sections on macros the driver sets per image in `extra`:
     /// `__BADC_C5_START__` (an entry stub is emitted), `__BADC_SHARED__` (a
@@ -1461,6 +1478,11 @@ fn select_archive_members(
     }
     yield_pool_definitions(&mut native_objs, pool, shared_libs);
     bind_alternates(&mut native_objs, &sel, shared_libs);
+    if let Some(src) = selector_stubs(&sel) {
+        let stubs = embedded.object("<selector stubs>", src);
+        sel.account(&stubs);
+        native_objs.push(stubs);
+    }
     // Whatever the selection left undefined is what the target's C
     // library has to cover for the link to resolve it as an import, and
     // on Mach-O then libSystem, which ld64 takes after the named libraries.
@@ -1493,26 +1515,49 @@ fn select_archive_members(
             Default::default()
         };
         if let Some(src) = lib.copy_definitions(&wanted) {
-            let label = "<copies>";
-            let object = embedded
-                .compile(label, src, &[], false)
-                .and_then(|(bytes, _)| badc::parse_native_elf(&bytes));
-            match object {
-                Ok(mut o) => {
-                    o.source = label.to_string();
-                    native_objs.push(o);
-                }
-                Err(e) => {
-                    eprint_error("", &e);
-                    std::process::exit(1);
-                }
-            }
+            native_objs.push(embedded.object("<copies>", src));
         }
         for l in lib.libraries().filter(|l| !l.exports.is_empty()) {
             shared_libs.push(l.clone());
         }
     }
     (native_objs, sel.inclusions)
+}
+
+/// The stubs that clang leaves to the linker for Objective-C messages, or
+/// `None` if nothing refers to one. A call of `_objc_msgSend$<selector>` loads
+/// the selector and goes on in `_objc_msgSend`, as in the small stubs of ld64.
+/// The runtime binds the references in `__objc_selrefs` to its selectors.
+fn selector_stubs(sel: &Selection) -> Option<String> {
+    if sel.target.binary_format() != badc::BinaryFormat::MachO {
+        return None;
+    }
+    let is_selector = |s: &&str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_:$".contains(&b))
+    };
+    let selectors: std::collections::BTreeSet<&str> = (sel.undefined.keys())
+        .filter_map(|name| name.strip_prefix("objc_msgSend$"))
+        .filter(is_selector)
+        .collect();
+    if selectors.is_empty() {
+        return None;
+    }
+    let (mut names, mut refs, mut stubs) = (String::new(), String::new(), String::new());
+    for (i, selector) in selectors.iter().enumerate() {
+        names += &format!("l_name_{i}: .asciz \"{selector}\"\n");
+        refs += &format!("l_ref_{i}: .quad l_name_{i}\n");
+        let symbol = format!("\"_objc_msgSend${selector}\"");
+        stubs += &format!(".globl {symbol}\n.private_extern {symbol}\n{symbol}:\n");
+        stubs += &format!("adrp x1, l_ref_{i}@PAGE\nldr x1, [x1, l_ref_{i}@PAGEOFF]\n");
+        stubs += "b _objc_msgSend\n";
+    }
+    let text = format!(
+        ".section __TEXT,__objc_methname,cstring_literals\n{names}\
+         .section __DATA,__objc_selrefs,regular,no_dead_strip\n.p2align 3\n{refs}\
+         .section __TEXT,__objc_stubs,regular,pure_instructions\n.p2align 2\n{stubs}"
+    );
+    Some(format!("__asm__({text:?});\n"))
 }
 
 /// A reference to a name nothing defines or exports binds to its COFF

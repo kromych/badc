@@ -104,9 +104,13 @@ fn configure_return_abi(
     target: Target,
 ) {
     match ret_abi {
-        ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => {
+        ReturnAbi::Void => {
             b.set_ret_is_fp(false);
             b.set_ret_type_tag(crate::badc_codegen::types::void_ty(), target);
+        }
+        ReturnAbi::AggOutPtr { .. } => {
+            b.set_ret_is_fp(false);
+            b.set_ret_type_tag(abi::out_ptr_return_tag(target), target);
         }
         ReturnAbi::Scalar { is_fp, .. } => {
             b.set_ret_is_fp(*is_fp);

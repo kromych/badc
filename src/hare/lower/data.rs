@@ -210,9 +210,8 @@ impl<'a> DataBuilder<'a> {
             let ret_abi =
                 abi::classify_return_abi(&self.unit.types, self.program.target, sig.result);
             c5s.type_ = match ret_abi {
-                abi::ReturnAbi::Void | abi::ReturnAbi::AggOutPtr { .. } => {
-                    crate::badc_codegen::types::void_ty()
-                }
+                abi::ReturnAbi::Void => crate::badc_codegen::types::void_ty(),
+                abi::ReturnAbi::AggOutPtr { .. } => abi::out_ptr_return_tag(self.program.target),
                 abi::ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(&self.unit.types, sig.result),
                 abi::ReturnAbi::AggRegs(ref desc) => {
                     if desc.fields.len() == 1 {

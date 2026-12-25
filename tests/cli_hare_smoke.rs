@@ -1518,6 +1518,78 @@ fn cli_hare_takes_target_spellings_libraries_and_interp_dump() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Declare the lowered signature in C to observe RAX directly. An ordinary
+/// aggregate call could ignore it and read only the caller's buffer.
+#[test]
+fn cli_hare_x64_returns_the_hidden_result_pointer() {
+    let dir = temp_dir("x64-out-pointer");
+    let ha = dir.join("lib.ha");
+    std::fs::write(
+        &ha,
+        r#"
+export type big = struct { a: u64, b: u64, c: u64 };
+export fn make_big(n: u64) big = big { a = n, b = n + 1, c = n + 2 };
+"#,
+    )
+    .unwrap();
+    let c = dir.join("main.c");
+    std::fs::write(
+        &c,
+        r#"
+struct big { unsigned long long a, b, c; };
+extern void *make_big(struct big *, unsigned long long);
+int main(void) {
+    struct big x;
+    if (make_big(&x, 40) != &x) return 1;
+    return x.a != 40 || x.b != 41 || x.c != 42;
+}
+"#,
+    )
+    .unwrap();
+    for (target, native) in [
+        (
+            "linux-x64",
+            cfg!(all(target_os = "linux", target_arch = "x86_64")),
+        ),
+        (
+            "windows-x64",
+            cfg!(all(target_os = "windows", target_arch = "x86_64")),
+        ),
+    ] {
+        let obj = dir.join(format!("{target}.o"));
+        let exe = dir.join(format!("{target}.exe"));
+        let flag = format!("--target={target}");
+        let out = Command::new(badc_bin())
+            .args(["--hare", &flag, "-O", "--verify-ssa", "-c", "-o"])
+            .arg(&obj)
+            .arg(&ha)
+            .output()
+            .expect("compile Hare");
+        assert!(
+            out.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let out = Command::new(badc_bin())
+            .args([&flag[..], "-o"])
+            .arg(&exe)
+            .arg(&c)
+            .arg(&obj)
+            .output()
+            .expect("link C caller");
+        assert!(
+            out.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if native {
+            let status = Command::new(&exe).status().expect("run C caller");
+            assert_eq!(status.code(), Some(0), "{target}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// `harec` puts `@init` and `@fini` only in the tables Hare's runtime runs,
 /// on every target, so a Hare object linked into a C program without that
 /// runtime runs no `@init`.

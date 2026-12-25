@@ -1973,11 +1973,16 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if arg_aggs.iter().any(Option::is_some) {
             self.b.set_call_arg_aggs(call, arg_aggs);
         }
+        if let Some(slot) = out_slot {
+            // set_call_out_slot defaults the call to void. Record the
+            // target's actual return register type after setting the slot.
+            self.b.set_call_out_slot(call, slot);
+            self.b
+                .set_call_ret_type_tag(call, Some(abi::out_ptr_return_tag(self.target)));
+            return EvalVal::Addr(self.b.local_addr(slot));
+        }
         if ret_temp.is_none() {
             let ret_tag = match &ret_abi {
-                ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => {
-                    crate::badc_codegen::types::void_ty()
-                }
                 ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(self.ts(), ret_ty),
                 _ => crate::badc_codegen::types::void_ty(),
             };
@@ -1986,10 +1991,6 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if self.ts().dealias(ret_ty) == TypeId::NEVER {
             self.b.unreachable();
             return EvalVal::Void;
-        }
-        if let Some(slot) = out_slot {
-            self.b.set_call_out_slot(call, slot);
-            return EvalVal::Addr(self.b.local_addr(slot));
         }
         if let Some((ridx, slot)) = ret_temp {
             self.b.set_call_ret_agg(call, ridx, slot);

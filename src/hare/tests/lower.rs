@@ -1268,6 +1268,59 @@ export fn main() void = {
 }
 
 #[test]
+fn hidden_result_pointer_is_returned_on_x64_and_void_on_wasm() {
+    use crate::badc_codegen::ir::{Inst, Terminator};
+    use crate::badc_codegen::types::{void_ptr_ty, void_ty};
+
+    let src = r#"
+export type big = struct { a: u64, b: u64, c: u64 };
+fn foreign_big() big;
+export fn forward_big() big = foreign_big();
+"#;
+    for target in [
+        Target::LinuxX64,
+        Target::WindowsX64,
+        Target::Wasm32,
+        Target::Wasm32Wasi,
+        Target::Wasm64,
+        Target::Wasm64Wasi,
+    ] {
+        let prog = compile_source(src, target).expect("compile Hare");
+        let tag = if target.is_wasm() {
+            void_ty()
+        } else {
+            void_ptr_ty()
+        };
+        let foreign = prog
+            .symbols
+            .iter()
+            .find(|s| s.name == "foreign_big")
+            .unwrap();
+        assert_eq!(foreign.type_, tag, "{target:?}");
+        let f = crate::badc_codegen::ssa::bodies::prebuilt(&prog)
+            .iter()
+            .find(|f| f.name == "forward_big")
+            .unwrap();
+        assert_eq!(f.ret_type_tag, Some(tag), "{target:?}");
+        let call = f
+            .insts
+            .iter()
+            .find_map(|inst| match inst {
+                Inst::Call { call, .. } | Inst::CallExt { call, .. } => Some(call),
+                _ => None,
+            })
+            .expect("call to foreign_big");
+        assert_eq!(call.ret_type_tag, Some(tag), "{target:?}");
+        assert!(
+            f.blocks.iter().any(|block| matches!(
+                block.terminator, Terminator::Return(value) if value.is_some() != target.is_wasm()
+            )),
+            "{target:?}"
+        );
+    }
+}
+
+#[test]
 fn aggregate_abi_classes_and_lowering_edge_cases() {
     use crate::badc_codegen::abi_classify::{AggClass, classify_aggregate};
     use crate::badc_codegen::ir::Inst;

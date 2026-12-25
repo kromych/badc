@@ -33,6 +33,14 @@ pub(crate) const SIGNED_OPERAND: i64 = 16;
 
 const DIGITS: i64 = 20;
 
+/// A dense table of name pointers indexed by the tag less the least tag.
+#[derive(Clone, Copy)]
+pub(super) struct TagNameTable {
+    pub offset: i64,
+    pub least: i64,
+    pub count: usize,
+}
+
 impl ModuleIrGen<'_> {
     /// The entry of the module's panic function, which is built after the
     /// module's functions once one of them calls it.
@@ -47,10 +55,9 @@ impl ModuleIrGen<'_> {
         }
     }
 
-    /// The data offset of a table of the addresses of the names of the
-    /// tags of the tagged union `ty`, indexed by the tag less the least,
-    /// and the least; `None` past 65536 entries.
-    pub(crate) fn tag_name_table(&mut self, ty: TypeId) -> Option<(i64, i128)> {
+    /// Use a table only when the tags of union `ty` fit a word and the
+    /// range spans at most 65536 entries.
+    pub(super) fn tag_name_table(&mut self, ty: TypeId) -> Option<TagNameTable> {
         if let Some(&t) = self.tag_name_tables.get(&ty) {
             return t;
         }
@@ -83,10 +90,11 @@ impl ModuleIrGen<'_> {
                         sub_relocs: Vec::new(),
                     })
                     .collect();
-                Some((
-                    self.alloc_const_blob(&alloc::vec![0; n * psz], psz, &relocs),
-                    lo,
-                ))
+                Some(TagNameTable {
+                    offset: self.alloc_const_blob(&alloc::vec![0; n * psz], psz, &relocs),
+                    least: lo as i64,
+                    count: n,
+                })
             }
             _ => None,
         };

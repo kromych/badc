@@ -535,6 +535,24 @@ fn zig_safety_panic_goes_to_stderr() {
             true,
         ),
         (
+            "sparse_union",
+            "const E = enum(u64) { a = 0, b = 1 << 60 };\n\
+             const U = union(E) { a: u32, b: u32 };\n\
+             var u: U = .{ .a = 1 };\n\
+             pub fn main() void { const p = &u; p.b += 1; }\n",
+            "panic: access of union field 'b' while field 'a' is active\n",
+            false,
+        ),
+        (
+            "wide_union",
+            "const E = enum(u257) { a = 0, b = 1, c = 1 << 256 };\n\
+             const U = union(E) { a: u32, b: u32, c: u32 };\n\
+             var u: U = .{ .c = 1 };\n\
+             pub fn main() void { const p = &u; p.b += 1; }\n",
+            "panic: access of union field 'b' while field 'c' is active\n",
+            false,
+        ),
+        (
             "catch",
             "fn g(k: u8) error{Boom}!u8 {\n    return if (k == 1) error.Boom else k;\n}\npub fn main() u8 {\n    return g(1) catch unreachable;\n}\n",
             "panic: attempt to unwrap error: Boom\n",

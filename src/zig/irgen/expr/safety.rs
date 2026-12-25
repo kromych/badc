@@ -70,29 +70,44 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let (words, signed) = self.int_words(tv, tag_ty);
         let same = self.words_match(&words, &want, &want, signed);
         let other = self.b.binop_imm(BinOp::Eq, same, 0);
-        let tag = match words {
-            IntWords::Word(w) => Some(w),
-            IntWords::Limbs(_) => None,
-        };
         let text = format!("access of union field '{}' while field '", field.name);
         let accessed = match self.types().wide_int_signed(tag_ty) {
             Some(_) => self.store_big_int(&want, tag_ty),
             None => IrVal::Scalar(self.b.imm(want.low_u128() as i64)),
         };
         let args = [(tv, tag_ty), (accessed, tag_ty)];
-        self.check_or_panic_with(other, |this| match (tag, this.m.tag_name_table(union_ty)) {
-            _ if this.call_panic_handler(PanicFn::InactiveUnionField, &args, Some(tag_ty)) => {}
-            (Some(tag), Some((off, lo))) => {
+        self.check_or_panic_with(other, |this| {
+            if this.call_panic_handler(PanicFn::InactiveUnionField, &args, Some(tag_ty)) {
+                return;
+            }
+            if let IntWords::Word(tag) = &words
+                && let Some(table) = this.m.tag_name_table(union_ty)
+            {
                 let psz = this.m.ptr_size() as i64;
                 let ptr_lk = this.m.ptr_load_kind();
-                let idx = this.b.binop_imm(BinOp::Sub, tag, lo as i64);
+                let idx = this.b.binop_imm(BinOp::Sub, *tag, table.least);
+                let outside = this.b.binop_imm(BinOp::Uge, idx, table.count as i64);
+                this.check_or_panic(outside, PanicFn::InvalidEnumValue);
                 let slot = this.b.binop_imm(BinOp::Mul, idx, psz);
-                let table = this.b.imm_data(off);
+                let table = this.b.imm_data(table.offset);
                 let at = this.b.binop(BinOp::Add, table, slot);
                 let name = this.b.load(at, ptr_lk);
                 this.panic_operands(&text, name, "' is active", None, STR_OPERAND);
+                return;
             }
-            _ => this.panic_with("access of inactive union field"),
+            // Sparse or multiword tags cannot index the name table. Only
+            // the failure path needs to find which other field is active.
+            for (i, active) in u.fields.iter().enumerate() {
+                if i == field_idx {
+                    continue;
+                }
+                let value = tag_value(this.types(), tag_ty, active.tag());
+                let hit = this.words_match(&words, &value, &value, signed);
+                this.check_or_panic_with(hit, |this| {
+                    this.panic_with(&format!("{text}{}' is active", active.name));
+                });
+            }
+            this.raise(PanicFn::InvalidEnumValue);
         });
     }
 

@@ -148,7 +148,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) function_aliases: Vec<FunctionAlias>,
     pub(crate) entry_pc: usize,
     pub(crate) panic_fn: Option<usize>,
-    pub(crate) tag_name_tables: BTreeMap<TypeId, Option<(i64, i128)>>,
+    tag_name_tables: BTreeMap<TypeId, Option<panic::TagNameTable>>,
     pub(crate) error_name_table: Option<(i64, usize)>,
     pub(crate) variables: Vec<VariableInfo>,
     pub(crate) errors: Vec<ZigError>,

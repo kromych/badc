@@ -1205,19 +1205,18 @@ impl Analyzer {
                     let is_extern = gv.is_extern
                         || self.in_interface()
                         || (ext_only && (is_exported || is_tu_public));
-                    let link_name = self
-                        .eval_attr_string(&gv_attrs, "cname")
-                        .or_else(|| self.eval_attr_string(&gv_attrs, "export"))
-                        .unwrap_or_else(|| {
-                            if gv.is_extern {
-                                gv.name.clone()
-                            } else if is_exported {
-                                self.export_extern_name(mname, &gv.name, None)
-                            } else {
-                                mangle_sym(mname, &gv.name)
-                            }
-                        });
+                    let section = self.eval_attr_string(&gv_attrs, "section");
+                    let link_name = self.explicit_link_name(&gv_attrs).unwrap_or_else(|| {
+                        if gv.is_extern {
+                            gv.name.clone()
+                        } else if is_exported {
+                            self.export_extern_name(mname, &gv.name, None)
+                        } else {
+                            mangle_sym(mname, &gv.name)
+                        }
+                    });
                     self.globals.push(GlobalInfo {
+                        section,
                         id: gid,
                         name: gv.name.clone(),
                         link_name,
@@ -1460,22 +1459,19 @@ impl Analyzer {
         };
         let is_main = receiver.is_none() && f.name == "main" && !is_extern_effective && !ext_only;
 
-        let link_name = self
-            .eval_attr_string(&f_attrs, "cname")
-            .or_else(|| self.eval_attr_string(&f_attrs, "export"))
-            .unwrap_or_else(|| {
-                if f.is_extern || (f.body.is_none() && !self.in_interface()) {
-                    f.name.clone()
-                } else if is_exported {
-                    self.export_extern_name(mname, &f.name, receiver)
-                } else if is_main {
-                    String::from("__c3_user_main")
-                } else if let Some(recv) = receiver {
-                    mangle_method(mname, &self.types.type_name(recv), &f.name)
-                } else {
-                    mangle_sym(mname, &f.name)
-                }
-            });
+        let link_name = self.explicit_link_name(&f_attrs).unwrap_or_else(|| {
+            if f.is_extern || (f.body.is_none() && !self.in_interface()) {
+                f.name.clone()
+            } else if is_exported {
+                self.export_extern_name(mname, &f.name, receiver)
+            } else if is_main {
+                String::from("__c3_user_main")
+            } else if let Some(recv) = receiver {
+                mangle_method(mname, &self.types.type_name(recv), &f.name)
+            } else {
+                mangle_sym(mname, &f.name)
+            }
+        });
 
         let skip_benchtest_body = !ext_only
             && (((has_attr(&f_attrs, "test")

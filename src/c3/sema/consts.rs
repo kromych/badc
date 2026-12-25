@@ -823,6 +823,7 @@ impl Analyzer {
         let name = e.decl.as_ref().map_or_else(String::new, |c| c.name.clone());
         let gid = GlobalId(self.globals.len() as u32);
         self.globals.push(GlobalInfo {
+            section: None,
             id: gid,
             name: name.clone(),
             link_name: mangle_sym(&module, &name),

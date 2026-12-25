@@ -105,6 +105,7 @@ pub(crate) struct GlobalInfo {
     pub id: GlobalId,
     pub name: String,
     pub link_name: String,
+    pub section: Option<String>,
     pub ty: TypeId,
     pub is_const: bool,
     pub is_tlocal: bool,
@@ -1189,6 +1190,7 @@ impl Analyzer {
         let gid = GlobalId(self.globals.len() as u32);
         let name = format!("__c3_const_tmp_{}", gid.0);
         self.globals.push(GlobalInfo {
+            section: None,
             id: gid,
             name: name.clone(),
             link_name: name,
@@ -2305,6 +2307,7 @@ impl Analyzer {
             let mod_clean = self.cur_mod.replace("::", "_");
             let link_name = format!("__c3_{prefix}_{mod_clean}_{}", gid.0);
             self.globals.push(GlobalInfo {
+                section: None,
                 id: gid,
                 name: format!("{prefix}_{}", gid.0),
                 link_name,
@@ -2442,6 +2445,7 @@ impl Analyzer {
             .into_iter()
             .zip(self.global_inits)
             .map(|(g, init)| TypedGlobal {
+                section: g.section,
                 id: g.id,
                 name: g.name,
                 link_name: g.link_name,

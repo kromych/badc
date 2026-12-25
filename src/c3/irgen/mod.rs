@@ -594,6 +594,7 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             Linkage::Internal
         };
+        sym.section_name = g.section.clone();
         sym.is_used = g.is_nostrip;
         sym.is_weak = g.is_weak && sym.linkage == Linkage::External;
         let exported = if g.is_exported {

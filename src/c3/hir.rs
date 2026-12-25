@@ -104,6 +104,7 @@ pub struct TypedGlobal {
     pub id: GlobalId,
     pub name: String,
     pub link_name: String,
+    pub section: Option<String>,
     pub ty: TypeId,
     pub is_const: bool,
     pub is_tlocal: bool,

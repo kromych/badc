@@ -7867,3 +7867,27 @@ fn declarations_cannot_infer_an_element_type_from_an_untyped_list() {
     }
     analyze("macro make() => {1, 31}; const int[*] L = make(); const T = (int[*]){1, 31}; fn void f() { const int[*] K = {1, 31}; var $values = {1, 31}; }").expect("typed arrays and compile-time lists");
 }
+
+#[test]
+fn macho_section_bounds_use_the_assembly_spelling() {
+    use crate::badc_codegen::{mach_o_symbol_name, target::Target};
+    let src = r#"
+        extern int first @asmname("section$start$__DATA$__items");
+        extern int limit @asmname("section$end$__DATA$__items");
+        int item @section("__DATA,__items") @nostrip;
+        fn int main() => (int)(&limit - &first);
+    "#;
+    let opts = CompileOptions::default()
+        .with_target(Target::MacOSAarch64)
+        .with_stdlib(false);
+    let p = compile_source_with_options(src, &opts).expect("compile section references");
+    assert!(
+        p.symbols
+            .iter()
+            .any(|s| s.section_name.as_deref() == Some("__DATA,__items") && s.is_used)
+    );
+    for bound in ["section$start$__DATA$__items", "section$end$__DATA$__items"] {
+        let wanted = mach_o_symbol_name(bound);
+        assert!(p.symbols.iter().any(|s| s.name == wanted), "{bound}");
+    }
+}

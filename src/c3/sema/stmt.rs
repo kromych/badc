@@ -1924,6 +1924,7 @@ impl Analyzer {
         let mod_clean = self.cur_mod.replace("::", "_");
         let link_name = format!("__c3_static_{mod_clean}_{}_{}", vd.name, gid.0);
         self.globals.push(GlobalInfo {
+            section: None,
             id: gid,
             name: vd.name.clone(),
             link_name,
@@ -1956,6 +1957,7 @@ impl Analyzer {
             let guard_id = GlobalId(self.globals.len() as u32);
             let guard_link = format!("__c3_static_guard_{mod_clean}_{}_{}", vd.name, guard_id.0);
             self.globals.push(GlobalInfo {
+                section: None,
                 id: guard_id,
                 name: format!("__guard_{}", vd.name),
                 link_name: guard_link,

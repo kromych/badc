@@ -1536,6 +1536,36 @@ fn sve_objects_take_the_vector_length_and_copy_whole() {
     }
 }
 
+#[test]
+fn sve_conditionals_and_sequences_select_one_whole_value() {
+    use crate::{CompileOptions, Compiler, Target};
+    let src = include_str!("../../../tests/fixtures/sve/conditional_values.c");
+    for optimize in [false, true] {
+        let options = CompileOptions::default().with_optimize(optimize);
+        let program = Compiler::with_options(String::from(src), Target::LinuxAarch64, options)
+            .compile()
+            .expect("compiles");
+        for bits in [128, 256, 512, 2048] {
+            let vm = super::Vm::new(program.clone()).with_sve_vector_bits(bits);
+            assert_eq!(
+                vm.run().expect("runs"),
+                bits as i64 / 128,
+                "{bits} bits, -O {optimize}"
+            );
+        }
+        #[cfg(feature = "linker")]
+        {
+            let opts = crate::NativeOptions::new().with_verify_ssa();
+            crate::badc_backend::object::emit_native_single_tu_for_test(
+                &program,
+                Target::LinuxAarch64,
+                if optimize { opts.with_optimize() } else { opts },
+            )
+            .expect("emit SVE register joins");
+        }
+    }
+}
+
 /// SVE values live across calls, swap through phis, outnumber the registers
 /// and merge beside objects that keep storage, at four vector lengths.
 #[test]

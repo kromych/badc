@@ -1579,8 +1579,7 @@ impl Compiler {
     }
 
     /// The SVE value of type `ty` an assignment, initializer, argument or
-    /// return reads: an SVE object, `*p`, a call, or another such
-    /// assignment.
+    /// return reads, including a selection or sequence of SVE values.
     pub(in crate::c5::compiler) fn parse_sve_operand(
         &mut self,
         ty: i64,
@@ -1616,12 +1615,13 @@ impl Compiler {
         match self.ast.exprs[id as usize] {
             Expr::VlaBase { .. }
             | Expr::Assign { .. }
+            | Expr::Ternary { .. }
+            | Expr::Comma { .. }
             | Expr::Call { .. }
             | Expr::Simd { .. }
             | Expr::Unary {
                 op: UnOp::Deref, ..
             } => Ok(id),
-            // TODO: SVE values from conditionals and comma expressions.
             _ => Err(self.compile_err(
                 Code::INVALID_OPERANDS,
                 format!(

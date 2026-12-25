@@ -449,7 +449,13 @@ impl<'a> Walker<'a> {
         };
         match *self.ast.expr(id) {
             Expr::Assign { lhs, rhs, ty } => Ok(self.walk_sve_assign(b, lhs, rhs, ty)?.1),
-            Expr::Call { .. } | Expr::Simd { .. } => self.walk_expr_rvalue(b, id),
+            Expr::Comma { lhs, rhs, .. } => {
+                self.walk_expr_rvalue(b, lhs)?;
+                self.walk_sve_value(b, rhs)
+            }
+            Expr::Call { .. } | Expr::Simd { .. } | Expr::Ternary { .. } => {
+                self.walk_expr_rvalue(b, id)
+            }
             _ => {
                 let load = if kind == LoadKind::SveVector {
                     I::SveLoadZ

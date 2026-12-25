@@ -1016,13 +1016,19 @@ pub(super) fn eval_phis(
     updates: &mut Vec<(u32, i64, bool)>,
 ) {
     updates.clear();
+    let mut scalable = Vec::new();
     for v in range {
-        let Inst::Phi { incoming, .. } = &frame.func.insts[v as usize] else {
+        let Inst::Phi { incoming, kind } = &frame.func.insts[v as usize] else {
             break;
         };
-        let (val, addr) = incoming
-            .iter()
-            .find(|&&(b, _)| b == pred)
+        let edge = incoming.iter().find(|&&(b, _)| b == pred);
+        if kind.is_sve() {
+            // Stage the whole register before overwriting any phi input.
+            let bytes = edge.and_then(|(_, src)| frame.sregs.get(src)).cloned();
+            scalable.push((v, bytes));
+            continue;
+        }
+        let (val, addr) = edge
             .map(|&(_, src)| {
                 if src == crate::badc_codegen::ir::NO_VALUE {
                     (0, false)
@@ -1035,6 +1041,13 @@ pub(super) fn eval_phis(
             })
             .unwrap_or((0, false));
         updates.push((v, val, addr));
+    }
+    for (v, bytes) in scalable {
+        if let Some(bytes) = bytes {
+            frame.sregs.insert(v, bytes);
+        } else {
+            frame.sregs.remove(&v);
+        }
     }
     for &(v, val, addr) in updates.iter() {
         frame.regs[v as usize] = val;

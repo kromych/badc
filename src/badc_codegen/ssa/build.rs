@@ -782,6 +782,12 @@ impl SsaBuilder {
         self.push(Inst::RetPart { slot: 0, kind })
     }
 
+    /// Merge whole scalable registers at the start of a join block.
+    pub(crate) fn sve_phi(&mut self, kind: LoadKind, incoming: Vec<(BlockId, ValueId)>) -> ValueId {
+        debug_assert!(kind.is_sve());
+        self.push(Inst::Phi { incoming, kind })
+    }
+
     /// Record the declared return type and whether `target` returns it in
     /// the low word. See [`FunctionSsa::ret_type_tag`].
     pub(crate) fn set_ret_type_tag(&mut self, tag: i64, target: crate::badc_codegen::Target) {

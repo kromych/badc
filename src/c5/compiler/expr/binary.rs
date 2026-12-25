@@ -632,6 +632,17 @@ impl Compiler {
         self.evaluated_if(else_taken, |c| c.expr_or_void(Token::Cond as i64))?;
         let mut else_ast = self.ast_acc;
         let else_ty = self.ty;
+        // ACLE sizeless values can be selected, but the arms must agree
+        // even on the lane type. A void arm keeps the GNU void result.
+        let then_sve = self.sve_type_of(then_ty);
+        if then_sve != self.sve_type_of(else_ty) && !is_void_ty(then_ty) && !is_void_ty(else_ty) {
+            let l = self.quals.format_type(then_ty, &self.structs);
+            let r = self.quals.format_type(else_ty, &self.structs);
+            return Err(self.compile_err(
+                Code::INCOMPATIBLE_TYPES,
+                format!("types differ in the conditional expression ({l} and {r})"),
+            ));
+        }
         let result_ty = self.conditional_result_ty(then_ty, else_ty, then_ast, else_ast);
         // The GNU form's first arm is the promoted condition.
         let arm_enum = |a: Option<crate::c5::ast::ExprId>| a.and_then(|a| self.expr_enum(a));
@@ -651,7 +662,7 @@ impl Compiler {
         };
         // Both arms convert to the result type, so the join stores one
         // width and signedness.
-        if then_ty != result_ty && then_ast.is_some() {
+        if then_sve.is_none() && then_ty != result_ty && then_ast.is_some() {
             let pos = self.ast_src_pos();
             then_ast = Some(self.ast.push_expr(
                 crate::c5::ast::Expr::Cast {

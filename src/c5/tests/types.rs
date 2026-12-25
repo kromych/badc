@@ -2017,8 +2017,12 @@ fn the_sve_types_are_sizeless() {
             "past the prototype",
         ),
         (
-            "void f(int c, svint32_t *p, svint32_t *q) { svint32_t x = c ? *p : *q; }",
-            "an SVE value of this form",
+            "void f(int c, svint32_t *p, svuint32_t *q) { svint32_t x = c ? *p : *q; }",
+            "types differ in the conditional expression",
+        ),
+        (
+            "void f(int c, svbool_t p, svint32_t q) { (void)(c ? p : q); }",
+            "types differ in the conditional expression",
         ),
         (
             "void f(svint32_t *p, svuint32_t *q) { *p = *q; }",

@@ -589,19 +589,25 @@ STEP_FN = (
 FRONTEND_FEATURES = "full modula2 hare c3 zig fortran"
 
 
-def frontend_commands(python: str) -> list[str]:
+def frontend_commands(python: str, *, debug_lib: bool = False) -> list[str]:
     """The opt-in language frontends, outside `full`: their badc, built into
     a target directory of its own for the frontend demos, and their unit and
     CLI tests, as CI's `frontends` job runs them."""
     import run_demos
 
-    cargo = f'--release --locked --target-dir {run_demos.FRONTENDS_TARGET} --features "{FRONTEND_FEATURES}"'
-    return [
+    flags = f'--locked --target-dir {run_demos.FRONTENDS_TARGET} --features "{FRONTEND_FEATURES}"'
+    cargo = f"--release {flags}"
+    unit = "--lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_"
+    commands = [
         f"cargo build {cargo}",
-        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3:: zig:: fortran:: "
-        "c5::tests::vm_debugger c5::tests::wasm::frontends_",
+        f"{python} scripts/cargo_test.py {cargo} {unit}",
         f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls",
     ]
+    # The Release workflow also runs the unit tests in debug, where a
+    # recursive walk can exhaust a libtest thread's stack.
+    if debug_lib:
+        commands.append(f"{python} scripts/cargo_test.py {flags} {unit}")
+    return commands
 
 
 def frontend_debug_cli(python: str) -> str:
@@ -735,7 +741,7 @@ def posix_steps(
     steps += [
         "step cargo build --release --locked --features full",
         "step python3 scripts/cargo_test.py --release --features full",
-        *(f"step {cmd}" for cmd in frontend_commands("python3")),
+        *(f"step {cmd}" for cmd in frontend_commands("python3", debug_lib=box.kind == "linux")),
         # CI's test jobs build debug on every platform, and a
         # `debug_assert!` holds only there: a violated invariant passes the
         # release run and fails CI (c13fed07f reached CI that way).
@@ -1194,7 +1200,11 @@ def self_test() -> int:
         assert run_demos.DEMO_ENV[d].items() >= run_demos.FRONTENDS.items(), d
     # Every lane builds the libgm2 helpers the Modula-2 smoke links.
     assert run_demos.DEMO_ENV["demos/modula2/smoke.py"]["BADC_M2_REQUIRE_LIBGM2"] == "1"
-    assert any("--target-dir target/frontends" in s for s in posix_steps(boxes[0], False, False, False, 1))
+    linux = posix_steps(boxes[0], False, False, False, 1)
+    units = [s for s in linux if "--target-dir target/frontends" in s and "--lib -- m2::" in s]
+    assert len(units) == 2 and "--release" in units[0], units
+    assert units[1] == units[0].replace("--release ", ""), units
+    assert units[1] not in posix_steps(boxes[2], False, False, False, 1)
     debug_cli = f"step {frontend_debug_cli('python3')}"
     assert debug_cli in posix_steps(boxes[2], False, False, False, 1)
     assert debug_cli not in posix_steps(boxes[0], False, False, False, 1)

@@ -80,7 +80,10 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     report a skip on a lane without it. A lane that starts without node
     says so in the closing summary (`note: no node`): every test that runs a
     WebAssembly module skipped there. The frontend demos below run that
-    binary through `run_demos.FRONTENDS`. On the macOS lane, as in CI's
+    binary through `run_demos.FRONTENDS`. Both Linux lanes repeat the
+    frontend library tests in debug, as the Release workflow does. Recursive
+    walks of deep expressions can use more stack in a debug build.
+    On the macOS lane, as in CI's
     macOS `frontends` runner, `cli_modula2`, `cli_hare_smoke`, `cli_c3`,
     `cli_zig` and `cli_variadic_calls` run once more in a debug build in the
     same target directory, where the compiler's `debug_assert!`s hold.

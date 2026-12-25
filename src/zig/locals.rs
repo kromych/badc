@@ -450,20 +450,7 @@ impl<'a> Walker<'a> {
                 self.expr(args[0], rl.place());
                 self.exprs(args[1..].iter().map(|a| Some(*a)));
             }
-            ExprKind::If {
-                cond,
-                capture,
-                then_expr,
-                else_capture,
-                else_expr,
-            } => {
-                let by_ref = capture.as_ref().is_some_and(|c| c.is_ptr);
-                self.expr(*cond, if by_ref { Rl::Ref } else { Rl::Val });
-                self.branch(capture, *then_expr, rl);
-                if let Some(e) = else_expr {
-                    self.branch(else_capture, *e, rl);
-                }
-            }
+            ExprKind::If { .. } => self.if_chain(id, rl),
             ExprKind::While {
                 label,
                 cond,
@@ -588,7 +575,33 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// A branch of an `if`, a `while`'s `else`, with its capture in scope.
+    /// The parser accepts arbitrarily long `else if` chains. Keep the
+    /// enclosing `else` captures on the scope stack until the last arm,
+    /// without a recursive call for each link.
+    fn if_chain(&mut self, mut id: ExprId, rl: Rl) {
+        let mark = self.frames.len();
+        while !self.failed {
+            let ExprKind::If {
+                cond,
+                capture,
+                then_expr,
+                else_capture,
+                else_expr,
+            } = &self.ast.expr(id).kind
+            else {
+                self.expr(id, rl.place());
+                break;
+            };
+            let by_ref = capture.as_ref().is_some_and(|c| c.is_ptr);
+            self.expr(*cond, if by_ref { Rl::Ref } else { Rl::Val });
+            self.branch(capture, *then_expr, rl);
+            let Some(next) = else_expr else { break };
+            self.open_branch(else_capture);
+            id = *next;
+        }
+        self.close(mark);
+    }
+
     /// The loop target at `mark` while its `else` is analyzed: a `break` to
     /// its label reaches it, an unlabeled one the loop around it, as
     /// AstGen's `whileExpr` and `forExpr` scope the `else`.
@@ -598,10 +611,15 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn branch(&mut self, capture: &'a Option<Capture>, body: ExprId, rl: Rl) {
-        let mark = self.frames.len();
+    fn open_branch(&mut self, capture: &'a Option<Capture>) {
         self.frames.push(Frame::Scope);
         self.capture(capture, Cat::Capture);
+    }
+
+    /// A branch of an `if` or a `while`'s `else`, with its capture in scope.
+    fn branch(&mut self, capture: &'a Option<Capture>, body: ExprId, rl: Rl) {
+        let mark = self.frames.len();
+        self.open_branch(capture);
         self.expr(body, rl.place());
         self.close(mark);
     }
@@ -868,6 +886,21 @@ const u = 0;
                 "unused switch tag capture @ tag",
             ]
         );
+    }
+
+    #[test]
+    fn an_else_capture_scopes_over_the_rest_of_the_chain_only() {
+        let src = r#"
+fn f(a: anyerror!u8, b: anyerror!u8) u8 {
+    const r = if (a) |v| v else |first| if (b) |v| v else |last| @intFromBool(first == last);
+    const first = r;
+    return first;
+}
+fn g(a: anyerror!u8, b: anyerror!u8) u8 {
+    return if (a) |v| v else |unused| if (b) |v| v else |last| @intFromError(last);
+}
+"#;
+        assert_eq!(errors(src), ["unused capture @ unused"]);
     }
 
     #[test]

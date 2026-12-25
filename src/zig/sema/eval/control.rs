@@ -2,7 +2,7 @@
 
 use super::super::comptime_val::*;
 use super::super::layout::LayoutReason;
-use super::super::{ComptimePlace, ComptimeSwitch, Peer, Sema};
+use super::super::{ComptimePlace, ComptimeSwitch, Peer, ResultLoc, Sema};
 use super::{DeferItem, EvalFlow, EvalFrame, LocalSlot};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
@@ -252,7 +252,7 @@ impl Sema {
                 self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, *e, None))
             }
             StmtKind::Expr(e) | StmtKind::NoSuspend(e) => {
-                let flow = self.eval_flow_in(file, cid, frame, *e, None, true);
+                let flow = self.eval_flow_in(file, cid, frame, *e, &ResultLoc::None, true);
                 self.used_result(file, *e, flow)
             }
             StmtKind::Defer { body } => {
@@ -340,14 +340,14 @@ impl Sema {
         then_expr: ExprId,
         else_capture: Option<&Capture>,
         else_expr: Option<ExprId>,
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
         by_ref: bool,
     ) -> EvalFlow {
         let branch = |s: &mut Self, frame: &mut EvalFrame, e| {
             if by_ref {
-                s.eval_addr_of(file, cid, frame, e, target_ty)
+                s.eval_addr_of(file, cid, frame, e, rl.ty())
             } else {
-                s.eval_expr_flow(file, cid, frame, e, target_ty)
+                s.eval_flow_in(file, cid, frame, e, rl, false)
             }
         };
         let cv = match self.eval_expr_flow(file, cid, frame, cond, None) {
@@ -360,7 +360,7 @@ impl Sema {
         let cv = self.capture_condition(cv, capture);
         if self.typeof_operand && matches!(cv.val, ComptimeVal::RuntimeValue) {
             let branches = [(Some(then_expr), capture), (else_expr, else_capture)];
-            return self.typeof_branches(file, cid, frame, cv.ty, &branches, target_ty);
+            return self.typeof_branches(file, cid, frame, cv.ty, &branches, rl.ty());
         }
         if self.runtime_cond(file, cond, &cv) {
             return EvalFlow::Err;

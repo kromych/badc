@@ -5,7 +5,7 @@ use super::super::comptime_val::*;
 use super::super::eval::EvalEnv;
 use super::super::options;
 use super::super::{EvalSite, Peer};
-use super::{FnAnalyzer, literal_val};
+use super::{FnAnalyzer, ResultLoc, literal_val};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -594,18 +594,18 @@ impl<'a> FnAnalyzer<'a> {
             .filter(|_| matches!(name, "floor" | "ceil" | "trunc" | "round"));
         // Zig gives the operand of `@abs` no result type.
         let at = self.expr_span(arg);
-        let operand_ty = match name {
-            "abs" => None,
-            _ => match (self.sema).float_operand_type(self.file, at, name, target_ty) {
+        let operand = match name {
+            "abs" => ResultLoc::None,
+            _ => match (self.sema).float_operand_loc(self.file, at, name, target_ty) {
                 Ok(t) => t,
                 Err(()) => return self.void_expr(span),
             },
         };
         // The operand of a rounding builtin takes the type as a hint only.
         let rounds = matches!(name, "floor" | "ceil" | "trunc" | "round");
-        let a = self.check_expr(arg, operand_ty);
-        let a = match operand_ty {
-            Some(t) if !rounds => self.coerce_value(arg, a, t),
+        let a = self.check_expr_rl(arg, &operand);
+        let a = match operand {
+            ResultLoc::Ty(t) => self.coerce_value(arg, a, t),
             _ => a,
         };
         let to_result = rounds && target_ty.is_some();

@@ -15,7 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, LocalSlot};
-use super::{CallPos, DeclBinding, EvalSite, Peer, Sema};
+use super::{CallPos, DeclBinding, EvalSite, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
 
@@ -93,43 +93,6 @@ struct Scope {
     breaks: u32,
     /// The `continue`s that target this scope.
     continues: u32,
-}
-
-/// Where a value goes, as AstGen's `ResultInfo.Loc`: an `if`, `switch`,
-/// `catch` or `orelse` passes its own to its branches, and a labeled block
-/// or loop to its `break` operands and `else`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ResultLoc {
-    /// No result type: the value keeps its type, branches their peer type.
-    None,
-    /// The value coerces to the type.
-    Ty(TypeId),
-    /// `_ =`: the value is discarded, and branches have no peer type.
-    Discard,
-    /// `&`: the value is taken by reference, with the address's result type.
-    Ref(Option<TypeId>),
-    /// A destructuring, with the element result types.
-    Destructure(Vec<Option<TypeId>>),
-}
-
-impl ResultLoc {
-    fn of(t: Option<TypeId>) -> Self {
-        t.map_or(Self::None, Self::Ty)
-    }
-
-    /// The result type the value is analyzed and merged with.
-    fn ty(&self) -> Option<TypeId> {
-        match self {
-            Self::Ty(t) => Some(*t),
-            Self::Ref(t) => *t,
-            _ => None,
-        }
-    }
-
-    /// Whether branch values join element by element.
-    fn elems(&self) -> bool {
-        matches!(self, Self::Destructure(_))
-    }
 }
 
 /// The operand of a `try`, or of a `catch` or `orelse` with its capture
@@ -1583,11 +1546,11 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
-        let target_ty = rl.ty();
         let expr = self.sema.files[self.file.0 as usize]
             .ast
             .expr(expr_id)
             .clone();
+        let target_ty = rl.operand_ty(&expr.kind);
         let span = expr.span;
         // A load through a pointer into a `comptime var` is at comptime.
         if self.through_comptime_var_ptr(expr_id)

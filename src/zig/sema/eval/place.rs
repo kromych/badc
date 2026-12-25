@@ -1,7 +1,7 @@
 //! Addresses, lvalues, and storage in the compile-time heap.
 
 use super::super::comptime_val::*;
-use super::super::{CallSite, DeclBinding, Sema};
+use super::super::{CallSite, DeclBinding, ResultLoc, Sema};
 use super::{ComptimeAlloc, EvalFlow, EvalFrame, LocalSlot, SlotPlace};
 use crate::zig::ast::*;
 use crate::zig::hir::GlobalId;
@@ -251,7 +251,7 @@ impl Sema {
                 then_expr,
                 else_capture.as_ref(),
                 Some(ee),
-                target_ty,
+                &ResultLoc::of(target_ty),
                 true,
             );
         }

@@ -23,7 +23,7 @@ pub(crate) type SeqElems = (
 use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::layout::LayoutReason;
 use super::options::{self, Operand};
-use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
+use super::{ContainerData, DeclBinding, EvalSite, ResultLoc, Sema, collect_decl_map};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::{F128, Format};
 
@@ -1248,10 +1248,10 @@ impl Sema {
                     .filter(|_| rounds);
                 let arg = *args.first()?;
                 let at = self.files[file.0 as usize].ast.expr(arg).span;
-                let operand_ty = self.float_operand_type(file, at, name, target_ty).ok()?;
-                let v = self.arg_val(file, cid, frame, arg, operand_ty)?;
-                let v = match operand_ty {
-                    Some(t) if !rounds && !v.val.holds_runtime() => {
+                let operand = self.float_operand_loc(file, at, name, target_ty).ok()?;
+                let v = self.arg_val_rl(file, cid, frame, arg, &operand)?;
+                let v = match operand {
+                    ResultLoc::Ty(t) if !v.val.holds_runtime() => {
                         self.coerce_comptime(file, span, v, t)
                     }
                     _ => v,

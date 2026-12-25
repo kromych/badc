@@ -14,7 +14,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::layout::LayoutReason;
-use super::{CallSite, DeclBinding, EvalSite, Sema};
+use super::{CallSite, DeclBinding, EvalSite, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 
 mod calls;
@@ -654,7 +654,7 @@ impl Sema {
         expr_id: ExprId,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
-        self.eval_flow_in(file, cid, frame, expr_id, target_ty, false)
+        self.eval_flow_in(file, cid, frame, expr_id, &ResultLoc::of(target_ty), false)
     }
 
     /// `eval_expr_flow`, where `is_statement` marks an expression statement:
@@ -666,11 +666,11 @@ impl Sema {
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr_id: ExprId,
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
         is_statement: bool,
     ) -> EvalFlow {
         let outer = self.comptime_stop.take();
-        let flow = self.eval_expr_kind(file, cid, frame, expr_id, target_ty, is_statement);
+        let flow = self.eval_expr_kind(file, cid, frame, expr_id, rl, is_statement);
         match flow {
             EvalFlow::Err if self.comptime_stop.is_none() => {
                 let span = self.files[file.0 as usize].ast.expr(expr_id).span;
@@ -767,10 +767,11 @@ impl Sema {
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr_id: ExprId,
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
         is_statement: bool,
     ) -> EvalFlow {
         let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
+        let target_ty = rl.operand_ty(&expr.kind);
         let span = expr.span;
 
         match expr.kind {
@@ -860,9 +861,9 @@ impl Sema {
                 }
             }
             ExprKind::Comptime(inner) => {
-                self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, inner, target_ty))
+                self.full_comptime_scope(|s| s.eval_flow_in(file, cid, frame, inner, rl, false))
             }
-            ExprKind::NoSuspend(inner) => self.eval_expr_flow(file, cid, frame, inner, target_ty),
+            ExprKind::NoSuspend(inner) => self.eval_flow_in(file, cid, frame, inner, rl, false),
             ExprKind::Try(inner) => {
                 // Only a decl literal callee, `try .f(...)`, sees the result type.
                 let decl_call = matches!(&self.files[file.0 as usize].ast.expr(inner).kind,
@@ -1068,7 +1069,7 @@ impl Sema {
                 then_expr,
                 else_capture.as_ref(),
                 else_expr,
-                target_ty,
+                rl,
                 false,
             ),
             ExprKind::While {
@@ -1410,7 +1411,18 @@ impl Sema {
         expr: ExprId,
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
-        match self.eval_expr_flow(file, cid, frame, expr, target_ty) {
+        self.arg_val_rl(file, cid, frame, expr, &ResultLoc::of(target_ty))
+    }
+
+    pub(super) fn arg_val_rl(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+        rl: &ResultLoc,
+    ) -> Option<TypedComptime> {
+        match self.eval_flow_in(file, cid, frame, expr, rl, false) {
             EvalFlow::Value(v) if self.builtin_needs_values && !self.typeof_operand => {
                 (!matches!(v.val, ComptimeVal::RuntimeValue)).then_some(v)
             }

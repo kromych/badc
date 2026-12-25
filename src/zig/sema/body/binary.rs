@@ -21,7 +21,11 @@ impl<'a> FnAnalyzer<'a> {
         rl: &ResultLoc,
         span: Span,
     ) -> HirExpr {
-        let target_ty = rl.ty();
+        // A folded arithmetic result keeps its own type under a hint.
+        let target_ty = match rl {
+            ResultLoc::Hint(_) => None,
+            _ => rl.ty(),
+        };
         // `++`, `**` and `||` are comptime operations on comptime-known operands.
         if matches!(
             op,

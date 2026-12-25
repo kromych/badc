@@ -159,6 +159,29 @@ fn a_cast_needs_a_result_type_even_when_its_operand_is_known() {
     .expect("explicit offsets and shift amount types");
 }
 
+#[test]
+fn rounding_gives_an_operand_a_hint_without_converting_integer_values() {
+    for name in ["floor", "ceil", "round", "trunc"] {
+        for expr in ["2", "k", "1 + 1", "-2", "if (true) 2 else 3"] {
+            for body in ["export fn f() void", "comptime"] {
+                let src =
+                    format!("const k = 2; {body} {{ const z: f64 = @{name}({expr}); _ = z; }}");
+                let errs = analyze_source(&src).expect_err(&src);
+                assert_eq!(
+                    errs[0].message, "expected float or vector type, found `comptime_int`",
+                    "{src}: {errs:?}"
+                );
+            }
+        }
+    }
+    analyze_source(
+        "comptime { const z: f64 = @round(if (true) @floatFromInt(2) else 1.5); \
+         const f: f32 = @floor(1.99999999); \
+         if (z != 2 or f != 1) @compileError(\"round\"); }",
+    )
+    .expect("a cast in the selected branch sees the hint");
+}
+
 /// A program analyzes into its functions: an exported one under its own
 /// name, an internal one under a name of the unit's own.
 #[test]

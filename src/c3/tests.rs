@@ -1841,6 +1841,69 @@ fn a_repeated_tag_key_takes_the_last_value() {
     assert_eq!(run_all(src), 225);
 }
 
+#[test]
+fn constants_reject_tags_at_the_declaration() {
+    for src in [
+        r#"const int GO @tag("k", 32) = 1;"#,
+        r#"fn int f() { const GO @tag("k", 32) = 1; return GO; }"#,
+        r#"attrmacro @Mark = @tag("k", 32); const int GO @Mark = 1;"#,
+    ] {
+        let errs = analyze(src).expect_err(src);
+        assert_eq!(
+            errs[0].message, "'@tag' is not a valid constant attribute.",
+            "{errs:?}"
+        );
+    }
+}
+
+#[test]
+fn variable_tags_are_only_visible_through_reflection() {
+    let errs = analyze(
+        r#"macro bool @has(#x) => #x.has_tag("k");
+           fn bool f() { int x @tag("k", 1); return @has(x); }"#,
+    )
+    .expect_err("a forwarded variable keeps its type");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("no member or method 'has_tag'"))
+    );
+    for name in ["gv", "lv"] {
+        for method in ["get_tag", "has_tag"] {
+            let src = format!(
+                r#"int gv @tag("k", 3);
+                fn void f() {{ int lv @tag("k", 2); {name}.{method}("k"); }}"#
+            );
+            let errs = analyze(&src).expect_err(&src);
+            assert_eq!(
+                errs[0].message,
+                format!("There is no member or method '{method}' on 'int'")
+            );
+        }
+    }
+    analyze(
+        r#"int gv @tag("k", 3); int plain;
+        fn int f() {
+            int lv @tag("k", 2);
+            if ($reflect(plain).has_tag("k")) return 0;
+            return $reflect(lv).get_tag("k") + $reflect(gv).get_tag("k");
+        }"#,
+    )
+    .expect("reflected variable declarations");
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn variable_tag_does_not_hide_a_method() {
+    assert_eq!(
+        run_all(
+            r#"struct Box { int x; }
+        fn int Box.get_tag(&self, String key) => 3;
+        fn int main() { Box b @tag("k", 22); return b.get_tag("k"); }"#
+        ),
+        3
+    );
+}
+
 /// `@tag` takes a constant string name and a constant value, and
 /// `get_tag` of a key the owner lacks is an error.
 #[test]
@@ -7031,7 +7094,7 @@ fn malformed_literals_and_declarations_are_refused() {
 
     macro void @inner_chk(#x) { assert(#x > 0, "%d", #x); }
     macro void @outer_chk(#x) { @inner_chk(#x); }
-    macro bool @has_t(#x) { return #x.has_tag("k"); }
+    macro bool @has_t(#x) { return $reflect(#x).has_tag("k"); }
     macro bool @wrap_t(#x) { return @has_t(#x); }
 
     struct BaseIdx { int v; }

@@ -517,6 +517,12 @@ impl Analyzer {
         tags
     }
 
+    pub(super) fn check_constant_attrs(&mut self, attrs: &[Attribute]) {
+        for a in attrs.iter().filter(|a| a.name == "tag") {
+            self.err(a.span, "'@tag' is not a valid constant attribute.");
+        }
+    }
+
     fn check_tag_attr(&mut self, a: &Attribute) {
         let [key, value] = a.args.as_slice() else {
             self.err(a.span, "'@tag' requires two arguments.");
@@ -1522,6 +1528,7 @@ impl Analyzer {
             return true;
         }
         let c_attrs = self.expand_attrs(&c.attrs);
+        self.check_constant_attrs(&c_attrs);
         self.check_common_decl_attrs(&c_attrs, None, c.span);
         if visibility_of(&c_attrs, sec_attrs) == Visibility::Local {
             return true;

@@ -1641,6 +1641,9 @@ impl Analyzer {
         }
         let exp_vd_attrs = self.expand_attrs(&vd.attrs);
         self.eval_align_attr(&exp_vd_attrs, vd.span);
+        if vd.is_const {
+            self.check_constant_attrs(&exp_vd_attrs);
+        }
         if vd.ty.is_none()
             && !vd.is_const
             && self.macro_owner_stack.is_empty()
@@ -1790,7 +1793,7 @@ impl Analyzer {
         } else {
             self.cur_locals[lid.0 as usize].is_runtime_binding = true;
         }
-        if !vd.attrs.is_empty() {
+        if !vd.is_const && !vd.attrs.is_empty() {
             let ltags = self.check_nested_tags(&vd.attrs);
             if !ltags.is_empty() {
                 self.local_tags.insert(lid, ltags);

@@ -1370,8 +1370,8 @@ impl Analyzer {
         self.err(
             span,
             format!(
-                "no method `{method_name}` on `{}`",
-                self.types.type_name(rty)
+                "There is no member or method '{method_name}' on '{}'",
+                super::super::eval::short_type_display(&self.types, rty)
             ),
         );
         TypedExpr {

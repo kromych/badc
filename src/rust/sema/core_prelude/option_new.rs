@@ -387,6 +387,7 @@ pub mod option {
         }
 
         #[inline]
+        #[unstable(feature = "option_get_or_try_insert_with")]
         pub fn get_or_try_insert_with<'a, R, F>(
             &'a mut self,
             f: F,
@@ -428,6 +429,7 @@ pub mod option {
         }
 
         #[inline]
+        #[unstable(feature = "option_zip")]
         pub const fn zip_with<U, F: FnOnce(T, U) -> R, R>(self, other: Option<U>, f: F) -> Option<R> {
             match (self, other) {
                 (Some(a), Some(b)) => Some(f(a, b)),
@@ -436,6 +438,7 @@ pub mod option {
         }
 
         #[inline]
+        #[unstable(feature = "option_reduce")]
         pub fn reduce<U, R, F>(self, other: Option<U>, f: F) -> Option<R>
         where
             T: Into<R>,
@@ -453,6 +456,7 @@ pub mod option {
 
     impl<T: IntoIterator> Option<T> {
         #[inline]
+        #[unstable(feature = "option_into_flat_iter")]
         pub fn into_flat_iter(self) -> OptionFlatten<T::IntoIter> {
             OptionFlatten { iter: self.map(IntoIterator::into_iter) }
         }
@@ -519,6 +523,7 @@ pub mod option {
 
     impl<'a, T> Option<&'a Option<T>> {
         #[inline]
+        #[unstable(feature = "option_reference_flattening")]
         pub const fn flatten_ref(self) -> Option<&'a T> {
             match self {
                 Some(inner) => inner.as_ref(),
@@ -529,6 +534,7 @@ pub mod option {
 
     impl<'a, T> Option<&'a mut Option<T>> {
         #[inline]
+        #[unstable(feature = "option_reference_flattening")]
         pub const fn flatten_ref(self) -> Option<&'a T> {
             match self {
                 Some(inner) => inner.as_ref(),
@@ -536,6 +542,7 @@ pub mod option {
             }
         }
         #[inline]
+        #[unstable(feature = "option_reference_flattening")]
         pub const fn flatten_mut(self) -> Option<&'a mut T> {
             match self {
                 Some(inner) => inner.as_mut(),
@@ -911,6 +918,7 @@ pub mod result {
         }
 
         #[inline]
+        #[unstable(feature = "unwrap_infallible")]
         pub const fn into_ok(self) -> T
         where
             E: Into<!>,
@@ -922,6 +930,7 @@ pub mod result {
         }
 
         #[inline]
+        #[unstable(feature = "unwrap_infallible")]
         pub const fn into_err(self) -> E
         where
             T: Into<!>,

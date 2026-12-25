@@ -176,6 +176,7 @@ pub mod ffi {
         pub const fn to_bytes_with_nul(&self) -> &[u8] {
             unsafe { &*(self as *const CStr as *const [u8]) }
         }
+        #[unstable(feature = "cstr_bytes")]
         pub fn bytes(&self) -> crate::iter::Copied<crate::slice::Iter<'_, u8>> {
             self.to_bytes().iter().copied()
         }
@@ -184,6 +185,7 @@ pub mod ffi {
         }
         pub fn to_string_lossy(&self) -> Cow<'_, str> { String::from_utf8_lossy(self.to_bytes()) }
         pub fn into_c_string(self: Box<CStr>) -> CString { CString::from(self) }
+        #[unstable(feature = "str_as_str")]
         pub const fn as_c_str(&self) -> &CStr { self }
     }
     impl PartialEq for CStr {
@@ -395,6 +397,7 @@ pub mod ffi {
         pub const unsafe fn from_encoded_bytes_unchecked(bytes: &[u8]) -> &OsStr {
             unsafe { &*(bytes as *const [u8] as *const OsStr) }
         }
+        #[unstable(feature = "os_str_slice")]
         pub fn slice_encoded_bytes<R: crate::ops::RangeBounds<usize>>(&self, range: R) -> &OsStr {
             let range = crate::slice::range(range, ..self.len());
             let (before, rest) = self.inner.split_at(range.start);
@@ -415,6 +418,7 @@ pub mod ffi {
             unsafe { OsString::from_encoded_bytes_unchecked(self.inner.to_vec()) }
         }
         pub fn into_os_string(self: Box<OsStr>) -> OsString { OsString::from(self) }
+        #[unstable(feature = "str_as_str")]
         pub const fn as_os_str(&self) -> &OsStr { self }
         pub fn len(&self) -> usize { self.inner.len() }
         pub fn is_empty(&self) -> bool { self.inner.is_empty() }
@@ -1584,6 +1588,7 @@ pub mod os {
                         crate::result::Result::Ok((n as usize, SocketAddr::__unnamed()))
                     }
                 }
+                #[unstable(feature = "unix_socket_peek")]
                 pub fn peek(&self, buf: &mut [u8]) -> crate::io::Result<usize> {
                     let n = unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len(), 2) };
                     if n < 0 {
@@ -1592,6 +1597,7 @@ pub mod os {
                         crate::result::Result::Ok(n as usize)
                     }
                 }
+                #[unstable(feature = "unix_socket_peek")]
                 pub fn peek_from(&self, buf: &mut [u8]) -> crate::io::Result<(usize, SocketAddr)> {
                     let mut abuf = [0u8; 128];
                     let mut alen: u32 = 128;
@@ -1688,14 +1694,27 @@ pub mod os {
         }
 
         pub mod thread {
+            #[cfg(not(badc_next))]
             pub type RawPthread = u64;
+            #[cfg(badc_next)]
+            pub type RawPthread = crate::thread::__native::Id;
             pub trait JoinHandleExt {
                 fn as_pthread_t(&self) -> RawPthread;
                 fn into_pthread_t(self) -> RawPthread;
             }
+            #[cfg(not(badc_next))]
             impl<T> JoinHandleExt for crate::thread::JoinHandle<T> {
                 fn as_pthread_t(&self) -> RawPthread { 0 }
                 fn into_pthread_t(self) -> RawPthread { 0 }
+            }
+            #[cfg(badc_next)]
+            impl<T> JoinHandleExt for crate::thread::JoinHandle<T> {
+                fn as_pthread_t(&self) -> RawPthread {
+                    self.__id()
+                }
+                fn into_pthread_t(self) -> RawPthread {
+                    self.__into_id()
+                }
             }
         }
 
@@ -2327,8 +2346,11 @@ pub mod os {
                 fn last_access_time(&self) -> u64;
                 fn last_write_time(&self) -> u64;
                 fn file_size(&self) -> u64;
+                #[unstable(feature = "windows_by_handle")]
                 fn volume_serial_number(&self) -> Option<u32>;
+                #[unstable(feature = "windows_by_handle")]
                 fn number_of_links(&self) -> Option<u32>;
+                #[unstable(feature = "windows_by_handle")]
                 fn file_index(&self) -> Option<u64>;
             }
             pub trait FileTypeExt {

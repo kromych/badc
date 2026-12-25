@@ -171,6 +171,7 @@ mod __num_wrap {
             unary!(Neg neg Wrapping<$t> $t::wrapping_neg);
             impl Wrapping<$t> {
                 #[inline]
+                #[unstable(feature = "wrapping_int_impl")]
                 pub fn pow(self, exp: u32) -> Self {
                     Wrapping(self.0.wrapping_pow(exp))
                 }
@@ -221,18 +222,22 @@ mod __num_wrap {
             }
             impl Wrapping<$t> {
                 #[inline]
+                #[unstable(feature = "wrapping_int_impl")]
                 pub fn abs(self) -> Self {
                     Wrapping(self.0.wrapping_abs())
                 }
                 #[inline]
+                #[unstable(feature = "wrapping_int_impl")]
                 pub fn signum(self) -> Self {
                     Wrapping(self.0.signum())
                 }
                 #[inline]
+                #[unstable(feature = "wrapping_int_impl")]
                 pub const fn is_positive(self) -> bool {
                     self.0.is_positive()
                 }
                 #[inline]
+                #[unstable(feature = "wrapping_int_impl")]
                 pub const fn is_negative(self) -> bool {
                     self.0.is_negative()
                 }
@@ -251,10 +256,12 @@ mod __num_wrap {
             }
             impl Wrapping<$t> {
                 #[inline]
+                #[unstable(feature = "wrapping_int_impl")]
                 pub fn is_power_of_two(self) -> bool {
                     self.0.is_power_of_two()
                 }
                 #[inline]
+                #[unstable(feature = "wrapping_next_power_of_two")]
                 pub fn next_power_of_two(self) -> Self {
                     Wrapping(self.0.wrapping_next_power_of_two())
                 }

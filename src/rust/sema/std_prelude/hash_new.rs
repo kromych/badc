@@ -924,6 +924,7 @@ mod __hash_map {
         }
 
         #[inline]
+        #[unstable(feature = "try_entry")]
         pub fn or_try_insert_with<F, E>(self, default: F) -> Result<&'a mut V, E>
         where
             F: FnOnce() -> Result<V, E>,
@@ -932,6 +933,7 @@ mod __hash_map {
         }
 
         #[inline]
+        #[unstable(feature = "try_entry")]
         pub fn or_try_insert_with_key<F, E>(self, default: F) -> Result<&'a mut V, E>
         where
             F: FnOnce(&K) -> Result<V, E>,

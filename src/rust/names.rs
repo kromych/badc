@@ -5,9 +5,39 @@
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// The mark of a name that the compiler makes.
 pub const MARK: char = '$';
+
+/// The first segment of a path that starts at the root of its crate, as all absolute paths and
+/// those of imports do in the edition 2015. The crates have names there, too.
+pub const ROOT: &str = "$/";
+
+/// The first segment of a path that starts at the root of the crate `key`, as `$crate` in a
+/// macro of that crate does. The crate with the path need not have a name for it.
+pub fn crate_root(key: &str) -> String {
+    format!("{MARK}:{key}")
+}
+
+/// The crate for which `crate_root` made the segment.
+pub fn crate_key(segment: &str) -> Option<&str> {
+    segment.strip_prefix("$:")
+}
+
+/// A path as the source text has it.
+pub fn path(segs: &[String]) -> String {
+    let [first, rest @ ..] = segs else {
+        return String::new();
+    };
+    let first = match first.as_str() {
+        ROOT => "",
+        first => crate_key(first).unwrap_or(first),
+    };
+    let rest = rest.iter().map(String::as_str);
+    let segs: Vec<&str> = core::iter::once(first).chain(rest).collect();
+    segs.join("::")
+}
 
 /// A name that differs from all others: the written one with a number.
 pub fn unique(written: &str, number: u32) -> String {

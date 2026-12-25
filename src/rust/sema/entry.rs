@@ -63,6 +63,7 @@ impl Sema {
             ret: Some(path_ty(&["i32"])),
             body: Some(Rc::new(block_of(Vec::new(), Some(call)))),
             span,
+            unstable: None,
         };
         let entry = self.reserve_fn(mod_id, None, &decl, &[]);
         self.fn_sigs[entry.0 as usize].ret = TY_I32;

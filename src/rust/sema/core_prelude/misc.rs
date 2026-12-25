@@ -675,12 +675,14 @@ pub mod time {
                 Option::None => panic!("overflow in Duration::from_hours"),
             }
         }
+        #[unstable(feature = "duration_constructors")]
         pub const fn from_days(days: u64) -> Duration {
             match days.checked_mul(24 * 60 * 60) {
                 Option::Some(secs) => Duration { secs, nanos: 0 },
                 Option::None => panic!("overflow in Duration::from_days"),
             }
         }
+        #[unstable(feature = "duration_constructors")]
         pub const fn from_weeks(weeks: u64) -> Duration {
             match weeks.checked_mul(7 * 24 * 60 * 60) {
                 Option::Some(secs) => Duration { secs, nanos: 0 },
@@ -735,9 +737,11 @@ pub mod time {
         pub const fn as_secs_f32(&self) -> f32 {
             self.secs as f32 + self.nanos as f32 / NANOS_PER_SEC as f32
         }
+        #[unstable(feature = "duration_millis_float")]
         pub const fn as_millis_f64(&self) -> f64 {
             self.secs as f64 * 1e3 + self.nanos as f64 / 1e6
         }
+        #[unstable(feature = "duration_millis_float")]
         pub const fn as_millis_f32(&self) -> f32 {
             self.secs as f32 * 1e3 + self.nanos as f32 / 1e6
         }
@@ -986,7 +990,18 @@ pub mod time {
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub struct Instant(Duration);
 
+    /// The time in the unit of the waits of Windows, rounded up. The largest number is a wait
+    /// without an end.
+    #[cfg(all(badc_next, windows))]
+    pub(crate) fn __milliseconds(time: Duration) -> u32 {
+        time.as_nanos().div_ceil(1_000_000).try_into().unwrap_or(u32::MAX)
+    }
+
     impl Instant {
+        #[cfg(badc_next)]
+        pub(crate) fn __since_origin(self) -> Duration {
+            self.0
+        }
         pub fn now() -> Instant {
             #[cfg(target_os = "windows")]
             {
@@ -1252,8 +1267,10 @@ const impl crate::convert::TryFrom<u32> for char {
 pub struct f16(u16);
 impl f16 {
     #[inline]
+    #[unstable(feature = "f16")]
     pub const fn from_bits(v: u16) -> f16 { f16(v) }
     #[inline]
+    #[unstable(feature = "f16")]
     pub const fn to_bits(self) -> u16 { self.0 }
     /// `self as f64`.
     pub const fn __to_f64(self) -> f64 {
@@ -1399,6 +1416,7 @@ pub mod error {
     }
     #[cfg(badc_next)]
     impl dyn Error {
+        #[unstable(feature = "error_iter")]
         pub fn sources(&self) -> Source<'_> {
             Source { current: Some(self) }
         }

@@ -660,16 +660,20 @@ pub mod mem {
     impl Alignment {
         pub const MIN: Self = Alignment(crate::num::NonZero::<usize>::MIN);
 
+        #[unstable(feature = "ptr_alignment_type")]
         pub const fn of<T>() -> Self {
             unsafe { Self::new_unchecked(align_of::<T>()) }
         }
+        #[unstable(feature = "ptr_alignment_type")]
         pub const fn of_val<T: ?Sized>(val: &T) -> Self {
             unsafe { Self::new_unchecked(align_of_val(val)) }
         }
         /// The metadata of `val` must be valid.
+        #[unstable(feature = "ptr_alignment_type")]
         pub const unsafe fn of_val_raw<T: ?Sized>(val: *const T) -> Self {
             unsafe { Self::new_unchecked(align_of_val_raw(val)) }
         }
+        #[unstable(feature = "ptr_alignment_type")]
         pub const fn new(align: usize) -> Option<Self> {
             match align.is_power_of_two() {
                 true => Some(unsafe { Self::new_unchecked(align) }),
@@ -677,22 +681,28 @@ pub mod mem {
             }
         }
         /// `align` must be a power of two.
+        #[unstable(feature = "ptr_alignment_type")]
         pub const unsafe fn new_unchecked(align: usize) -> Self {
             debug_assert!(align.is_power_of_two());
             Alignment(unsafe { crate::num::NonZero::new_unchecked(align) })
         }
+        #[unstable(feature = "ptr_alignment_type")]
         pub const fn as_usize(self) -> usize {
             self.0.get()
         }
+        #[unstable(feature = "ptr_alignment_type")]
         pub const fn as_nonzero_usize(self) -> crate::num::NonZero<usize> {
             self.0
         }
+        #[unstable(feature = "ptr_alignment_type")]
         pub const fn as_nonzero(self) -> crate::num::NonZero<usize> {
             self.0
         }
+        #[unstable(feature = "ptr_alignment_type")]
         pub const fn log2(self) -> u32 {
             self.0.get().trailing_zeros()
         }
+        #[unstable(feature = "ptr_alignment_type")]
         pub const fn mask(self) -> usize {
             !(self.0.get() - 1)
         }
@@ -1895,10 +1905,12 @@ pub mod cell {
             }
         }
         #[inline]
+        #[unstable(feature = "once_cell_get_mut")]
         pub fn get_mut_or_init<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {
             self.get_or_init(f);
             self.get_mut().unwrap()
         }
+        #[unstable(feature = "once_cell_try")]
         pub fn get_or_try_init<F: FnOnce() -> crate::result::Result<T, E>, E>(
             &self,
             f: F,
@@ -1971,6 +1983,7 @@ pub mod cell {
                 state: UnsafeCell::new(State::Uninit(f)),
             }
         }
+        #[unstable(feature = "lazy_cell_into_inner")]
         pub fn into_inner(this: LazyCell<T, F>) -> crate::result::Result<T, F> {
             match this.state.into_inner() {
                 State::Init(data) => crate::result::Result::Ok(data),

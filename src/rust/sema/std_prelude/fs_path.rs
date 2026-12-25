@@ -848,12 +848,14 @@ pub mod fs {
         pub fn open<P: AsRef<Path>>(path: P) -> io::Result<File> {
             OpenOptions::new().read(true).open(path)
         }
+        #[unstable(feature = "file_buffered")]
         pub fn open_buffered<P: AsRef<Path>>(path: P) -> io::Result<io::BufReader<File>> {
             File::open(path).map(io::BufReader::new)
         }
         pub fn create<P: AsRef<Path>>(path: P) -> io::Result<File> {
             OpenOptions::new().write(true).create(true).truncate(true).open(path)
         }
+        #[unstable(feature = "file_buffered")]
         pub fn create_buffered<P: AsRef<Path>>(path: P) -> io::Result<io::BufWriter<File>> {
             File::create(path).map(io::BufWriter::new)
         }

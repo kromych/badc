@@ -1,0 +1,623 @@
+== locks and once cells and how they print
+use std::sync::*;
+fn main() {
+    let m = Mutex::new(5);
+    println!("{m:?}");
+    {
+        let g = m.lock().unwrap();
+        println!("{m:?} {g:?} {g}");
+        println!("{:?}", m.try_lock().map(drop));
+    }
+    let r = RwLock::new("a");
+    println!("{r:?}");
+    {
+        let g = r.read().unwrap();
+        println!("{r:?} {g:?} {g}");
+        println!("{:?} {}", r.try_write().map(drop), r.try_read().is_ok());
+    }
+    {
+        let g = r.write().unwrap();
+        println!("{r:?} {g:?} {g}");
+        println!("{}", r.try_write().map(drop).unwrap_err());
+        let g = RwLockWriteGuard::downgrade(g);
+        println!("{g} {}", r.try_read().is_ok());
+    }
+    let o: OnceLock<u8> = OnceLock::new();
+    println!("{o:?} {:?}", o.get());
+    println!("{:?} {:?} {o:?}", o.set(1), o.set(2));
+    println!("{} {:?}", o.get_or_init(|| 9), o.clone() == o);
+    let mut o2 = OnceLock::from(3);
+    println!("{:?}", o2.take());
+    println!("{o2:?}");
+    println!("{:?}", o2.get_mut());
+    println!("{:?}", o2.into_inner());
+    let l: LazyLock<u8> = LazyLock::new(|| 4);
+    println!("{l:?}");
+    println!("{} {l:?}", *l);
+    let mut l = LazyLock::new(|| vec![1]);
+    LazyLock::force_mut(&mut l).push(2);
+    println!("{l:?} {:?}", LazyLock::get(&l));
+    println!(
+        "{:?} {:?} {:?} {:?}",
+        Once::new(),
+        Condvar::new(),
+        Barrier::new(2),
+        Barrier::new(1).wait()
+    );
+    println!("{:?} {}", PoisonError::new(1), PoisonError::new(1));
+    let e: TryLockError<u8> = TryLockError::WouldBlock;
+    println!("{e:?} {e}");
+    let e: TryLockError<u8> = PoisonError::new(1).into();
+    println!("{e:?} {e}");
+    println!("{:?} {:?}", Mutex::<Vec<u8>>::default(), RwLock::from(1.5));
+    println!("{:?} {:?}", m.into_inner(), r.into_inner());
+    let mut m = Mutex::new(1);
+    *m.get_mut().unwrap() += 1;
+    println!("{m:?} {}", m.is_poisoned());
+    let b: Box<Mutex<dyn std::fmt::Debug + Send>> = Box::new(Mutex::new([1, 2]));
+    println!("{b:?}");
+}
+-- prints
+Mutex { data: 5, poisoned: false, .. }
+Mutex { data: "<locked>", poisoned: false, .. } 5 5
+Err("WouldBlock")
+RwLock { data: "a", poisoned: false, .. }
+RwLock { data: "a", poisoned: false, .. } "a" a
+Err("WouldBlock") true
+RwLock { data: <locked>, poisoned: false, .. } "a" a
+try_lock failed because the operation would block
+a true
+OnceLock(<uninit>) None
+Ok(()) Err(2) OnceLock(1)
+1 true
+Some(3)
+OnceLock(<uninit>)
+None
+None
+LazyLock(<uninit>)
+4 LazyLock(4)
+LazyLock([1, 2]) Some([1, 2])
+Once { .. } Condvar { .. } Barrier { .. } BarrierWaitResult { is_leader: true }
+PoisonError { .. } poisoned lock: another task failed inside
+"WouldBlock" try_lock failed because the operation would block
+"Poisoned(..)" poisoned lock: another task failed inside
+Mutex { data: [], poisoned: false, .. } RwLock { data: 1.5, poisoned: false, .. }
+Ok(5) Ok("a")
+Mutex { data: 2, poisoned: false, .. } false
+Mutex { data: [1, 2], poisoned: false, .. }
+== threads that contend for locks
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::*;
+use std::thread;
+use std::time::Duration;
+static COUNT: Mutex<u64> = Mutex::new(0);
+static LAZY: LazyLock<String> = LazyLock::new(|| {
+    CALLS.fetch_add(1, SeqCst);
+    thread::sleep(Duration::from_millis(5));
+    "lazy".repeat(2)
+});
+static CALLS: AtomicU32 = AtomicU32::new(0);
+static ONCE: Once = Once::new();
+static CELL: OnceLock<usize> = OnceLock::new();
+
+fn main() {
+    let threads: Vec<_> = (0..8)
+        .map(|i| {
+            thread::spawn(move || {
+                for _ in 0..20_000 {
+                    *COUNT.lock().unwrap() += 1;
+                }
+                i
+            })
+        })
+        .collect();
+    let sum: i32 = threads.into_iter().map(|t| t.join().unwrap()).sum();
+    println!("{sum} {}", COUNT.lock().unwrap());
+    let map = Arc::new(RwLock::new(BTreeMap::new()));
+    let threads: Vec<_> = (0..8u64)
+        .map(|i| {
+            let map = Arc::clone(&map);
+            thread::spawn(move || {
+                let mut seen = 0;
+                for n in 0..4000u64 {
+                    if n % 8 == i {
+                        map.write().unwrap().insert(n, i);
+                    } else {
+                        let m = map.read().unwrap();
+                        if let Some(v) = m.get(&n) {
+                            assert_eq!(*v, n % 8);
+                            seen += 1;
+                        }
+                    }
+                }
+                seen > 0
+            })
+        })
+        .collect();
+    let all = threads.into_iter().all(|t| t.join().is_ok());
+    println!("{all} {}", map.read().unwrap().len());
+    let threads: Vec<_> = (0..6).map(|_| thread::spawn(|| LAZY.len())).collect();
+    println!(
+        "{:?} {}",
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect::<Vec<_>>(),
+        CALLS.load(SeqCst)
+    );
+    let ran = AtomicUsize::new(0);
+    thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                ONCE.call_once(|| {
+                    thread::sleep(Duration::from_millis(3));
+                    ran.fetch_add(1, SeqCst);
+                });
+                assert!(ONCE.is_completed());
+                assert_eq!(ran.load(SeqCst), 1);
+            });
+        }
+    });
+    println!("{} {}", ran.load(SeqCst), ONCE.is_completed());
+    thread::scope(|s| {
+        let w = s.spawn(|| *CELL.wait());
+        thread::sleep(Duration::from_millis(3));
+        for i in 0..4 {
+            s.spawn(move || CELL.get_or_init(|| 40 + i * 0));
+        }
+        println!("{}", w.join().unwrap());
+    });
+}
+-- prints
+28 160000
+true 4000
+[8, 8, 8, 8, 8, 8] 1
+1 true
+40
+== conditions, time limits, and barriers
+use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::*;
+use std::thread;
+use std::time::{Duration, Instant};
+fn main() {
+    let pair = Arc::new((Mutex::new(0u32), Condvar::new()));
+    let other = Arc::clone(&pair);
+    let t = thread::spawn(move || {
+        for want in (1..2000).step_by(2) {
+            let mut g = other
+                .1
+                .wait_while(other.0.lock().unwrap(), |n| *n != want)
+                .unwrap();
+            *g += 1;
+            drop(g);
+            other.1.notify_all();
+        }
+    });
+    for want in (0..2000).step_by(2) {
+        let mut g = pair.0.lock().unwrap();
+        while *g != want {
+            g = pair.1.wait(g).unwrap();
+        }
+        *g += 1;
+        pair.1.notify_one();
+    }
+    t.join().unwrap();
+    println!("{}", pair.0.lock().unwrap());
+    let start = Instant::now();
+    let (g, r) = pair
+        .1
+        .wait_timeout(pair.0.lock().unwrap(), Duration::from_millis(20))
+        .unwrap();
+    println!(
+        "{r:?} {} {}",
+        r.timed_out(),
+        start.elapsed() >= Duration::from_millis(20)
+    );
+    drop(g);
+    let (g, r) = pair
+        .1
+        .wait_timeout_while(pair.0.lock().unwrap(), Duration::from_millis(5), |n| {
+            *n == 2000
+        })
+        .unwrap();
+    println!("{r:?} {g}");
+    drop(g);
+    let (g, r) = pair
+        .1
+        .wait_timeout_while(pair.0.lock().unwrap(), Duration::MAX, |n| *n != 2000)
+        .unwrap();
+    println!("{r:?} {g}");
+    drop(g);
+    let barrier = Barrier::new(5);
+    let rounds = AtomicUsize::new(0);
+    let leaders: usize = thread::scope(|s| {
+        let ts: Vec<_> = (0..5)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut l = 0;
+                    for i in 0..200 {
+                        rounds.fetch_add(1, SeqCst);
+                        if barrier.wait().is_leader() {
+                            l += 1;
+                        }
+                        assert!(rounds.load(SeqCst) >= (i + 1) * 5);
+                    }
+                    l
+                })
+            })
+            .collect();
+        ts.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    println!("{leaders} {}", rounds.load(SeqCst));
+}
+-- prints
+2000
+WaitTimeoutResult(true) true true
+WaitTimeoutResult(true) 2000
+WaitTimeoutResult(false) 2000
+200 1000
+== channels
+use std::sync::mpsc::{self, *};
+use std::thread;
+use std::time::{Duration, Instant};
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    let ts: Vec<_> = (0..4u64)
+        .map(|i| {
+            let tx = tx.clone();
+            thread::spawn(move || {
+                for n in 0..5000 {
+                    tx.send(n * 4 + i).unwrap();
+                }
+            })
+        })
+        .collect();
+    drop(tx);
+    let mut all: Vec<u64> = rx.iter().collect();
+    for t in ts {
+        t.join().unwrap();
+    }
+    all.sort();
+    println!(
+        "{} {}",
+        all.len(),
+        all.iter().enumerate().all(|(i, x)| i as u64 == *x)
+    );
+    println!(
+        "{:?} {:?} {:?}",
+        rx.recv(),
+        rx.try_recv(),
+        rx.recv_timeout(Duration::from_millis(1))
+    );
+    for bound in [0usize, 1, 7] {
+        let (tx, rx) = mpsc::sync_channel(bound);
+        let ts: Vec<_> = (0..3u32)
+            .map(|i| {
+                let tx = tx.clone();
+                thread::spawn(move || {
+                    for n in 0..1000 {
+                        tx.send((i, n)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        drop(tx);
+        let mut last = [None; 3];
+        let mut count = 0;
+        for (i, n) in &rx {
+            assert!(last[i as usize].is_none_or(|l| l < n));
+            last[i as usize] = Some(n);
+            count += 1;
+        }
+        for t in ts {
+            t.join().unwrap();
+        }
+        println!("{bound}: {count} {last:?}");
+    }
+    let (tx, rx) = mpsc::sync_channel::<u8>(0);
+    println!("{:?}", tx.try_send(1));
+    let t = thread::spawn(move || {
+        let r = rx.recv();
+        (r, rx)
+    });
+    while let Err(TrySendError::Full(_)) = tx.try_send(5) {
+        thread::yield_now();
+    }
+    let (r, rx) = t.join().unwrap();
+    println!("{r:?}");
+    let t = {
+        let tx = tx.clone();
+        thread::spawn(move || tx.send(9))
+    };
+    thread::sleep(Duration::from_millis(5));
+    drop(rx);
+    println!(
+        "{:?} {:?} {:?}",
+        t.join().unwrap(),
+        tx.send(3).map_err(|e| e.0),
+        tx.try_send(4)
+    );
+    let (tx, rx) = mpsc::sync_channel(2);
+    println!(
+        "{:?} {:?} {:?}",
+        tx.try_send("a"),
+        tx.try_send("b"),
+        tx.try_send("c")
+    );
+    println!(
+        "{:?} {:?}",
+        rx.try_iter().collect::<Vec<_>>(),
+        rx.try_recv()
+    );
+    let start = Instant::now();
+    println!(
+        "{:?} {}",
+        rx.recv_timeout(Duration::from_millis(15)),
+        start.elapsed() >= Duration::from_millis(15)
+    );
+    let t = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(5));
+        tx.send("late").unwrap();
+    });
+    println!("{:?}", rx.recv_timeout(Duration::MAX));
+    t.join().unwrap();
+    println!("{:?}", rx.recv_timeout(Duration::from_secs(9)));
+    struct D(u8);
+    impl Drop for D {
+        fn drop(&mut self) {
+            println!("drop {}", self.0);
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    tx.send(D(1)).unwrap();
+    tx.send(D(2)).unwrap();
+    drop(rx.recv().unwrap());
+    drop(rx);
+    println!("gone");
+    let e = tx.send(D(3)).unwrap_err();
+    println!("{e:?} {e}");
+    drop(e);
+    let (tx, rx) = mpsc::channel::<u8>();
+    println!(
+        "{tx:?} {rx:?} {:?} {:?}",
+        rx.iter(),
+        mpsc::sync_channel::<u8>(1).0
+    );
+    drop(tx);
+    println!("{:?} {}", rx.into_iter(), TryRecvError::Empty);
+    println!(
+        "{} {} {} {:?} {:?}",
+        RecvTimeoutError::Timeout,
+        RecvTimeoutError::Disconnected,
+        RecvError,
+        TryRecvError::from(RecvError),
+        TrySendError::from(SendError(1))
+    );
+}
+-- prints
+20000 true
+Err(RecvError) Err(Disconnected) Err(Disconnected)
+0: 3000 [Some(999), Some(999), Some(999)]
+1: 3000 [Some(999), Some(999), Some(999)]
+7: 3000 [Some(999), Some(999), Some(999)]
+Err(TrySendError::Full(..))
+Ok(5)
+Err(SendError { .. }) Err(3) Err(TrySendError::Disconnected(..))
+Ok(()) Ok(()) Err(TrySendError::Full(..))
+["a", "b"] Err(Empty)
+Err(Timeout) true
+Ok("late")
+Err(Disconnected)
+drop 1
+drop 2
+gone
+SendError { .. } sending on a closed channel
+drop 3
+Sender { .. } Receiver { .. } Iter { rx: Receiver { .. } } SyncSender { .. }
+IntoIter { rx: Receiver { .. } } receiving on an empty channel
+timed out waiting on channel channel is empty and sending half is closed receiving on a closed channel Disconnected TrySendError::Disconnected(..)
+== values of a thread and their destructors
+use std::cell::{Cell, RefCell};
+use std::thread;
+thread_local! {
+    static A: Cell<u32> = const { Cell::new(1) };
+    static B: RefCell<Vec<u32>> = RefCell::new(vec![7]);
+    pub static C: Noisy = Noisy("C");
+    static D: Noisy = const { Noisy("D") }
+}
+pub struct Noisy(&'static str);
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!(
+            "drop {} in {:?}: {:?} {:?}",
+            self.0,
+            thread::current().name(),
+            A.try_with(|a| a.get()),
+            D.try_with(|d| d.0)
+        );
+    }
+}
+
+fn locals() {
+    A.set(5);
+    B.with_borrow_mut(|b| b.push(8));
+    let r = thread::Builder::new()
+        .name("worker".into())
+        .spawn(|| {
+            C.with(|_| ());
+            D.with(|_| ());
+            A.set(A.get() + 10);
+            B.set(vec![1]);
+            (
+                A.get(),
+                B.take(),
+                A.replace(3),
+                A.take(),
+                thread::current().name().map(String::from),
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{r:?} {} {:?}", A.get(), B.with_borrow(|b| b.clone()));
+    println!("{:?}", A);
+    thread_local!(static R: Cell<Option<Box<u8>>> = Cell::new(None));
+    R.set(Some(Box::new(4)));
+    println!("{:?} {:?}", R.take(), R.replace(None));
+}
+fn main() {
+    locals();
+    C.with(|c| println!("{}", c.0));
+    D.with(|c| println!("{}", c.0));
+    println!("end");
+}
+-- prints
+drop D in Some("worker"): Ok(0) Err(AccessError)
+drop C in Some("worker"): Ok(0) Err(AccessError)
+(11, [1], 11, 3, Some("worker")) 5 [7, 8]
+LocalKey { .. }
+Some(4) None
+C
+D
+end
+drop D in Some("main"): Ok(5) Err(AccessError)
+drop C in Some("main"): Ok(5) Err(AccessError)
+== handles, parking, scopes, and panics of threads
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+fn main() {
+    let main = thread::current();
+    println!("{main:?} {:?} {:?}", main.id(), main.name());
+    let t = thread::spawn(|| thread::current());
+    let id = t.thread().id();
+    let other = t.join().unwrap();
+    println!(
+        "{} {:?} {}",
+        other.id() == id,
+        other.name(),
+        other.id() != main.id()
+    );
+    let flag = Arc::new(Mutex::new(false));
+    let t = {
+        let flag = flag.clone();
+        thread::spawn(move || {
+            while !*flag.lock().unwrap() {
+                thread::park();
+            }
+            "parked"
+        })
+    };
+    thread::sleep(Duration::from_millis(5));
+    println!("{}", t.is_finished());
+    *flag.lock().unwrap() = true;
+    t.thread().unpark();
+    println!("{}", t.join().unwrap());
+    thread::current().unpark();
+    thread::park();
+    let start = Instant::now();
+    thread::park_timeout(Duration::from_millis(12));
+    println!("{}", start.elapsed() >= Duration::from_millis(12));
+    let mut data = vec![1, 2, 3];
+    let mut sum = 0;
+    let n = thread::scope(|s| {
+        let t = s.spawn(|| data.iter().sum::<i32>());
+        s.spawn(|| sum += 5);
+        let h = thread::Builder::new()
+            .name("in scope".into())
+            .spawn_scoped(s, || thread::current().name().unwrap().len())
+            .unwrap();
+        t.join().unwrap() + h.join().unwrap() as i32
+    });
+    data.push(4);
+    println!("{n} {sum} {data:?}");
+    let t = thread::spawn(|| {
+        std::panic::set_hook(Box::new(|_| {}));
+        let r: u8 = panic!("oh {}", 1);
+        r
+    });
+    let e = t.join().unwrap_err();
+    println!("{:?}", e.downcast_ref::<String>());
+    let r = std::panic::catch_unwind(|| {
+        thread::scope(|s| {
+            s.spawn(|| panic!("in"));
+            1
+        })
+    });
+    println!("{:?}", r.unwrap_err().downcast_ref::<&str>());
+    let r = std::panic::catch_unwind(|| {
+        thread::scope(|s| {
+            let h = s.spawn(|| panic!("in"));
+            h.join().is_err()
+        })
+    });
+    println!("{:?}", r.ok());
+    println!(
+        "{:?} {}",
+        thread::Builder::new().name("x".into()),
+        thread::available_parallelism().unwrap().get() > 0
+    );
+    println!("{:?}", thread::spawn(|| 1));
+    let h = thread::Builder::new()
+        .stack_size(64)
+        .spawn(|| {
+            let a = [1u8; 1000];
+            a.iter().map(|x| *x as u32).sum::<u32>()
+        })
+        .unwrap();
+    println!("{}", h.join().unwrap());
+    println!("{}", thread::panicking());
+}
+-- prints
+Thread { id: ThreadId(1), name: Some("main"), .. } ThreadId(1) Some("main")
+true None true
+false
+parked
+true
+14 5 [1, 2, 3, 4]
+None
+Some("a scoped thread panicked")
+Some(true)
+Builder { name: Some("x"), stack_size: None, no_hooks: false } true
+JoinHandle { .. }
+1000
+false
+== literals among the arguments of a format string
+use std::fmt::Arguments;
+fn text(a: Arguments) -> String {
+    format!("{:?} {a}", a.as_str())
+}
+fn payload(f: fn()) -> &'static str {
+    std::panic::set_hook(Box::new(|_| {}));
+    let e = std::panic::catch_unwind(f).unwrap_err();
+    if e.is::<&str>() {
+        "str"
+    } else if e.is::<String>() {
+        "String"
+    } else {
+        "other"
+    }
+}
+fn main() {
+    let x = 5;
+    println!("{}", text(format_args!("a {} {} {}", 1, "b", 0x10u8)));
+    println!("{}", text(format_args!("{0}{0} {name}", &"b", name = &&7)));
+    println!("{}", text(format_args!("{} {:?}", 1, 2)));
+    println!("{}", text(format_args!("{:3}", 1)));
+    println!("{}", text(format_args!("{}", true)));
+    println!("{}", text(format_args!("{}{}", 3000000000u32, x)));
+    println!(
+        "{} {}",
+        payload(|| panic!("oh {}", 1)),
+        payload(|| panic!("oh {:?}", 1))
+    );
+}
+-- prints
+Some("a 1 b 16") a 1 b 16
+Some("bb 7") bb 7
+None 1 2
+None   1
+None true
+None 30000000005
+str String

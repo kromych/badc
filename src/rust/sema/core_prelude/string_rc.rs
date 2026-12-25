@@ -90,7 +90,9 @@ pub mod borrow {
     }
 
     impl<B: ToOwned + ?Sized> Cow<'_, B> {
+        #[unstable(feature = "cow_is_borrowed")]
         pub const fn is_borrowed(&self) -> bool { matches!(self, Cow::Borrowed(_)) }
+        #[unstable(feature = "cow_is_borrowed")]
         pub const fn is_owned(&self) -> bool { matches!(self, Cow::Owned(_)) }
         pub fn into_owned(self) -> <B as ToOwned>::Owned {
             match self {

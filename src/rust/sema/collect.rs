@@ -438,12 +438,12 @@ impl Sema {
                     if is_priv {
                         self.modules[mod_id].private_submodules.insert(bind.clone());
                     }
-                    if name != "self"
-                        && found.is_some()
+                    // The library has its own names in every crate.
+                    if (found.is_some() || alias.is_some())
                         && mod_id == self.modules[mod_id].crate_root
                     {
-                        let deps = self.crate_root_deps.entry(mod_id).or_default();
-                        deps.insert(bind.clone(), em);
+                        let names = self.extern_names.entry(mod_id).or_default();
+                        names.roots.insert(bind.clone(), em);
                     }
                     let reach = self.reach_of(mod_id, item.vis);
                     self.declare_name(mod_id, &bind, TypeName::Module(em), reach);

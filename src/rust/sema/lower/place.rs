@@ -1,6 +1,8 @@
 //! Places: variables, their parts, and what pointers point to.
 
 use super::super::typeck::body::{Autoref, Value};
+use super::super::typeck::select::Holds;
+use super::super::typeck::ty::{Arg, Pred, TraitRef};
 use super::*;
 
 /// What a place expression lowers to.
@@ -217,6 +219,7 @@ impl Lowerer<'_> {
             return self.step(p, Step::Deref);
         }
         let place = self.reached(p)?;
+        let mutable = mutable && self.has_operator("DerefMut", &[ty]);
         let (name, method) = match mutable {
             true => ("DerefMut", "deref_mut"),
             false => ("Deref", "deref"),
@@ -281,6 +284,7 @@ impl Lowerer<'_> {
             return Ok(Place::Hir(hir(kind, ty, e.span)));
         }
         let tys = self.operator_types(e)?;
+        let mutable = mutable && self.has_operator("IndexMut", &tys);
         let recv = self.addr_of(base, mutable);
         let recv_ty = self.reference(mutable, tys[0]);
         let recv = self.coerce(recv, recv_ty)?;
@@ -295,6 +299,18 @@ impl Lowerer<'_> {
             ..elem
         };
         Ok(Place::Hir(self.hir_step(elem, Step::Deref)?))
+    }
+
+    /// Whether the trait `name` of `core::ops` holds for the types. A place that is reached
+    /// through a raw pointer or a shared reference needs no mutable access to what holds that.
+    fn has_operator(&mut self, name: &str, tys: &[TypeId]) -> bool {
+        let Some(trait_id) = self.sema.core_trait_id("ops", name) else {
+            return false;
+        };
+        let args = tys.iter().map(|&t| Arg::Ty(self.sema.ty_of(t))).collect();
+        let goal = Pred::Trait(TraitRef { trait_id, args });
+        let holds = self.sema.in_instance(|cx| Ok(cx.holds(&goal, 0)));
+        matches!(holds, Ok(Holds::Yes | Holds::Maybe))
     }
 
     /// The types for which the trait of an overloaded operator is used.

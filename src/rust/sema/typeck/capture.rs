@@ -107,16 +107,9 @@ pub(super) fn analyze(
             uses: Vec::new(),
             kind: FnKind::Fn,
         };
-        if region.owns_params {
-            for (i, l) in out
-                .locals
-                .iter()
-                .take(info.locals.start as usize)
-                .enumerate()
-            {
-                let root = Root::Local(LocalId(i as u32));
-                uses.record(&flow::Place::new(root, l.ty), Mode::Value);
-            }
+        for i in region.owned.clone() {
+            let (root, ty) = (Root::Local(LocalId(i)), out.locals[i as usize].ty);
+            uses.record(&flow::Place::new(root, ty), Mode::Value);
         }
         let mut i = region.points.start;
         while i < region.points.end {

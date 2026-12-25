@@ -282,7 +282,7 @@ impl Checker<'_> {
                 end,
                 inclusive,
             } => self.range(start.as_deref(), end.as_deref(), *inclusive, exp),
-            ExprKind::Try(x) => self.try_expr(x),
+            ExprKind::Try(x) => self.try_expr(x, exp),
             ExprKind::Yeet(value) => {
                 let ty = match value {
                     Some(v) => {
@@ -573,6 +573,17 @@ impl Checker<'_> {
         })
     }
 
+    /// The expectation for the arms of a `match`, and the type that their values are coerced to.
+    fn arm_target(&mut self, exp: Expect) -> Res<(Expect, Ty)> {
+        let hint = self.branch(exp)?;
+        let unit = self.sema.tys.unit;
+        let target = match hint.only_has() {
+            Some(t) if t != unit => t,
+            _ => self.fresh(),
+        };
+        Ok((hint, target))
+    }
+
     fn match_expr(&mut self, scrutinee: &Expr, arms: &[MatchArm], exp: Expect) -> Res<Ty> {
         let ty = self.expr(scrutinee, Expect::None)?;
         if arms.is_empty() {
@@ -584,12 +595,7 @@ impl Checker<'_> {
         for arm in arms {
             bindings.push(self.pattern(&arm.pat, ty)?);
         }
-        let hint = self.branch(exp)?;
-        let unit = self.sema.tys.unit;
-        let target = match hint.only_has() {
-            Some(t) if t != unit => t,
-            _ => self.fresh(),
-        };
+        let (hint, target) = self.arm_target(exp)?;
         let mut join = Join::new(target);
         let mut all_diverge = true;
         for (arm, bindings) in arms.iter().zip(bindings) {
@@ -916,7 +922,8 @@ impl Checker<'_> {
         Ok(ty)
     }
 
-    fn try_expr(&mut self, x: &Expr) -> Res<Ty> {
+    /// `x?`, a `match` with one arm that has a value and one that diverges.
+    fn try_expr(&mut self, x: &Expr, exp: Expect) -> Res<Ty> {
         let ty = self.expr(x, Expect::None)?;
         let ty = self.value_ty(ty);
         let trait_id = self.core_trait("ops", "Try")?;
@@ -933,7 +940,15 @@ impl Checker<'_> {
             let ty = self.assoc_type(of, "TryType", args);
             self.equate(to.target, ty)?;
         }
-        Ok(output)
+        let output = self.structural(output)?;
+        let never = self.sema.tys.never;
+        if output == never {
+            return Ok(output);
+        }
+        let mut join = Join::new(self.arm_target(exp)?.1);
+        self.join(&mut join, output)?;
+        self.join(&mut join, never)?;
+        self.joined(join, false)
     }
 
     /// What `?` and `do yeet` leave: the innermost `try` block or the function.

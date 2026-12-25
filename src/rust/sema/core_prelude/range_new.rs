@@ -91,6 +91,7 @@ mod __range {
         }
 
         #[inline]
+        #[unstable(feature = "bound_as_ref")]
         pub const fn as_mut(&mut self) -> Bound<&mut T> {
             match self {
                 Included(x) => Included(x),
@@ -110,6 +111,7 @@ mod __range {
     }
 
     impl<T: Copy> Bound<&T> {
+        #[unstable(feature = "bound_copied")]
         pub const fn copied(self) -> Bound<T> {
             match self {
                 Included(x) => Included(*x),
@@ -146,6 +148,7 @@ mod __range {
             })
         }
 
+        #[unstable(feature = "range_bounds_is_empty")]
         fn is_empty(&self) -> bool
         where
             T: PartialOrd,
@@ -927,12 +930,14 @@ pub mod range {
     }
 
     impl<A> RangeIter<A> {
+        #[unstable(feature = "new_range_remainder")]
         pub fn remainder(self) -> Range<A> {
             self.0.into()
         }
     }
 
     impl<A: Step> RangeInclusiveIter<A> {
+        #[unstable(feature = "new_range_remainder")]
         pub fn remainder(self) -> Option<RangeInclusive<A>> {
             (!self.0.is_empty()).then(|| self.0.into())
         }
@@ -971,6 +976,7 @@ pub mod range {
     }
 
     impl<A: Step> RangeFromIter<A> {
+        #[unstable(feature = "new_range_remainder")]
         pub fn remainder(self) -> RangeFrom<A> {
             let steps = usize::from(self.exhausted);
             RangeFrom {

@@ -264,4 +264,4 @@ macro_rules! topics {
 }
 
 topics!(auto_traits bounds constants crates declarations drops expressions inference library
-    macros moves names opaque_types patterns trait_objects);
+    macros moves names opaque_types patterns threads trait_objects);

@@ -354,6 +354,7 @@ macro_rules! impl_uint_ext {
             pub const fn checked_next_power_of_two(self) -> crate::option::Option<$t> {
                 self.__below_next_power_of_two().checked_add(1)
             }
+            #[unstable(feature = "wrapping_next_power_of_two")]
             pub const fn wrapping_next_power_of_two(self) -> $t {
                 self.__below_next_power_of_two().wrapping_add(1)
             }
@@ -438,6 +439,7 @@ macro_rules! impl_uint_ext {
             pub const fn isolate_highest_one(self) -> $t {
                 self & (((1 as $t) << (($bits as u32) - 1)).wrapping_shr(self.leading_zeros()))
             }
+            #[unstable(feature = "uint_carryless_mul")]
             pub const fn carryless_mul(self, rhs: $t) -> $t {
                 let mut acc: $t = 0;
                 let mut i: u32 = 0;

@@ -528,6 +528,7 @@ pub mod ops {
     }
     impl<T> ControlFlow<T, T> {
         #[inline]
+        #[unstable(feature = "control_flow_into_value")]
         pub const fn into_value(self) -> T {
             match self {
                 ControlFlow::Continue(x) | ControlFlow::Break(x) => x,
@@ -552,6 +553,7 @@ pub mod ops {
     }
 
     pub trait FromResidual<R = <Self as Try>::Residual> {
+        #[unstable(feature = "try_trait_v2")]
         fn from_residual(residual: R) -> Self;
     }
 
@@ -565,24 +567,28 @@ pub mod ops {
     #[diagnostic::on_unimplemented(message = "expected `{this:resolved}` signature, found `{Self}`")]
     pub trait FnOnce<Args> {
         type Output;
+        #[unstable(feature = "fn_traits")]
         extern "rust-call" fn call_once(self, args: Args) -> Self::Output;
     }
 
     #[cfg(badc_next)]
     #[diagnostic::on_unimplemented(message = "expected `{this:resolved}` signature, found `{Self}`")]
     pub trait FnMut<Args>: FnOnce<Args> {
+        #[unstable(feature = "fn_traits")]
         extern "rust-call" fn call_mut(&mut self, args: Args) -> Self::Output;
     }
 
     #[cfg(badc_next)]
     #[diagnostic::on_unimplemented(message = "expected `{this:resolved}` signature, found `{Self}`")]
     pub trait Fn<Args>: FnMut<Args> {
+        #[unstable(feature = "fn_traits")]
         extern "rust-call" fn call(&self, args: Args) -> Self::Output;
     }
 
     /// Holds for function pointer types only. The compiler decides it.
     pub trait FnPtr: crate::marker::Copy {
         #[inline]
+        #[unstable(feature = "fn_static")]
         fn addr(self) -> usize {
             unsafe { crate::mem::transmute_copy::<Self, usize>(&self) }
         }
@@ -591,7 +597,9 @@ pub mod ops {
     pub trait Try: FromResidual {
         type Output;
         type Residual;
+        #[unstable(feature = "try_trait_v2")]
         fn from_output(output: Self::Output) -> Self;
+        #[unstable(feature = "try_trait_v2")]
         fn branch(self) -> ControlFlow<Self::Residual, Self::Output>;
     }
 
@@ -1321,6 +1329,7 @@ pub mod num {
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct TryFromIntError(pub(crate) IntErrorKind);
     impl TryFromIntError {
+        #[unstable(feature = "try_from_int_error_kind")]
         pub const fn kind(&self) -> &IntErrorKind { &self.0 }
         pub(crate) const fn __out_of_range(negative: bool) -> TryFromIntError {
             TryFromIntError(if negative { IntErrorKind::NegOverflow } else { IntErrorKind::PosOverflow })
@@ -1576,287 +1585,10 @@ pub mod num {
     }
     }
 
-    #[doc(hidden)]
-    pub trait ZeroablePrimitive: crate::marker::Copy {
-        fn __is_zero(self) -> bool;
-    }
-    macro_rules! __impl_zeroable_prim {
-        ($($t:ty),* $(,)?) => {$(
-            impl ZeroablePrimitive for $t {
-                #[inline]
-                fn __is_zero(self) -> bool { self == 0 }
-            }
-        )*};
-    }
-    __impl_zeroable_prim!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
-    impl ZeroablePrimitive for char {
-        #[inline]
-        fn __is_zero(self) -> bool { (self as u32) == 0 }
-    }
-
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    #[repr(transparent)]
-    #[rustc_layout_scalar_valid_range_start(1)]
-    pub struct NonZero<T>(T);
-    impl<T: ZeroablePrimitive> NonZero<T> {
-        #[inline]
-        pub const fn new(n: T) -> crate::option::Option<NonZero<T>> {
-            if n.__is_zero() {
-                crate::option::Option::None
-            } else {
-                crate::option::Option::Some(NonZero(n))
-            }
-        }
-        #[inline]
-        pub const unsafe fn new_unchecked(n: T) -> NonZero<T> {
-            NonZero(n)
-        }
-        #[inline]
-        pub const fn get(self) -> T {
-            self.0
-        }
-    }
-    impl<T: crate::fmt::Display> crate::fmt::Display for NonZero<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Display::fmt(&self.0, f)
-        }
-    }
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(&self.0, f)
-        }
-    }
-    impl<T: crate::fmt::Binary> crate::fmt::Binary for NonZero<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Binary::fmt(&self.0, f)
-        }
-    }
-    impl<T: crate::fmt::Octal> crate::fmt::Octal for NonZero<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Octal::fmt(&self.0, f)
-        }
-    }
-    impl<T: crate::fmt::LowerHex> crate::fmt::LowerHex for NonZero<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::LowerHex::fmt(&self.0, f)
-        }
-    }
-    impl<T: crate::fmt::UpperHex> crate::fmt::UpperHex for NonZero<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::UpperHex::fmt(&self.0, f)
-        }
-    }
-    macro_rules! __impl_generic_nonzero_unsigned {
-        ($(($alias:ident, $inner:ty)),* $(,)?) => {$(
-            pub type $alias = NonZero<$inner>;
-            impl NonZero<$inner> {
-                pub const MIN: NonZero<$inner> = NonZero(1);
-                pub const MAX: NonZero<$inner> = NonZero(<$inner>::MAX);
-                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
-                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
-                pub const fn count_ones(self) -> u32 { self.0.count_ones() }
-                pub const fn ilog2(self) -> u32 { self.0.ilog2() }
-                pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
-                pub const fn checked_add(self, other: $inner) -> crate::option::Option<NonZero<$inner>> {
-                    match self.0.checked_add(other) {
-                        crate::option::Option::Some(v) => crate::option::Option::Some(NonZero(v)),
-                        crate::option::Option::None => crate::option::Option::None,
-                    }
-                }
-                pub const fn saturating_add(self, other: $inner) -> NonZero<$inner> {
-                    NonZero(self.0.saturating_add(other))
-                }
-                pub const fn checked_mul(self, other: NonZero<$inner>) -> crate::option::Option<NonZero<$inner>> {
-                    match self.0.checked_mul(other.0) {
-                        crate::option::Option::Some(v) => crate::option::Option::Some(NonZero(v)),
-                        crate::option::Option::None => crate::option::Option::None,
-                    }
-                }
-                pub const fn saturating_mul(self, other: NonZero<$inner>) -> NonZero<$inner> {
-                    NonZero(self.0.saturating_mul(other.0))
-                }
-                pub const fn checked_pow(self, other: u32) -> crate::option::Option<NonZero<$inner>> {
-                    match self.0.checked_pow(other) {
-                        crate::option::Option::Some(v) => crate::option::Option::Some(NonZero(v)),
-                        crate::option::Option::None => crate::option::Option::None,
-                    }
-                }
-                pub const fn saturating_pow(self, other: u32) -> NonZero<$inner> {
-                    NonZero(self.0.saturating_pow(other))
-                }
-            }
-            impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
-                type Error = TryFromIntError;
-                fn try_from(value: $inner) -> Result<NonZero<$inner>, TryFromIntError> {
-                    if value == 0 { Result::Err(TryFromIntError(IntErrorKind::Zero)) } else { Result::Ok(NonZero(value)) }
-                }
-            }
-            impl crate::convert::From<NonZero<$inner>> for $inner {
-                fn from(value: NonZero<$inner>) -> $inner { value.0 }
-            }
-            impl crate::str::FromStr for NonZero<$inner> {
-                type Err = ParseIntError;
-                fn from_str(s: &str) -> Result<NonZero<$inner>, ParseIntError> {
-                    match <$inner as crate::str::FromStr>::from_str(s) {
-                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
-                        Result::Ok(v) => Result::Ok(NonZero(v)),
-                        Result::Err(e) => Result::Err(e),
-                    }
-                }
-            }
-            impl crate::ops::Div<NonZero<$inner>> for $inner {
-                type Output = $inner;
-                fn div(self, other: NonZero<$inner>) -> $inner { self / other.0 }
-            }
-            impl crate::ops::Rem<NonZero<$inner>> for $inner {
-                type Output = $inner;
-                fn rem(self, other: NonZero<$inner>) -> $inner { self % other.0 }
-            }
-            impl crate::ops::BitOr<$inner> for NonZero<$inner> {
-                type Output = NonZero<$inner>;
-                #[inline]
-                fn bitor(self, rhs: $inner) -> NonZero<$inner> {
-                    NonZero(self.0 | rhs)
-                }
-            }
-            impl crate::ops::BitOr<NonZero<$inner>> for $inner {
-                type Output = NonZero<$inner>;
-                #[inline]
-                fn bitor(self, rhs: NonZero<$inner>) -> NonZero<$inner> {
-                    NonZero(self | rhs.0)
-                }
-            }
-            impl crate::ops::BitOr<NonZero<$inner>> for NonZero<$inner> {
-                type Output = NonZero<$inner>;
-                #[inline]
-                fn bitor(self, rhs: NonZero<$inner>) -> NonZero<$inner> {
-                    NonZero(self.0 | rhs.0)
-                }
-            }
-            impl crate::ops::BitOrAssign<$inner> for NonZero<$inner> {
-                #[inline]
-                fn bitor_assign(&mut self, rhs: $inner) {
-                    self.0 |= rhs;
-                }
-            }
-            impl crate::ops::BitOrAssign<NonZero<$inner>> for NonZero<$inner> {
-                #[inline]
-                fn bitor_assign(&mut self, rhs: NonZero<$inner>) {
-                    self.0 |= rhs.0;
-                }
-            }
-        )*};
-    }
-    __impl_generic_nonzero_unsigned!(
-        (NonZeroU8, u8),
-        (NonZeroU16, u16),
-        (NonZeroU32, u32),
-        (NonZeroU64, u64),
-        (NonZeroU128, u128),
-        (NonZeroUsize, usize),
-    );
-    macro_rules! __impl_generic_nonzero_signed {
-        ($(($alias:ident, $inner:ty)),* $(,)?) => {$(
-            pub type $alias = NonZero<$inner>;
-            impl NonZero<$inner> {
-                pub const MIN: NonZero<$inner> = NonZero(<$inner>::MIN);
-                pub const MAX: NonZero<$inner> = NonZero(<$inner>::MAX);
-                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
-                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
-            }
-            impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
-                type Error = TryFromIntError;
-                fn try_from(value: $inner) -> Result<NonZero<$inner>, TryFromIntError> {
-                    if value == 0 { Result::Err(TryFromIntError(IntErrorKind::Zero)) } else { Result::Ok(NonZero(value)) }
-                }
-            }
-            impl crate::convert::From<NonZero<$inner>> for $inner {
-                fn from(value: NonZero<$inner>) -> $inner { value.0 }
-            }
-            impl crate::str::FromStr for NonZero<$inner> {
-                type Err = ParseIntError;
-                fn from_str(s: &str) -> Result<NonZero<$inner>, ParseIntError> {
-                    match <$inner as crate::str::FromStr>::from_str(s) {
-                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
-                        Result::Ok(v) => Result::Ok(NonZero(v)),
-                        Result::Err(e) => Result::Err(e),
-                    }
-                }
-            }
-        )*};
-    }
-    __impl_generic_nonzero_signed!(
-        (NonZeroI8, i8),
-        (NonZeroI16, i16),
-        (NonZeroI32, i32),
-        (NonZeroI64, i64),
-        (NonZeroI128, i128),
-        (NonZeroIsize, isize),
-    );
-    macro_rules! __impl_nonzero_from {
-        ($(($src:ident, $dst:ident, $dty:ty)),* $(,)?) => {$(
-            impl crate::convert::From<$src> for $dst {
-                #[inline]
-                fn from(v: $src) -> $dst {
-                    unsafe { $dst::new_unchecked(v.get() as $dty) }
-                }
-            }
-        )*};
-    }
-    __impl_nonzero_from!(
-        (NonZeroU8, NonZeroU16, u16),
-        (NonZeroU8, NonZeroU32, u32),
-        (NonZeroU8, NonZeroU64, u64),
-        (NonZeroU8, NonZeroU128, u128),
-        (NonZeroU8, NonZeroUsize, usize),
-        (NonZeroU16, NonZeroU32, u32),
-        (NonZeroU16, NonZeroU64, u64),
-        (NonZeroU16, NonZeroU128, u128),
-        (NonZeroU16, NonZeroUsize, usize),
-        (NonZeroU32, NonZeroU64, u64),
-        (NonZeroU32, NonZeroU128, u128),
-        (NonZeroU64, NonZeroU128, u128),
-        (NonZeroI8, NonZeroI16, i16),
-        (NonZeroI8, NonZeroI32, i32),
-        (NonZeroI8, NonZeroI64, i64),
-        (NonZeroI8, NonZeroI128, i128),
-        (NonZeroI8, NonZeroIsize, isize),
-        (NonZeroI16, NonZeroI32, i32),
-        (NonZeroI16, NonZeroI64, i64),
-        (NonZeroI16, NonZeroI128, i128),
-        (NonZeroI16, NonZeroIsize, isize),
-        (NonZeroI32, NonZeroI64, i64),
-        (NonZeroI32, NonZeroI128, i128),
-        (NonZeroI64, NonZeroI128, i128),
-    );
-    /// `TryFrom` for each pair of non-zero integer types without `From`.
-    macro_rules! __nonzero_try_from {
-        ($($src:ident: $($dst:ident)*;)*) => { $($(
-            impl crate::convert::TryFrom<$src> for $dst {
-                type Error = TryFromIntError;
-                fn try_from(value: $src) -> Result<$dst, TryFromIntError> {
-                    match crate::convert::TryFrom::try_from(value.get()) {
-                        Ok(value) => Ok(unsafe { $dst::new_unchecked(value) }),
-                        Err(e) => Err(e),
-                    }
-                }
-            }
-        )*)* };
-    }
-    __nonzero_try_from! {
-        NonZeroI8: NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
-        NonZeroI16: NonZeroI8 NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
-        NonZeroI32: NonZeroI8 NonZeroI16 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
-        NonZeroI64: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
-        NonZeroI128: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
-        NonZeroIsize: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
-        NonZeroU8: NonZeroI8;
-        NonZeroU16: NonZeroI8 NonZeroI16 NonZeroIsize NonZeroU8;
-        NonZeroU32: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroUsize;
-        NonZeroU64: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroUsize;
-        NonZeroU128: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroUsize;
-        NonZeroUsize: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128;
-    }
+    #[cfg(badc_next)]
+    pub use crate::__nonzero::*;
+    #[cfg(not(badc_next))]
+    pub use crate::__old_nonzero::*;
 
     #[cfg(not(badc_next))]
     pub fn __parse_u64_radix(src: &str, radix: u32, max_val: u64) -> Result<u64, ParseIntError> {
@@ -2388,4 +2120,291 @@ impl f64 {
         f64::from_bits(next_bits)
     }
 }
+}
+
+#[cfg(not(badc_next))]
+pub mod __old_nonzero {
+    use crate::num::{IntErrorKind, ParseIntError, TryFromIntError};
+    use crate::result::Result;
+    #[doc(hidden)]
+    pub trait ZeroablePrimitive: crate::marker::Copy {
+        fn __is_zero(self) -> bool;
+    }
+    macro_rules! __impl_zeroable_prim {
+        ($($t:ty),* $(,)?) => {$(
+            impl ZeroablePrimitive for $t {
+                #[inline]
+                fn __is_zero(self) -> bool { self == 0 }
+            }
+        )*};
+    }
+    __impl_zeroable_prim!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+    impl ZeroablePrimitive for char {
+        #[inline]
+        fn __is_zero(self) -> bool { (self as u32) == 0 }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[repr(transparent)]
+    #[rustc_layout_scalar_valid_range_start(1)]
+    pub struct NonZero<T>(T);
+    impl<T: ZeroablePrimitive> NonZero<T> {
+        #[inline]
+        pub const fn new(n: T) -> crate::option::Option<NonZero<T>> {
+            if n.__is_zero() {
+                crate::option::Option::None
+            } else {
+                crate::option::Option::Some(NonZero(n))
+            }
+        }
+        #[inline]
+        pub const unsafe fn new_unchecked(n: T) -> NonZero<T> {
+            NonZero(n)
+        }
+        #[inline]
+        pub const fn get(self) -> T {
+            self.0
+        }
+    }
+    impl<T: crate::fmt::Display> crate::fmt::Display for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Display::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::Binary> crate::fmt::Binary for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Binary::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::Octal> crate::fmt::Octal for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Octal::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::LowerHex> crate::fmt::LowerHex for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::LowerHex::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::UpperHex> crate::fmt::UpperHex for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::UpperHex::fmt(&self.0, f)
+        }
+    }
+    macro_rules! __impl_generic_nonzero_unsigned {
+        ($(($alias:ident, $inner:ty)),* $(,)?) => {$(
+            pub type $alias = NonZero<$inner>;
+            impl NonZero<$inner> {
+                pub const MIN: NonZero<$inner> = NonZero(1);
+                pub const MAX: NonZero<$inner> = NonZero(<$inner>::MAX);
+                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
+                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
+                pub const fn count_ones(self) -> u32 { self.0.count_ones() }
+                pub const fn ilog2(self) -> u32 { self.0.ilog2() }
+                pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
+                pub const fn checked_add(self, other: $inner) -> crate::option::Option<NonZero<$inner>> {
+                    match self.0.checked_add(other) {
+                        crate::option::Option::Some(v) => crate::option::Option::Some(NonZero(v)),
+                        crate::option::Option::None => crate::option::Option::None,
+                    }
+                }
+                pub const fn saturating_add(self, other: $inner) -> NonZero<$inner> {
+                    NonZero(self.0.saturating_add(other))
+                }
+                pub const fn checked_mul(self, other: NonZero<$inner>) -> crate::option::Option<NonZero<$inner>> {
+                    match self.0.checked_mul(other.0) {
+                        crate::option::Option::Some(v) => crate::option::Option::Some(NonZero(v)),
+                        crate::option::Option::None => crate::option::Option::None,
+                    }
+                }
+                pub const fn saturating_mul(self, other: NonZero<$inner>) -> NonZero<$inner> {
+                    NonZero(self.0.saturating_mul(other.0))
+                }
+                pub const fn checked_pow(self, other: u32) -> crate::option::Option<NonZero<$inner>> {
+                    match self.0.checked_pow(other) {
+                        crate::option::Option::Some(v) => crate::option::Option::Some(NonZero(v)),
+                        crate::option::Option::None => crate::option::Option::None,
+                    }
+                }
+                pub const fn saturating_pow(self, other: u32) -> NonZero<$inner> {
+                    NonZero(self.0.saturating_pow(other))
+                }
+            }
+            impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
+                type Error = TryFromIntError;
+                fn try_from(value: $inner) -> Result<NonZero<$inner>, TryFromIntError> {
+                    if value == 0 { Result::Err(TryFromIntError(IntErrorKind::Zero)) } else { Result::Ok(NonZero(value)) }
+                }
+            }
+            impl crate::convert::From<NonZero<$inner>> for $inner {
+                fn from(value: NonZero<$inner>) -> $inner { value.0 }
+            }
+            impl crate::str::FromStr for NonZero<$inner> {
+                type Err = ParseIntError;
+                fn from_str(s: &str) -> Result<NonZero<$inner>, ParseIntError> {
+                    match <$inner as crate::str::FromStr>::from_str(s) {
+                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
+                        Result::Ok(v) => Result::Ok(NonZero(v)),
+                        Result::Err(e) => Result::Err(e),
+                    }
+                }
+            }
+            impl crate::ops::Div<NonZero<$inner>> for $inner {
+                type Output = $inner;
+                fn div(self, other: NonZero<$inner>) -> $inner { self / other.0 }
+            }
+            impl crate::ops::Rem<NonZero<$inner>> for $inner {
+                type Output = $inner;
+                fn rem(self, other: NonZero<$inner>) -> $inner { self % other.0 }
+            }
+            impl crate::ops::BitOr<$inner> for NonZero<$inner> {
+                type Output = NonZero<$inner>;
+                #[inline]
+                fn bitor(self, rhs: $inner) -> NonZero<$inner> {
+                    NonZero(self.0 | rhs)
+                }
+            }
+            impl crate::ops::BitOr<NonZero<$inner>> for $inner {
+                type Output = NonZero<$inner>;
+                #[inline]
+                fn bitor(self, rhs: NonZero<$inner>) -> NonZero<$inner> {
+                    NonZero(self | rhs.0)
+                }
+            }
+            impl crate::ops::BitOr<NonZero<$inner>> for NonZero<$inner> {
+                type Output = NonZero<$inner>;
+                #[inline]
+                fn bitor(self, rhs: NonZero<$inner>) -> NonZero<$inner> {
+                    NonZero(self.0 | rhs.0)
+                }
+            }
+            impl crate::ops::BitOrAssign<$inner> for NonZero<$inner> {
+                #[inline]
+                fn bitor_assign(&mut self, rhs: $inner) {
+                    self.0 |= rhs;
+                }
+            }
+            impl crate::ops::BitOrAssign<NonZero<$inner>> for NonZero<$inner> {
+                #[inline]
+                fn bitor_assign(&mut self, rhs: NonZero<$inner>) {
+                    self.0 |= rhs.0;
+                }
+            }
+        )*};
+    }
+    __impl_generic_nonzero_unsigned!(
+        (NonZeroU8, u8),
+        (NonZeroU16, u16),
+        (NonZeroU32, u32),
+        (NonZeroU64, u64),
+        (NonZeroU128, u128),
+        (NonZeroUsize, usize),
+    );
+    macro_rules! __impl_generic_nonzero_signed {
+        ($(($alias:ident, $inner:ty)),* $(,)?) => {$(
+            pub type $alias = NonZero<$inner>;
+            impl NonZero<$inner> {
+                pub const MIN: NonZero<$inner> = NonZero(<$inner>::MIN);
+                pub const MAX: NonZero<$inner> = NonZero(<$inner>::MAX);
+                pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
+                pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
+            }
+            impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
+                type Error = TryFromIntError;
+                fn try_from(value: $inner) -> Result<NonZero<$inner>, TryFromIntError> {
+                    if value == 0 { Result::Err(TryFromIntError(IntErrorKind::Zero)) } else { Result::Ok(NonZero(value)) }
+                }
+            }
+            impl crate::convert::From<NonZero<$inner>> for $inner {
+                fn from(value: NonZero<$inner>) -> $inner { value.0 }
+            }
+            impl crate::str::FromStr for NonZero<$inner> {
+                type Err = ParseIntError;
+                fn from_str(s: &str) -> Result<NonZero<$inner>, ParseIntError> {
+                    match <$inner as crate::str::FromStr>::from_str(s) {
+                        Result::Ok(0) => Result::Err(ParseIntError { kind: IntErrorKind::Zero }),
+                        Result::Ok(v) => Result::Ok(NonZero(v)),
+                        Result::Err(e) => Result::Err(e),
+                    }
+                }
+            }
+        )*};
+    }
+    __impl_generic_nonzero_signed!(
+        (NonZeroI8, i8),
+        (NonZeroI16, i16),
+        (NonZeroI32, i32),
+        (NonZeroI64, i64),
+        (NonZeroI128, i128),
+        (NonZeroIsize, isize),
+    );
+    macro_rules! __impl_nonzero_from {
+        ($(($src:ident, $dst:ident, $dty:ty)),* $(,)?) => {$(
+            impl crate::convert::From<$src> for $dst {
+                #[inline]
+                fn from(v: $src) -> $dst {
+                    unsafe { $dst::new_unchecked(v.get() as $dty) }
+                }
+            }
+        )*};
+    }
+    __impl_nonzero_from!(
+        (NonZeroU8, NonZeroU16, u16),
+        (NonZeroU8, NonZeroU32, u32),
+        (NonZeroU8, NonZeroU64, u64),
+        (NonZeroU8, NonZeroU128, u128),
+        (NonZeroU8, NonZeroUsize, usize),
+        (NonZeroU16, NonZeroU32, u32),
+        (NonZeroU16, NonZeroU64, u64),
+        (NonZeroU16, NonZeroU128, u128),
+        (NonZeroU16, NonZeroUsize, usize),
+        (NonZeroU32, NonZeroU64, u64),
+        (NonZeroU32, NonZeroU128, u128),
+        (NonZeroU64, NonZeroU128, u128),
+        (NonZeroI8, NonZeroI16, i16),
+        (NonZeroI8, NonZeroI32, i32),
+        (NonZeroI8, NonZeroI64, i64),
+        (NonZeroI8, NonZeroI128, i128),
+        (NonZeroI8, NonZeroIsize, isize),
+        (NonZeroI16, NonZeroI32, i32),
+        (NonZeroI16, NonZeroI64, i64),
+        (NonZeroI16, NonZeroI128, i128),
+        (NonZeroI16, NonZeroIsize, isize),
+        (NonZeroI32, NonZeroI64, i64),
+        (NonZeroI32, NonZeroI128, i128),
+        (NonZeroI64, NonZeroI128, i128),
+    );
+    /// `TryFrom` for each pair of non-zero integer types without `From`.
+    macro_rules! __nonzero_try_from {
+        ($($src:ident: $($dst:ident)*;)*) => { $($(
+            impl crate::convert::TryFrom<$src> for $dst {
+                type Error = TryFromIntError;
+                fn try_from(value: $src) -> Result<$dst, TryFromIntError> {
+                    match crate::convert::TryFrom::try_from(value.get()) {
+                        Ok(value) => Ok(unsafe { $dst::new_unchecked(value) }),
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+        )*)* };
+    }
+    __nonzero_try_from! {
+        NonZeroI8: NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroI16: NonZeroI8 NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroI32: NonZeroI8 NonZeroI16 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroI64: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroI128: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroIsize: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroU8: NonZeroI8;
+        NonZeroU16: NonZeroI8 NonZeroI16 NonZeroIsize NonZeroU8;
+        NonZeroU32: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroUsize;
+        NonZeroU64: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroUsize;
+        NonZeroU128: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroUsize;
+        NonZeroUsize: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128;
+    }
 }

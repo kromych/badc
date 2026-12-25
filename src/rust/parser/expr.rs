@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use super::Parser;
 use super::expand::{CallSite, Invoked};
+use super::item::{self, move_param};
 use super::old_checker;
 use super::path::PathStyle;
 use super::scan::scan_items;
@@ -1025,12 +1026,18 @@ impl<'a> Parser<'a> {
             if let ExprKind::Closure {
                 attrs,
                 is_move: cl_move,
-                params,
+                mut params,
                 ret,
                 body,
             } = cl.kind
             {
                 let bspan = body.span;
+                let mut moved = Vec::new();
+                if crate::rust::next() {
+                    for (i, p) in params.iter_mut().enumerate() {
+                        move_param(i, &mut p.pat, p.span, &mut moved);
+                    }
+                }
                 let async_body = match body.kind {
                     ExprKind::Block { block, .. } => *block,
                     _ => Block {
@@ -1044,7 +1051,7 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Async(Box::new(AsyncExpr {
                         is_move: cl_move,
                         ret,
-                        body: async_body,
+                        body: item::async_body(moved, async_body),
                         capture_all_locals: true,
                     })),
                     span: bspan,

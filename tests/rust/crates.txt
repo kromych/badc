@@ -40,3 +40,45 @@ pub fn make() -> Option<other::Le> { None }
 fn main() { let n: u16 = 5; println!("{} {}", tools::make().is_none(), n == 5u8.into()); }
 -- error
 * type annotations needed
+== the constructor of a non-exhaustive tuple struct belongs to its crate
+-- crate shapes
+#[non_exhaustive]
+pub struct Open(pub u8);
+pub fn open() -> Open { Open(1) }
+-- program
+use shapes::*;
+fn main() {
+    let Open(x, ..) = open();
+    let y = Open(x);
+}
+-- error
+3:9 cannot match against a tuple struct which contains private fields
+== a non-exhaustive unit struct cannot be made in other crates
+-- crate shapes
+#[non_exhaustive]
+pub struct Unit;
+-- program
+fn main() {
+    let u = shapes::Unit;
+}
+-- error
+2:21 unit struct `Unit` is private
+== non-exhaustive structs in patterns of other crates
+-- crate shapes
+#[non_exhaustive]
+#[derive(Debug)]
+pub struct Unit;
+#[non_exhaustive]
+#[derive(Debug)]
+pub struct Pair(pub u8, pub u8);
+pub fn make() -> (Unit, Pair) { (Unit, Pair(1, 2)) }
+-- program
+use shapes::*;
+fn main() {
+    let (u, p) = make();
+    let Unit { .. } = u;
+    let Pair { 0: a, 1: b, .. } = p;
+    println!("{u:?} {p:?} {a} {b}");
+}
+-- prints
+Unit Pair(1, 2) 1 2

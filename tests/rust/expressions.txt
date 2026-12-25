@@ -92,3 +92,109 @@ fn f(x: bool) -> Code { if x { return Code::Bad as _; } Code::Ok as Code }
 fn main() { println!("{:?} {:?} {} {}", f(true), f(false), Code::Bad as i32, Code::Bad as u8); }
 -- prints
 Bad Ok -2 254
+== async closures own their parameters
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            return value;
+        }
+    }
+}
+struct Yield(bool);
+impl Future for Yield {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        match std::mem::replace(&mut self.0, true) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    }
+}
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+async fn once<F: AsyncFnOnce(D, u32) -> u32>(f: F) -> u32 {
+    f(D("argument"), 5).await
+}
+async fn twice(mut f: impl AsyncFnMut(u32) -> u32) -> u32 {
+    f(1).await + f(2).await
+}
+async fn shared<F>(f: F) -> usize
+where
+    F: AsyncFn(&str) -> usize,
+{
+    f("a").await + f("bcd").await
+}
+
+struct Task {
+    result: Option<u32>,
+    log: Vec<u32>,
+}
+impl Task {
+    fn start(&mut self, given: String) {
+        let first = self.log.len();
+        self.result = Some(run(once(async move |this, n| {
+            Yield(false).await;
+            println!("{} {given}", this.0);
+            n + first as u32
+        })));
+        self.log.push(7);
+    }
+}
+
+fn main() {
+    let mut task = Task { result: None, log: vec![1, 2] };
+    task.start(String::from("given"));
+    println!("{:?} {:?}", task.result, task.log);
+    println!("{}", run(once(async |_, n| n * 2)));
+    println!("{}", run(once(async |unused: D, _| 1)));
+    println!("{}", run(once(async |D(name), n: u32| n + name.len() as u32)));
+    let mut sum = 10;
+    println!("{}", run(twice(async |n| {
+        sum += n;
+        Yield(false).await;
+        sum
+    })));
+    println!("{sum}");
+    let words = vec![String::from("x")];
+    println!("{}", run(shared(async |s| {
+        Yield(false).await;
+        s.len() + words.len()
+    })));
+    let f = async |a: u8, b: u8| a + b;
+    println!("{} {}", run(f(1, 2)), run(f(3, 4)));
+    let d = D("captured");
+    let f = async move |x: D| {
+        Yield(false).await;
+        println!("never {} {}", d.0, x.0);
+    };
+    let unfinished = f(D("not polled"));
+    println!("made");
+    drop(unfinished);
+}
+-- prints
+argument given
+drop argument
+Some(7) [1, 2, 7]
+drop argument
+10
+drop argument
+1
+drop argument
+13
+24
+13
+6
+3 7
+made
+drop not polled
+drop captured

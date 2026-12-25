@@ -2775,6 +2775,7 @@ impl<'a> BodyChecker<'a> {
                 }),
                 body: Some(alloc::rc::Rc::new(clone_body)),
                 span: Span::DUMMY,
+                unstable: None,
             };
             self.sema
                 .trait_impls

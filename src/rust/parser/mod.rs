@@ -39,7 +39,8 @@ use super::diag::{Phase, RustError};
 use super::hygiene::{Contexts, Hygiene, MacroId};
 use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
 use super::macros::{self, FragSpec, MAX_MACRO_DEPTH, MacroDef};
-use super::span::{CrateText, Origin, Source, SourceMap, Span};
+use super::names;
+use super::span::{CrateText, Edition, Origin, Source, SourceMap, Span};
 use super::token::{Delim, Kw, Token, TokenKind};
 
 pub use cfg::CfgContext;
@@ -146,6 +147,7 @@ impl<'a> ParseEnv<'a> {
 
     /// Notes the first name of a path.
     fn note_root(&self, name: &str) {
+        let name = names::crate_key(name).unwrap_or(name);
         let mut roots = self.path_roots.borrow_mut();
         if !roots.contains(name) {
             roots.insert(name.into());
@@ -155,7 +157,9 @@ impl<'a> ParseEnv<'a> {
     /// Notes the first names of the paths that `tree` imports.
     fn note_imports(&self, tree: &UseTree) {
         match tree {
-            UseTree::Path { prefix, rest } if prefix.is_empty() => self.note_imports(rest),
+            UseTree::Path { prefix, rest } if prefix.is_empty() || prefix == names::ROOT => {
+                self.note_imports(rest);
+            }
             UseTree::Path { prefix: name, .. } | UseTree::Name { name, .. } => {
                 self.note_root(name);
             }
@@ -188,6 +192,7 @@ impl<'a> ParseEnv<'a> {
         match parsed {
             Ok((attrs, items)) if errors.is_empty() => {
                 return Ok(Crate {
+                    edition: self.part.edition,
                     attrs,
                     items,
                     path_roots: self.path_roots(),
@@ -454,19 +459,35 @@ impl<'a> Parser<'a> {
         let context = self.bump().context;
         let contexts = self.env.contexts.borrow();
         Some(match contexts.crate_of(context) {
-            Some(name) if self.env.crate_name != Some(name) => {
-                alloc::vec![String::new(), name.into()]
-            }
+            Some(name) if self.env.crate_name != Some(name) => match super::next() {
+                true => alloc::vec![names::crate_root(name)],
+                false => alloc::vec![String::new(), name.into()],
+            },
             _ => alloc::vec!["crate".into()],
+        })
+    }
+
+    /// Whether absolute paths and those of imports at `span` start at the root of the crate.
+    fn starts_at_root(&self, span: Span) -> bool {
+        super::next() && self.env.sources.edition(span) == Edition::E2015
+    }
+
+    /// Takes the `::` of an absolute path and returns the segment that stands for its root.
+    fn eat_path_root(&mut self) -> Option<String> {
+        let span = self.cur().span;
+        self.eat(&TokenKind::ColonColon).then(|| {
+            let root = if self.starts_at_root(span) {
+                names::ROOT
+            } else {
+                ""
+            };
+            String::from(root)
         })
     }
 
     pub(crate) fn parse_simple_path(&mut self) -> Result<(Vec<String>, Span), RustError> {
         let start = self.cur().span;
-        let mut segs = Vec::new();
-        if self.eat(&TokenKind::ColonColon) {
-            segs.push(String::new());
-        }
+        let mut segs = Vec::from_iter(self.eat_path_root());
         let mut end = self.cur().span;
         if let Some(mut root) = self.eat_dollar_crate() {
             segs.append(&mut root);
@@ -479,9 +500,9 @@ impl<'a> Parser<'a> {
             segs.push(seg);
             end = sp;
         }
-        if let [root, _, ..] = &segs[..] {
-            self.env
-                .note_root(if root.is_empty() { &segs[1] } else { root });
+        if let [root, next, ..] = &segs[..] {
+            let has_root = root.is_empty() || root == names::ROOT;
+            self.env.note_root(if has_root { next } else { root });
         }
         Ok((segs, start.merge(end)))
     }

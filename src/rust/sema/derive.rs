@@ -1321,6 +1321,7 @@ impl Sema {
                 ret,
                 body: Some(alloc::rc::Rc::new(body)),
                 span: D,
+                unstable: None,
             };
             let inline = Attr {
                 path: vec![String::from("inline")],

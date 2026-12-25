@@ -34,6 +34,7 @@ pub mod alloc {
         AllocError { layout: Layout, non_exhaustive: () },
     }
     impl TryReserveError {
+        #[unstable(feature = "try_reserve_kind")]
         pub const fn kind(&self) -> TryReserveErrorKind {
             self.kind.clone()
         }
@@ -173,6 +174,7 @@ pub mod alloc {
             let sz = if rem == 0 { self.size_ } else { self.size_ + (self.align_ - rem) };
             Layout { size_: sz, align_: self.align_ }
         }
+        #[unstable(feature = "ptr_alignment_type")]
         pub const fn padding_needed_for(&self, align: usize) -> usize {
             let rem = self.size_ % align;
             if rem == 0 { 0 } else { align - rem }
@@ -566,22 +568,26 @@ pub mod boxed {
             b
         }
 
+        #[unstable(feature = "allocator_ext")]
         pub fn try_new(x: T) -> crate::result::Result<Box<T>, crate::alloc::AllocError> {
             let mut b = Box::<T>::try_new_uninit()?;
             crate::result::Result::Ok(Box::write(b, x))
         }
 
+        #[unstable(feature = "allocator_ext")]
         pub fn try_new_uninit() -> crate::result::Result<Box<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
             let ptr = crate::alloc::__try_allocate(crate::alloc::Layout::new::<T>())?;
             crate::result::Result::Ok(Box { __ptr: ptr as *mut crate::mem::MaybeUninit<T> })
         }
 
+        #[unstable(feature = "allocator_ext")]
         pub fn try_new_zeroed() -> crate::result::Result<Box<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
             let mut b = Box::<T>::try_new_uninit()?;
             unsafe { crate::ptr::write_bytes(b.__ptr, 0, 1) };
             crate::result::Result::Ok(b)
         }
 
+        #[unstable(feature = "box_into_inner")]
         pub fn into_inner(boxed: Box<T>) -> T {
             *boxed
         }
@@ -606,6 +612,7 @@ pub mod boxed {
             b
         }
 
+        #[unstable(feature = "allocator_ext")]
         pub fn try_new_uninit_slice(
             len: usize,
         ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
@@ -616,6 +623,7 @@ pub mod boxed {
             crate::result::Result::Ok(Box { __ptr: crate::ptr::slice_from_raw_parts_mut(data, len) })
         }
 
+        #[unstable(feature = "allocator_ext")]
         pub fn try_new_zeroed_slice(
             len: usize,
         ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
@@ -658,6 +666,7 @@ pub mod boxed {
     }
 
     impl<T: ?Sized + crate::clone::CloneToUninit> Box<T> {
+        #[unstable(feature = "clone_from_ref")]
         pub fn clone_from_ref(value: &T) -> Box<T> {
             unsafe {
                 let data = crate::alloc::__allocate(crate::alloc::Layout::for_value(value));
@@ -697,6 +706,7 @@ pub mod boxed {
 
     #[cfg(badc_next)]
     impl<T> Box<T> {
+        #[unstable(feature = "box_into_boxed_slice")]
         pub fn into_boxed_slice(boxed: Self) -> Box<[T]> {
             unsafe { Box::from_raw(Box::into_raw(boxed) as *mut [T; 1]) }
         }
@@ -727,6 +737,7 @@ pub mod boxed {
             b.__ptr
         }
         #[inline]
+        #[unstable(feature = "box_as_non_null")]
         pub fn as_non_null(b: &mut Self) -> crate::ptr::NonNull<T> {
             unsafe { crate::ptr::NonNull::new_unchecked(b.__ptr) }
         }

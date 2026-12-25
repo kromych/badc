@@ -145,6 +145,7 @@ pub mod panic {
         pub fn location(&self) -> Option<&'static Location<'static>> {
             Some(self.location)
         }
+        #[unstable(feature = "panic_can_unwind")]
         pub fn can_unwind(&self) -> bool {
             self.can_unwind
         }
@@ -342,11 +343,12 @@ mod __std_panicking {
     }
 
     fn default_hook(info: &PanicInfo<'_>) {
-        let thread = thread::current();
-        let name = thread.name().unwrap_or("<unnamed>");
         let id = thread::__os_id();
         let text = info.payload_as_str().unwrap_or("Box<dyn Any>");
-        report(format_args!("\nthread '{name}' ({id}) panicked at {}:\n{text}\n", info.location));
+        thread::__with_name(|name| {
+            let (name, at) = (name.unwrap_or("<unnamed>"), info.location);
+            report(format_args!("\nthread '{name}' ({id}) panicked at {at}:\n{text}\n"));
+        });
     }
 
     /// Where the panics of `core` arrive.

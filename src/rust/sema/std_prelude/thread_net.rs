@@ -1,3 +1,4 @@
+#[cfg(not(badc_next))]
 pub mod thread {
     use crate::option::Option;
     use crate::result::Result as CoreResult;
@@ -745,39 +746,9 @@ pub mod thread {
         cell.borrow().clone()
     }
     pub fn panicking() -> bool {
-        #[cfg(all(badc_next, any(unix, windows)))]
-        return crate::__std_panicking::panicking();
-        #[cfg(not(all(badc_next, any(unix, windows))))]
         false
     }
 
-    /// The number of the current thread in the system.
-    #[cfg(badc_next)]
-    pub(crate) fn __os_id() -> u64 {
-        #[cfg(target_os = "macos")]
-        {
-            unsafe extern "C" {
-                fn pthread_threadid_np(thread: usize, id: *mut u64) -> i32;
-            }
-            let mut id = 0;
-            unsafe { pthread_threadid_np(0, &mut id) };
-            id
-        }
-        #[cfg(target_os = "linux")]
-        {
-            unsafe extern "C" {
-                fn syscall(number: isize, ...) -> isize;
-            }
-            const GETTID: isize = if cfg!(target_arch = "x86_64") { 186 } else { 178 };
-            unsafe { syscall(GETTID) as u64 }
-        }
-        #[cfg(windows)]
-        unsafe {
-            GetCurrentThreadId() as u64
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-        __current_os_tid()
-    }
     pub fn yield_now() {
         #[cfg(target_os = "windows")]
         unsafe { let _ = SwitchToThread(); }
@@ -1225,6 +1196,7 @@ pub mod net {
         pub const fn is_unicast_link_local(&self) -> bool {
             self.octets[0] == 0xfe && (self.octets[1] & 0xc0) == 0x80
         }
+        #[unstable(feature = "ip")]
         pub const fn is_unicast_global(&self) -> bool {
             !self.is_multicast()
                 && !self.is_loopback()

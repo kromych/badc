@@ -64,6 +64,7 @@ pub mod __binary_heap {
             Iter { iter: self.data.iter() }
         }
 
+        #[unstable(feature = "binary_heap_into_iter_sorted")]
         pub fn into_iter_sorted(self) -> IntoIterSorted<T> {
             IntoIterSorted { inner: self }
         }
@@ -105,11 +106,13 @@ pub mod __binary_heap {
         }
 
         /// The caller must keep the order of the heap.
+        #[unstable(feature = "binary_heap_as_mut_slice")]
         pub unsafe fn as_mut_slice(&mut self) -> &mut [T] {
             self.data.as_mut_slice()
         }
 
         /// The caller must pass elements in the order of a heap.
+        #[unstable(feature = "binary_heap_from_raw_vec")]
         pub unsafe fn from_raw_vec(vec: Vec<T>) -> BinaryHeap<T> {
             BinaryHeap { data: vec }
         }
@@ -152,6 +155,7 @@ pub mod __binary_heap {
             Some(item)
         }
 
+        #[unstable(feature = "binary_heap_pop_if")]
         pub fn pop_if(&mut self, predicate: impl FnOnce(&T) -> bool) -> Option<T> {
             match predicate(self.peek()?) {
                 true => self.pop(),
@@ -261,6 +265,7 @@ pub mod __binary_heap {
             self.rebuild_tail(start);
         }
 
+        #[unstable(feature = "binary_heap_drain_sorted")]
         pub fn drain_sorted(&mut self) -> DrainSorted<'_, T> {
             DrainSorted { inner: self }
         }
@@ -300,6 +305,7 @@ pub mod __binary_heap {
 
     impl<'a, T: Ord> PeekMut<'a, T> {
         /// Restores the order. Returns whether that has moved the first element.
+        #[unstable(feature = "binary_heap_peek_mut_refresh")]
         pub fn refresh(&mut self) -> bool {
             let Some(len) = self.len.take() else {
                 return false;
@@ -714,6 +720,7 @@ pub mod __linked_list {
             LinkedList { head: Some(head), tail, len, marker: PhantomData }
         }
 
+        #[unstable(feature = "linked_list_remove")]
         pub fn remove(&mut self, at: usize) -> T {
             assert!(at < self.len, "Cannot remove at an index outside of the list bounds");
             match self.node(at) {
@@ -722,6 +729,7 @@ pub mod __linked_list {
             }
         }
 
+        #[unstable(feature = "linked_list_retain")]
         pub fn retain<F: FnMut(&mut T) -> bool>(&mut self, mut f: F) {
             let mut next = self.head;
             while let Some(node) = next {

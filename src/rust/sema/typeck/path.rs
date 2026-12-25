@@ -223,7 +223,7 @@ impl Checker<'_> {
             self.well_formed(ty)?;
             return Ok((Variant { adt, index }, args));
         }
-        let (found, path) = (self.kind_of_value(&value)?, segs.join("::"));
+        let (found, path) = (self.kind_of_value(&value)?, names::path(segs));
         self.err(alloc::format!(
             "expected tuple struct or tuple variant, found {found} `{path}`"
         ))

@@ -222,22 +222,27 @@ pub mod ptr {
                 NonNull { pointer: ptr::with_exposed_provenance(addr.get()) }
             }
             #[inline]
+            #[unstable(feature = "ptr_as_uninit")]
             pub const unsafe fn as_uninit_ref<'a>(self) -> &'a MaybeUninit<T> {
                 unsafe { &*(self.pointer as *const MaybeUninit<T>) }
             }
             #[inline]
+            #[unstable(feature = "ptr_as_uninit")]
             pub const unsafe fn as_uninit_mut<'a>(self) -> &'a mut MaybeUninit<T> {
                 unsafe { &mut *(self.as_ptr() as *mut MaybeUninit<T>) }
             }
             #[inline]
+            #[unstable(feature = "ptr_cast_array")]
             pub const fn cast_array<const N: usize>(self) -> NonNull<[T; N]> {
                 self.cast()
             }
             #[inline]
+            #[unstable(feature = "cast_maybe_uninit")]
             pub const fn cast_uninit(self) -> NonNull<MaybeUninit<T>> {
                 self.cast()
             }
             #[inline]
+            #[unstable(feature = "ptr_cast_slice")]
             pub const fn cast_slice(self, len: usize) -> NonNull<[T]> {
                 NonNull::slice_from_raw_parts(self, len)
             }
@@ -245,6 +250,7 @@ pub mod ptr {
 
         impl<T> NonNull<MaybeUninit<T>> {
             #[inline]
+            #[unstable(feature = "cast_maybe_uninit")]
             pub const fn cast_init(self) -> NonNull<T> {
                 self.cast()
             }
@@ -300,6 +306,7 @@ pub mod ptr {
                 NonNull { pointer: self.pointer as *const U }
             }
             #[inline]
+            #[unstable(feature = "pointer_try_cast_aligned")]
             pub fn try_cast_aligned<U>(self) -> Option<NonNull<U>> {
                 if self.is_aligned_to(mem::align_of::<U>()) { Some(self.cast()) } else { None }
             }
@@ -473,6 +480,7 @@ pub mod ptr {
             }
             #[inline]
             #[track_caller]
+            #[unstable(feature = "pointer_is_aligned_to")]
             pub fn is_aligned_to(self, align: usize) -> bool {
                 self.pointer.is_aligned_to(align)
             }
@@ -492,23 +500,28 @@ pub mod ptr {
                 self.len() == 0
             }
             #[inline]
+            #[unstable(feature = "slice_ptr_get")]
             pub const fn as_non_null_ptr(self) -> NonNull<T> {
                 self.cast()
             }
             #[inline]
+            #[unstable(feature = "slice_ptr_get")]
             pub const fn as_mut_ptr(self) -> *mut T {
                 self.as_ptr() as *mut T
             }
             #[inline]
+            #[unstable(feature = "ptr_as_uninit")]
             pub const unsafe fn as_uninit_slice<'a>(self) -> &'a [MaybeUninit<T>] {
                 unsafe { slice::from_raw_parts(self.pointer as *const MaybeUninit<T>, self.len()) }
             }
             #[inline]
+            #[unstable(feature = "ptr_as_uninit")]
             pub const unsafe fn as_uninit_slice_mut<'a>(self) -> &'a mut [MaybeUninit<T>] {
                 let data = self.as_ptr() as *mut MaybeUninit<T>;
                 unsafe { slice::from_raw_parts_mut(data, self.len()) }
             }
             #[inline]
+            #[unstable(feature = "slice_ptr_get")]
             pub unsafe fn get_unchecked_mut<I: SliceIndex<[T]>>(
                 self,
                 index: I,

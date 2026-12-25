@@ -84,6 +84,7 @@ pub mod fmt {
     }
 
     impl FormattingOptions {
+        #[unstable(feature = "formatting_options")]
         pub const fn new() -> Self {
             FormattingOptions { flags: ' ' as u32 | NO_ALIGN, width: 0, precision: 0 }
         }
@@ -96,6 +97,7 @@ pub mod fmt {
             self.flags & flag != 0
         }
 
+        #[unstable(feature = "formatting_options")]
         pub const fn sign(&mut self, sign: Option<Sign>) -> &mut Self {
             let bits = match sign {
                 None => 0,
@@ -104,15 +106,19 @@ pub mod fmt {
             };
             self.set(SIGN_PLUS | SIGN_MINUS, bits)
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn sign_aware_zero_pad(&mut self, sign_aware_zero_pad: bool) -> &mut Self {
             self.set(ZERO_PAD, if sign_aware_zero_pad { ZERO_PAD } else { 0 })
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn alternate(&mut self, alternate: bool) -> &mut Self {
             self.set(ALTERNATE, if alternate { ALTERNATE } else { 0 })
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn fill(&mut self, fill: char) -> &mut Self {
             self.set(FILL, fill as u32)
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn align(&mut self, align: Option<Alignment>) -> &mut Self {
             let bits = match align {
                 Some(Alignment::Left) => ALIGN_LEFT,
@@ -122,6 +128,7 @@ pub mod fmt {
             };
             self.set(NO_ALIGN, bits)
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn width(&mut self, width: Option<u16>) -> &mut Self {
             let (flag, value) = match width {
                 Some(width) => (HAS_WIDTH, width),
@@ -130,6 +137,7 @@ pub mod fmt {
             self.width = value;
             self.set(HAS_WIDTH, flag)
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn precision(&mut self, precision: Option<u16>) -> &mut Self {
             let (flag, value) = match precision {
                 Some(precision) => (HAS_PRECISION, precision),
@@ -138,6 +146,7 @@ pub mod fmt {
             self.precision = value;
             self.set(HAS_PRECISION, flag)
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn debug_as_hex(&mut self, debug_as_hex: Option<DebugAsHex>) -> &mut Self {
             let bits = match debug_as_hex {
                 None => 0,
@@ -147,6 +156,7 @@ pub mod fmt {
             self.set(DEBUG_LOWER_HEX | DEBUG_UPPER_HEX, bits)
         }
 
+        #[unstable(feature = "formatting_options")]
         pub const fn get_sign(&self) -> Option<Sign> {
             if self.has(SIGN_PLUS) {
                 Some(Sign::Plus)
@@ -156,16 +166,20 @@ pub mod fmt {
                 None
             }
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn get_sign_aware_zero_pad(&self) -> bool {
             self.has(ZERO_PAD)
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn get_alternate(&self) -> bool {
             self.has(ALTERNATE)
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn get_fill(&self) -> char {
             // SAFETY: the bits come from a character.
             unsafe { char::from_u32_unchecked(self.flags & FILL) }
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn get_align(&self) -> Option<Alignment> {
             match self.flags & NO_ALIGN {
                 ALIGN_LEFT => Some(Alignment::Left),
@@ -174,12 +188,15 @@ pub mod fmt {
                 _ => None,
             }
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn get_width(&self) -> Option<u16> {
             if self.has(HAS_WIDTH) { Some(self.width) } else { None }
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn get_precision(&self) -> Option<u16> {
             if self.has(HAS_PRECISION) { Some(self.precision) } else { None }
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn get_debug_as_hex(&self) -> Option<DebugAsHex> {
             if self.has(DEBUG_LOWER_HEX) {
                 Some(DebugAsHex::Lower)
@@ -189,6 +206,7 @@ pub mod fmt {
                 None
             }
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn create_formatter<'a>(self, write: &'a mut (dyn Write + 'a)) -> Formatter<'a> {
             Formatter { options: self, buf: write }
         }
@@ -319,6 +337,7 @@ pub mod fmt {
             }
         }
         #[inline]
+        #[unstable(feature = "fmt_arguments_from_str")]
         pub const fn from_str(s: &'static str) -> Arguments<'a> {
             let args = crate::ptr::without_provenance(s.len() << 1 | 1);
             Arguments { template: s.as_ptr(), args }
@@ -438,9 +457,11 @@ pub mod fmt {
     }
 
     impl<'a> Formatter<'a> {
+        #[unstable(feature = "formatting_options")]
         pub const fn new(write: &'a mut (dyn Write + 'a), options: FormattingOptions) -> Self {
             Formatter { options, buf: write }
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn with_options<'b>(&'b mut self, options: FormattingOptions) -> Formatter<'b> {
             Formatter { options, buf: self.buf }
         }
@@ -572,9 +593,11 @@ pub mod fmt {
         pub fn sign_aware_zero_pad(&self) -> bool {
             self.options.has(ZERO_PAD)
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn sign(&self) -> Option<Sign> {
             self.options.get_sign()
         }
+        #[unstable(feature = "formatting_options")]
         pub const fn options(&self) -> FormattingOptions {
             self.options
         }
@@ -744,6 +767,7 @@ pub mod fmt {
             });
             self
         }
+        #[unstable(feature = "debug_closure_helpers")]
         pub fn field_with<F>(&mut self, name: &str, value_fmt: F) -> &mut Self
         where
             F: FnOnce(&mut Formatter<'_>) -> Result,
@@ -773,6 +797,7 @@ pub mod fmt {
             self.fields += 1;
             self
         }
+        #[unstable(feature = "debug_closure_helpers")]
         pub fn field_with<F>(&mut self, value_fmt: F) -> &mut Self
         where
             F: FnOnce(&mut Formatter<'_>) -> Result,
@@ -868,6 +893,7 @@ pub mod fmt {
             });
             self
         }
+        #[unstable(feature = "debug_closure_helpers")]
         pub fn key_with<F>(&mut self, key_fmt: F) -> &mut Self
         where
             F: FnOnce(&mut Formatter<'_>) -> Result,
@@ -884,6 +910,7 @@ pub mod fmt {
             self.entries.has_fields = true;
             self
         }
+        #[unstable(feature = "debug_closure_helpers")]
         pub fn value_with<F>(&mut self, value_fmt: F) -> &mut Self
         where
             F: FnOnce(&mut Formatter<'_>) -> Result,

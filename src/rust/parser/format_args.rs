@@ -3,7 +3,7 @@
 
 use alloc::boxed::Box;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -12,6 +12,7 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 use crate::rust::token::{Token, TokenKind};
+use crate::rust::types::IntKind;
 
 // The bits of `core::fmt::FormattingOptions`.
 const SIGN_PLUS: u32 = 1 << 21;
@@ -368,6 +369,23 @@ fn super_let_args(init: Expr) -> Stmt {
     Stmt { kind, span }
 }
 
+/// What `{}` prints for a string or an integer literal, which becomes a part of the text.
+fn literal_text(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Unary {
+            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+            expr,
+        } => literal_text(expr),
+        ExprKind::StrLit(text) => Some(text.clone()),
+        ExprKind::IntLit { value, suffix } => {
+            let (_, max) = suffix.unwrap_or(IntKind::I32).limits();
+            let value = value.get();
+            (value <= max as u128).then(|| value.to_string())
+        }
+        _ => None,
+    }
+}
+
 /// Whether borrowing `e` needs no temporary value with a destructor and runs no code.
 fn is_plain(e: &Expr) -> bool {
     match &e.kind {
@@ -409,6 +427,7 @@ impl<'a> Parser<'a> {
         }
         let mut args = sub.format_arguments()?;
         let explicit = args.len();
+        let literals: Vec<_> = args.iter().map(|a| literal_text(&a.value)).collect();
 
         let (pieces, unnamed) = match FormatString::pieces(&source) {
             Ok(pieces) => pieces,
@@ -474,6 +493,15 @@ impl<'a> Parser<'a> {
             };
             let (width, precision) = (count(p.width)?, count(p.precision)?);
             let arg = find(p.position)?;
+            let is_plain = p.constructor == "new_display" && p.flags == PLAIN;
+            if is_plain
+                && width.is_none()
+                && precision.is_none()
+                && let Some(Some(value)) = literals.get(arg)
+            {
+                text.push_str(value);
+                continue;
+            }
             template.text(&core::mem::take(&mut text));
             template.placeholder(p, arg, width, precision);
         }

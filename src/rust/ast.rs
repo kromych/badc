@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use super::span::Span;
+use super::span::{Edition, Span};
 use super::token::{FloatSuffix, IntSuffix};
 
 /// Heap-boxed vector stored as a single nullable pointer (8 bytes on 64-bit),
@@ -258,6 +258,7 @@ impl PathArgs {
 
 #[derive(Debug, Clone)]
 pub struct Crate {
+    pub edition: Edition,
     pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
     /// The names with which its paths begin, also those that macros make. Those of other crates
@@ -611,6 +612,8 @@ pub struct FnDecl {
     pub is_variadic: bool,
     pub ret: Option<TypeExpr>,
     pub body: Option<alloc::rc::Rc<Block>>,
+    /// The feature that crates other than the library must turn on to use the function.
+    pub unstable: Option<alloc::rc::Rc<str>>,
     pub span: Span,
 }
 
@@ -1382,6 +1385,7 @@ pub struct AsyncExpr {
     pub is_move: bool,
     pub ret: Option<Box<TypeExpr>>,
     pub body: Block,
+    /// It is the body of an `async` function or closure, whose parameters belong to the future.
     pub capture_all_locals: bool,
 }
 

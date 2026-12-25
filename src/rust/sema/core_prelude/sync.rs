@@ -1308,11 +1308,13 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[cfg(not(target_os = "windows"))]
     unsafe extern "C" {
         fn sched_yield() -> i32;
         fn usleep(usec: u32) -> i32;
     }
+    #[cfg(not(badc_next))]
     #[cfg(target_os = "windows")]
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -1320,6 +1322,7 @@ pub mod sync {
         fn Sleep(dwMilliseconds: u32);
     }
 
+    #[cfg(not(badc_next))]
     #[cold]
     #[inline(never)]
     fn __spin_wait(iters: u32) {
@@ -1338,6 +1341,7 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[cold]
     #[inline(never)]
     fn __lock_u32_contended(lock: &atomic::AtomicU32) {
@@ -1363,6 +1367,7 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[inline]
     fn __lock_u32(lock: &atomic::AtomicU32) {
         if lock
@@ -1378,6 +1383,7 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[inline]
     fn __unlock_u32(lock: &atomic::AtomicU32) {
         lock.store(0, atomic::Ordering::Release);
@@ -1438,9 +1444,11 @@ pub mod sync {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> { (**self).source() }
     }
 
+    #[cfg(not(badc_next))]
     pub struct PoisonError<T> {
         guard: T,
     }
+    #[cfg(not(badc_next))]
     impl<T> PoisonError<T> {
         pub fn new(guard: T) -> PoisonError<T> {
             PoisonError { guard }
@@ -1455,21 +1463,25 @@ pub mod sync {
             &mut self.guard
         }
     }
+    #[cfg(not(badc_next))]
     impl<T> crate::fmt::Debug for PoisonError<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Write::write_str(f, "PoisonError { .. }")
         }
     }
+    #[cfg(not(badc_next))]
     impl<T> crate::fmt::Display for PoisonError<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Write::write_str(f, "poisoned lock: another task failed inside")
         }
     }
 
+    #[cfg(not(badc_next))]
     pub enum TryLockError<T> {
         Poisoned(PoisonError<T>),
         WouldBlock,
     }
+    #[cfg(not(badc_next))]
     impl<T> crate::fmt::Debug for TryLockError<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             match self {
@@ -1478,6 +1490,7 @@ pub mod sync {
             }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T> crate::fmt::Display for TryLockError<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             match self {
@@ -1491,19 +1504,24 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub type LockResult<Guard> = crate::result::Result<Guard, PoisonError<Guard>>;
+    #[cfg(not(badc_next))]
     pub type TryLockResult<Guard> = crate::result::Result<Guard, TryLockError<Guard>>;
 
+    #[cfg(not(badc_next))]
     pub struct MutexGuard<T: ?Sized> {
         __lock: *const atomic::AtomicU32,
         __ptr: *mut T,
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> crate::ops::Drop for MutexGuard<T> {
         #[inline]
         fn drop(&mut self) {
             unsafe { __unlock_u32(&*self.__lock); }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> crate::ops::Deref for MutexGuard<T> {
         type Target = T;
         #[inline]
@@ -1511,27 +1529,32 @@ pub mod sync {
             unsafe { &*self.__ptr }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> crate::ops::DerefMut for MutexGuard<T> {
         #[inline]
         fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for MutexGuard<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             unsafe { crate::fmt::Debug::fmt(&*self.__ptr, f) }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized + crate::fmt::Display> crate::fmt::Display for MutexGuard<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             unsafe { crate::fmt::Display::fmt(&*self.__ptr, f) }
         }
     }
 
+    #[cfg(not(badc_next))]
     pub struct Mutex<T: ?Sized> {
         state: atomic::AtomicU32,
         data: crate::cell::UnsafeCell<T>,
     }
+    #[cfg(not(badc_next))]
     impl<T> Mutex<T> {
         #[inline]
         pub const fn new(t: T) -> Mutex<T> {
@@ -1544,6 +1567,7 @@ pub mod sync {
             crate::result::Result::Ok(self.data.into_inner())
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> Mutex<T> {
         #[inline]
         pub fn lock(&self) -> LockResult<MutexGuard<T>> {
@@ -1581,16 +1605,19 @@ pub mod sync {
             crate::result::Result::Ok(self.data.get_mut())
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: crate::default::Default> crate::default::Default for Mutex<T> {
         fn default() -> Mutex<T> {
             Mutex::new(T::default())
         }
     }
+    #[cfg(not(badc_next))]
     impl<T> crate::convert::From<T> for Mutex<T> {
         fn from(t: T) -> Mutex<T> {
             Mutex::new(t)
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for Mutex<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             let mut d = f.debug_struct("Mutex");
@@ -1606,16 +1633,19 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub struct RwLockReadGuard<T: ?Sized> {
         __state: *const atomic::AtomicUsize,
         __ptr: *const T,
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> crate::ops::Drop for RwLockReadGuard<T> {
         #[inline]
         fn drop(&mut self) {
             unsafe { (*self.__state).fetch_sub(1, atomic::Ordering::Release); }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> crate::ops::Deref for RwLockReadGuard<T> {
         type Target = T;
         #[inline]
@@ -1623,22 +1653,26 @@ pub mod sync {
             unsafe { &*self.__ptr }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for RwLockReadGuard<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             unsafe { crate::fmt::Debug::fmt(&*self.__ptr, f) }
         }
     }
 
+    #[cfg(not(badc_next))]
     pub struct RwLockWriteGuard<T: ?Sized> {
         __state: *const atomic::AtomicUsize,
         __ptr: *mut T,
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> crate::ops::Drop for RwLockWriteGuard<T> {
         #[inline]
         fn drop(&mut self) {
             unsafe { (*self.__state).store(0, atomic::Ordering::Release); }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> crate::ops::Deref for RwLockWriteGuard<T> {
         type Target = T;
         #[inline]
@@ -1646,22 +1680,26 @@ pub mod sync {
             unsafe { &*self.__ptr }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> crate::ops::DerefMut for RwLockWriteGuard<T> {
         #[inline]
         fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for RwLockWriteGuard<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             unsafe { crate::fmt::Debug::fmt(&*self.__ptr, f) }
         }
     }
 
+    #[cfg(not(badc_next))]
     pub struct RwLock<T: ?Sized> {
         state: atomic::AtomicUsize,
         data: crate::cell::UnsafeCell<T>,
     }
+    #[cfg(not(badc_next))]
     impl<T> RwLock<T> {
         #[inline]
         pub const fn new(t: T) -> RwLock<T> {
@@ -1674,6 +1712,7 @@ pub mod sync {
             crate::result::Result::Ok(self.data.into_inner())
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> RwLock<T> {
         pub fn read(&self) -> LockResult<RwLockReadGuard<T>> {
             let mut iters: u32 = 0;
@@ -1774,16 +1813,19 @@ pub mod sync {
             crate::result::Result::Ok(self.data.get_mut())
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: crate::default::Default> crate::default::Default for RwLock<T> {
         fn default() -> RwLock<T> {
             RwLock::new(T::default())
         }
     }
+    #[cfg(not(badc_next))]
     impl<T> crate::convert::From<T> for RwLock<T> {
         fn from(t: T) -> RwLock<T> {
             RwLock::new(t)
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized + crate::fmt::Debug> crate::fmt::Debug for RwLock<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             let mut d = f.debug_struct("RwLock");
@@ -1795,9 +1837,11 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub struct Once {
         state: atomic::AtomicU8,
     }
+    #[cfg(not(badc_next))]
     impl Once {
         pub const fn new() -> Once {
             Once {
@@ -1828,12 +1872,15 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub const ONCE_INIT: Once = Once::new();
 
+    #[cfg(not(badc_next))]
     pub struct OnceLock<T> {
         state: atomic::AtomicU8,
         val: crate::cell::UnsafeCell<crate::option::Option<T>>,
     }
+    #[cfg(not(badc_next))]
     impl<T> OnceLock<T> {
         #[inline]
         pub const fn new() -> OnceLock<T> {
@@ -1971,11 +2018,13 @@ pub mod sync {
             self.val.get_mut().take()
         }
     }
+    #[cfg(not(badc_next))]
     const impl<T> crate::default::Default for OnceLock<T> {
         fn default() -> OnceLock<T> {
             OnceLock::new()
         }
     }
+    #[cfg(not(badc_next))]
     impl<T> crate::convert::From<T> for OnceLock<T> {
         #[inline]
         fn from(value: T) -> OnceLock<T> {
@@ -1985,6 +2034,7 @@ pub mod sync {
             }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: crate::clone::Clone> crate::clone::Clone for OnceLock<T> {
         fn clone(&self) -> OnceLock<T> {
             let out = OnceLock::new();
@@ -1994,12 +2044,15 @@ pub mod sync {
             out
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: crate::cmp::PartialEq> crate::cmp::PartialEq for OnceLock<T> {
         fn eq(&self, other: &OnceLock<T>) -> bool {
             self.get() == other.get()
         }
     }
+    #[cfg(not(badc_next))]
     impl<T: crate::cmp::Eq> crate::cmp::Eq for OnceLock<T> {}
+    #[cfg(not(badc_next))]
     impl<T: crate::fmt::Debug> crate::fmt::Debug for OnceLock<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             let mut d = f.debug_tuple("OnceLock");
@@ -2010,11 +2063,13 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub struct LazyLock<T, F = fn() -> T> {
         state: atomic::AtomicU8,
         val: crate::cell::UnsafeCell<crate::option::Option<T>>,
         init: crate::cell::UnsafeCell<crate::option::Option<F>>,
     }
+    #[cfg(not(badc_next))]
     impl<T, F> LazyLock<T, F> {
         #[inline]
         pub fn get(this: &LazyLock<T, F>) -> crate::option::Option<&T> {
@@ -2033,6 +2088,7 @@ pub mod sync {
             }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T, F: FnOnce() -> T> LazyLock<T, F> {
         pub const fn new(f: F) -> LazyLock<T, F> {
             LazyLock {
@@ -2080,6 +2136,7 @@ pub mod sync {
             LazyLock::force_cold(this)
         }
     }
+    #[cfg(not(badc_next))]
     impl<T, F: FnOnce() -> T> crate::ops::Deref for LazyLock<T, F> {
         type Target = T;
         #[inline]
@@ -2088,15 +2145,19 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub struct BarrierWaitResult(bool);
+    #[cfg(not(badc_next))]
     impl BarrierWaitResult {
         pub fn is_leader(&self) -> bool { self.0 }
     }
+    #[cfg(not(badc_next))]
     pub struct Barrier {
         n: usize,
         count: atomic::AtomicUsize,
         gen: atomic::AtomicUsize,
     }
+    #[cfg(not(badc_next))]
     impl Barrier {
         pub const fn new(n: usize) -> Barrier {
             Barrier {
@@ -2122,23 +2183,29 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct WaitTimeoutResult(bool);
+    #[cfg(not(badc_next))]
     impl WaitTimeoutResult {
         pub fn timed_out(&self) -> bool { self.0 }
     }
 
+    #[cfg(not(badc_next))]
     pub struct Condvar {
         seq: atomic::AtomicU32,
     }
+    #[cfg(not(badc_next))]
     impl crate::default::Default for Condvar {
         fn default() -> Condvar { Condvar::new() }
     }
+    #[cfg(not(badc_next))]
     impl crate::fmt::Debug for Condvar {
         fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
             f.debug_struct("Condvar").finish_non_exhaustive()
         }
     }
+    #[cfg(not(badc_next))]
     impl Condvar {
         pub const fn new() -> Condvar {
             Condvar { seq: atomic::AtomicU32::new(0) }
@@ -2229,6 +2296,7 @@ pub mod sync {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub mod mpsc {
         use crate::option::Option;
         use crate::result::Result;
@@ -2605,5 +2673,14 @@ pub mod sync {
             }
         }
     }
+
+    #[cfg(badc_next)]
+    pub use crate::__mpsc as mpsc;
+    #[cfg(badc_next)]
+    pub use crate::__sync::{
+        Barrier, BarrierWaitResult, Condvar, LazyLock, LockResult, Mutex, MutexGuard, ONCE_INIT, Once,
+        OnceLock, OnceState, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+        TryLockResult, WaitTimeoutResult,
+    };
 }
 

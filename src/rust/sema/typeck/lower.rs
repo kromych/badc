@@ -13,6 +13,7 @@ use super::select::FN_ONCE;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::types::{TY_USIZE, TypeId, int_type};
 
@@ -130,7 +131,7 @@ impl<'a> Lower<'a> {
                 let trait_id = self.trait_id(path, te.span)?;
                 let args = self.trait_args(trait_id, self_ty, &q.trait_args)?;
                 if !self.sema.declares_assoc_type(trait_id, &q.assoc) {
-                    let (name, path) = (&q.assoc, path.join("::"));
+                    let (name, path) = (&q.assoc, names::path(path));
                     let msg = "cannot find associated type";
                     return self.err(te.span, alloc::format!("{msg} `{name}` in trait `{path}`"));
                 }
@@ -240,7 +241,7 @@ impl<'a> Lower<'a> {
     }
 
     pub fn trait_id(&self, path: &[String], span: Span) -> Res<TraitId> {
-        let shown = || path.join("::");
+        let shown = || names::path(path);
         match self.sema.meaning(path, self.scope.mod_id, span)? {
             Some(TypeName::Trait(t)) => Ok(t),
             Some(other) => {
@@ -440,14 +441,14 @@ impl<'a> Lower<'a> {
             Some(TypeName::Module(_)) => "expected type, found module",
             Some(TypeName::Variant(..)) => "expected type, found variant",
             None => {
-                let path = segs.join("::");
+                let path = names::path(segs);
                 return self.err(
                     span,
                     alloc::format!("cannot find type `{path}` in this scope"),
                 );
             }
         };
-        self.err(span, alloc::format!("{what} `{}`", segs.join("::")))
+        self.err(span, alloc::format!("{what} `{}`", names::path(segs)))
     }
 
     /// The generic struct, enum, union, or alias `gid` with the arguments `given`.

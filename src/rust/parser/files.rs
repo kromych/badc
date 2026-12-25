@@ -168,7 +168,7 @@ impl ParseEnv<'_> {
             let message = format!("cannot read `{file}`: it is not valid UTF-8");
             RustError::new(Phase::Lex, span, message)
         })?;
-        let source = self.sources.add(file, text, self.origin)?;
+        let source = self.sources.add(file, text, self.part)?;
         Ok(ModuleFile {
             stream: self.new_stream(),
             tokens: self.lex(&source)?,

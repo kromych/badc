@@ -311,10 +311,17 @@ impl Sema {
             cv.encode(&self.types, expr.ty, 0, &mut bytes, &mut relocs);
             HirGlobalInit::Bytes { bytes, relocs }
         };
-        let gid = GlobalId(self.globals.len() as u32);
+        let (size, align) = (self.types.size_of(expr.ty), self.types.align_of(expr.ty));
+        let key = (size, align, init);
+        if let Some(&id) = self.constants.promoted.get(&key) {
+            return Some(id);
+        }
+        let id = GlobalId(self.globals.len() as u32);
+        let init = key.2.clone();
+        self.constants.promoted.insert(key, id);
         self.globals
-            .push(HirGlobal::constant(gid, "promoted", expr.ty, init, span));
-        Some(gid)
+            .push(HirGlobal::constant(id, "promoted", expr.ty, init, span));
+        Some(id)
     }
 
     /// Whether the value of `e` is the same each time, so that a reference to it can point to

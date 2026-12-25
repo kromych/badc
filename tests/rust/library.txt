@@ -1,0 +1,61 @@
+== wakers and pointers to values
+#![feature(box_as_ptr)]
+use std::future::Future; use std::pin::{Pin, pin}; use std::sync::{Arc, atomic::*}; use std::task::*; use std::ptr::NonNull; use std::collections::BTreeSet;
+struct Count(AtomicU32); impl Wake for Count { fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); } fn wake_by_ref(self: &Arc<Self>) { self.0.fetch_add(100, Ordering::SeqCst); } }
+struct Plain(AtomicU32); impl Wake for Plain { fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); } }
+fn step(p: Poll<Result<u8, u16>>) -> Poll<Result<String, u32>> { let v = p?; v.map(|n| Ok(format!("v{n}"))) }
+fn item(p: Poll<Option<Result<u8, u16>>>) -> Poll<Option<Result<u8, u32>>> { match p? { Poll::Ready(Some(n)) => Poll::Ready(Some(Ok(n + 1))), Poll::Ready(None) => Poll::Ready(None), Poll::Pending => Poll::Pending } }
+static CLONES: AtomicU32 = AtomicU32::new(0); static DROPS: AtomicU32 = AtomicU32::new(0);
+unsafe fn vclone(p: *const ()) -> RawWaker { CLONES.fetch_add(1, Ordering::SeqCst); RawWaker::new(p, &VT) } unsafe fn vnop(_: *const ()) {} unsafe fn vdrop(_: *const ()) { DROPS.fetch_add(1, Ordering::SeqCst); }
+static VT: RawWakerVTable = RawWakerVTable::new(vclone, vnop, vnop, vdrop);
+struct Yield(u8); impl Future for Yield { type Output = u8; fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> { if self.0 == 0 { return Poll::Ready(7); } self.0 -= 1; cx.waker().wake_by_ref(); Poll::Pending } }
+fn main() {
+    println!("{:?} {:?} {:?} {:?}", step(Poll::Ready(Ok(1))), step(Poll::Ready(Err(2))), step(Poll::Pending), Poll::Ready(3).map(|x| x + 1));
+    println!("{:?} {:?} {:?} {:?}", item(Poll::Ready(Some(Ok(1)))), item(Poll::Ready(Some(Err(2)))), item(Poll::Ready(None)), item(Poll::Pending));
+    println!("{:?} {:?} {}", Poll::Ready(1).cmp(&Poll::Pending), Poll::Ready(1).partial_cmp(&Poll::Ready(2)), Poll::<u8>::from(3).is_ready());
+    println!("{:?} {:?}", Poll::Ready(Ok::<u8, u8>(1)).map_ok(|x| x as u32 + 300), Poll::Ready(Some(Err::<u8, u8>(1))).map_err(|x| x as u32 + 300));
+    let c = Arc::new(Count(AtomicU32::new(0))); let w: Waker = c.clone().into(); let w2 = w.clone(); println!("{} {}", w.will_wake(&w2), Arc::strong_count(&c)); w2.wake(); w.wake_by_ref(); println!("{} {}", c.0.load(Ordering::SeqCst), Arc::strong_count(&c)); drop(w); println!("{}", Arc::strong_count(&c));
+    let c = Arc::new(Plain(AtomicU32::new(0))); let w = Waker::from(c.clone()); w.wake_by_ref(); w.wake_by_ref(); println!("{} {}", c.0.load(Ordering::SeqCst), Arc::strong_count(&c)); println!("{}", w.will_wake(Waker::noop()));
+    { let v = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) }; let mut u = v.clone(); u.clone_from(&v); let q = v.clone(); q.wake(); } println!("{} {}", CLONES.load(Ordering::SeqCst), DROPS.load(Ordering::SeqCst));
+    let n = Waker::noop(); println!("{} {}", n.will_wake(&n.clone()), format!("{n:?}").starts_with("Waker { data: 0x"));
+    let mut f = pin!(Yield(3)); let mut cx = Context::from_waker(&w); let mut k = 0; let v = loop { match f.as_mut().poll(&mut cx) { Poll::Ready(v) => break v, Poll::Pending => k += 1 } }; println!("{v} {k} {}", c.0.load(Ordering::SeqCst)); println!("{}", format!("{cx:?}").starts_with("Context { waker: Waker { data: 0x"));
+    let mut a = [1u8, 2, 3, 4]; let p = NonNull::from(&mut a).cast::<u8>(); unsafe { println!("{} {} {}", p.add(2).read(), p.add(3).offset_from(p), p.add(3).offset_from_unsigned(p.add(1))); p.add(1).write(9); p.swap(p.add(1)); println!("{:?} {}", a, p.replace(5)); let s = NonNull::slice_from_raw_parts(p, 3); println!("{:?} {} {}", s.as_ref(), s.len(), s.is_empty()); p.copy_to(p.add(1), 3); p.write_bytes(0, 1); } println!("{a:?}");
+    let mut b = Box::new(5u32); let (q, r) = (Box::as_ptr(&b), Box::as_mut_ptr(&mut b)); println!("{}", std::ptr::eq(q, r));
+    let x: [u16; 3] = [1, 2, 3]; let mut y = [0u16; 3]; unsafe { std::ptr::copy_nonoverlapping(x.as_ptr(), y.as_mut_ptr(), 3); std::ptr::swap(&raw mut y[0], &raw mut y[2]); } println!("{y:?}"); let mut set = BTreeSet::new(); set.insert(NonNull::from(&x[0])); println!("{}", set.contains(&NonNull::from(&x[0])));
+}
+-- prints
+Ready(Ok("v1")) Ready(Err(2)) Pending Ready(4)
+Ready(Some(Ok(2))) Ready(Some(Err(2))) Ready(None) Pending
+Less Some(Less) true
+Ready(Ok(301)) Ready(Some(Err(301)))
+true 3
+101 2
+1
+2 2
+false
+2 2
+true true
+7 3 5
+true
+3 3 2
+[5, 1, 3, 4] 9
+[5, 1, 3] 3 false
+[0, 5, 1, 3]
+true
+[3, 2, 1]
+true
+== addresses of constants
+struct V { f: unsafe fn(*const ()), g: fn() } struct T<W>(std::marker::PhantomData<W>);
+impl<W> T<W> { const V: V = V { f: Self::a, g: b }; unsafe fn a(_: *const ()) {} fn one() -> &'static V { &Self::V } fn two() -> &'static V { &Self::V } }
+fn b() {} const N: [u32; 3] = [1, 2, 3]; const S: &str = "abc"; const R: &V = &T::<u8>::V; static ST: V = V { f: T::<u8>::a, g: b };
+fn main() {
+    println!("{}", std::ptr::eq(T::<u8>::one(), T::<u8>::two())); println!("{}", std::ptr::eq(T::<u8>::one(), R));
+    let (x, y): (&'static [u32; 3], &'static [u32; 3]) = (&N, &N); println!("{} {}", std::ptr::eq(x, y), std::ptr::eq(S, S)); println!("{}", std::ptr::eq(R, R));
+    println!("{}", T::<u8>::one().f as usize == R.f as usize);
+}
+-- prints
+true
+true
+true true
+true
+true

@@ -2603,7 +2603,7 @@ impl<'a> BodyChecker<'a> {
                 ty: env_ptr_ty,
                 is_mut: false,
                 is_param: true,
-                is_super: false,
+                lives: Lives::Block,
                 span,
             });
             w_params.push(env_lid);
@@ -2616,7 +2616,7 @@ impl<'a> BodyChecker<'a> {
                     ty: pty,
                     is_mut: false,
                     is_param: true,
-                    is_super: false,
+                    lives: Lives::Block,
                     span,
                 });
                 w_params.push(lid);

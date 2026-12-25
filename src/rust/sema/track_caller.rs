@@ -15,7 +15,7 @@ use hashbrown::HashMap;
 use crate::rust::ast::UnaryOp;
 use crate::rust::hir::{
     FnId, GlobalId, HirAsmOperand, HirBlock, HirExpr, HirExprKind, HirFn, HirGlobal, HirGlobalInit,
-    HirLocal, HirPat, HirPatKind, HirStmt, LocalId, LocalName,
+    HirLocal, HirPat, HirPatKind, HirStmt, Lives, LocalId, LocalName,
 };
 use crate::rust::sema::const_eval::ConstVal;
 use crate::rust::span::Span;
@@ -143,7 +143,9 @@ impl Sema {
                 HirStmt::Expr { expr: e, .. } => {
                     self.rewrite_tc_expr(ctx, caller_is_tc, locals, e);
                 }
-                HirStmt::Let { init: None, .. } | HirStmt::StorageDead { .. } => {}
+                HirStmt::Let { init: None, .. }
+                | HirStmt::StorageDead { .. }
+                | HirStmt::LetElse(_) => {}
             }
         }
         if let Some(tail) = &mut block.tail {
@@ -175,6 +177,9 @@ impl Sema {
             | HirExprKind::ExternFnRef(_)
             | HirExprKind::ConstBytes(_)
             | HirExprKind::Continue { .. }
+            | HirExprKind::Let(_)
+            | HirExprKind::Scope(_)
+            | HirExprKind::Extended(_)
             | HirExprKind::NakedAsm(_) => {}
             HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
                 self.rewrite_tc_block(ctx, caller_is_tc, locals, block);
@@ -380,7 +385,7 @@ impl Sema {
                             ty: aty,
                             is_mut: false,
                             is_param: false,
-                            is_super: false,
+                            lives: Lives::Block,
                             span: aspan,
                         });
                         stmts.push(HirStmt::Let {
@@ -427,7 +432,7 @@ impl Sema {
                         ty: ctx.loc_ptr_ty,
                         is_mut: false,
                         is_param: false,
-                        is_super: false,
+                        lives: Lives::Block,
                         span,
                     });
                     stmts.push(HirStmt::Let {
@@ -494,7 +499,7 @@ impl Sema {
                             ty: ret_ty,
                             is_mut: false,
                             is_param: false,
-                            is_super: false,
+                            lives: Lives::Block,
                             span,
                         });
                         stmts.push(HirStmt::Let {

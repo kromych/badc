@@ -1080,7 +1080,8 @@ pub(crate) fn patch_provisional_try_block(block: &mut HirBlock, ret_ty: TypeId, 
             HirStmt::Expr { expr: e, .. } => {
                 patch_provisional_try_returns(e, ret_ty, types);
             }
-            HirStmt::Let { init: None, .. } | HirStmt::StorageDead { .. } => {}
+            HirStmt::Let { init: None, .. } | HirStmt::StorageDead { .. } | HirStmt::LetElse(_) => {
+            }
         }
     }
     if let Some(t) = &mut block.tail {

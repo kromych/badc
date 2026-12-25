@@ -41,6 +41,53 @@ pub(super) fn as_value(e: HirExpr) -> HirExpr {
     }
 }
 
+impl Sema {
+    /// The target of the pointer `base`, or its field.
+    pub(crate) fn part_of(&mut self, base: HirExpr, step: Step) -> Res<HirExpr> {
+        let span = base.span;
+        let index = match step {
+            Step::Deref => {
+                if let Some(inner) = self.types.deref_inner(base.ty) {
+                    return Ok(unary(UnaryOp::Deref, base, inner));
+                }
+                if let Some(inner) = self.box_inner_ty(base.ty) {
+                    let ty = self.types.intern_ptr(true, inner);
+                    let ptr = field(base, 0, 0, false, ty);
+                    return Ok(unary(UnaryOp::Deref, ptr, inner));
+                }
+                let ty = self.types.type_name(base.ty);
+                let message = alloc::format!("`{ty}` cannot be dereferenced");
+                return Err(RustError::new(Phase::Sema, span, message));
+            }
+            Step::Field(i) => i as usize,
+        };
+        match {
+            self.demand_layout(base.ty, span)?;
+            self.types.get(base.ty).clone()
+        } {
+            TypeKind::Struct(s) if index < s.fields.len() => {
+                let f = &s.fields[index];
+                Ok(field(base, index, f.offset, s.repr.packed.is_some(), f.ty))
+            }
+            TypeKind::Tuple(t) if index < t.elems.len() => {
+                Ok(field(base, index, t.offsets[index], false, t.elems[index]))
+            }
+            TypeKind::Union(u) if index < u.fields.len() => {
+                let kind = HirExprKind::UnionField {
+                    base: Box::new(base),
+                    field_idx: index,
+                };
+                Ok(hir(kind, u.fields[index].ty, span))
+            }
+            _ => {
+                let ty = self.types.type_name(base.ty);
+                let message = alloc::format!("`{ty}` has no field {index}");
+                Err(RustError::new(Phase::Sema, span, message))
+            }
+        }
+    }
+}
+
 impl Lowerer<'_> {
     /// The place that `e` names, or else its value; `mutable` if the place is written or
     /// borrowed mutably.
@@ -72,8 +119,20 @@ impl Lowerer<'_> {
                 Place::Hir(p) => Place::Hir(HirExpr { span: e.span, ..p }),
                 p => p,
             }),
-            _ => Ok(Place::Hir(as_value(self.expr(e)?))),
+            _ => {
+                let value = as_value(self.expr(e)?);
+                Ok(Place::Hir(self.extended_value(e, value)))
+            }
         }
+    }
+
+    /// The value of `e` for a place, which can live like the variables of a `let`.
+    pub(super) fn extended_value(&self, e: &Expr, value: HirExpr) -> HirExpr {
+        if !self.extended.contains(&expr_key(e)) {
+            return value;
+        }
+        let (ty, span) = (value.ty, value.span);
+        hir(HirExprKind::Extended(Box::new(value)), ty, span)
     }
 
     pub(super) fn derefs(&mut self, e: &Expr, n: u32, mutable: bool) -> Res<Place> {
@@ -146,42 +205,7 @@ impl Lowerer<'_> {
 
     /// The target of the pointer `base`, or its field.
     pub(super) fn hir_step(&mut self, base: HirExpr, step: Step) -> Res<HirExpr> {
-        let span = base.span;
-        let index = match step {
-            Step::Deref => {
-                if let Some(inner) = self.sema.types.deref_inner(base.ty) {
-                    return Ok(unary(UnaryOp::Deref, base, inner));
-                }
-                if let Some(inner) = self.sema.box_inner_ty(base.ty) {
-                    let ty = self.sema.types.intern_ptr(true, inner);
-                    let ptr = field(base, 0, 0, false, ty);
-                    return Ok(unary(UnaryOp::Deref, ptr, inner));
-                }
-                let ty = self.sema.types.type_name(base.ty);
-                return self.err(span, alloc::format!("`{ty}` cannot be dereferenced"));
-            }
-            Step::Field(i) => i as usize,
-        };
-        match self.laid_out(base.ty, span)? {
-            TypeKind::Struct(s) if index < s.fields.len() => {
-                let f = &s.fields[index];
-                Ok(field(base, index, f.offset, s.repr.packed.is_some(), f.ty))
-            }
-            TypeKind::Tuple(t) if index < t.elems.len() => {
-                Ok(field(base, index, t.offsets[index], false, t.elems[index]))
-            }
-            TypeKind::Union(u) if index < u.fields.len() => {
-                let kind = HirExprKind::UnionField {
-                    base: Box::new(base),
-                    field_idx: index,
-                };
-                Ok(hir(kind, u.fields[index].ty, span))
-            }
-            _ => {
-                let ty = self.sema.types.type_name(base.ty);
-                self.err(span, alloc::format!("`{ty}` has no field {index}"))
-            }
-        }
+        self.sema.part_of(base, step)
     }
 
     /// `*p`, by `Deref::deref` if the type is not a pointer.

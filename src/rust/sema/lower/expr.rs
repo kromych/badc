@@ -6,6 +6,7 @@ use super::super::typeck::expr::{is_rest, takes_apart};
 use super::super::typeck::ty::{AdtId, Arg, Const, TyKind};
 use super::pat::sequence;
 use super::*;
+use crate::rust::span::Edition;
 
 impl Lowerer<'_> {
     pub(super) fn is_place(&self, e: &Expr) -> bool {
@@ -65,19 +66,30 @@ impl Lowerer<'_> {
             ExprKind::IfLet(i) => {
                 let s = self.scrutinee(&i.scrutinee, &[&i.pat], None)?;
                 let (pat, lets) = self.arm(&s, &i.pat, false)?;
-                let then = self.block_expr(&i.then_blk, ty)?;
-                let then = after(lets, then);
-                let otherwise = match &i.else_expr {
-                    Some(x) => self.expr_to(x, ty)?,
-                    None => unit(span),
+                let then_blk = Box::new(self.branch(&i.then_blk, ty)?);
+                let else_expr = match &i.else_expr {
+                    Some(x) => Some(Box::new(self.expr_to(x, ty)?)),
+                    None => None,
                 };
-                return Ok(either(s.place, pat, then, otherwise, ty, span));
+                if self.sema.sources.edition(span) >= Edition::E2024 {
+                    HirExprKind::If {
+                        cond: Box::new(matches(s.place, pat, lets, span)),
+                        then_blk,
+                        else_expr,
+                    }
+                } else {
+                    // The temporaries live as long as those of the statement.
+                    let (then_ty, label_id) = (then_blk.ty, None);
+                    let block = then_blk;
+                    let then = hir(HirExprKind::Block { label_id, block }, then_ty, span);
+                    let otherwise = else_expr.map_or_else(|| unit(span), |e| *e);
+                    return Ok(either(s.place, pat, after(lets, then), otherwise, ty, span));
+                }
             }
             ExprKind::Let { pat, scrutinee } => {
                 let s = self.scrutinee(scrutinee, &[pat], None)?;
-                let (pat, _) = self.arm(&s, pat, true)?;
-                let is = |b| hir(HirExprKind::BoolLit(b), TY_BOOL, span);
-                return Ok(either(s.place, pat, is(true), is(false), TY_BOOL, span));
+                let (pat, lets) = self.arm(&s, pat, false)?;
+                return Ok(matches(s.place, pat, lets, span));
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty)?,
             ExprKind::Loop { label, body } => {
@@ -102,10 +114,14 @@ impl Lowerer<'_> {
                 let id = self.enter(w.label.as_ref(), true, ty);
                 let s = self.scrutinee(&w.scrutinee, &[&w.pat], None)?;
                 let (pat, lets) = self.arm(&s, &w.pat, false)?;
-                let body = self.block_expr(&w.body, TY_UNIT)?;
+                let then_blk = Box::new(self.branch(&w.body, TY_UNIT)?);
                 self.leave();
-                let (body, stop) = (after(lets, body), break_to(id, None, span));
-                repeat(id, either(s.place, pat, body, stop, TY_UNIT, span))
+                let kind = HirExprKind::If {
+                    cond: Box::new(matches(s.place, pat, lets, span)),
+                    then_blk,
+                    else_expr: Some(Box::new(break_to(id, None, span))),
+                };
+                repeat(id, hir(kind, TY_UNIT, span))
             }
             ExprKind::For(f) => self.for_loop(f, span)?,
             ExprKind::Break { label, value } => {
@@ -353,7 +369,14 @@ impl Lowerer<'_> {
             self.statement(s, &mut stmts)?;
         }
         let tail = match &b.tail {
-            Some(t) => Some(Box::new(self.expr_to(t, to)?)),
+            Some(t) => {
+                let tail = self.expr_to(t, to)?;
+                // Before the edition of 2024, its temporaries are those of the statement.
+                Some(Box::new(match self.sema.sources.edition(b.span) {
+                    Edition::E2024 => scope(tail),
+                    _ => tail,
+                }))
+            }
             None => None,
         };
         self.mods.truncate(outer);
@@ -371,18 +394,21 @@ impl Lowerer<'_> {
         })
     }
 
-    /// The block of a branch or of a loop, with which the variables of a `super let` in it end.
+    /// The block of a branch or of a loop, whose temporaries end with it.
     fn branch(&mut self, b: &Block, to: TypeId) -> Res<HirBlock> {
+        let inner = self.block(b, to)?;
         let is_super = |s: &Stmt| matches!(&s.kind, StmtKind::Let(l) if l.is_super);
-        if !b.stmts.iter().any(is_super) {
-            return self.block(b, to);
+        if !b.stmts.iter().any(is_super) && inner.tail.as_ref().is_none_or(|t| ends_itself(t)) {
+            return Ok(inner);
         }
-        let inner = self.block_expr(b, to)?;
+        let (ty, span, label_id) = (inner.ty, inner.span, None);
+        let block = Box::new(inner);
+        let inner = hir(HirExprKind::Block { label_id, block }, ty, span);
         Ok(HirBlock {
-            ty: inner.ty,
-            span: inner.span,
             stmts: Vec::new(),
-            tail: Some(Box::new(inner)),
+            tail: Some(Box::new(scope(inner))),
+            ty,
+            span,
         })
     }
 
@@ -398,15 +424,8 @@ impl Lowerer<'_> {
         let l = match &s.kind {
             StmtKind::Let(l) => l,
             StmtKind::Expr { expr, .. } => {
-                let v = self.expr(expr)?;
-                if !self.is_place(expr) || !self.sema.type_needs_drop(v.ty) {
-                    out.push(HirStmt::Expr { expr: v, span });
-                    return Ok(());
-                }
-                // The value moves out of the place, and is dropped.
-                let id = self.temp("dropped", v.ty, span);
-                let moved = alloc::vec![let_local(id, v)];
-                out.push(stmt(block(moved, unit(span))));
+                let expr = self.expr(expr)?;
+                out.push(HirStmt::Expr { expr, span });
                 return Ok(());
             }
         };
@@ -417,19 +436,24 @@ impl Lowerer<'_> {
             out.push(HirStmt::Let { pat, init, span });
             return Ok(());
         };
+        let lives = self.extends(l);
         let s = self.scrutinee(init, &[&l.pat], Some(ty))?;
         let Some(b) = &l.else_blk else {
             let first = self.frame().locals.0.len();
             self.bind(s, &l.pat, span, out)?;
             for local in &mut self.frame().locals.0[first..] {
-                local.is_super = l.is_super;
+                local.lives = lives;
             }
             return Ok(());
         };
-        let otherwise = self.block_expr(b, TY_NEVER)?;
+        let otherwise = self.branch(b, TY_NEVER)?;
         let (pat, lets) = self.arm(&s, &l.pat, false)?;
-        let chosen = either(s.place, pat, unit(span), otherwise, TY_UNIT, span);
-        out.push(stmt(chosen));
+        out.push(HirStmt::LetElse(Box::new(HirLetElse {
+            pat,
+            init: s.place,
+            otherwise,
+            span,
+        })));
         out.extend(lets);
         Ok(())
     }
@@ -717,24 +741,24 @@ impl Lowerer<'_> {
             }
             return self.aggregate(ty, variant, fields, span);
         }
-        // The base is evaluated after the given fields. TODO: what is left of it is to be
-        // dropped with the temporaries of the statement.
+        // The base is evaluated after the given fields. What is left of it is dropped with the
+        // temporaries of the statement.
         let id = self.temp("base", ty, span);
-        let lhs = Box::new(local(id, ty, span));
-        let rhs = Box::new(self.expr_to(base, ty)?);
-        let mut first = Some(stmt(hir(HirExprKind::Assign { lhs, rhs }, TY_UNIT, span)));
+        self.frame().locals.0[id.0 as usize].lives = Lives::Statement;
+        let base = self.expr_to(base, ty)?;
+        let mut first = Some(let_local(id, base));
         for i in missing {
             let part = self.hir_step(local(id, ty, span), Step::Field(i as u32))?;
             fields.push((i, after(first.take().into_iter().collect(), part)));
         }
-        let mut stmts = alloc::vec![HirStmt::Let {
-            pat: Box::new(binding(id, false, ty, span)),
-            init: None,
-            span,
-        }];
-        stmts.extend(first);
         let value = self.aggregate(ty, variant, fields, span)?;
-        Ok(block(stmts, value))
+        let Some(base) = first else {
+            return Ok(value);
+        };
+        // Nothing comes from the base.
+        let id = self.temp("value", ty, span);
+        let stmts = alloc::vec![let_local(id, value), base];
+        Ok(block(stmts, local(id, ty, span)))
     }
 
     /// The default value of the field `i` of the struct or variant.
@@ -895,6 +919,7 @@ impl Lowerer<'_> {
         let poll = ("future", "Future", "poll");
         let (f, poll_ret_ty) = self.trait_fn(poll, into)?;
         let kind = HirExprKind::Await(Box::new(HirAwait {
+            cancel: HirBlock::empty(Span::DUMMY),
             into_fut: Box::new(fut),
             fut_ty: into,
             poll_fn: Some(f),
@@ -955,7 +980,50 @@ fn arms(p: HirPat, then: HirExpr, otherwise: HirExpr) -> Vec<HirMatchArm> {
     [(p, then), (any, otherwise)].map(of).into()
 }
 
-/// `then` if `place` matches `p`; otherwise its temporaries are dropped before `otherwise`.
+/// The condition `let p = scrutinee`, after which the statements `lets` bind other names.
+fn matches(scrutinee: HirExpr, p: HirPat, stmts: Vec<HirStmt>, span: Span) -> HirExpr {
+    let then = HirBlock {
+        stmts,
+        ..HirBlock::empty(span)
+    };
+    let (pat, then) = (p, then);
+    let kind = HirExprKind::Let(Box::new(HirLet {
+        pat,
+        scrutinee,
+        then,
+    }));
+    hir(kind, TY_BOOL, span)
+}
+
+/// Whether `e` leaves no temporaries behind.
+fn ends_itself(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::Scope(_)
+        | HirExprKind::Unit
+        | HirExprKind::IntLit(_)
+        | HirExprKind::FloatLit(_)
+        | HirExprKind::BoolLit(_)
+        | HirExprKind::CharLit(_)
+        | HirExprKind::StrLit(_)
+        | HirExprKind::ByteStrLit(_)
+        | HirExprKind::FnRef(_)
+        | HirExprKind::Local(_)
+        | HirExprKind::Global(_) => true,
+        HirExprKind::Block { block, .. } => block.tail.as_ref().is_none_or(|t| ends_itself(t)),
+        _ => false,
+    }
+}
+
+/// `e`, with which its temporaries end.
+fn scope(e: HirExpr) -> HirExpr {
+    if ends_itself(&e) {
+        return e;
+    }
+    let (ty, span) = (e.ty, e.span);
+    hir(HirExprKind::Scope(Box::new(e)), ty, span)
+}
+
+/// `then` if `place` matches `p`, or else `otherwise`.
 fn either(
     place: HirExpr,
     p: HirPat,
@@ -967,7 +1035,7 @@ fn either(
     let kind = HirExprKind::Match(Box::new(HirMatch {
         scrutinee: Box::new(place),
         arms: arms(p, then, otherwise),
-        drop_before_else: true,
+        drop_before_else: false,
     }));
     hir(kind, ty, span)
 }

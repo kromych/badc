@@ -14,7 +14,7 @@ use core::fmt;
 use super::ast::{BinOpKind, UnaryOp};
 use super::names;
 use super::span::{SourceMap, Span};
-use super::types::{TypeId, TypeKind, TypeTable};
+use super::types::{TY_UNIT, TypeId, TypeKind, TypeTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FnId(pub u32);
@@ -235,9 +235,20 @@ pub struct HirLocal {
     pub ty: TypeId,
     pub is_mut: bool,
     pub is_param: bool,
-    /// Declared by `super let`: it lives as long as a temporary in the place of the block does.
-    pub is_super: bool,
+    pub lives: Lives,
     pub span: Span,
+}
+
+/// How long a variable lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lives {
+    /// To the end of the block that declares it.
+    #[default]
+    Block,
+    /// Like the temporaries of the statement around the block.
+    Statement,
+    /// Like the variables of the `let` around the block, which extends temporaries.
+    Extended,
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +273,9 @@ pub struct HirAsyncMeta {
     pub output_ty: TypeId,
     pub capture_drop_flags: Vec<LocalId>,
     pub body_drop_flags: Vec<LocalId>,
+    /// What drops the captures of a coroutine that was never resumed. It and the `cancel` blocks
+    /// run when the coroutine is resumed without a context, which its destructor does.
+    pub unresumed: Option<HirBlock>,
 }
 
 /// The name of a function or a static in the object file.
@@ -415,7 +429,7 @@ pub enum HirReloc {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HirGlobalInit {
     /// Not evaluated yet, or dropped because nothing refers to the static.
     Missing,
@@ -457,6 +471,8 @@ pub struct HirGlobal {
     pub ty: TypeId,
     pub is_mut: bool,
     pub is_thread_local: bool,
+    /// The compiler made it, and nothing tells it from another one with the same value.
+    pub is_made: bool,
     pub def: HirGlobalDef,
     pub span: Span,
 }
@@ -470,6 +486,7 @@ impl HirGlobal {
             ty,
             is_mut: false,
             is_thread_local: false,
+            is_made: true,
             def: HirGlobalDef::Here {
                 link_name: LinkName::Internal(what.into()),
                 is_used: false,
@@ -545,6 +562,16 @@ pub enum HirStmt {
         local: LocalId,
         span: Span,
     },
+    LetElse(Box<HirLetElse>),
+}
+
+/// `let pat = init else { otherwise };`.
+#[derive(Debug, Clone)]
+pub struct HirLetElse {
+    pub pat: HirPat,
+    pub init: HirExpr,
+    pub otherwise: HirBlock,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -678,6 +705,52 @@ impl HirPat {
         self.each_part_mut(&mut |p| p.walk_mut(f));
     }
 
+    /// The patterns without alternatives that this one stands for, in their order.
+    pub fn alternatives(&self) -> Vec<HirPat> {
+        let mut count = 0;
+        self.walk(&mut |p| {
+            if let HirPatKind::Or(ps) = &p.kind
+                && count == 0
+            {
+                count = ps.len();
+            }
+        });
+        if count == 0 {
+            return vec![self.clone()];
+        }
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let (mut own, mut is_chosen) = (self.clone(), false);
+            own.walk_mut(&mut |p| {
+                if let HirPatKind::Or(ps) = &mut p.kind
+                    && !is_chosen
+                {
+                    is_chosen = true;
+                    *p = ps.swap_remove(i);
+                }
+            });
+            out.append(&mut own.alternatives());
+        }
+        out
+    }
+
+    /// The pattern that matches the same values and declares nothing.
+    pub fn without_names(&self) -> HirPat {
+        let mut p = self.clone();
+        p.walk_mut(&mut |p| {
+            while let HirPatKind::Binding { subpat, .. } = &mut p.kind {
+                match subpat.take() {
+                    Some(s) => *p = *s,
+                    None => p.kind = HirPatKind::Wildcard,
+                }
+            }
+            if let HirPatKind::Slice(s) = &mut p.kind {
+                s.rest_binding = None;
+            }
+        });
+        p
+    }
+
     /// Whether `f` holds for the pattern or for one inside it.
     pub fn any(&self, f: &mut dyn FnMut(&HirPat) -> bool) -> bool {
         let mut found = false;
@@ -772,6 +845,23 @@ impl HirExpr {
         }
     }
 
+    /// Whether `f` holds for the expression or for one inside it.
+    pub fn any(&self, f: &mut dyn FnMut(&HirExpr) -> bool) -> bool {
+        if f(self) {
+            return true;
+        }
+        let mut found = false;
+        self.each_part(&mut |part| {
+            found = found
+                || match part {
+                    HirPart::Expr(e) => e.any(f),
+                    HirPart::Block(b) => b.any(f),
+                    HirPart::Pat(_) => false,
+                };
+        });
+        found
+    }
+
     /// Whether the evaluation may write to memory that existed before it.
     pub fn may_write(&self) -> bool {
         use HirExprKind as K;
@@ -804,7 +894,9 @@ impl HirExpr {
                 array_ptr: expr, ..
             }
             | K::SliceLen(expr)
-            | K::SlicePtr(expr) => expr.may_write(),
+            | K::SlicePtr(expr)
+            | K::Scope(expr)
+            | K::Extended(expr) => expr.may_write(),
             K::Binary { lhs, rhs, .. }
             | K::Index {
                 base: lhs,
@@ -844,7 +936,10 @@ impl HirExpr {
     pub fn reads_place(&self) -> bool {
         match &self.kind {
             _ if self.is_place() => true,
-            HirExprKind::Cast { expr } | HirExprKind::Transmute(expr) => expr.reads_place(),
+            HirExprKind::Cast { expr }
+            | HirExprKind::Transmute(expr)
+            | HirExprKind::Scope(expr)
+            | HirExprKind::Extended(expr) => expr.reads_place(),
             HirExprKind::Block { block, .. } => {
                 block.tail.as_ref().is_some_and(|e| e.reads_place())
             }
@@ -939,11 +1034,21 @@ pub struct HirAtomicOpExpr {
 #[derive(Debug, Clone)]
 pub struct HirAwait {
     pub into_fut: Box<HirExpr>,
+    /// What drops the values in scope when the coroutine is dropped while it waits here.
+    pub cancel: HirBlock,
     pub fut_ty: TypeId,
     pub poll_fn: Option<FnId>,
     pub poll_dyn_slot: Option<usize>,
     pub poll_ret_ty: TypeId,
     pub await_idx: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirLet {
+    pub pat: HirPat,
+    pub scrutinee: HirExpr,
+    /// What runs after a match, in the scope of the names.
+    pub then: HirBlock,
 }
 
 #[derive(Debug, Clone)]
@@ -1126,6 +1231,13 @@ pub enum HirExprKind {
     AtomicOp(Box<HirAtomicOpExpr>),
     /// Suspend-capable `.await` inside a lowered async coroutine state machine.
     Await(Box<HirAwait>),
+    /// Whether the value matches the pattern, whose names are variables from there on. It is a
+    /// condition of an `if` or of a guard, or one of several that `&&` joins.
+    Let(Box<HirLet>),
+    /// The temporaries of the expression end with it.
+    Scope(Box<HirExpr>),
+    /// A value whose place is a temporary that lives like the variables of the `let` around it.
+    Extended(Box<HirExpr>),
     /// Drop the concrete value behind a fat `*mut dyn Trait` via vtable word 0, and optionally free heap memory if `size > 0`.
     DropBoxDyn {
         ptr: Box<HirExpr>,
@@ -1148,6 +1260,256 @@ pub enum HirExprKind {
     AssertEq(Box<HirAssertEq>),
     NakedAsm(Box<HirNakedAsm>),
     InlineAsm(Box<HirInlineAsm>),
+}
+
+/// What an expression or a block consists of.
+pub enum HirPart<'a> {
+    Expr(&'a HirExpr),
+    Block(&'a HirBlock),
+    Pat(&'a HirPat),
+}
+
+pub enum HirPartMut<'a> {
+    Expr(&'a mut HirExpr),
+    Block(&'a mut HirBlock),
+    Pat(&'a mut HirPat),
+}
+
+macro_rules! each_part {
+    ($each:ident $Part:ident $($mutable:tt)?) => {
+        impl HirStmt {
+            /// Calls `f` for the parts of the statement in the order of their evaluation.
+            pub fn $each<'a>(&'a $($mutable)? self, f: &mut dyn FnMut($Part<'a>)) {
+                match self {
+                    HirStmt::Let { pat, init, .. } => {
+                        if let Some(e) = init {
+                            f($Part::Expr(e));
+                        }
+                        f($Part::Pat(pat));
+                    }
+                    HirStmt::Expr { expr, .. } => f($Part::Expr(expr)),
+                    HirStmt::StorageDead { .. } => {}
+                    HirStmt::LetElse(l) => {
+                        let HirLetElse { pat, init, otherwise, .. } = & $($mutable)? **l;
+                        f($Part::Expr(init));
+                        f($Part::Pat(pat));
+                        f($Part::Block(otherwise));
+                    }
+                }
+            }
+        }
+
+        impl HirBlock {
+            /// Calls `f` for the parts of the statements and for the tail.
+            pub fn $each<'a>(&'a $($mutable)? self, f: &mut dyn FnMut($Part<'a>)) {
+                for s in & $($mutable)? self.stmts {
+                    s.$each(f);
+                }
+                if let Some(e) = & $($mutable)? self.tail {
+                    f($Part::Expr(e));
+                }
+            }
+        }
+
+        impl HirExpr {
+            /// Calls `f` for the parts of the expression in the order of their evaluation.
+            pub fn $each<'a>(&'a $($mutable)? self, f: &mut dyn FnMut($Part<'a>)) {
+                use HirExprKind as K;
+                match & $($mutable)? self.kind {
+                    K::Unit
+                    | K::IntLit(_)
+                    | K::FloatLit(_)
+                    | K::BoolLit(_)
+                    | K::CharLit(_)
+                    | K::SizeOf(_)
+                    | K::AlignOf(_)
+                    | K::StrLit(_)
+                    | K::ByteStrLit(_)
+                    | K::Local(_)
+                    | K::Global(_)
+                    | K::FnRef(_)
+                    | K::ExternFnRef(_)
+                    | K::ConstBytes(_)
+                    | K::CallerLocation
+                    | K::Continue { .. }
+                    | K::NakedAsm(_) => {}
+                    K::Block { block, .. } | K::Loop { body: block, .. } => f($Part::Block(block)),
+                    K::If {
+                        cond,
+                        then_blk,
+                        else_expr,
+                    } => {
+                        f($Part::Expr(cond));
+                        f($Part::Block(then_blk));
+                        if let Some(e) = else_expr {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::Match(m) => {
+                        f($Part::Expr(& $($mutable)? m.scrutinee));
+                        for arm in & $($mutable)? m.arms {
+                            f($Part::Pat(& $($mutable)? arm.pat));
+                            if let Some(e) = & $($mutable)? arm.guard {
+                                f($Part::Expr(e));
+                            }
+                            f($Part::Expr(& $($mutable)? arm.body));
+                        }
+                    }
+                    K::Break { value, .. } | K::Return { value } => {
+                        if let Some(e) = value {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::Unary { expr: e, .. }
+                    | K::Cast { expr: e }
+                    | K::Transmute(e)
+                    | K::UnsizeToDyn { expr: e, .. }
+                    | K::DynUpcast { expr: e, .. }
+                    | K::UnionInit { value: e, .. }
+                    | K::ArrayRepeat { value: e, .. }
+                    | K::Field { base: e, .. }
+                    | K::UnionField { base: e, .. }
+                    | K::ArrayToSlice { array_ptr: e, .. }
+                    | K::DropBoxDyn { ptr: e, .. }
+                    | K::SliceLen(e)
+                    | K::SlicePtr(e)
+                    | K::Scope(e)
+                    | K::Extended(e) => f($Part::Expr(e)),
+                    K::Let(l) => {
+                        let HirLet { pat, scrutinee, then } = & $($mutable)? **l;
+                        f($Part::Expr(scrutinee));
+                        f($Part::Pat(pat));
+                        f($Part::Block(then));
+                    }
+                    K::Binary { lhs: a, rhs: b, .. }
+                    // The right side of an assignment comes first.
+                    | K::Assign { rhs: a, lhs: b }
+                    | K::CompoundAssign { rhs: a, lhs: b, .. }
+                    | K::Index { base: a, index: b }
+                    | K::MakeSlice { ptr: a, len: b }
+                    | K::PtrWrite { dst: a, val: b, .. } => {
+                        f($Part::Expr(a));
+                        f($Part::Expr(b));
+                    }
+                    K::AssertEq(a) => {
+                        f($Part::Expr(& $($mutable)? a.lhs));
+                        f($Part::Expr(& $($mutable)? a.rhs));
+                    }
+                    K::CallDirect { args: es, .. }
+                    | K::CallExtern { args: es, .. }
+                    | K::TupleInit(es)
+                    | K::ArrayInit(es) => {
+                        for e in es {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::CallIndirect(c) => {
+                        f($Part::Expr(& $($mutable)? c.callee));
+                        for e in & $($mutable)? c.args {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::DynMethodCall(c) => {
+                        f($Part::Expr(& $($mutable)? c.receiver));
+                        for e in & $($mutable)? c.args {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::FormatPrint(p) => {
+                        for e in & $($mutable)? p.args {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::Panic(p) => {
+                        for e in & $($mutable)? p.args {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::StructInit { fields } => {
+                        for (_, e) in fields {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::EnumInit(i) => {
+                        for (_, e) in & $($mutable)? i.fields {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::Slice {
+                        base, start, end, ..
+                    } => {
+                        f($Part::Expr(base));
+                        for e in [start, end].into_iter().flatten() {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::BuiltinInt { lhs, rhs, .. } | K::BuiltinFloat { lhs, rhs, .. } => {
+                        f($Part::Expr(lhs));
+                        if let Some(e) = rhs {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::AtomicOp(a) => {
+                        let HirAtomicOpExpr { ptr, val, val2, .. } = & $($mutable)? **a;
+                        for e in [ptr, val, val2].into_iter().flatten() {
+                            f($Part::Expr(e));
+                        }
+                    }
+                    K::Await(a) => {
+                        f($Part::Expr(& $($mutable)? a.into_fut));
+                        f($Part::Block(& $($mutable)? a.cancel));
+                    }
+                    K::InlineAsm(a) => {
+                        for operand in & $($mutable)? a.operands {
+                            match operand {
+                                HirAsmOperand::In { expr, .. } => f($Part::Expr(expr)),
+                                HirAsmOperand::Out { place, .. } => {
+                                    if let Some(e) = place {
+                                        f($Part::Expr(e));
+                                    }
+                                }
+                                HirAsmOperand::InOut {
+                                    in_expr, out_place, ..
+                                } => {
+                                    f($Part::Expr(in_expr));
+                                    if let Some(e) = out_place {
+                                        f($Part::Expr(e));
+                                    }
+                                }
+                            }
+                        }
+                        for b in & $($mutable)? a.labels {
+                            f($Part::Block(b));
+                        }
+                    }
+                }
+            }
+        }
+    };
+}
+each_part!(each_part HirPart);
+each_part!(each_part_mut HirPartMut mut);
+
+impl HirBlock {
+    pub fn empty(span: Span) -> Self {
+        Self {
+            stmts: Vec::new(),
+            tail: None,
+            ty: TY_UNIT,
+            span,
+        }
+    }
+
+    /// Whether `f` holds for an expression of the block or for one inside it.
+    pub fn any(&self, f: &mut dyn FnMut(&HirExpr) -> bool) -> bool {
+        let mut found = false;
+        self.each_part(&mut |part| {
+            if let HirPart::Expr(e) = part {
+                found = found || e.any(f);
+            }
+        });
+        found
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -541,6 +541,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.terminated = false;
                 self.emit_branch_cond(rhs, bb_true, bb_false);
             }
+            HirExprKind::Let(l) => {
+                let ext = self.let_extend_scope.take();
+                self.match_pat(&l.scrutinee, &l.pat, Some(bb_false), ext);
+                for s in &l.then.stmts {
+                    self.eval_stmt(s);
+                }
+                if !self.terminated {
+                    self.b.jmp(bb_true);
+                }
+            }
             HirExprKind::Block {
                 label_id: None,
                 block: blk,
@@ -768,6 +778,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             ))
         {
             return IrVal::Scalar(self.emit_structural_ord(op, lv, rv, lty));
+        }
+
+        // Pointers to unsized values: first by address, then by length or vtable.
+        if op.is_comparison() && self.types().is_fat_ptr(lty) {
+            let (la, ra) = (
+                self.materialize_addr(lv, lty),
+                self.materialize_addr(rv, rty),
+            );
+            let (left, left_meta) = load_i128(&mut self.b, la);
+            let (right, right_meta) = load_i128(&mut self.b, ra);
+            let (a, b) = ((left_meta, left), (right_meta, right));
+            let is = cmp128(&mut self.b, op, a.0, a.1, b.0, b.1, false);
+            return IrVal::Scalar(is);
         }
 
         // 128-bit integers.

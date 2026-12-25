@@ -315,26 +315,17 @@ impl Analyzer {
             }
             TypeExprKind::TypeAssoc { ty, prop } => {
                 let tid = self.resolve_type(ty);
-                let base = self.types.unwrap_distinct(tid);
-                match prop.as_str() {
-                    "inner" => match self.types.get(tid).kind {
-                        TypeKind::Ptr(e)
-                        | TypeKind::Slice(e)
-                        | TypeKind::Array { elem: e, .. }
-                        | TypeKind::Vector { elem: e, .. }
-                        | TypeKind::Optional(e) => e,
-                        TypeKind::Distinct { inner, .. } => inner,
-                        TypeKind::Enum(ref el) => el.backing,
-                        TypeKind::Bitstruct(ref bl) => bl.backing,
-                        _ => base,
-                    },
-                    "returns" => match self.types.get(base).kind {
-                        TypeKind::FnPtr { ret, .. } => ret,
-                        _ => TypeId::VOID,
-                    },
-                    "base" => self.types.underlying_repr(tid),
-                    _ => tid,
+                if let Some(ConstVal::Typeid(raw)) = self.eval_type_prop_const(tid, prop)
+                    && let Some(inner) = self.find_type_by_stable_id(raw)
+                {
+                    return inner;
                 }
+                let name = super::eval::short_type_display(&self.types, tid);
+                self.err(
+                    te.span,
+                    format!("'{prop}' is not a valid property for '{name}'."),
+                );
+                TypeId::INT
             }
             TypeExprKind::Simd(inner) => {
                 let base = self.resolve_type(inner);

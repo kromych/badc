@@ -1391,11 +1391,9 @@ impl Parser {
     }
 
     fn parse_type_prop_or_typed_init(&mut self, ty: TypeExpr) -> Expr {
-        // A property such as `T::inner` yields a typeid value. Its `.kind`
-        // is an ordinary postfix field access on that value.
-        if *self.peek_kind() == TokenKind::Dot
-            && let TypeExprKind::TypeAssoc { ty: base, prop } = ty.kind
-        {
+        // Associated types can supply an alias or a generic argument. As
+        // expressions they are typeid queries subject to property checks.
+        if let TypeExprKind::TypeAssoc { ty: base, prop } = ty.kind {
             return Expr {
                 kind: ExprKind::TypeProp { ty: *base, prop },
                 span: ty.span,

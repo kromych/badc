@@ -281,7 +281,7 @@ impl Parser {
                     if matches!(
                         self.peek_at(1),
                         TokenKind::Ident(s)
-                            if matches!(s.as_str(), "inner" | "returns" | "base" | "type")
+                            if matches!(s.as_str(), "inner" | "returns") && !matches!(ty.kind, TypeExprKind::TypeAssoc { .. })
                     ) =>
                 {
                     self.bump(); // `::`
@@ -569,15 +569,6 @@ impl Parser {
                     if idx < self.tokens.len() {
                         idx += 1;
                     }
-                }
-                Some(TokenKind::Scope)
-                    if matches!(
-                        self.tokens.get(idx + 1).map(|t| &t.kind),
-                        Some(TokenKind::Ident(s))
-                            if matches!(s.as_str(), "inner" | "returns" | "base" | "type")
-                    ) =>
-                {
-                    idx += 2;
                 }
                 Some(TokenKind::AtIdent(s)) if s == "simd" => {
                     idx += 1;

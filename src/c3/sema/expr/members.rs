@@ -280,12 +280,11 @@ impl Analyzer {
             // A method signature can be inspected by $defined and $Typeof.
             // Only a receiver can select an implementation at run time.
             if !self.in_defined_probe {
-                let msg = if self.in_addr_of_operand > 0 {
-                    "You may not take the address of an interface method."
+                if self.in_addr_of_operand > 0 {
+                    self.err(span, "You may not take the address of an interface method.");
                 } else {
-                    "A function name cannot be used as a value, did you want to pass it by pointer? If so then you need to add '&'"
-                };
-                self.err(span, msg);
+                    self.err(span, format!("A function name cannot be used as a value, did you want to pass it by pointer? If so then you need to add '&', like '&{prop}'."));
+                }
             }
             TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Null),

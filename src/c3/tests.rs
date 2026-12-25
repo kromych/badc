@@ -5520,7 +5520,7 @@ fn syntax_and_semantics_of_c3_0_8() {
 
         // `$Typeof(...)::inner` and `int::max` / `int::size`
         int* ip = &tmp;
-        $Typeof(ip)::inner deref_copy = *ip; // 7
+        $Typefrom($Typeof(ip)::inner) deref_copy = *ip; // 7
         int tprop = (int::size == 4 && !!int::max) ? 1 : 0; // 1
 
         return tmp + bits + nested + sum + dbl_not + cond_add + after_fe + ok + deref_copy + tprop + (int)Mode.SAFE;
@@ -7890,4 +7890,39 @@ fn macho_section_bounds_use_the_assembly_spelling() {
         let wanted = mach_o_symbol_name(bound);
         assert!(p.symbols.iter().any(|s| s.name == wanted), "{bound}");
     }
+}
+
+#[test]
+fn terminal_type_properties_require_an_applicable_receiver() {
+    for (ty, prop) in [
+        ("int", "inner"),
+        ("int", "returns"),
+        ("int", "type"),
+        ("int", "base"),
+        ("int", "sizeof"),
+        ("int", "alignof"),
+    ] {
+        let src = format!("fn void f() {{ var $x = {ty}::{prop}; }}");
+        let errors = analyze(&src).expect_err(&src);
+        let expected = format!("'{prop}' is not a valid property for '{ty}'.");
+        assert!(
+            errors.iter().any(|e| e.message == expected),
+            "{src}: {errors:?}"
+        );
+    }
+    for stmt in ["int[2]::inner x;", "var $x = int[2]::inner::size;"] {
+        let src = format!("fn void f() {{ {stmt} }}");
+        analyze(&src).expect_err("a typeid property is a value");
+    }
+    analyze("alias Bad = int::inner;").expect_err("inner requires a compound type");
+    analyze("alias Op = fn int(); alias Ret = Op::returns; alias Elem = int[2]::inner; fn void f() { var $x = int[2]::inner; var $y = Op::returns; }")
+        .expect("array element and function return types");
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn a_computed_type_property_supplies_a_generic_argument() {
+    let src = "fn int width() <Type> => (int)Type::size; \
+               fn int main() { int* ip; return width{$Typeof(ip)::inner}(); }";
+    assert_eq!(run_all(src), 4);
 }

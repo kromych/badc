@@ -263,6 +263,7 @@ fn sizeof_int128_is_predefined() {
 /// is included: nothing is predefined, the defaults stand when nothing is
 /// requested, a requested POSIX level stands alone and silently, and
 /// `_GNU_SOURCE` implies the rest. `<features.h>` is served there.
+#[cfg(feature = "headers")]
 #[test]
 fn feature_test_macros_derive_from_the_request_on_linux() {
     let probe = "_DEFAULT_SOURCE _POSIX_SOURCE _POSIX_C_SOURCE _XOPEN_SOURCE";
@@ -1025,6 +1026,7 @@ fn cli_empty_define_expands_to_nothing() {
 /// an identical list (white-space separation alike, 6.10.3p1) and a
 /// redefinition inside a system header do not. The lines are the ones gcc
 /// 16 and clang 22 report for the same unit.
+#[cfg(feature = "headers")]
 #[test]
 fn a_macro_redefined_differently_is_reported() {
     let mut pp = Preprocessor::new("linux-x64", Target::LinuxX64, "0.1.0");
@@ -2672,7 +2674,11 @@ fn has_include_operator_in_if() {
     let src = "#if defined(__has_include) && __has_include(<stdint.h>)\nint found;\n#endif\n\
                #if __has_include(<no_such_header_zz.h>)\nint bogus;\n#endif\n";
     let out = process(src);
-    assert!(out.contains("int found;"), "{out:?}");
+    assert_eq!(
+        out.contains("int found;"),
+        cfg!(feature = "headers"),
+        "{out:?}"
+    );
     assert!(!out.contains("int bogus;"), "{out:?}");
 }
 
@@ -2680,6 +2686,7 @@ fn has_include_operator_in_if() {
 /// compiler ships it, by `__has_include` and by `#include` alike: Apple
 /// clang finds `<mach/mach.h>` and none of `<sys/epoll.h>`, `<windows.h>`
 /// and `<sys/inotify.h>`, and gcc installs `<immintrin.h>` for x86 alone.
+#[cfg(feature = "headers")]
 #[test]
 fn bundled_headers_are_found_only_where_the_target_ships_them() {
     const NAMES: [&str; 9] = [
@@ -2739,6 +2746,7 @@ fn bundled_headers_are_found_only_where_the_target_ships_them() {
 /// A name the target is not served stays unfound when the installed header
 /// tree carries it, since that tree serves every target; a bundled header
 /// still reaches it, as `<winsock2.h>` reaches `<sys/socket.h>` on Windows.
+#[cfg(feature = "headers")]
 #[test]
 fn a_withheld_bundled_name_is_reached_only_from_the_bundled_headers() {
     let root = std::env::temp_dir().join(format!("badc-withheld-{}", std::process::id()));
@@ -3112,6 +3120,7 @@ fn show_includes_records_resolution_trace() {
 /// The trace names the path an include resolved to, so a header found
 /// through a search directory prints that directory; the spelling
 /// alone cannot tell two directories carrying the same name apart.
+#[cfg(feature = "headers")]
 #[test]
 fn show_includes_names_the_resolved_path() {
     let (mut pp, base) = pp_with_headers("h-path", &[("found.h", "int found;\n")]);
@@ -3167,6 +3176,7 @@ fn iquote_paths_apply_to_quoted_includes_only() {
     assert!(out.contains("from_angle_dir"), "{out}");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn isystem_paths_follow_the_i_paths_and_precede_the_bundled_headers() {
     // `-isystem` scope: probed after `-I` for both include forms and
@@ -3463,6 +3473,7 @@ fn foreign_header_sharing_a_bundled_name_keeps_search_path_order() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn bundled_header_resolves_bundled_includes_over_search_paths() {
     // The closed-set rule itself: a header served from the embedded
@@ -3485,6 +3496,7 @@ fn bundled_header_resolves_bundled_includes_over_search_paths() {
     assert!(out.contains("file_clone_range"), "{out}");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn nostdinc_withdraws_the_bundled_headers_compilers_included() {
     // `-nostdinc` takes the bundled headers off the search, so a name only
@@ -3550,6 +3562,7 @@ fn not_found(err: &impl core::fmt::Debug, name: &str) -> bool {
     format!("{err:?}").contains(&format!("`{name}` not found"))
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn a_compiler_header_under_nostdinc_searches_for_the_library_header_it_includes() {
     // The hosted `<xmmintrin.h>` includes `<mm_malloc.h>`,
@@ -3583,6 +3596,7 @@ fn a_compiler_header_under_nostdinc_searches_for_the_library_header_it_includes(
     std::fs::remove_dir_all(&base).ok();
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn asm_unistd_on_a_search_path_shadows_the_bundled_copy() {
     // A `-I` copy of <asm/unistd.h> wins for a unit that includes it. The
@@ -3737,6 +3751,7 @@ fn include_next_resumes_after_the_current_files_search_path() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn system_fallback_resolves_third_party_but_not_standard_headers() {
     // A system-fallback directory holds `zlib.h` (only there) and a
@@ -3803,6 +3818,7 @@ fn include_next_skips_a_later_path_aliasing_the_current_dir() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn include_next_under_nostdinc_reaches_no_bundled_header() {
     // Under `-nostdinc` no step follows the shim's directory; without the
@@ -3865,6 +3881,7 @@ fn include_next_resumes_past_the_directory_a_nested_name_was_found_through() {
     assert!(out.contains("int w = 1 + 2;"), "{out}");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn include_next_in_a_bundled_header_resumes_past_the_own_set() {
     // A bundled header reached through the closed-set rule forwards past the
@@ -4407,6 +4424,7 @@ fn directive_keyword_requires_a_word_boundary() {
     // The boundary rule admits every operand form that is not an
     // identifier continuation.
     assert!(process("#define Y 2\n#if(Y)\nok\n#endif\n").contains("ok"));
+    #[cfg(feature = "headers")]
     assert!(process("#include<stddef.h>\n").contains("size_t"));
     // And the real spellings still parse.
     let out = process("#define Z 3\n#undef Z\nint c = Z;\n");
@@ -4582,6 +4600,7 @@ fn builtin_table_answers_all_three_roles() {
 /// header that declares its library function for the target: redeclared
 /// after it, the function compiles, `size_t`, `wchar_t`, `wint_t` and
 /// `va_list` taking the target's types.
+#[cfg(feature = "headers")]
 #[test]
 fn builtin_prototypes_agree_with_the_bundled_headers() {
     use super::builtins::{FALLBACK_FUNCTIONS, LIBRARY_BUILTINS};
@@ -5074,6 +5093,7 @@ fn has_include_matches_what_include_resolves() {
     );
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn msvcs_neon_header_name_binds_the_embedded_neon_header() {
     // MSVC's <intrin.h> includes <arm64_neon.h> on arm64, as badc's includes
@@ -5103,6 +5123,7 @@ fn msvcs_neon_header_name_binds_the_embedded_neon_header() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn a_foreign_intrinsic_header_on_a_search_path_binds_the_embedded_copy() {
     // An intrinsic header (arm_neon.h) resolves to the embedded copy where a
@@ -5144,6 +5165,7 @@ fn a_foreign_intrinsic_header_on_a_search_path_binds_the_embedded_copy() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn a_projects_intrin_h_in_a_user_directory_is_used() {
     // A project ships an `<intrin.h>` of its own over badc's builtins (the
@@ -5173,6 +5195,7 @@ fn a_projects_intrin_h_in_a_user_directory_is_used() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn msvc_intrin_h_on_a_system_path_binds_the_embedded_copy() {
     // MSVC's include directory carries an `<intrin.h>` written against cl's
@@ -5665,6 +5688,7 @@ fn reuse_pp() -> Preprocessor {
     Preprocessor::new("linux-x64", Target::LinuxX64, "0.1.0")
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn retry_reuses_the_source_pass_when_the_extension_is_disjoint() {
     // The source's observations (its macros, conditionals, an embedded
@@ -5766,6 +5790,7 @@ fn retry_reuse_declines_when_the_extension_reads_a_file_the_source_imports() {
     assert!(declined, "an import the extension pre-empts must fall back");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn retry_reuse_declines_when_the_extension_covers_a_source_include() {
     // The extension once-registers (and pre-defines) what the source's
@@ -6563,6 +6588,7 @@ fn a_msvc_pragma_operator_records_at_its_own_position() {
     assert_eq!(codes(&pp), Vec::<Code>::new());
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn a_source_pass_with_a_diagnostic_pragma_is_not_reused() {
     // The pragma's events are keyed on output offsets, which the

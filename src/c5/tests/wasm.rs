@@ -5,7 +5,9 @@
 use super::{Compiler, Vm, fixture_tables, load_fixture};
 use crate::badc_codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
 use crate::badc_codegen::diag::{Code, Sink};
-use crate::badc_codegen::ir::{BinOp, Inst};
+#[cfg(feature = "optimizer")]
+use crate::badc_codegen::ir::BinOp;
+use crate::badc_codegen::ir::Inst;
 use crate::badc_codegen::ssa::pipeline::{OptimizedUnit, optimize_unit};
 use crate::badc_codegen::target::Target;
 use crate::badc_codegen::{LowerMode, NativeOptions, ResolvedImports};
@@ -119,6 +121,7 @@ fn variadic_calls_with_no_extra_arguments_use_the_callee_signature() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn ilp32_type_sizes_alignments_and_struct_layouts() {
     let src = r#"
@@ -167,6 +170,7 @@ fn ilp32_type_sizes_alignments_and_struct_layouts() {
     assert_eq!(run_wasm_vm(src, Target::Wasm32Wasi), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wasm_predefines_and_freestanding_headers() {
     let common = r#"
@@ -210,6 +214,7 @@ fn wasm_predefines_and_freestanding_headers() {
     assert_eq!(run_wasm_vm(&wasi_src, Target::Wasm32Wasi), 0);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn wasm_import_export_attributes_and_asm_guards() {
     let src = r#"
@@ -264,6 +269,7 @@ fn wasm_import_export_attributes_and_asm_guards() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wasm_pointer_casts_zero_extension_and_high_bit() {
     let src = r#"
@@ -302,6 +308,7 @@ fn wasm_pointer_casts_zero_extension_and_high_bit() {
     assert_eq!(run_wasm_vm(src, Target::Wasm32), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wasm_four_byte_static_and_tls_relocations() {
     let src = r#"
@@ -537,6 +544,7 @@ fn wasm_basic_c_abi_classification_and_wide_arity() {
     assert_eq!(Vm::new(prog).run().expect("run"), 0);
 }
 
+#[cfg(feature = "linker")]
 #[test]
 fn wasm_va_arg_argv_and_long_double_vm() {
     let src = r#"
@@ -583,6 +591,7 @@ fn wasm_va_arg_argv_and_long_double_vm() {
     assert_eq!(vm.run().expect("run"), 0);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn wasm_optimize_unit_pass_policy() {
     let src = r#"
@@ -667,6 +676,7 @@ fn wasm_optimize_unit_pass_policy() {
     }
 }
 
+#[cfg(all(feature = "headers", feature = "optimizer"))]
 #[test]
 fn wasm_ilp32_offsetof_object_size_and_wide_enum() {
     let src = r#"
@@ -976,6 +986,17 @@ fn freestanding_fixture_corpus_matches_manifest_under_wasm32_vm() {
                 if (got as i32) != fx.exit {
                     mismatches.push(format!("{}: expected {}, got {}", fx.name, fx.exit, got));
                 }
+            }
+            // The walker introduces binary128 helpers while lowering, after
+            // the source-level extern check. Without the bundled runtime only
+            // an unresolved helper from that exact set can be skipped.
+            #[cfg(not(feature = "linker"))]
+            Err(crate::C5Error::Runtime(ref msg))
+                if crate::badc_codegen::types::LONG_DOUBLE_LIBCALLS
+                    .iter()
+                    .any(|(name, _, _)| msg == &format!("undefined reference to `{name}`")) =>
+            {
+                continue;
             }
             Err(e) => {
                 mismatches.push(format!("{}: VM error: {e}", fx.name));

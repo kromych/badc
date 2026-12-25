@@ -2532,6 +2532,7 @@ mod tests {
 
     /// A function of the bundled headers the interpreter runs by its local name it runs by the
     /// export a binding of it names too, as it dispatches a bound call by the export.
+    #[cfg(feature = "headers")]
     #[test]
     fn the_exports_bound_to_supplied_functions_are_supplied() {
         use crate::badc_codegen::Target;
@@ -2606,6 +2607,7 @@ mod tests {
         .expect("ssa run")
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn exit_terminates_with_status() {
         // C99 7.20.4.3: `exit(status)` ends the program with that
@@ -2651,6 +2653,7 @@ mod tests {
 
     /// Repeated allocations that are freed take the same memory again, so a
     /// loop of them stays within the heap however long it runs.
+    #[cfg(feature = "headers")]
     #[test]
     fn freed_allocations_keep_a_loop_within_the_heap() {
         assert_eq!(
@@ -2736,6 +2739,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn stream_call_on_other_memory_is_diagnosed() {
         expect_runtime_err(
@@ -2897,6 +2901,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn bound_data_global_is_diagnosed_under_interp() {
         // `environ` binds to host data; the interpreter's memory
@@ -3023,6 +3028,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn getenv_round_trips_through_heap() {
         // POSIX `getenv`: the SSA-VM copies the host's value into
@@ -3067,6 +3073,7 @@ mod tests {
         assert_eq!(rc, 'Z' as i64);
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn malloc_then_round_trip() {
         // C99 7.20.3.3 + 7.21.2.1: `malloc(16)` returns a real
@@ -3089,6 +3096,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn memcpy_memset_memcmp_round_trip() {
         // Exercises the three pure-memory libc shims through
@@ -3110,6 +3118,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn callext_unimplemented_returns_runtime_error() {
         // A library call the interpreter has no definition of stops the

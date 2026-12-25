@@ -25,16 +25,19 @@ fn expect_error_containing(name: &str, needle: &str) {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn use_after_free_is_caught() {
     expect_error_containing("use_after_free.c", "use-after-free");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn double_free_is_caught() {
     expect_error_containing("double_free.c", "double free");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn heap_oob_read_is_caught() {
     // p[100] lands far past the 8-byte allocation -- not inside any live
@@ -42,6 +45,7 @@ fn heap_oob_read_is_caught() {
     expect_error_containing("oob_read.c", "out-of-bounds");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn correct_allocate_then_free_is_silent() {
     // bst_free.c builds a small tree, then frees every node post-order
@@ -50,6 +54,7 @@ fn correct_allocate_then_free_is_silent() {
     assert_eq!(result.unwrap(), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn long_lived_allocations_are_silent() {
     // binary_search_tree.c never frees -- every alloc stays live for the
@@ -58,6 +63,7 @@ fn long_lived_allocations_are_silent() {
     assert_eq!(result.unwrap(), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn memset_overrunning_allocation_is_caught() {
     // memset(p, 0, 100) where p is an 8-byte alloc -- the block check sees
@@ -65,6 +71,7 @@ fn memset_overrunning_allocation_is_caught() {
     expect_error_containing("memset_oob.c", "out-of-bounds");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn memcpy_with_oversized_source_is_caught() {
     // memcpy reads 100 bytes from an 8-byte src -- flagged at the source
@@ -72,6 +79,7 @@ fn memcpy_with_oversized_source_is_caught() {
     expect_error_containing("memcpy_oob_src.c", "out-of-bounds");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn memcpy_with_oversized_destination_is_caught() {
     // memcpy writes 100 bytes into an 8-byte dst -- src is fine, dst trips
@@ -201,6 +209,7 @@ fn a_call_through_a_label_or_return_address_is_refused() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn negative_size_argument_is_caught() {
     // memset(p, 0, -1) used to walk the address space (and accidentally
@@ -215,6 +224,7 @@ fn negative_size_argument_is_caught() {
 /// `errno` set to ENOMEM as the C libraries set it, and a failed `realloc`
 /// leaves the old object as it was. The guest memory stops at 4 GiB, so
 /// the terabyte `calloc` a native C library grants lazily is refused too.
+#[cfg(feature = "headers")]
 #[test]
 fn an_allocation_the_interpreter_cannot_hold_is_a_null_pointer() {
     let src = "#include <errno.h>\n\
@@ -249,6 +259,7 @@ fn an_allocation_the_interpreter_cannot_hold_is_a_null_pointer() {
 /// C17 7.22.3p1: an allocation's address suits any object of fundamental
 /// alignment, whatever the length of the argument strings stored ahead of
 /// the heap; a pointer's low bit is then free to carry a tag.
+#[cfg(feature = "headers")]
 #[test]
 fn every_allocation_is_aligned_for_any_fundamental_type() {
     let src = "#include <stddef.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
@@ -267,6 +278,7 @@ fn every_allocation_is_aligned_for_any_fundamental_type() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn a_fill_or_resize_past_the_interpreters_memory_is_a_runtime_error() {
     // The size is checked against the memory before anything is built for
@@ -287,6 +299,7 @@ fn a_fill_or_resize_past_the_interpreters_memory_is_a_runtime_error() {
 /// A load, a store or a copy through a null pointer is a run-time error in
 /// every run, as the null page is on a host: the interpreter's address 0 is
 /// the guard byte no object holds. A zero-length copy touches no byte.
+#[cfg(feature = "headers")]
 #[test]
 fn a_null_pointer_dereference_is_caught() {
     let run = |body: &str| {

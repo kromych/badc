@@ -271,6 +271,7 @@ fn memory_only_constraint_stays_memory() {
 
 /// A matching constraint is its whole decimal number: `10` ties the input
 /// to output 10 of 11, and an index past the last output is diagnosed.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn a_matching_constraint_is_its_whole_number() {
     let input = |c: &str| crate::badc_codegen::asm::parse_asm_constraint(c, false, 11, true);
@@ -573,6 +574,7 @@ fn a_got_operand_is_refused_for_coff() {
 /// A multibyte character continues a symbol name, as GNU as reads it: `1+`
 /// and such a name is an addend on an undefined symbol, while a term that
 /// starts with a digit is no name and is diagnosed with its text whole.
+#[cfg(feature = "assembler")]
 #[test]
 fn a_multibyte_character_in_an_expression_continues_a_symbol_name() {
     use crate::{Compiler, Target};
@@ -622,6 +624,7 @@ fn backend_asm_diagnostics_carry_the_error_prefix() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn adjacent_constraint_literals_concatenate() {
     // C99 5.1.1.2 phase 6. A constraint may be split across adjacent
@@ -642,6 +645,7 @@ fn adjacent_constraint_literals_concatenate() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn split_constraint_reaching_an_unknown_letter_is_still_rejected() {
     // Concatenation must not swallow a bad constraint: the pieces are
@@ -1171,6 +1175,7 @@ fn x86_immediate_constraint_operand_encodes_as_an_immediate() {
     assert!(found, "expected `lock btsl $8` with an immediate operand");
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn x86_immediate_constraint_out_of_range_is_diagnosed() {
     // An out-of-range literal has no register alternative to fall back
@@ -1611,6 +1616,7 @@ fn aarch64_immediate_constraint_ranges() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn aarch64_immediate_constraint_out_of_range_is_diagnosed() {
     // An out-of-range literal has no register alternative to fall back on, so
@@ -1852,6 +1858,7 @@ fn fixed_register_input_output_pair_is_accepted() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn two_inputs_on_one_fixed_register_are_accepted() {
     // Two inputs pinned to one register both read it; the form is
@@ -2548,6 +2555,7 @@ fn file_scope_size_reaches_a_label_of_an_earlier_statement() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn two_outputs_on_one_fixed_register_are_rejected() {
     // Two outputs cannot both leave a value in one register; the
@@ -2588,6 +2596,7 @@ fn two_outputs_on_one_fixed_register_are_rejected() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn operand_wider_than_a_general_register_is_diagnosed() {
     // A 16-byte integer bound to a single-register constraint needs a
@@ -2632,6 +2641,7 @@ fn operand_wider_than_a_general_register_is_diagnosed() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn wide_operand_memory_and_split_spellings_stay_accepted() {
     // The workable spellings for a 16-byte value: the object through a
@@ -4438,6 +4448,7 @@ fn x64_framed_asm_goto_branch_and_section_field_share_the_trampoline() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_operands_are_separated_by_commas() {
     // The operand sections are separated by `:` and may be empty; the
@@ -4540,6 +4551,7 @@ fn clobber_masks(src: &str, target: crate::Target) -> Result<(u32, u32), String>
 /// and AArch64's 31st. Names of registers the allocator never assigns
 /// clobber nothing; a name both refuse is refused, and so is one only one of
 /// them takes that badc never accepted.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn clobber_names_resolve_to_their_registers() {
     use crate::Target::{LinuxAarch64, LinuxX64};

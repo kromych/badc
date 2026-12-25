@@ -600,6 +600,7 @@ int main(void) {\n\
 /// An SVE parameter or local lives in storage of the vector length the
 /// frame reaches through a slot; it shows as its type with one value per
 /// lane, a predicate one byte per byte of a vector's eight.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_parameters_and_locals_show_their_lanes() {
     let mut dbg = debug_c_for(SVE_PARAMETERS, Target::LinuxAarch64).with_sve_vector_bits(128);

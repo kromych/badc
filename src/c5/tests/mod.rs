@@ -48,6 +48,7 @@ mod fault_delivery;
 mod fixed_regs;
 mod fixture_tables;
 mod frame_slot_fuzz;
+#[cfg(feature = "headers")]
 mod header_constants;
 mod inline_asm;
 #[cfg(feature = "linker")]
@@ -55,6 +56,7 @@ mod inline_linkage;
 mod intrinsics;
 mod jit;
 mod lexer;
+#[cfg(feature = "headers")]
 mod libc_layout;
 #[cfg(feature = "linker")]
 mod linker;
@@ -893,13 +895,15 @@ fn parity_failures_hold_the_concurrency_bound() {
     assert!((1..=3).contains(&peak), "peak {peak} outside 1..=3");
 }
 
-/// Standard-library prelude prepended to every inline-source test.
+/// Standard-library prelude prepended to inline-source tests when the
+/// bundled headers are available.
 /// Replaces the auto-prepend the compiler used to do via the
 /// per-target umbrella header. Keeping it in the test helper means
 /// each test body stays focused on the behavior under test instead
 /// of repeating five `#include` lines per snippet. Idempotent:
 /// fixtures that already pull headers in via their own
 /// `#include` lines just re-enter `#pragma once` and emit nothing.
+#[cfg(feature = "headers")]
 pub const TEST_PRELUDE: &str = "\
 #include <stdio.h>
 #include <stdlib.h>
@@ -911,6 +915,9 @@ pub const TEST_PRELUDE: &str = "\
 #endif
 #include <dlfcn.h>
 ";
+
+#[cfg(not(feature = "headers"))]
+pub const TEST_PRELUDE: &str = "";
 
 /// Concatenate [`TEST_PRELUDE`] with `src` so inline test snippets
 /// don't have to spell every header out themselves.

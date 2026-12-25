@@ -26,7 +26,10 @@
     ),
 ))]
 
-use super::fixture_tables::{BADC_FIXTURES, jit_refused};
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
+use super::fixture_tables::BADC_FIXTURES;
+#[cfg(feature = "headers")]
+use super::fixture_tables::jit_refused;
 
 use crate::{Compiler, NativeOptions, jit_run, jit_run_with_options};
 
@@ -414,6 +417,7 @@ fn a_status_past_eight_bits_is_the_one_the_process_exits_with() {
 /// A program the JIT runs in a child and a signal ends returns the
 /// signal's negative, as the native runners report it.
 #[cfg(unix)]
+#[cfg(feature = "headers")]
 #[test]
 fn a_program_a_signal_ends_returns_the_signals_negative() {
     let src = "#include <stdlib.h>\nint main(void) { abort(); }\n";
@@ -423,6 +427,7 @@ fn a_program_a_signal_ends_returns_the_signals_negative() {
 /// A program that runs alone starts with no signal blocked, whatever mask
 /// the programs before it left (see [`C_LIBRARY_STATE`]).
 #[cfg(unix)]
+#[cfg(feature = "headers")]
 #[test]
 fn a_program_run_alone_starts_with_no_signal_blocked() {
     let src = "#include <signal.h>\n\
@@ -445,6 +450,7 @@ fn a_program_run_alone_starts_with_no_signal_blocked() {
 /// every signal blocked too, the state the C library's save and restore of
 /// the mask can leave when programs run beside each other (see
 /// `fault_delivery`). The program runs in a child test process.
+#[cfg(feature = "headers")]
 #[test]
 fn a_fault_in_a_programs_thread_ends_the_process_with_every_signal_blocked() {
     let src = "#ifdef _WIN32\n\
@@ -530,6 +536,7 @@ fn jit_exit_native_optimized(src: &str, args: &[&str]) -> i32 {
 /// probe builds are the ones it lowers, moved to the packed data layout, as
 /// in the native lowering. The data a dropped function alone names is
 /// packed away either way, so the string the kept one reads still prints.
+#[cfg(feature = "headers")]
 #[test]
 fn the_jit_builds_a_units_ssa_once() {
     let src = "static int unused(void) { return printf(\"%s\", \"dropped\"); }\n\
@@ -538,7 +545,11 @@ fn the_jit_builds_a_units_ssa_once() {
     let program = Compiler::new(super::with_prelude(src))
         .compile()
         .expect("compile failed");
-    for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
+    for opts in [
+        NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
+        NativeOptions::new().with_optimize(),
+    ] {
         let before = crate::badc_codegen::ssa::thread_state::work().ssa_builds;
         let exit = beside_others(src, || {
             jit_run_with_options(&program, &["once".to_string()], opts, &mut |_| {})
@@ -586,6 +597,7 @@ fn crowded_values_keep_their_slots() {
 fn crowded_vectors_live_across_a_call_keep_their_lanes() {
     let src = super::crowded_vectors_across_a_call_source();
     assert_eq!(jit_exit(&src, &["jit-crowded-vectors"]), 0);
+    #[cfg(feature = "optimizer")]
     assert_eq!(
         jit_exit_native_optimized(&src, &["jit-crowded-vectors-O"]),
         0
@@ -601,6 +613,7 @@ fn return_42() {
 /// ends: `exit` from a nested call, `_exit` past a handler, a handler's
 /// `_exit` after `main` returns, `exit` in a constructor (C99 7.20.4.3,
 /// 5.1.2.2.3; POSIX `_exit`).
+#[cfg(feature = "headers")]
 #[test]
 fn exit_returns_to_the_runner() {
     let nested = "#include <stdlib.h>\n\
@@ -626,6 +639,7 @@ fn exit_returns_to_the_runner() {
 /// a stream holds that stream's lock while another one ends. POSIX-only:
 /// the program opens the pipe by its descriptor with `fdopen`.
 #[cfg(unix)]
+#[cfg(feature = "headers")]
 #[test]
 fn a_program_ends_while_another_holds_a_stream() {
     use std::io::Write;
@@ -676,6 +690,7 @@ fn raw_byte_inline_asm_executes() {
 
 /// A unit run in process places its own data: a program a library caller
 /// compiles keeps a 64 KiB alignment, past what a Mach-O image keeps.
+#[cfg(feature = "headers")]
 #[test]
 fn a_unit_run_in_process_keeps_a_64k_alignment() {
     let src = "#include <stdint.h>\n\
@@ -691,34 +706,41 @@ fn a_unit_run_in_process_keeps_a_64k_alignment() {
 }
 
 /// An offset in an inline-asm reference counts from its symbol's own address.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn asm_offsets_count_from_the_symbols_own_address() {
     let src = super::asm_region_edges_source();
     assert_eq!(jit_exit(src, &["asm-region-edges"]), 0);
+    #[cfg(feature = "optimizer")]
     assert_eq!(jit_exit_native_optimized(src, &["asm-region-edges-opt"]), 0);
 }
 
 /// The JIT places the unit's asm with its code: a call to a function a
 /// file-scope block defines, and the address of it, of a label in a function
 /// body and of a word in a file-scope data section, bind as in an image.
+#[cfg(all(feature = "assembler", feature = "headers"))]
 #[test]
 fn asm_defined_names_bind_to_their_definitions() {
     let src = super::asm_defined_names_source();
     assert_eq!(jit_exit(src, &["asm-defined"]), 0);
+    #[cfg(feature = "optimizer")]
     assert_eq!(jit_exit_native_optimized(src, &["asm-defined-opt"]), 0);
 }
 
 /// A static slot naming what the unit's C does not define binds as an image's.
+#[cfg(all(feature = "assembler", feature = "headers"))]
 #[test]
 fn a_slot_naming_what_the_unit_does_not_define_binds_to_it() {
     let src = super::named_slots_source();
     assert_eq!(jit_exit(src, &["named-slots"]), 0);
+    #[cfg(feature = "optimizer")]
     assert_eq!(jit_exit_native_optimized(src, &["named-slots-opt"]), 0);
 }
 
 /// A pointer initializer naming what the unit's asm defines binds to it, at
 /// the start and past the end of a read-only and a writable table; one
 /// naming nothing defined is an undefined reference.
+#[cfg(feature = "assembler")]
 #[test]
 fn an_initializer_naming_an_asm_definition_binds_to_it() {
     let src = r#"
@@ -754,6 +776,7 @@ int main(void) {
 
 /// A program starts in the C locale (C17 7.11.1.1p4) when one run before it
 /// in the test process set another.
+#[cfg(feature = "headers")]
 #[test]
 fn a_program_starts_in_the_c_locale_another_left() {
     let set = "#include <locale.h>\nint main(void) {\n\
@@ -898,10 +921,12 @@ fn a_handler_call_that_ends_its_thread_holds_back_no_run() {
 /// in for its address alone; a load or store in place is refused. POSIX-only:
 /// the object is `<unistd.h>`'s `optind`.
 #[cfg(unix)]
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn asm_reaches_an_imported_object_through_its_slot() {
     let src = super::asm_library_object_source(1);
     assert_eq!(jit_exit(&src, &["asm-import"]), 0);
+    #[cfg(feature = "optimizer")]
     assert_eq!(jit_exit_native_optimized(&src, &["asm-import-opt"]), 0);
     for form in [2, 3] {
         let src = super::with_prelude(&super::asm_library_object_source(form));
@@ -919,18 +944,22 @@ fn asm_reaches_an_imported_object_through_its_slot() {
 /// `quick_exit` runs the `at_quick_exit` handlers and no atexit handler.
 /// msvcrt.dll defines neither function.
 #[cfg(not(windows))]
+#[cfg(feature = "headers")]
 #[test]
 fn quick_exit_runs_its_handlers() {
     let src = include_str!("../../../tests/fixtures/c/quick_exit_runs_its_handlers.c");
     assert_eq!(jit_exit(src, &["quick-exit"]), 5);
+    #[cfg(feature = "optimizer")]
     assert_eq!(jit_exit_native_optimized(src, &["quick-exit-opt"]), 5);
 }
 
 /// The JIT image is the unit: inline asm naming its definitions binds to them.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn asm_pcrel_reference_binds_to_the_units_definition() {
     let src = super::asm_pcrel_unit_definitions_source();
     assert_eq!(jit_exit(src, &["asm-pcrel-defs"]), 0);
+    #[cfg(feature = "optimizer")]
     assert_eq!(jit_exit_native_optimized(src, &["asm-pcrel-defs-opt"]), 0);
 }
 
@@ -947,9 +976,11 @@ fn external_int_return_is_sign_extended() {
     let src = "int atoi(const char *); \
                int main(void) { return atoi(\"-1\") == -1 ? 0 : 1; }";
     assert_eq!(jit_exit(src, &["t"]), 0);
+    #[cfg(feature = "optimizer")]
     assert_eq!(jit_exit_native_optimized(src, &["t"]), 0);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn dead_branch_call_to_undefined_symbol_is_pruned() {
     // At -O, `constfold_branch` folds `if (0)` to an unconditional jump
@@ -964,6 +995,7 @@ fn dead_branch_call_to_undefined_symbol_is_pruned() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn struct_returning_always_inline_folds_parameter_guards() {
     // A struct-returning always_inline helper is spliced at every call
@@ -1003,6 +1035,7 @@ fn struct_returning_always_inline_folds_parameter_guards() {
     assert_eq!(jit_exit_native_optimized(src, &["jit-struct-ret-guard"]), 5);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn always_inline_callee_passing_an_aggregate_by_value_is_spliced() {
     // A body that hands a structure to another function by value is
@@ -1056,6 +1089,7 @@ fn always_inline_callee_passing_an_aggregate_by_value_is_spliced() {
     assert_eq!(jit_exit_native_optimized(src, &["jit-agg-arg-inline"]), 9);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn always_inline_callee_returning_a_large_struct_is_spliced() {
     // A callee returning an aggregate too large for the return registers
@@ -1106,6 +1140,7 @@ fn always_inline_callee_returning_a_large_struct_is_spliced() {
     assert_eq!(jit_exit_native_optimized(src, &["jit-sret-inline"]), 6);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_dominating_condition_decides_the_comparison_it_implies() {
     // Three shapes whose answer follows from the condition guarding the
@@ -1167,6 +1202,7 @@ fn a_dominating_condition_decides_the_comparison_it_implies() {
     assert_eq!(jit_exit_native_optimized(src, &["jit-implied-cmp"]), 7);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_taken_branch_says_its_condition_is_nonzero_not_one() {
     // A branch tests its condition against zero, so the taken edge says
@@ -1213,6 +1249,7 @@ fn a_taken_branch_says_its_condition_is_nonzero_not_one() {
     assert_eq!(jit_exit_native_optimized(src, &["jit-nonzero-cond"]), 6);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn select_of_two_constants_folds_its_guard() {
     // A value produced by a runtime `?:` between two constants keeps a
@@ -1271,6 +1308,7 @@ fn select_of_two_constants_folds_its_guard() {
     assert_eq!(jit_exit_native_optimized(src, &["jit-select-guard"]), 6);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn const_trip_loop_unrolls_so_its_index_folds_a_guard() {
     // A counted loop with a constant trip count hands its induction
@@ -1335,6 +1373,7 @@ fn const_trip_loop_unrolls_so_its_index_folds_a_guard() {
     assert_eq!(jit_exit_native_optimized(src, &["jit-unroll-guard"]), 9);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn const_scalar_load_folds_to_its_initializer() {
     // C99 6.7.3p5: modifying an object defined with a const-qualified
@@ -1397,6 +1436,7 @@ fn a_lane_load_whose_insert_is_unread_is_performed() {
         }\n\
         int main(void) { return lanes(in); }\n";
     assert_eq!(jit_exit(src, &["jit-unread-lane-insert"]), 15);
+    #[cfg(feature = "optimizer")]
     assert_eq!(
         jit_exit_native_optimized(src, &["jit-unread-lane-insert-O"]),
         15
@@ -1427,6 +1467,7 @@ fn constructors_run_before_main_in_priority_order() {
     assert_eq!(jit_exit(src, &["jit-ctor-order"]), 123);
 }
 
+#[cfg(feature = "linker")]
 #[test]
 fn destructor_runs_through_atexit_chain() {
     // The JIT registers destructors on its atexit chain, drained after
@@ -1493,6 +1534,7 @@ fn while_loop_terminates() {
 ///    (0 + 1 + ... + 9 = 45) under both modes -- proving the
 ///    per-arch lowering of `Inst::Phi` plus the predecessor-exit
 ///    moves still evaluates the loop correctly.
+#[cfg(feature = "optimizer")]
 #[test]
 #[cfg(feature = "std")]
 fn while_loop_promotes_counter_through_phi_under_phi_promote() {
@@ -1591,6 +1633,7 @@ fn recursion_factorial() {
 /// dropped self-moves, so the return register is never clobbered.
 /// Without the fix the returned pointer is the small integer 100 and
 /// the guard below returns 2; with it the round-trip returns 0.
+#[cfg(all(feature = "headers", feature = "optimizer"))]
 #[test]
 #[cfg(feature = "std")]
 fn dead_phi_exit_move_does_not_clobber_return_under_phi_promote() {
@@ -1656,6 +1699,7 @@ fn phi_predecessor_parallel_copy_handles_reg_spill_conflict() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn spill_slot_beyond_imm12_reach() {
     // aarch64 LDR/STR (unsigned offset) reaches a byte displacement of
@@ -1724,6 +1768,7 @@ fn modulo_with_spilled_divisor_under_pressure() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn aggregate_parts_under_pressure() {
     // `take_many` reads its register aggregates as `ParamPart`s and stores
@@ -1794,6 +1839,7 @@ fn fp_param_incoming_reg_clobber_under_pressure() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn indirect_call_spilled_target_under_pressure() {
     // A six-argument indirect call. Under register pressure the target
@@ -1831,6 +1877,7 @@ fn indirect_call_spilled_target_under_pressure() {
     );
 }
 
+#[cfg(all(feature = "inline-asm", feature = "optimizer"))]
 #[test]
 fn inline_asm_operands_under_pressure() {
     // Six inline-asm operands (one output address + five inputs). Under a
@@ -1879,6 +1926,7 @@ fn inline_asm_operands_under_pressure() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn register_asm_variable_pinned_to_staging_scratch_neighbor() {
     // A local register variable bound to the register neighboring the
@@ -1908,6 +1956,7 @@ fn register_asm_variable_pinned_to_staging_scratch_neighbor() {
         0,
         "bound register not honored across asm staging"
     );
+    #[cfg(feature = "optimizer")]
     assert_eq!(
         jit_exit_native_optimized(src, &["reg-asm-scratch-neighbor-opt"]),
         0,
@@ -1931,6 +1980,7 @@ fn register_asm_variable_pinned_to_staging_scratch_neighbor() {
     );
 }
 
+#[cfg(all(feature = "inline-asm", feature = "optimizer"))]
 #[test]
 fn inline_asm_memory_output_to_local_under_pressure() {
     // Four memory outputs to locals (`=m`, aarch64 `=Q`) and four register
@@ -2010,6 +2060,7 @@ fn division_with_spilled_dividend_under_pressure() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn variadic_va_list_survives_spilled_operands_under_pressure() {
     // VaStart / VaArg / VaCopy each take their `va_list` pointer
@@ -2056,6 +2107,7 @@ fn variadic_va_list_survives_spilled_operands_under_pressure() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn paramref_pointer_arg_survives_shared_register_packing() {
     // A `ParamRef` materializes its parameter from the incoming host
@@ -2112,6 +2164,7 @@ fn paramref_pointer_arg_survives_shared_register_packing() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn division_with_call_result_divisor_and_spilled_dst_under_pressure() {
     // The x86_64 divmod lowering must marshal a divisor that the
@@ -2213,6 +2266,7 @@ fn and_with_low_32_bit_mask_lowers_without_scratch() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn long_lived_base_pointer_survives_shift_count_and_store_scratch() {
     // A base pointer kept live across many indexed loads while the body
@@ -2279,6 +2333,7 @@ fn long_lived_base_pointer_survives_shift_count_and_store_scratch() {
 /// buffer survives store forwarding; the frame stays under the guest main
 /// thread's 8 MiB stack. Reach past the 24-bit immediate form is covered by
 /// the encoder and image tests.
+#[cfg(feature = "optimizer")]
 #[test]
 fn always_inline_frame_growth_runs_correctly() {
     const COPIES: usize = 20;
@@ -2334,6 +2389,7 @@ fn large_stack_frame_is_page_probed() {
         0,
         "a multi-page stack frame was not page-probed; the prologue skipped a guard page"
     );
+    #[cfg(feature = "optimizer")]
     assert_eq!(
         jit_exit_native_optimized(src, &["large-frame-opt"]),
         0,
@@ -2438,6 +2494,7 @@ fn fp_store_f32_preserves_live_numerator() {
         2812,
         "float store narrowing clobbered a live FP numerator"
     );
+    #[cfg(feature = "optimizer")]
     assert_eq!(
         jit_exit_native_optimized(src, &["fp-f32-store-numerator-opt"]),
         2812,
@@ -2445,6 +2502,7 @@ fn fp_store_f32_preserves_live_numerator() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn fp_load_into_spill_preserves_live_operand_under_pressure() {
     // `a*b - c*d`: the first product is live in a pooled d-register
@@ -2482,6 +2540,7 @@ fn fp_load_into_spill_preserves_live_operand_under_pressure() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn mcpy_src_scratch_preserves_live_pointer_under_pressure() {
     // A zero-initialized local aggregate (`swc s = {0}`) lowers to an
@@ -2560,6 +2619,7 @@ fn fp_load_f64_into_spill_preserves_live_operand_under_pressure() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn fp_inttofp_cast_into_spill_preserves_live_operand_under_pressure() {
     // `-PI * ((double)(i+1)/n + 0.5)`: the negated constant is live in
@@ -2631,6 +2691,7 @@ fn float_struct_field_const_init() {
     assert_eq!(jit_exit(src, &["fstruct-const"]), 81);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn printf_through_libc_got() {
     // printf's libc address is dlsym'd at JIT time and patched into
@@ -2640,6 +2701,7 @@ fn printf_through_libc_got() {
     assert_eq!(jit_exit(src, &["jit-printf"]), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn malloc_memset_memcmp_roundtrip() {
     let src = r#"
@@ -2687,6 +2749,7 @@ fn zero_filled_static_storage_runs() {
 /// naming it, on every JIT host. Left undriven, the combination
 /// regressed to a fault in the generated code instead: nothing in the
 /// suite ran a thread-local through the JIT.
+#[cfg(feature = "headers")]
 #[test]
 fn refused_fixtures_are_refused() {
     let refused: Vec<(&str, &str)> = (jit_refused().into_iter())
@@ -2734,6 +2797,7 @@ fn crt_tables_run_in_section_name_order() {
     assert_eq!(jit_exit(src, &["crt"]), 0);
 }
 
+#[cfg(all(feature = "assembler", feature = "linker"))]
 #[test]
 fn fixture_parity() {
     let table = super::fixture_tables::at_level(&parity(), false);
@@ -2761,6 +2825,7 @@ fn fixture_parity() {
 /// regressions in the register-eligible Psh path, the prologue /
 /// epilogue save shape, the cmp+branch fusion peephole, or any
 /// per-arch helper (binop_with_pop, cmp_with_pop, etc).
+#[cfg(all(feature = "assembler", feature = "linker", feature = "optimizer"))]
 #[test]
 fn fixture_parity_native_optimized() {
     let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -2879,6 +2944,7 @@ fn ld64_section_bounds_enclose_a_named_section() {
 
 /// A program that empties the environment runs in a process of its own, so
 /// the test process keeps the `PATH` the system C driver it starts needs.
+#[cfg(feature = "headers")]
 #[test]
 fn a_program_that_clears_the_environment_leaves_the_tests_theirs() {
     let path = std::env::var_os("PATH");
@@ -2890,6 +2956,7 @@ fn a_program_that_clears_the_environment_leaves_the_tests_theirs() {
 /// declaration before a header binds the name to the library reach the
 /// library's function: every declaration of the name denotes one function
 /// (C17 6.2.2p2). The source has no prelude, so the binding comes later.
+#[cfg(feature = "headers")]
 #[test]
 fn a_block_scope_declaration_reaches_a_binding_made_later() {
     let src = "static int called(void) { int atoi(const char *); return atoi(\"42\"); }\n\
@@ -2899,6 +2966,7 @@ fn a_block_scope_declaration_reaches_a_binding_made_later() {
     let program = Compiler::new(src.into()).compile().expect("compile");
     for opts in [
         NativeOptions::default(),
+        #[cfg(feature = "optimizer")]
         NativeOptions::new().with_optimize(),
     ] {
         let got = jit_run_with_options(&program, &[], opts, &mut |_| {});
@@ -2907,11 +2975,14 @@ fn a_block_scope_declaration_reaches_a_binding_made_later() {
 }
 
 /// [`BADC_FIXTURES`], at -O0 and -O.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn badc_fixtures() {
     for (name, expected) in BADC_FIXTURES {
         assert_eq!(jit_fixture(name), *expected, "{name} (-O0)");
+        #[cfg(feature = "optimizer")]
         let src = super::load_fixture(name);
+        #[cfg(feature = "optimizer")]
         assert_eq!(
             jit_exit_native_optimized(&src, &[name]),
             *expected,
@@ -2926,6 +2997,7 @@ fn badc_fixtures() {
 //      be flaky against parallel `cargo test` threads -- the
 //      AOT-ELF suite covers them via per-test subprocesses. ----
 
+#[cfg(feature = "headers")]
 #[test]
 fn original_c4_compiles_and_runs_hello_jit() {
     // c4.c reads its first user argv entry as the source file to
@@ -2946,6 +3018,7 @@ fn original_c4_compiles_and_runs_hello_jit() {
     assert_eq!(exit, 0, "c4 self-host JIT exited {exit}");
 }
 
+#[cfg(all(feature = "headers", feature = "optimizer"))]
 #[test]
 fn original_c4_compiles_and_runs_hello_jit_native_optimized() {
     // Same as above but with the native optimizer on. c4.c is the
@@ -2969,6 +3042,7 @@ fn original_c4_compiles_and_runs_hello_jit_native_optimized() {
     );
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn const_time_des_round_wide_imm_native_optimized() {
     // A constant-time DES round-function shape,
@@ -2995,6 +3069,7 @@ fn const_time_des_round_wide_imm_native_optimized() {
     assert_eq!(noopt, 24, "DES round diverged between -O and default");
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn variable_shift_to_spill_under_pressure() {
     // A variable-count shift whose value-to-shift and result spill, and
@@ -3060,6 +3135,7 @@ fn dead_strip_drops_unused_static_function() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_template_leading_token_is_not_a_reference() {
     // A statement's leading token is a label, mnemonic or directive, so it
@@ -3137,6 +3213,7 @@ fn jit_defines_dso_handle_as_a_native_link_does() {
 // the host cell's address from the fake GOT. Previously the
 // UserExternDataRef sites were never patched and the read faulted.
 #[cfg(unix)]
+#[cfg(feature = "headers")]
 #[test]
 fn jit_reads_binding_data_global() {
     let src = "#include <unistd.h>\n\
@@ -3238,6 +3315,7 @@ fn an_undefined_weak_name_is_the_null_address() {
                  return dv == 5 ? 0 : 2;\n\
                }\n";
     assert_eq!(jit_exit(src, &["weak-undef"]), 0);
+    #[cfg(feature = "optimizer")]
     assert_eq!(jit_exit_native_optimized(src, &["weak-undef-opt"]), 0);
 }
 
@@ -3259,6 +3337,7 @@ fn undefined_extern_object_is_a_link_error() {
 }
 
 /// [`super::ATEXIT_BY_ADDRESS`]: the JIT serves `atexit` by name.
+#[cfg(feature = "headers")]
 #[test]
 fn atexit_is_a_function_under_the_jit() {
     assert_eq!(jit_exit(super::ATEXIT_BY_ADDRESS, &[]), 0);
@@ -3268,6 +3347,7 @@ fn atexit_is_a_function_under_the_jit() {
 /// program ends with the status `exit` was given. The JIT intercepts both
 /// `atexit` and `exit`, so the handler chain drains before the run returns
 /// the status to the runner.
+#[cfg(feature = "headers")]
 #[test]
 fn atexit_handlers_run_on_libc_exit() {
     let marker = std::env::temp_dir().join(format!("badc_jit_exit_{}", std::process::id()));
@@ -3427,6 +3507,7 @@ fn constant_p_defers_to_post_inline_fold() {
     assert_eq!(jit_exit(src, &["jit-constp-O0"]), (1 << 4) | (1 << 7));
     // Optimized: the inlined parameters and the propagated local fold
     // to 1; runtime and side-effecting operands stay 0 and unevaluated.
+    #[cfg(feature = "optimizer")]
     assert_eq!(
         jit_exit_native_optimized(src, &["jit-constp-O"]),
         1 | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 7)
@@ -3447,7 +3528,11 @@ fn staged_indirect_call_target_reaches_its_callee() {
         .compile()
         .expect("compile failed");
     let fixed_regs = super::fixture_fixed_regs(NAME, crate::Target::host());
-    for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
+    for opts in [
+        NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
+        NativeOptions::new().with_optimize(),
+    ] {
         let optimize = opts.optimize;
         let opts = NativeOptions { fixed_regs, ..opts };
         let exit = jit_run_with_options(&program, &[], opts, &mut |_| {})
@@ -3535,6 +3620,7 @@ fn a_failed_load_leaves_the_loaded_modules_callable() {
 /// ran before `jit_load` returned, a call through a returned address reads
 /// an object the host wrote through another, an internal name is not
 /// listed, and dropping the module runs its destructor.
+#[cfg(feature = "linker")]
 #[test]
 fn a_loaded_program_exposes_its_external_definitions() {
     const SRC: &str = "int bias; int *seen;\n\

@@ -80,8 +80,8 @@ fn every_uninitialized_object_is_filled_under_llp64() {
     all(target_os = "macos", target_arch = "aarch64"),
 ))]
 mod jit_lane {
-    use super::{fixture_program, program_for};
-    use crate::{AutoVarInit, NativeOptions, jit_run, jit_run_with_options};
+    use super::fixture_program;
+    use crate::{AutoVarInit, jit_run};
 
     fn jit_exit(mode: AutoVarInit) -> i32 {
         jit_run(
@@ -106,8 +106,11 @@ mod jit_lane {
     /// program's own stores before any read a correct program makes, so
     /// no result may move, and the promotion has to take the extra
     /// store in its stride.
+    #[cfg(all(feature = "assembler", feature = "linker"))]
     #[test]
     fn zero_leaves_every_fixture_result_unchanged() {
+        use super::program_for;
+        use crate::{NativeOptions, jit_run_with_options};
         let table = crate::c5::tests::jit::parity();
         let failures = crate::c5::tests::parity_failures(&table, |name, expected| {
             let src = crate::c5::tests::load_fixture(name);

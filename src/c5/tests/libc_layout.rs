@@ -885,6 +885,7 @@ fn a_mismatched_layout_is_rejected() {
 /// under `STRICT` each handle points at a struct of its own. The PE image
 /// records take winnt.h's packing.
 /// MSVC's name for XCR0's `_xgetbv` index.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn immintrin_h_names_the_xcr0_index() {
     for target in [Target::LinuxX64, Target::WindowsX64] {
@@ -897,6 +898,7 @@ fn immintrin_h_names_the_xcr0_index() {
 }
 
 /// winnt.h's reasons a DLL entry point or a TLS callback is called for.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_names_the_dll_entry_reasons() {
     for target in [Target::WindowsX64, Target::WindowsAarch64] {
@@ -914,6 +916,7 @@ fn windows_h_names_the_dll_entry_reasons() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_spells_the_sdk_types() {
     const H: &[&str] = &["windows.h"];
@@ -1008,6 +1011,7 @@ fn windows_h_spells_the_sdk_types() {
 /// record at 912 bytes with `Fp`, `Lr`, `Sp`, `Pc` and the NEON block. Both
 /// are 16-byte aligned, the tag is `_CONTEXT` on each, `ARM64_NT_CONTEXT`
 /// is declared on both, and `EXCEPTION_POINTERS` points at the record.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_context_follows_the_sdk() {
     const H: &[&str] = &["windows.h"];
@@ -1095,6 +1099,7 @@ fn windows_h_context_follows_the_sdk() {
 /// `MONITOR_DPI_TYPE` and its enumerators belong to `<shellscalingapi.h>`,
 /// as in the SDK, so a unit that defines them after `<windows.h>` -- the
 /// SDK header's own shape -- compiles.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_leaves_the_dpi_enums_to_shellscalingapi_h() {
     let src = "#include <windows.h>\n\
@@ -1110,6 +1115,7 @@ fn windows_h_leaves_the_dpi_enums_to_shellscalingapi_h() {
 /// winnt.h's spin-wait hint, `YieldProcessor()`, is `_mm_pause` on x64 and
 /// `__yield` on arm64, and `NtCurrentTeb()` reads gs:0x30 and x18, as the
 /// SDK defines them.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_defines_yield_processor_and_nt_current_teb() {
     let src = "#include <windows.h>\n#include <fibersapi.h>\n\

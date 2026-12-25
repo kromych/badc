@@ -24,10 +24,12 @@ pub(crate) mod vm;
 #[cfg(feature = "std")]
 pub use host::StdHost;
 pub use host::{FileStat, Host, HostCall, OpenHow, Overwrite, StatOf};
+#[cfg(all(test, feature = "headers"))]
+pub(crate) use jit::DATA_AT;
+#[cfg(test)]
+pub(crate) use jit::FAIL_ONCE_PLACED;
 #[cfg(all(test, windows))]
 pub(crate) use jit::RELEASE_WAITS;
-#[cfg(test)]
-pub(crate) use jit::{DATA_AT, FAIL_ONCE_PLACED};
 pub use jit::{JitModule, JitProcess, host_environment};
 pub use object::crt_defined::program_alias as crt_program_alias;
 #[cfg(all(

@@ -27,6 +27,7 @@ fn constructors_run_before_main_in_priority_order() {
     assert_eq!(run_str(src), 123);
 }
 
+#[cfg(feature = "linker")]
 #[test]
 fn destructor_runs_after_main_without_disturbing_return() {
     // A destructor runs after `main` returns (the VM has no way for
@@ -107,12 +108,14 @@ fn compound_literal_struct_field() {
     assert_eq!(run_fixture("compound_literal_struct_field.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn hex_float_literal() {
     // C99 6.4.4.2 hexadecimal floating constants.
     assert_eq!(run_fixture("hex_float_literal.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn comparison_macros_raise_no_invalid() {
     // C99 7.12.14: the interpreter's comparisons are quiet, and
@@ -120,6 +123,7 @@ fn comparison_macros_raise_no_invalid() {
     assert_eq!(run_fixture("c99_comparison_macros_raise_no_invalid.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn bool_normalize_c99() {
     // C99 6.3.1.2 `_Bool` 0/1 normalization on every conversion.
@@ -247,6 +251,7 @@ fn declarator_asm_label_noop_rename() {
     assert_eq!(run_str(src), 42);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wide_string_struct_member() {
     // C99 6.7.8p15: a wide string literal initializes a wchar_t-width array
@@ -255,6 +260,7 @@ fn wide_string_struct_member() {
     assert_eq!(run_fixture("wide_string_struct_member.c"), 0);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_memory_operand() {
     // An inline-asm `"m"` / `"+m"` operand is a memory reference: the
@@ -267,6 +273,7 @@ fn inline_asm_memory_operand() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_x64_callee_saved_operands() {
     // An inline asm whose clobber list names the caller-saved integer bank
@@ -326,6 +333,7 @@ fn decl_specifier_order() {
     assert_eq!(run_fixture("decl_specifier_order.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wide_string_pointer_array() {
     // C99 6.7.8: `wchar_t *names[] = { L"a", L"b" }` is a brace list of
@@ -370,6 +378,7 @@ fn int128_type_layout() {
     assert_eq!(run_fixture("int128_type_layout.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn int128_arithmetic() {
     // 128-bit integer arithmetic, expanded by the walker over the two 64-bit
@@ -411,6 +420,7 @@ fn int128_arithmetic() {
     assert_eq!(run_fixture("int128_bitfield.c"), 0);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn divq_udiv_qrnnd() {
     // x86 `div` and `idiv` under the interpreter, from any host.
@@ -422,6 +432,7 @@ fn divq_udiv_qrnnd() {
 
 /// A descriptor-table instruction is refused under the interpreter, and a
 /// `div` whose quotient does not fit stops the program with a divide error.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn the_interpreter_refuses_descriptor_tables_and_stops_at_a_divide_error() {
     for (body, err) in [
@@ -447,6 +458,7 @@ fn the_interpreter_refuses_descriptor_tables_and_stops_at_a_divide_error() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn rdtsc_host_ticks() {
     // The x86-64 `rdtsc` inline-asm shape (a common host-tick counter):
@@ -458,6 +470,7 @@ fn rdtsc_host_ticks() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_fixed_reg_output_width() {
     // A fixed-register output stores back at the width of its C object:
@@ -472,6 +485,7 @@ fn inline_asm_fixed_reg_output_width() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn cpuid_partial_outputs() {
     // A `cpuid` asm with one output and the remaining implicit outputs
@@ -483,6 +497,7 @@ fn cpuid_partial_outputs() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn cpuid_xgetbv_output_width() {
     // `cpuid` / `xgetbv` outputs store back at the width of the C
@@ -494,6 +509,7 @@ fn cpuid_xgetbv_output_width() {
     );
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn get_cpuid_leaf_checks() {
     // <cpuid.h> __get_cpuid / __get_cpuid_count range-check the leaf against
@@ -515,6 +531,7 @@ fn get_cpuid_leaf_checks() {
 /// the scalar FP ones, x86-64's on its register model, with memory and
 /// immediate operands as the native lowering substitutes them. Each fixture
 /// computes under both targets the value its native build returns.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn the_interpreter_runs_inline_asm_in_the_targets_syntax() {
     for (name, want) in [
@@ -544,6 +561,7 @@ fn the_interpreter_runs_inline_asm_in_the_targets_syntax() {
 
 /// The interpreter runs an AArch64 template's flags, its branches to its own
 /// labels and its exclusive accesses as the native build does.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn the_interpreter_runs_aarch64_flags_branches_and_exclusive_accesses() {
     let target = crate::Target::LinuxAarch64;
@@ -555,6 +573,7 @@ fn the_interpreter_runs_aarch64_flags_branches_and_exclusive_accesses() {
 
 /// An AArch64 template the interpreter does not model is refused with a
 /// diagnostic naming what it met, never evaluated as another architecture's.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
     use crate::{Compiler, Target};
@@ -679,6 +698,7 @@ fn the_interpreter_refuses_an_aarch64_template_as_the_native_lowering_does() {
 /// The interpreter keeps a signaling NaN `float` through a copy and quiets
 /// it, raising invalid, in a conversion and in arithmetic, as each target's
 /// processor does.
+#[cfg(feature = "headers")]
 #[test]
 fn the_interpreter_copies_a_signaling_nan_float_unchanged() {
     use crate::{Compiler, Target};
@@ -721,6 +741,7 @@ fn the_interpreter_quiets_a_signaling_nan_rounded_to_an_integral_value() {
 /// On an AArch64 target the interpreter returns the NaN the Arm ARM ranks
 /// first: a signaling operand before a quiet one, and a fused
 /// multiply-add's addend before its factors.
+#[cfg(feature = "headers")]
 #[test]
 fn the_interpreter_ranks_nan_operands_as_aarch64_does() {
     use crate::{Compiler, Target};
@@ -737,6 +758,7 @@ fn the_interpreter_ranks_nan_operands_as_aarch64_does() {
 /// The interpreter computes CRC32 as the instructions do: x86's CRC32 and
 /// AArch64's CRC32C* the CRC-32C, AArch64's CRC32* the IEEE CRC-32, each
 /// giving its check value over "123456789" from all ones, inverted at the end.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_computes_crc32() {
     use crate::{Compiler, Target};
@@ -766,6 +788,7 @@ fn the_interpreter_computes_crc32() {
 /// path: an inline-asm template that would compute in a floating-point
 /// register is refused on either architecture, so none runs on the host's
 /// arithmetic under another rounding direction.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn the_interpreter_refuses_floating_point_inline_asm() {
     use crate::{Compiler, Target};
@@ -802,6 +825,7 @@ fn the_interpreter_refuses_floating_point_inline_asm() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn cacheflush_asm() {
     // The AArch64 cache-flush sequence under the VM's asm model.
@@ -811,6 +835,7 @@ fn cacheflush_asm() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn atomic128_ldaxp_stlxp() {
     // AArch64 128-bit atomic RMW via the ldaxp/stlxp exclusive pair: the
@@ -824,6 +849,7 @@ fn atomic128_ldaxp_stlxp() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn atomic128_ldst() {
     // AArch64 128-bit atomic load / store via the ldp/stp and ldxp/stxp
@@ -837,6 +863,7 @@ fn atomic128_ldst() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn builtin_inf() {
     // __builtin_inf / __builtin_inff / __builtin_huge_val are positive
@@ -844,6 +871,7 @@ fn builtin_inf() {
     assert_eq!(run_fixture("builtin_inf.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn math_constant_types() {
     // <math.h>'s NAN and INFINITY are float constant expressions, HUGE_VAL*
@@ -977,6 +1005,7 @@ fn case_range() {
     assert_eq!(run_fixture("case_range.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn case_range_wide() {
     // A wide `case lo ... hi` is dispatched by a bounds comparison, so a
@@ -1175,6 +1204,7 @@ fn local_array_designator() {
     assert_eq!(run_fixture("local_array_designator.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn math_compare_macros() {
     // C99 7.12.14 relational macros (isgreater/isless/isunordered/...);
@@ -1241,6 +1271,7 @@ fn cacheline_aligned_member() {
 /// object must still be reachable at the address its references carry --
 /// a pointer initializer, an interior element, a literal, an over-aligned
 /// object, and a zero-initialized global are all read back.
+#[cfg(feature = "headers")]
 #[test]
 fn post_inline_dead_data_repack() {
     assert_eq!(run_fixture("post_inline_dead_data_repack.c"), 0);
@@ -1380,6 +1411,7 @@ fn overaligned_type_placement() {
     assert_eq!(run_fixture("overaligned_type_placement.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn page_multiple_alignment() {
     // A page-multiple alignment (16 KiB, above the x86-64 page size) is
@@ -1458,6 +1490,7 @@ fn overaligned_automatic_beside_vla() {
     assert_eq!(run_fixture("overaligned_vla_int128.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn overaligned_vla() {
     // A VLA aligned above 16 by its element type or its declaration lands on
@@ -1649,6 +1682,7 @@ fn generic_selection() {
     assert_eq!(run_fixture("generic_selection.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn plain_char_distinct_type() {
     // C99 6.2.5p15: `char`, `signed char` and `unsigned char` are three
@@ -1746,6 +1780,7 @@ fn has_builtin_clrsb() {
     assert_eq!(run_fixture("has_builtin_clrsb.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn builtin_overflow() {
     // GCC `__builtin_{add,sub,mul}_overflow`: signed / unsigned at 32 and
@@ -1873,6 +1908,7 @@ fn msvc_interlocked_nand_max_min_families() {
 /// its x64 and arm64 forms on the PE targets, where it is no builtin
 /// elsewhere. `va_copy` and `va_end` of a `va_list` parameter stay allowed
 /// there.
+#[cfg(feature = "headers")]
 #[test]
 fn va_start_needs_a_variadic_function() {
     use crate::{CompileOptions, Target};
@@ -1970,6 +2006,7 @@ fn a_parameter_named_like_its_function_keeps_the_function_type() {
 /// `__va_start` draw nothing. Every target, in the `<stdarg.h>` and
 /// `__builtin_` spellings, and windows-x64 in its `__va_start` spelling;
 /// `-Wno-varargs` silences each.
+#[cfg(feature = "headers")]
 #[test]
 fn va_start_and_va_arg_operands_draw_varargs() {
     use crate::badc_codegen::diag::{Code, Config, Level};
@@ -2286,6 +2323,7 @@ fn msvc_interlocked_intrinsics_encode_atomic_instructions() {
 /// msvc_compat.h defines no Interlocked function of its own: with it and
 /// `<windows.h>`, `InterlockedCompareExchange` over a `LONG volatile *` is
 /// the intrinsic, on both PE targets.
+#[cfg(feature = "headers")]
 #[test]
 fn msvc_compat_leaves_interlocked_to_the_intrinsics() {
     use crate::{CompileOptions, Target};
@@ -2388,6 +2426,7 @@ fn msvc_intrinsics_check_their_operands() {
 /// vector intrinsics are; a name nothing provides is reported at the pragma,
 /// under the `#pragma warning` state there. `_byteswap_*` lower to a byte swap
 /// once the pragma names them.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn pragma_intrinsic_reports_names_no_header_or_builtin_provides() {
     let src = "#pragma intrinsic(_mm_getcsr, __int2c)\n#include <intrin.h>\n\
@@ -2535,6 +2574,7 @@ fn atomic_generic() {
     assert_eq!(run_fixture("atomic_generic.c"), 0);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn cpu_relax_hint() {
     // The CPU spin-loop hint spelled `rep; nop` (x86 PAUSE), `pause`, and
@@ -2557,6 +2597,7 @@ fn empty_struct_member() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn int128_struct_fallback() {
     // A struct-based 128-bit integer (used when the compiler lacks
@@ -2602,6 +2643,7 @@ fn struct_arg_by_stack_large() {
     assert_eq!(run_fixture("struct_arg_by_stack_large.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wide_char_utf8() {
     // A multibyte UTF-8 code point decodes to its scalar value in a
@@ -2710,6 +2752,7 @@ fn aggregate_init_struct_member_copy() {
     assert_eq!(run_fixture("aggregate_init_struct_member_copy.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn variadic_union_struct_return() {
     // A variadic function returning a 16-byte struct whose first eightbyte
@@ -2719,6 +2762,7 @@ fn variadic_union_struct_return() {
     assert_eq!(run_fixture("variadic_union_struct_return.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn union_fp_member_regs_return() {
     // C99 6.7.2.1 / System V AMD64 3.2.3 / AAPCS64 6.9: a 16-byte struct
@@ -2752,6 +2796,7 @@ fn fn_ptr_float_arg() {
     assert_eq!(run_fixture("fn_ptr_float_arg.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn variadic_fn_ptr_init() {
     // C99 6.5.2.2: a variadic function pointer declared with an initializer
@@ -2770,6 +2815,7 @@ fn static_function_pointer_identity() {
     assert_eq!(run_fixture("static_function_pointer_identity.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn variadic_struct_return() {
     // A variadic function returning a struct by value: the call must
@@ -2791,6 +2837,7 @@ fn flex_array_member_sizing() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn bitfield_mixed_base_packing() {
     // C99 6.7.2.1p11: adjacent bitfields of different base types share a
@@ -2876,6 +2923,7 @@ fn sieve_of_eratosthenes() {
     assert_eq!(run_fixture("sieve_of_eratosthenes.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn static_neg_infinity_init() {
     // `-INFINITY` in a static initializer folds in f64, not coerced to an
@@ -3014,6 +3062,7 @@ fn global_addr_multidim_index() {
     assert_eq!(run_fixture("global_addr_multidim_index.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn struct_array_init_from_lvalue() {
     // An array-of-struct element initialized by a compatible struct
@@ -3035,6 +3084,7 @@ fn integer_negate_shift_overflow() {
     assert_eq!(run_fixture("integer_negate_shift_overflow.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn posix_unix_headers() {
     // Bundled sys/select.h (fd_set), grp.h, sys/utsname.h, on the POSIX
@@ -3048,6 +3098,7 @@ fn posix_unix_headers() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn socket_headers_abi() {
     // Bundled socket headers expose the address structs with the platform ABI.
@@ -3056,6 +3107,7 @@ fn socket_headers_abi() {
 
 /// <stdlib.h> declares glibc's clearenv on the Linux targets; the ELF fixture
 /// tables run the fixture there.
+#[cfg(feature = "headers")]
 #[test]
 fn clearenv_is_declared_on_linux() {
     use crate::{Compiler, Target};
@@ -3069,6 +3121,7 @@ fn clearenv_is_declared_on_linux() {
 /// <netinet/in.h>, and on Windows <ws2tcpip.h> as mingw-w64's and the SDK's,
 /// define the IN6_IS_ADDR_* predicates and IN6_ARE_ADDR_EQUAL. The native
 /// fixture tables run the fixture on each target's host.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn in6_address_predicates_are_defined_on_every_target() {
     use crate::{Compiler, Target};
@@ -3079,6 +3132,7 @@ fn in6_address_predicates_are_defined_on_every_target() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn posix_utime_errno_headers() {
     // badc bundles POSIX <utime.h> (struct utimbuf) and the ENOTCONN errno.
@@ -3144,6 +3198,7 @@ fn compound_assign_float_register_resident() {
     assert_eq!(run_fixture("compound_assign_float_register_resident.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn float_literal_f_suffix() {
     // C99 6.4.4.2p4-5: an `f`/`F`-suffixed floating constant has type
@@ -3167,6 +3222,7 @@ fn array_range_designator() {
     assert_eq!(run_fixture("array_range_designator.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn flexible_array_member() {
     // A flexible array member contributes no storage but decays to a
@@ -3642,6 +3698,7 @@ fn attribute_cleanup() {
     assert_eq!(run_fixture("attribute_cleanup.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn goto_cleanup_scopes() {
     // A goto or computed goto runs the cleanups of the scopes it leaves.
@@ -3655,6 +3712,7 @@ fn sizeof_array_type_and_binding() {
     assert_eq!(run_fixture("sizeof_array_type_and_binding.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn type_name_forms() {
     // C99 6.7.6 type names with abstract declarators in a cast, `sizeof`,
@@ -3692,6 +3750,7 @@ fn variadic_macro_named_rest() {
     assert_eq!(run_fixture("variadic_macro_named_rest.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn stdatomic_c11() {
     // C11 <stdatomic.h> over c5's atomic builtins, the `_Atomic(type-name)`
@@ -3700,6 +3759,7 @@ fn stdatomic_c11() {
     assert_eq!(run_fixture("stdatomic_c11.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn atomic_rmw_ops() {
     // C11 7.17.7 read-modify-write and compare-exchange across every
@@ -3939,6 +3999,7 @@ fn kr_old_style_def() {
     assert_eq!(run_fixture("kr_old_style_def.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn callee_function_types() {
     // A call converts its arguments by its callee expression's function
@@ -3965,6 +4026,7 @@ fn typedef_member_types() {
     assert_eq!(run_fixture("typedef_member_types.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn cast_function_pointer_to_object_pointer() {
     // C99 6.5.4, J.5.7: a function pointer cast to an object pointer is
@@ -4033,6 +4095,7 @@ fn struct_array_member_brace_elision() {
     assert_eq!(run_fixture("struct_array_member_brace_elision.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn pointer_constant_arithmetic() {
     // C99 6.6p9: an integer constant cast to a pointer type is an address
@@ -4040,6 +4103,7 @@ fn pointer_constant_arithmetic() {
     assert_eq!(run_fixture("pointer_constant_arithmetic.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn static_initializer_address_casts() {
     // C99 6.6p9: an address constant cast to an integer or pointer type
@@ -4106,6 +4170,7 @@ fn int128_scalar_contexts() {
     assert_eq!(run_fixture("int128_scalar_contexts.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn variably_modified_type_names() {
     // C99 6.7.5.2p4, 6.5.3.4p2: a variable-length array type name's size
@@ -4144,6 +4209,7 @@ fn a_zero_size_object_takes_a_frame_cell() {
     assert_eq!(run_str(src), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn empty_record_args() {
     // An aggregate with no member of storage crosses a call in nothing on
@@ -4545,6 +4611,7 @@ fn bitfield_incdec() {
     assert_eq!(run_fixture("bitfield_incdec.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn c11_atomic_specifier() {
     // C11 6.7.2.4 / 6.7.3: the `_Atomic(type-name)` specifier and the
@@ -4552,6 +4619,7 @@ fn c11_atomic_specifier() {
     assert_eq!(run_fixture("c11_atomic_specifier.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn c11_atomic_ops() {
     // C11 7.17: atomic_load / store / exchange / fetch_* /
@@ -4560,6 +4628,7 @@ fn c11_atomic_ops() {
     assert_eq!(run_fixture("c11_atomic_ops.c"), 0);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_hint() {
     // GNU C inline asm: the operand-free empty barrier and the
@@ -4568,6 +4637,7 @@ fn inline_asm_hint() {
     assert_eq!(run_fixture("inline_asm_hint.c"), 0);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_raw_bytes() {
     // Raw machine bytes emitted from a template (`.byte` directive and the
@@ -4578,6 +4648,7 @@ fn inline_asm_raw_bytes() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_x64_align_padding_opaque() {
     // `.align` / `.p2align` / `.balign` padding in the code stream has no
@@ -4588,6 +4659,7 @@ fn inline_asm_x64_align_padding_opaque() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_x64_port_dx_parses() {
     // The `(%dx)` port spelling parses to the same operand as bare `%dx`;
@@ -4606,18 +4678,21 @@ fn compound_assign_int_fp() {
     assert_eq!(run_fixture("compound_assign_int_fp.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn signal_sig_t() {
     // POSIX `sig_t` handler type in <signal.h>.
     assert_eq!(run_fixture("signal_sig_t.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn math_classify() {
     // C99 7.12.3: isnan / isinf / isfinite classify a floating value.
     assert_eq!(run_fixture("math_classify.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn switch_unsigned_negative_case() {
     // C99 6.8.4.2: case labels convert to the promoted controlling type.
@@ -4661,6 +4736,7 @@ fn zero_length_array() {
     assert_eq!(run_fixture("zero_length_array.c"), 0);
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn x86intrin_umbrella_scalar_subset() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4690,6 +4766,7 @@ fn x86intrin_umbrella_scalar_subset() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn the_pty_headers_complete_struct_termios() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4715,6 +4792,7 @@ fn the_pty_headers_complete_struct_termios() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn setbuffer_is_a_unix_stdio_binding() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4737,6 +4815,7 @@ fn setbuffer_is_a_unix_stdio_binding() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn struct_mmsghdr_batched_socket_io() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4760,6 +4839,7 @@ fn struct_mmsghdr_batched_socket_io() {
     assert!(compiles(Target::LinuxAarch64), "mmsghdr on linux-aarch64");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn fcntl_stat_constants_match_the_target_libc() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4795,6 +4875,7 @@ fn fcntl_stat_constants_match_the_target_libc() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn linux_falloc_parport_uapi_headers() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4824,6 +4905,7 @@ fn linux_falloc_parport_uapi_headers() {
     assert!(!compiles(wrong), "a wrong constant should fail to compile");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn linux_vsock_errqueue_socket_constants() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4852,6 +4934,7 @@ fn linux_vsock_errqueue_socket_constants() {
     assert!(!compiles(wrong), "a wrong constant should fail to compile");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn linux_can_socket_and_block_headers() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4884,6 +4967,7 @@ fn linux_can_socket_and_block_headers() {
 /// The C library's integer types keep its signedness: char16_t's atomic
 /// type is unsigned everywhere (C17 7.17.6), the SDK's clockid_t is an
 /// unsigned enum, and msvcrt's dev_t and useconds_t are unsigned.
+#[cfg(feature = "headers")]
 #[test]
 fn library_integer_types_have_the_c_librarys_signedness() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4908,6 +4992,7 @@ fn library_integer_types_have_the_c_librarys_signedness() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn lockf_commands_nodev_and_j1939_header() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4941,6 +5026,7 @@ fn lockf_commands_nodev_and_j1939_header() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn linux_socket_family_prctl_and_statx_headers() {
     use crate::{CompileOptions, Compiler, Target};
@@ -4974,6 +5060,7 @@ fn linux_socket_family_prctl_and_statx_headers() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn linux_block_device_and_file_headers() {
     use crate::{CompileOptions, Compiler, Target};
@@ -5034,6 +5121,7 @@ fn extended_identifiers() {
 
 /// An unnamed member spelled with a structure or union typedef name, the
 /// `-fms-extensions` form, promotes like a tagged one, for LP64 and LLP64.
+#[cfg(feature = "headers")]
 #[test]
 fn unnamed_typedef_name_members_promote() {
     for t in [crate::Target::LinuxX64, crate::Target::WindowsX64] {
@@ -5127,6 +5215,7 @@ fn a_const_thread_local_folds_from_the_thread_local_template() {
     assert_eq!(run_fixture("thread_local_const_fold.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn all_zero_thread_locals_follow_the_initialized_ones() {
     // The template lays the initialized thread-locals out first and the
@@ -5227,6 +5316,7 @@ fn builtin_bswap_expect() {
     assert_eq!(run_fixture("builtin_bswap_expect.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn byteswap_glibc() {
     // glibc <byteswap.h>: bswap_16/32/64 and the __bswap_N spellings,
@@ -5267,6 +5357,7 @@ fn inline_byte_access_leaf() {
     assert_eq!(run_fixture("inline_byte_access_leaf.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn sysexits_codes() {
     // <sysexits.h>: the BSD exit-status codes, the same on the POSIX
@@ -5311,6 +5402,7 @@ fn builtin_bit_byte_const() {
     assert_eq!(run_fixture("builtin_bit_byte_const.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn scanf_fscanf_binding() {
     // C99 7.19.6.4 scanf / 7.19.6.2 fscanf must be declared by <stdio.h>;
@@ -5329,6 +5421,7 @@ fn anon_union_init() {
     assert_eq!(run_fixture("anon_union_init.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn packed_anon_struct_layout() {
     // `packed` removes the padding between an aggregate's own members, not
@@ -5499,6 +5592,7 @@ fn atomic_int128_operations() {
     assert_eq!(run_fixture("atomic_int128_operations.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn packed_anon_union_layout() {
     // A trailing `__attribute__((packed))` repacks the fields; the promoted
@@ -5552,6 +5646,7 @@ fn function_pointers() {
     assert_eq!(run_fixture("function_pointers.c"), 150);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn switch_statement() {
     // a == 2 -> res = 20, falls through to case 3 -> res += 5 -> 25
@@ -5603,6 +5698,7 @@ fn for_loop_call_body_and_step() {
     assert_eq!(run_fixture("for_loop_call_body_and_step.c"), 42);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn vtable_back_to_back_4arg() {
     // Same contract as `vtable_back_to_back` but with a 4-arg
@@ -5613,6 +5709,7 @@ fn vtable_back_to_back_4arg() {
     assert_eq!(run_fixture("vtable_back_to_back_4arg.c"), 201);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn vtable_back_to_back() {
     // Two adjacent struct-field-then-call expressions where the
@@ -5725,16 +5822,19 @@ fn nested_function_calls() {
     assert_eq!(run_fixture("nested_function_calls.c"), 100);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn printf_runs_to_completion() {
     assert_eq!(run_fixture("printf.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn memory_ops() {
     assert_eq!(run_fixture("memory_ops.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn file_io() {
     std::fs::write("test_dummy.txt", "1234567890").unwrap();
@@ -5760,16 +5860,19 @@ fn variable_shadowing() {
     assert_eq!(run_fixture("variable_shadowing.c"), 10);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn pointer_arithmetic() {
     assert_eq!(run_fixture("pointer_arithmetic.c"), 3);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn memset_mcmp() {
     assert_eq!(run_fixture("memset_mcmp.c"), 42);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn memcpy_copies_bytes_between_allocations() {
     // memset src to 'A', memcpy into dst, return dst[0].
@@ -5828,6 +5931,7 @@ fn bitfield_brace_init_packs_into_storage_unit() {
     assert_eq!(run_fixture("bitfield_brace_init.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn vsnprintf_underscore_alias_resolves_to_libc() {
     // Locks the c5 <stdio.h> alias so `#define vsnprintf _vsnprintf` (the
@@ -5856,6 +5960,7 @@ fn static_local_shadows_same_named_global() {
     assert_eq!(run_fixture("static_local_shadows_global.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn float_argument_to_variadic_is_promoted_to_double() {
     // C99 6.5.2.2p6-7: a `float` passed to a variadic function is
@@ -5874,6 +5979,7 @@ fn pointer_to_array_arithmetic_scales_by_array_size() {
     assert_eq!(run_fixture("pointer_to_array_arithmetic.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn pointer_to_array_cast_keeps_pointee_size() {
     // C99 6.7.6: the abstract declarator `T (*)[N]` in a cast builds the
@@ -5905,6 +6011,7 @@ fn static_local_shadowing_a_file_scope_name_binds_locally() {
     assert_eq!(run_fixture("static_local_shadows_file_scope.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn const_expr_cast_narrows_to_target_width() {
     // C99 6.3.1.3: a cast to an integer type in a constant expression
@@ -5958,6 +6065,7 @@ fn multichar_constant_packs_bytes() {
     assert_eq!(run_fixture("multichar_constant.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn sqrtf_fabsf_lower_to_hardware_intrinsics() {
     // C99 7.12.7.5 / 7.12.7.2: sqrtf / fabsf lower to a single hardware
@@ -5967,6 +6075,7 @@ fn sqrtf_fabsf_lower_to_hardware_intrinsics() {
     assert_eq!(run_fixture("fp_unary_intrinsic.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wide_string_literal_size_includes_one_terminator() {
     // C99 6.4.5: a wide string literal is `wchar_t[N+1]` with a single
@@ -6033,6 +6142,7 @@ fn static_init_accepts_paren_cast_of_string() {
     assert_eq!(run_fixture("static_init_paren_cast_string.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn static_init_folds_offsetof() {
     // C99 6.6 + 7.19: the standard `offsetof(T, m)` macro
@@ -6064,6 +6174,7 @@ fn extern_decl_does_not_alias_following_defines() {
     assert_eq!(run_fixture("extern_decl_then_define.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn preprocessor_handles_uint64_literal() {
     // C99 6.10.1p4: `#if` evaluates in (u)intmax_t. A literal
@@ -6074,6 +6185,7 @@ fn preprocessor_handles_uint64_literal() {
     assert_eq!(run_fixture("preprocessor_uint64_literal.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn unary_minus_on_unsigned_int_wraps_mod_2_pow_32() {
     // C99 6.5.3.3p3: the unary `-` operator's result has the
@@ -6170,6 +6282,7 @@ fn unary_minus_preserves_uint64_width() {
     assert_eq!(run_fixture("unary_minus_uint64_compare.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn size_t_is_unsigned() {
     // C99 7.17 paragraph 2: `size_t` is an unsigned integer
@@ -6210,6 +6323,7 @@ fn large_int_literal_auto_promotes() {
     assert_eq!(run_fixture("large_int_literal_auto_promotes.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn mcpy_temp_aliases_src() {
     // Locks the SSA emit's `Inst::Mcpy` lowering against a
@@ -6222,6 +6336,7 @@ fn mcpy_temp_aliases_src() {
     assert_eq!(run_fixture("mcpy_temp_aliases_src.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn return_int_widens_to_double() {
     // C99 6.8.6.4 paragraph 3: the value of a return
@@ -6256,6 +6371,7 @@ fn typedef_fn_ptr_struct_field_carries_lineage() {
     assert_eq!(run_fixture("typedef_fn_ptr_struct_field.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn fp_nan_unordered_compare() {
     // C99 6.5.8 paragraph 4 + 6.5.9 paragraph 3 + footnote
@@ -6267,6 +6383,7 @@ fn fp_nan_unordered_compare() {
     assert_eq!(run_fixture("fp_nan_unordered_compare.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn sizeof_threads_through_malloc_write_and_return() {
     // sizeof(struct Packet) used in three positions in one program:
@@ -6276,6 +6393,7 @@ fn sizeof_threads_through_malloc_write_and_return() {
     assert_eq!(run_fixture("sizeof_with_write.c"), 16);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn struct_basic_field_access() {
     // struct Point { int x; int y; }; allocate, set fields, read them.
@@ -6283,6 +6401,7 @@ fn struct_basic_field_access() {
     assert_eq!(run_fixture("struct_basic.c"), 25);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn struct_self_referential_linked_list() {
     // struct Node { int v; struct Node *next; };
@@ -6290,6 +6409,7 @@ fn struct_self_referential_linked_list() {
     assert_eq!(run_fixture("struct_linked_list.c"), 10);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn global_initializer_int() {
     // `int answer = 42;` smoke test -- the c5 frontend writes
@@ -6298,6 +6418,7 @@ fn global_initializer_int() {
     assert_eq!(run_fixture("global_initializer_int.c"), 141);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn global_initializer_pointer() {
     // `int *p = &target;` exercises the address-of-global
@@ -6308,6 +6429,7 @@ fn global_initializer_pointer() {
     assert_eq!(run_fixture("global_initializer_pointer.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn static_linked_list() {
     // Static linked list: 3 nodes in `.data`, head pointer
@@ -6318,6 +6440,7 @@ fn static_linked_list() {
     assert_eq!(run_fixture("static_linked_list.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn thread_local_initializer() {
     // `_Thread_local int counter = 7;` -- the VM doesn't
@@ -6629,6 +6752,7 @@ fn ptr_to_array_typedef_roundtrip() {
     assert_eq!(run_fixture("ptr_to_array_typedef.c"), 42);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn shadowed_fn_signature_restored() {
     // C99 6.2.1p4: a fn-ptr parameter or block-scope local that reuses
@@ -6647,6 +6771,7 @@ fn fnptr_param_indirection() {
     assert_eq!(run_fixture("fnptr_param_indirection.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn variadic_call_through_fnptr_delivers_all_args() {
     // C99 6.5.2.2: a call through a function pointer must
@@ -6658,6 +6783,7 @@ fn variadic_call_through_fnptr_delivers_all_args() {
     assert_eq!(run_fixture("variadic_via_fnptr.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn variadic_fnptr_proto_erased() {
     // C99 6.5.2.2: a variadic call through a function pointer whose
@@ -6693,6 +6819,7 @@ fn win64_xmm_callee_save_paths() {
     assert_eq!(run_fixture("win64_xmm_callee_save_paths.c"), 0);
 }
 
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_libc_return_round_trips() {
     for target in crate::Target::NATIVE {
@@ -6704,6 +6831,7 @@ fn long_double_libc_return_round_trips() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn typedef_shadowed_by_parameter_name() {
     // C99 6.2.1 paragraph 4: an inner-scope declaration that
@@ -6769,6 +6897,7 @@ int main(void){ return (int)A*100 + (int)B*10 + (int)C; }\n";
     assert_eq!(super::run_str(src), 888);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn sizeof_through_null_pointer_cast() {
     // C99 6.5.3.4: `sizeof` does not evaluate its operand, so
@@ -6823,6 +6952,7 @@ int main(void){ return h(1,2); }\n"; // m[1][2] == 6
     assert_eq!(super::run_str(multidim), 6);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn intn_c_macros_carry_the_wide_type() {
     // C99 7.18.4.1: `UINT64_C`/`INT64_C`/`INTMAX_C`/`UINTMAX_C` expand to a
@@ -6863,6 +6993,7 @@ int main(void){\n\
     assert_eq!(super::run_str(src), 42);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn toascii_masks_to_seven_bits() {
     // XSI (SVID / X/Open) `toascii(c)` reduces a value to 7-bit ASCII
@@ -6889,6 +7020,7 @@ fn extern_declaration_inside_function_body() {
     assert_eq!(run_fixture("extern_in_function.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn va_copy_clones_va_list_cursor() {
     // C99 7.15.1.2: `va_copy(dst, src)` initializes `dst` to the
@@ -6899,6 +7031,7 @@ fn va_copy_clones_va_list_cursor() {
     assert_eq!(run_fixture("va_copy.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn builtin_va_list_type_and_gcc_builtin_shapes() {
     // `__builtin_va_list` is a builtin type name usable with no header
@@ -6910,6 +7043,7 @@ fn builtin_va_list_type_and_gcc_builtin_shapes() {
     assert_eq!(run_fixture("builtin_va_list_typedef.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn linux_va_list_parameter_adjusts_only_on_amd64() {
     let src = "#include <stdarg.h>\n\
@@ -6920,6 +7054,7 @@ fn linux_va_list_parameter_adjusts_only_on_amd64() {
     assert_eq!(super::run_str_for(src, crate::Target::LinuxX64), 8);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn aapcs64_va_list_is_an_assignable_record_passed_by_value() {
     let src = r#"
@@ -6940,6 +7075,7 @@ fn aapcs64_va_list_is_an_assignable_record_passed_by_value() {
     assert_eq!(super::run_str_for(src, crate::Target::LinuxAarch64), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn vsnprintf_and_the_va_list_forms_are_declared_with_prototypes() {
     // `<stdio.h>` declares the `v*printf` family with prototypes, so a
@@ -7106,6 +7242,7 @@ fn func_name_predeclared_identifier() {
     assert_eq!(run_fixture("function_macro.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn unistd_exposes_posix_types() {
     // POSIX-2017 requires `<unistd.h>` to make `ssize_t`,
@@ -7117,6 +7254,7 @@ fn unistd_exposes_posix_types() {
     assert_eq!(run_fixture("unistd_exposes_posix_types.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn attribute_and_declspec_absorbed_as_no_op() {
     // The preprocessor predefines `__attribute__` / `__declspec`
@@ -7143,6 +7281,7 @@ fn setjmp_longjmp_unwinds_through_jmp_buf() {
     assert_eq!(run_fixture("setjmp_longjmp.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn inttypes_header_supplies_types_and_format_macros() {
     // C99 7.8: `<inttypes.h>` layers on top of `<stdint.h>` and adds
@@ -7154,6 +7293,7 @@ fn inttypes_header_supplies_types_and_format_macros() {
     assert_eq!(run_fixture("inttypes_header.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn predefined_constants_are_visible() {
     // PROT_*, O_*, STDIN_FILENO, NULL, EXIT_SUCCESS/FAILURE -- each is
@@ -7180,6 +7320,7 @@ fn integer_literal_suffixes_are_consumed() {
     assert_eq!(run_fixture("integer_suffixes.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn static_locals() {
     // `static T name [= init];` inside a function gets a
@@ -7190,6 +7331,7 @@ fn static_locals() {
     assert_eq!(run_fixture("static_locals.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn static_local_array_init_bounds() {
     // C99 6.7.8p2/p14/p21: a static-local array initializer fills the storage
@@ -7199,6 +7341,7 @@ fn static_local_array_init_bounds() {
     assert_eq!(run_fixture("static_local_array_init_bounds.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn string_initializer_copy_rules() {
     // C99 6.7.8p14/p21: one set of copy rules at every string-literal
@@ -7221,6 +7364,7 @@ fn struct_arg_value_form() {
     assert_eq!(run_fixture("struct_arg_value_form.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn bitfields_basic() {
     // bitfields pack into shared 8-byte storage units;
@@ -7246,6 +7390,7 @@ fn ternary_arith_conversion() {
     assert_eq!(run_fixture("ternary_arith_conversion.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn alloca_arena_in_bounds() {
     // An 8000-byte alloca succeeds and every byte is writable (the
@@ -7307,6 +7452,7 @@ fn cross_block_cse() {
     assert_eq!(run_fixture("cross_block_cse.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn divmod_pair_shared_quotient() {
     // One quotient serves a division and a modulo over the same
@@ -7315,6 +7461,7 @@ fn divmod_pair_shared_quotient() {
     assert_eq!(run_fixture("divmod_pair_shared_quotient.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn mul_add_contraction() {
     // An integer multiply feeding an add or a subtract contracts into
@@ -7384,6 +7531,7 @@ fn float_param_stack_overflow() {
     assert_eq!(run_fixture("float_param_stack_overflow.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn indirect_call_variadic_fp_control() {
     // A variadic callee through a function pointer keeps the host
@@ -7470,6 +7618,7 @@ fn typedef_basics_work() {
     assert_eq!(run_fixture("typedef_basic.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn macro_operators_work() {
     // # (stringify), ## (token paste), __VA_ARGS__ in variadic
@@ -7486,6 +7635,7 @@ fn predefined_macros_resolve() {
     assert_eq!(run_fixture("predefined_macros.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn macro_multiline_comment_body_resolve() {
     // A `\`-continued macro whose body holds a block comment spanning a
@@ -7738,6 +7888,7 @@ int main() { return 0; }
         .expect("#error in inactive branch must not fire");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn original_c4_compiles_and_runs_hello() {
     // The canonical self-hosting test: Robert Swierczek's original c4.c
@@ -7758,6 +7909,7 @@ fn original_c4_compiles_and_runs_hello() {
     assert_eq!(exit, 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn quicksort() {
     assert_eq!(run_fixture("quicksort.c"), 0);
@@ -7777,6 +7929,7 @@ fn split_spilled_reload_run() {
     assert_eq!(run_fixture("split_spilled_reload_run.c"), 229);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn hoist_loop_invariant_address() {
     // Loop-invariant addresses and constants lifted out of the loops
@@ -7784,26 +7937,31 @@ fn hoist_loop_invariant_address() {
     assert_eq!(run_fixture("hoist_loop_invariant_address.c"), 42);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn linked_list() {
     assert_eq!(run_fixture("linked_list.c"), 10);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn binary_search_tree() {
     assert_eq!(run_fixture("binary_search_tree.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn bst_free() {
     assert_eq!(run_fixture("bst_free.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn double_pointers() {
     assert_eq!(run_fixture("double_pointers.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn for_init_declaration() {
     // C99 6.8.5.3: `for (int i = 0; ...; ...)` -- the init clause
@@ -7814,6 +7972,7 @@ fn for_init_declaration() {
     assert_eq!(run_fixture("for_init_declaration.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn designated_initializers() {
     // C99 6.7.8p6: `.field = ...` for structs and `[N] = ...` for
@@ -7822,6 +7981,7 @@ fn designated_initializers() {
     assert_eq!(run_fixture("designated_initializers.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn nonconst_local_struct_init() {
     // C99 6.7.8p13: a local struct initializer may contain
@@ -7832,6 +7992,7 @@ fn nonconst_local_struct_init() {
     assert_eq!(run_fixture("nonconst_local_struct_init.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn void_function_produces_no_value() {
     // C99 6.8.6.4p1: a void function produces no value; observing one
@@ -7841,6 +8002,7 @@ fn void_function_produces_no_value() {
     assert_eq!(run_fixture("void_function_produces_no_value.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn const_expr_arithmetic() {
     // C99 6.6: integer constant expressions accept the full
@@ -7852,6 +8014,7 @@ fn const_expr_arithmetic() {
     assert_eq!(run_fixture("const_expr_arithmetic.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn float_is_four_bytes() {
     // C99 6.2.5 + the real-IEEE-single refactor: `sizeof(float) == 4`,
@@ -7863,6 +8026,7 @@ fn float_is_four_bytes() {
     assert_eq!(run_fixture("float_is_four_bytes.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn bound_import_arg_narrowing() {
     // C99 6.5.2.2p4: a bound-import (libc) call argument is converted to
@@ -7872,6 +8036,7 @@ fn bound_import_arg_narrowing() {
     assert_eq!(run_fixture("bound_import_arg_narrowing.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn long_double_characteristics_track_the_target() {
     // <float.h> advertises the target ABI's `long double` storage
@@ -7894,6 +8059,7 @@ fn long_double_characteristics_track_the_target() {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg(feature = "headers")]
 #[test]
 fn darwin_enotsup_is_distinct_from_eopnotsupp() {
     // On Darwin ENOTSUP is 45 and EOPNOTSUPP the legacy socket value 102;
@@ -8030,6 +8196,7 @@ fn strict_flex_arrays_default_level() {
     assert_eq!(run_fixture("strict_flex_arrays.c"), 16);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn bool_bitfield_zero_extends() {
     // C99 6.2.5p2: a `_Bool` bitfield is unsigned even at width 1, so
@@ -8058,12 +8225,14 @@ fn return_narrows_to_type_width() {
     assert_eq!(run_fixture("return_narrows_to_type_width.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn ipproto_case_labels() {
     // <netinet/in.h> IPPROTO_* constants are usable as case labels.
     assert_eq!(run_fixture("ipproto_case_labels.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn elf_header_types() {
     // <elf.h> specification-fixed type and struct layouts, on the glibc
@@ -8077,6 +8246,7 @@ fn elf_header_types() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn syscall_numbers_on_every_target() {
     // <sys/syscall.h>, <asm/unistd.h> and <linux/unistd.h> on every target
@@ -8107,6 +8277,7 @@ fn syscall_numbers_on_every_target() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn noreturn_dead_tail() {
     // The noreturn-call block seal must not disturb control flow
@@ -8114,6 +8285,7 @@ fn noreturn_dead_tail() {
     assert_eq!(run_fixture("noreturn_dead_tail.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn builtin_choose_expr() {
     // `__builtin_choose_expr` keeps the chosen operand's exact type
@@ -8158,6 +8330,7 @@ fn minmax_signedness_chain() {
     assert_eq!(run_fixture("minmax_signedness_chain.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn empty_declaration() {
     // A stray `;` declares nothing: accepted in a struct/union member
@@ -8166,6 +8339,7 @@ fn empty_declaration() {
     assert_eq!(run_fixture("empty_declaration.c"), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn builtin_constant_p() {
     // `__builtin_constant_p(x)` folds to 1 for a constant operand and 0
@@ -8207,6 +8381,7 @@ fn builtin_constant_p_deferred() {
 // forms). The interpreter evaluates the template semantics, so these
 // round-trip on any host; the native x86_64 encoding is checked by the
 // snapshot suite and the box validation.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_byte_width_keeps_upper_bits() {
     // A byte / word operation writes only the low lane of its destination
@@ -8226,6 +8401,7 @@ fn inline_asm_byte_width_keeps_upper_bits() {
     assert_eq!(super::run_str_for(src, crate::Target::LinuxX64), 42);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_shld_double_shift() {
     // `shld count, src, dst` (AT&T) shifts `dst` left by `count`, feeding
@@ -8247,6 +8423,7 @@ fn inline_asm_shld_double_shift() {
     assert_eq!(super::run_str_for(src, crate::Target::LinuxX64), 42);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_shrd_double_shift() {
     let src = "
@@ -8265,6 +8442,7 @@ fn inline_asm_shrd_double_shift() {
     assert_eq!(super::run_str_for(src, crate::Target::LinuxX64), 42);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_bswap_matching_constraint() {
     // `bswapl %0` with `"=r"(val)` output and `"0"(val)` matching input:
@@ -8282,6 +8460,7 @@ fn inline_asm_bswap_matching_constraint() {
     assert_eq!(super::run_str_for(src, crate::Target::LinuxX64), 42);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_operand_avoids_clobbered_gp_register() {
     // A plain `r` operand must not be placed in a register the template
@@ -8311,6 +8490,7 @@ fn inline_asm_operand_avoids_clobbered_gp_register() {
     assert_eq!(got, 42, "operand landed in a clobbered register");
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_bswap_size_modifier() {
     // A size-modifier register name: `bswapq` on a 64-bit operand.
@@ -8327,6 +8507,7 @@ fn inline_asm_bswap_size_modifier() {
     assert_eq!(super::run_str_for(src, crate::Target::LinuxX64), 42);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_rdtscp_sequence_fixed_regs() {
     // `rdtscp; shl $32,%%rdx; or %%rdx,%%rax` assembles a 64-bit value in
@@ -8362,6 +8543,7 @@ fn inline_asm_x64_operand_modifiers_fixture() {
     assert_eq!(run_fixture("inline_asm_x64_operand_modifiers.c"), 42);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn inline_asm_x64_operand_modifiers_hold_under_both_data_models() {
     use crate::Target;
@@ -8384,6 +8566,7 @@ fn inline_asm_x64_operand_modifiers_hold_under_both_data_models() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn extern_typeof_redeclaration_merges() {
     // `extern typeof(f) f;` (and the object form) after or before the
@@ -8434,6 +8617,7 @@ fn typeof_array_operand_declares_array() {
     assert_eq!(run_str(src), 0);
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn file_scope_asm_and_register_variable_run() {
     // The export-macro composition at file scope: a definition, an
@@ -8806,6 +8990,7 @@ fn an_asm_label_names_the_symbol_the_interpreter_binds() {
 /// function's symbol (GCC's "Asm Labels"): the calls reach the unit's
 /// `my_strlen` whether the label or the header comes first, and a label
 /// naming the bound symbol keeps the binding.
+#[cfg(feature = "headers")]
 #[test]
 fn an_asm_label_replaces_a_header_binding() {
     let label = "size_t strlen(const char *) __asm__(\"my_strlen\");\n";
@@ -8994,6 +9179,7 @@ fn header_snippet_compiles(src: &str, target: crate::Target) -> bool {
         .is_ok()
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn elf_header_publishes_the_abi_constant_set() {
     use crate::Target;
@@ -9049,6 +9235,7 @@ const ALL_TARGETS: [crate::Target; 5] = [
     crate::Target::WindowsAarch64,
 ];
 
+#[cfg(feature = "headers")]
 #[test]
 fn fnmatch_flags_follow_each_platform_libc() {
     use crate::Target;
@@ -9103,6 +9290,7 @@ fn fnmatch_flags_follow_each_platform_libc() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn byteswap_header_needs_no_platform_library() {
     // glibc's spelling over badc's byte-reversal builtins, which fold in
@@ -9126,6 +9314,7 @@ fn byteswap_header_needs_no_platform_library() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn sysexits_codes_are_target_independent() {
     // sysexits(3) is a set of integer constants with no library, syscall
@@ -9148,6 +9337,7 @@ fn sysexits_codes_are_target_independent() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn strchrnul_memrchr_and_explicit_bzero_declare_on_every_target() {
     // libSystem and msvcrt export none of these; there the call resolves
@@ -9164,6 +9354,7 @@ fn strchrnul_memrchr_and_explicit_bzero_declare_on_every_target() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn mach_vm_statistics_carries_the_user_memory_tags() {
     use crate::Target;
@@ -9200,6 +9391,7 @@ fn mach_vm_statistics_carries_the_user_memory_tags() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn the_mach_process_inspection_headers_are_macos_only() {
     use crate::Target;
@@ -9262,6 +9454,7 @@ fn the_mach_process_inspection_headers_are_macos_only() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn vm_region_basic_info_keeps_the_kernel_packing() {
     use crate::Target;
@@ -9277,6 +9470,7 @@ fn vm_region_basic_info_keeps_the_kernel_packing() {
     assert!(header_snippet_compiles(src, Target::MacOSAarch64));
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn commoncrypto_random_is_bound_to_libsystem() {
     use crate::Target;
@@ -9309,6 +9503,7 @@ fn commoncrypto_random_is_bound_to_libsystem() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn mach_time_declares_the_sdk_clock_set() {
     use crate::Target;
@@ -9340,6 +9535,7 @@ fn mach_time_declares_the_sdk_clock_set() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn corevideo_umbrella_carries_the_time_types() {
     use crate::Target;
@@ -9394,6 +9590,7 @@ fn corevideo_umbrella_carries_the_time_types() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn corevideo_host_clock_is_bound_to_the_framework() {
     use crate::Target;
@@ -9415,6 +9612,7 @@ fn corevideo_host_clock_is_bound_to_the_framework() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn process_vm_transfers_are_a_linux_binding() {
     use crate::Target;
@@ -9438,6 +9636,7 @@ fn process_vm_transfers_are_a_linux_binding() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn cpu_time_clocks_follow_each_platform_libc() {
     use crate::Target;
@@ -9480,6 +9679,7 @@ fn cpu_time_clocks_follow_each_platform_libc() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn reentrant_time_conversions_follow_posix_c_source_on_windows() {
     use crate::Target;
@@ -9499,6 +9699,7 @@ fn reentrant_time_conversions_follow_posix_c_source_on_windows() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn closefrom_is_a_linux_binding() {
     use crate::Target;
@@ -9521,6 +9722,7 @@ fn closefrom_is_a_linux_binding() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn underscore_putenv_is_an_msvcrt_binding() {
     use crate::Target;
@@ -9542,6 +9744,7 @@ fn underscore_putenv_is_an_msvcrt_binding() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn sys_types_declares_time_t() {
     use crate::Target;
@@ -9571,6 +9774,7 @@ fn sys_types_declares_time_t() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn posix_line_input_and_string_declarations() {
     use crate::Target;
@@ -9605,6 +9809,7 @@ fn posix_line_input_and_string_declarations() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn cdefs_confines_darwin_decorations_to_darwin() {
     use crate::Target;
@@ -9716,6 +9921,7 @@ fn builtin_nan_reads_its_payload_as_gcc_does() {
     assert_eq!(run_str(src), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn preprocessed_output_compiles_to_the_same_program() {
     use crate::{CompileOptions, Compiler, Target, Vm};
@@ -9758,6 +9964,7 @@ fn a_pragma_operator_keeps_the_lines_after_it_numbered() {
     assert_eq!(lines, [4], "{err}");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn a_library_function_slot_holds_the_address_code_takes_under_the_vm() {
     let src = "typedef size_t (*lenfn)(const char *);\n\
@@ -9873,6 +10080,7 @@ impl crate::Host for NoInput {
 /// POSIX `read`: with `nbyte` zero, and no error detected, it returns 0
 /// and has no other results, so the interpreter does not wait on the
 /// descriptor.
+#[cfg(feature = "headers")]
 #[test]
 fn a_read_of_zero_bytes_returns_at_once_under_the_interpreter() {
     let src = "#include <unistd.h>\n\
@@ -9969,6 +10177,7 @@ impl crate::Host for FullOutput {
 /// and the next fflush, fclose, fseek, or rewind sets `errno` for it once more, where
 /// fflush, fclose, and fseek other than msvcrt's fail. write(2) returns -1, and a stream
 /// opened for input takes no output (EBADF).
+#[cfg(feature = "headers")]
 #[test]
 fn a_write_error_is_reported_under_the_interpreter() {
     let src = "#include <errno.h>\n#include <stdio.h>\n#include <unistd.h>\n\
@@ -10002,6 +10211,7 @@ fn a_write_error_is_reported_under_the_interpreter() {
 
 /// C17 J.5.1: `main`'s third parameter is the null-terminated array of the
 /// environment's strings, and `argv[argc]` is a null pointer (5.1.2.2.1).
+#[cfg(feature = "headers")]
 #[test]
 fn main_receives_the_environment_under_the_interpreter() {
     let src = "#include <string.h>\n\
@@ -10024,6 +10234,7 @@ fn main_receives_the_environment_under_the_interpreter() {
 /// The interpreter runs the Microsoft C runtime's `_write`, `_read` and
 /// `_fileno`, the names a Windows program calls `write`, `read` and `fileno`
 /// by.
+#[cfg(feature = "headers")]
 #[test]
 fn the_interpreter_runs_the_crt_write_read_and_fileno() {
     use crate::{Compiler, Target};
@@ -10046,6 +10257,7 @@ fn the_interpreter_runs_the_crt_write_read_and_fileno() {
 /// `clock_gettime` under the interpreter reads each target's clock ids: two
 /// monotonic readings are ordered, the realtime clock is past 2023, a
 /// CPU-time clock answers, and an unknown id fails with `EINVAL`.
+#[cfg(feature = "headers")]
 #[test]
 fn clock_gettime_runs_under_the_interpreter_for_every_target() {
     let src = r#"
@@ -10081,6 +10293,7 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
 /// C17 7.12p8 under the interpreter: ilogb, ilogbf, and ilogbl return
 /// the target library's FP_ILOGB0 for a zero and FP_ILOGBNAN for a NaN, as
 /// <math.h> defines them.
+#[cfg(feature = "linker")]
 #[test]
 fn ilogb_returns_the_targets_fp_ilogb_values_under_the_interpreter() {
     let src = r#"
@@ -10107,6 +10320,7 @@ fn ilogb_returns_the_targets_fp_ilogb_values_under_the_interpreter() {
 /// values; under `MATH_ERREXCEPT`, a pole raising divide-by-zero, a domain
 /// error invalid, and an overflow overflow (C17 7.12.1); and the functions
 /// that return through a pointer.
+#[cfg(feature = "headers")]
 #[test]
 fn math_functions_run_under_the_interpreter_for_every_target() {
     let src = format!(
@@ -10195,6 +10409,7 @@ fn the_macro_expansion_limit_is_a_compile_option() {
 
 /// `Vm::with_memory_limit` bounds the guest memory: an allocation past the
 /// bound returns a null pointer (C17 7.22.3), one within it succeeds.
+#[cfg(feature = "headers")]
 #[test]
 fn an_allocation_past_the_memory_limit_returns_null() {
     let program = compile_str(

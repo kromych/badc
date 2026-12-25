@@ -252,6 +252,7 @@ fn ctfe_rejects_impure_and_nonterminating_calls() {
 /// A compile-time evaluation that reaches a function of another unit or of
 /// the C library, directly, through the library's binding or through a
 /// pointer, is refused as the external call it is.
+#[cfg(feature = "headers")]
 #[test]
 fn ctfe_refuses_an_external_call_by_any_path() {
     for body in [

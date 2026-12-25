@@ -564,6 +564,7 @@ fn the_interpreter_runs_the_builtins() {
 /// the hashes `avx_floating_and_fma_follow_the_sdm` recorded on x86-64
 /// hardware in each rounding direction, and a NaN operand of a negating
 /// form propagated with its sign.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_fma_forms_are_rows_the_interpreter_runs() {
     for (name, mnem) in [
@@ -592,6 +593,7 @@ fn the_fma_forms_are_rows_the_interpreter_runs() {
 /// the SDM defines them, a count past the lane width and one past 32 bits
 /// in a 64-bit lane included, which the
 /// `avx2_shifts_shuffles_and_blends_follow_the_sdm` model checks.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_variable_shifts_are_rows_the_interpreter_runs() {
     for (name, sem) in [
@@ -687,6 +689,7 @@ fn a_spilled_zero_vector_keeps_its_width() {
 /// Each extension's header, under the name gcc and clang give it, compiles
 /// behind `<immintrin.h>` as those compilers require and on its own, and
 /// gives the extension's intrinsics.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn each_extension_header_gives_its_intrinsics() {
     for name in [
@@ -741,6 +744,7 @@ fn each_extension_header_gives_its_intrinsics() {
 /// The 512-bit AES rounds are the 128-bit round on each lane, the 32x8
 /// extract and insert move the same half as the 64x4 ones, and the 128- and
 /// 256-bit ternary logic computes the immediate's truth table on each bit.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_wide_aes_rounds_and_the_vl_ternary_logic_run() {
     let src = "#include <immintrin.h>\n\
@@ -778,6 +782,7 @@ fn the_wide_aes_rounds_and_the_vl_ternary_logic_run() {
 /// runs: a lane of the second operand where the mask lane's top bit is
 /// set, at every lane width and at 16 and 32 bytes, and the AVX blend by
 /// an immediate bit for each of its eight lanes.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_variable_blends_are_rows_the_interpreter_runs() {
     let src = "#include <immintrin.h>\n\
@@ -806,6 +811,7 @@ fn the_variable_blends_are_rows_the_interpreter_runs() {
 /// defines them: imm8[1:0] picks the direction, bit 2 takes MXCSR's, and
 /// bit 3 suppresses the inexact exception; the scalar forms keep the first
 /// operand's upper lanes, and the AVX forms round all eight or four lanes.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_roundings_are_rows_the_interpreter_runs() {
     let src = "#include <immintrin.h>\n#include <fenv.h>\n\
@@ -869,6 +875,7 @@ fn the_avx_compares_are_rows_at_every_predicate() {
 /// AVX's permutes by a register of controls are rows the interpreter runs:
 /// each lane from its own 128-bit part, by bits 1:0 of a dword control and
 /// bit 1 of a qword one, the other control bits ignored.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_variable_permutes_are_rows_the_interpreter_runs() {
     let src = "#include <immintrin.h>\n\
@@ -889,6 +896,7 @@ fn the_variable_permutes_are_rows_the_interpreter_runs() {
 /// in pairs into the selected lanes, +0.0 elsewhere; one lane moved and
 /// lanes cleared; the least word and its first index; and eight sums of
 /// absolute differences over the windows the immediate picks.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_sse41_dot_insert_minpos_and_sad_are_rows_the_interpreter_runs() {
     let src = "#include <immintrin.h>\n\
@@ -918,6 +926,7 @@ fn the_sse41_dot_insert_minpos_and_sad_are_rows_the_interpreter_runs() {
 /// out-of-range shift counts and the pair-sum wrap included, as the
 /// interpreter runs them on any host; the `mmx_sse3_and_mm_malloc_intrinsics`
 /// fixture runs them natively with EMMS, MXCSR and the allocator.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn mmx_and_sse3_operations_follow_the_sdm() {
     let src = "#include <pmmintrin.h>\n\
@@ -956,6 +965,7 @@ fn mmx_and_sse3_operations_follow_the_sdm() {
 /// give the result the SDM defines for each instruction, as the interpreter
 /// runs them on any host; the `sse_sse2_ssse3_m64_forms_follow_the_sdm`
 /// fixture checks every form natively, the MXCSR-rounded conversions with it.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn m64_forms_of_sse_sse2_and_ssse3_follow_the_sdm() {
     let src = "#include <tmmintrin.h>\n\
@@ -1559,6 +1569,7 @@ fn the_builtins_are_x86_only() {
 /// A result carries the type the builtin's prototype declares, the `__vN..`
 /// typedef of its lanes, so it returns as that typedef with no cast; a
 /// different typedef is still an incompatible return.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn results_carry_the_prototypes_vector_types() {
     let src = format!(
@@ -2358,6 +2369,7 @@ fn floating_rows_compute_in_the_environment() {
 /// `vcvtps2udq` rounds in the current direction, `vcvttps2udq` truncates,
 /// and a NaN or a result outside [0, 2^32) is invalid with all ones;
 /// `vcvtudq2ps` rounds the unsigned value to nearest even.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_computes_the_unsigned_doubleword_conversions() {
     let src = "#include <immintrin.h>\n#include <fenv.h>\n#include <math.h>\n\
@@ -2402,6 +2414,7 @@ fn the_interpreter_computes_the_unsigned_doubleword_conversions() {
 /// It refuses what it does not model: an unmasked exception, and on
 /// linux-x64, whose `fegetround` reads the x87 control word, an MXCSR
 /// rounding direction apart from that word's.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_fences_and_mxcsr_access() {
     const SRC: &str = "#include <xmmintrin.h>\n#include <emmintrin.h>\n#include <fenv.h>\n\
@@ -2452,6 +2465,7 @@ fn the_interpreter_runs_the_fences_and_mxcsr_access() {
 /// target's process starts with (double precision on Windows, extended
 /// elsewhere) with the rounding direction, MXCSR, and an FXRSTOR or FLDCW of
 /// what was saved; a control word that changes the precision is refused.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_saves_the_x87_and_sse_control_state() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -2496,6 +2510,7 @@ fn the_interpreter_saves_the_x87_and_sse_control_state() {
 /// in the interpreter as the instructions do: the fixtures' hashes, which
 /// the instructions gave in each rounding direction, hold under the
 /// interpreter for both x86-64 targets.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_computes_the_floating_rows_as_the_instructions_do() {
     for fixture in [
@@ -2716,6 +2731,7 @@ void add(v16si *r, const v16si *a, const v16si *b) { *r = *a + *b; }\n";
 /// 32 predicates among them, give in the interpreter the results and the
 /// exception flags recorded from the instructions (the fixture's hashes),
 /// at -O0 and -O.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn avx_floating_operations_compute_as_the_instructions() {
     use crate::{CompileOptions, Compiler, Target, Vm};
@@ -2739,6 +2755,7 @@ fn avx_floating_operations_compute_as_the_instructions() {
 /// they move, in the interpreter at -O0 and -O, and are one instruction
 /// each at -O: `vextracti128`, `vinserti128`, and for the casts a VEX
 /// `vmovdqa` of the xmm register, which clears the bits above it.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn avx_halves_are_their_instructions() {
     use crate::{CompileOptions, Compiler, Target, Vm};
@@ -2779,6 +2796,7 @@ void widen(__m256i *p, const __m128i *x) { *p = _mm256_zextsi128_si256(*x); }\n"
 /// product, the zero-masked 512-bit extracts and `_mm512_set_epi8` compute
 /// as the per-lane C they stand for, in the interpreter at -O0 and -O, and
 /// the unit lowers.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn avx512vl_forms_compute_as_their_definitions() {
     use crate::{CompileOptions, Compiler, Target, Vm};
@@ -2850,6 +2868,7 @@ int main(void) {\n\
 /// masked tail load against the bytewise sum, a compare into a mask and the
 /// blend it selects, the ternary logic, the quadword permute by index, and
 /// the reductions; in the interpreter at -O0 and -O, and the unit lowers.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn avx512_intrinsics_compute_as_their_definitions() {
     use crate::{CompileOptions, Compiler, Target, Vm};
@@ -3024,6 +3043,7 @@ fn the_intrinsics_are_inlined_at_every_level() {
     }
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn packed_signed_conversions_read_exactly_the_source_lanes() {
     let src = r#"

@@ -218,6 +218,7 @@ fn check(target: Target, table: &str) {
     );
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn linux_x64_records_are_glibcs() {
     check(
@@ -226,6 +227,7 @@ fn linux_x64_records_are_glibcs() {
     );
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn linux_aarch64_records_are_glibcs() {
     check(
@@ -234,6 +236,7 @@ fn linux_aarch64_records_are_glibcs() {
     );
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn macos_aarch64_records_are_the_sdks() {
     check(
@@ -242,6 +245,7 @@ fn macos_aarch64_records_are_the_sdks() {
     );
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn windows_x64_records_are_mingw_w64s() {
     check(
@@ -250,6 +254,7 @@ fn windows_x64_records_are_mingw_w64s() {
     );
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn windows_arm64_records_are_mingw_w64s() {
     check(

@@ -130,6 +130,7 @@ fn wide_value_across_a_call_takes_no_callee_saved_register() {
 /// The fixture spans a value across a block on a branch arm and
 /// across a back edge, the two shapes a linear live interval
 /// misses.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn no_value_lives_in_a_register_an_asm_block_writes() {
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
@@ -202,6 +203,7 @@ fn no_value_lives_in_a_register_an_asm_block_writes() {
 /// values the pairwise reference says are live there: over the functions
 /// of five fixtures with loops, switches, computed gotos, and calls, the
 /// pairs it finds are the pairs [`Liveness::interfere`] answers.
+#[cfg(feature = "headers")]
 #[test]
 fn the_point_sweep_finds_the_pairs_the_reference_answers() {
     use super::super::liveness::Liveness;
@@ -678,6 +680,7 @@ fn the_allocation_check_counts_no_write_for_a_skipped_definition() {
 /// prologue's save list, not a store at the site: the epilogue then
 /// restores it on every path out of the function, including the ones
 /// that leave the block without reaching a restore of its own.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn an_asm_block_s_callee_saved_registers_ride_the_prologue() {
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
@@ -1365,6 +1368,7 @@ long f(long a, long b, long c, long d, int n) {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn loop_depths_and_weights_reflect_nesting() {
     use crate::badc_codegen::passes::layout::loop_depths;
@@ -1756,6 +1760,7 @@ fn an_unread_copy_result_takes_no_place() {
     assert_eq!(alloc.places[v], Place::None);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn allocate_quicksort_no_spill() {
     let funcs = lift("tests/fixtures/c/quicksort.c");
@@ -1820,6 +1825,7 @@ fn frequencies_by_walking(func: &FunctionSsa) -> Vec<u64> {
 
 /// The frequencies filled down the dominator tree equal the per-block
 /// walk on every function of the self-host and quicksort fixtures.
+#[cfg(feature = "headers")]
 #[test]
 fn block_frequencies_match_the_dominator_walk() {
     for path in ["tests/fixtures/c/c4.c", "tests/fixtures/c/quicksort.c"] {
@@ -2054,6 +2060,7 @@ fn the_statistics_count_scratch_rounds_and_recolorings() {
 /// vstack threading + spill paths. We don't assert the
 /// spill_count -- only that the allocator terminates and
 /// produces a place for every value.
+#[cfg(feature = "headers")]
 #[test]
 fn allocate_c4_self_host() {
     let funcs = lift("tests/fixtures/c/c4.c");
@@ -2552,6 +2559,7 @@ fn phi_back_edge_source_coalesces_with_phi_result() {
 /// non-overlapping live ranges, so the check filters them out.
 /// c4.c is large enough to drive the AArch64 + SysV callee-
 /// saved budget into the spill path with phi classes.
+#[cfg(feature = "headers")]
 #[test]
 fn distinct_phi_class_roots_never_share_a_register() {
     let funcs = lift("tests/fixtures/c/c4.c");

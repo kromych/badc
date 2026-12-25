@@ -2,7 +2,7 @@
 //! error) on type mismatches, and a C-style cast should silence the
 //! warning. Variadic functions skip type-check past the fixed prefix.
 
-use super::{compile_fixture, compile_str, run_fixture};
+use super::{compile_fixture, compile_str};
 
 /// C99 6.4.4.4p11: a wide character constant (`L'x'`) has type `wchar_t`,
 /// whose width the target fixes -- 2 bytes on Windows (UTF-16) and 4 on
@@ -80,6 +80,7 @@ fn prefixed_char_constant_takes_its_own_type() {
 /// `L'...'` follow it, and a `wchar_t`-width array is then the 2-byte
 /// one (C99 6.7.8p15). The Windows targets are already 2-byte, so the
 /// flag is a no-op there and `-fno-short-wchar` does not widen them.
+#[cfg(feature = "headers")]
 #[test]
 fn short_wchar_narrows_wchar_t_on_every_target() {
     use super::Vm;
@@ -145,6 +146,7 @@ fn short_wchar_narrows_wchar_t_on_every_target() {
 /// CHAR_MAX, the `__CHAR_UNSIGNED__` predefine, a `#if` character
 /// constant and the promotion of a byte above 0x7F -- which is what
 /// gcc 16.1.1 and clang 22.1.8 report on both Linux targets.
+#[cfg(feature = "headers")]
 #[test]
 fn plain_char_signedness_follows_the_target_abi_and_its_flags() {
     use super::Vm;
@@ -188,6 +190,7 @@ fn plain_char_signedness_follows_the_target_abi_and_its_flags() {
 /// gcc 16.1.1 and clang 22.1.8 report on each. The `<stddef.h>` typedef,
 /// the `__WCHAR_MAX__` / `__WCHAR_MIN__` bounds and the type C11
 /// 6.4.4.4p2 gives `L'...'` all follow the one definition.
+#[cfg(feature = "headers")]
 #[test]
 fn wchar_t_signedness_follows_the_target_abi() {
     use super::Vm;
@@ -250,6 +253,7 @@ fn wchar_t_signedness_follows_the_target_abi() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn warn_int_to_pointer_assignment() {
     // `int *p; p = 5;` -- assigning a non-zero integer to a pointer.
@@ -631,6 +635,7 @@ fn typedef_takes_a_name_only_a_binding_names() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn shadowing_fnptr_param_does_not_clobber_signature() {
     // A prototype whose fn-ptr parameter reuses a bound library
@@ -1384,11 +1389,12 @@ fn unknown_base_type_in_global_decl_is_an_error() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn cast_to_struct_pointer_compiles_and_runs() {
     // `(struct Node *)malloc(...)` -- the cast operator must accept a
     // struct type expression, not only `int`/`char [*]`.
-    assert_eq!(run_fixture("cast_to_struct_pointer.c"), 42);
+    assert_eq!(super::run_fixture("cast_to_struct_pointer.c"), 42);
     let p = compile_fixture("cast_to_struct_pointer.c");
     assert!(
         p.warnings.is_empty(),
@@ -1451,6 +1457,7 @@ fn return_of_a_void_expression_stays_accepted() {
     compile_str("void f(void) { return; }\nint main(void){return 0;}");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn void_returning_callees_are_typed_void() {
     // The 6.8.6.4p1 check keys off the operand's type, so anything the
@@ -1941,6 +1948,7 @@ fn shufflevector_types_its_result_and_checks_its_indices() {
 /// object of static storage duration, `_Atomic` and pointer arithmetic are
 /// errors; an SVE value is passed, returned or computed nowhere yet. Off
 /// AArch64 the names are ordinary identifiers.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_types_are_sizeless() {
     use crate::{Compiler, Target};
@@ -2777,6 +2785,7 @@ fn a_ptr32_pointer_is_four_bytes_on_the_pe_targets() {
 /// `<stdbool.h>`, which then defines none of them as a macro. Before C23
 /// they are identifiers a program may declare. gcc 16.2.1 (`-std=c23`) and
 /// clang 22 accept the C23 unit and its run returns 0.
+#[cfg(feature = "headers")]
 #[test]
 fn c23_bool_true_and_false_are_keywords() {
     use crate::{CStd, CompileOptions, Compiler, Target};
@@ -2811,6 +2820,7 @@ int main(void) { return bool - 2 * true; }
 /// `typedef char *va_list;` (MSVC's `vadefs.h`) redeclares `<stdarg.h>`'s
 /// with the same type. clang 22 accepts the unit for both windows-msvc
 /// triples and Apple clang 21 on macOS.
+#[cfg(feature = "headers")]
 #[test]
 fn va_list_is_a_char_pointer_where_the_abi_makes_it_a_cursor() {
     use crate::{Compiler, Target};
@@ -3406,6 +3416,7 @@ fn a_bitfield_takes_its_declared_types_alignment() {
 /// into a `long double` object and read back is unchanged, and the
 /// object's bytes carry the platform's encoding rather than a binary64
 /// in the low half (which every foreign reader would misdecode).
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_storage_round_trips_through_its_abi_format() {
     use super::Vm;
@@ -3473,6 +3484,7 @@ fn long_double_storage_round_trips_through_its_abi_format() {
 
 /// A `long double` parameter reads back what its caller passed on every
 /// target, through a register, the stack or `va_arg`.
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_parameters_read_back_what_the_caller_passed() {
     use super::Vm;
@@ -3487,6 +3499,7 @@ fn long_double_parameters_read_back_what_the_caller_passed() {
 /// An `L` constant, an arithmetic operation and a conditional with a
 /// `long double` operand have type `long double` (C99 6.4.4.2p4,
 /// 6.3.1.8p1, 6.5.15p5) on every target, as `_Generic` and `sizeof` see.
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_operands_give_long_double_results() {
     use super::Vm;
@@ -3507,6 +3520,7 @@ fn long_double_operands_give_long_double_results() {
 /// A `long double` argument, result, variadic argument and aggregate member
 /// crosses a call unchanged on every target, System V's x87 image in memory
 /// and `st(0)` included.
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_call_shapes_keep_their_values() {
     use super::Vm;
@@ -3522,6 +3536,7 @@ fn long_double_call_shapes_keep_their_values() {
 /// for the x87 format, 113 for binary128, 53 where the type is binary64. An
 /// integer of up to 64 bits that fits round-trips; next to 1/3, a quarter
 /// of its unit in the last place rounds away and two units do not.
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_carries_the_significand_of_its_format() {
     use crate::Target;
@@ -3691,6 +3706,7 @@ fn int_conversion_is_an_error_the_user_can_lower() {
 /// the user can lower. A null pointer constant, `void *`, a cast, a type
 /// without a prototype beside one whose parameters survive promotion, and a
 /// libc binding's approximated type pass.
+#[cfg(feature = "headers")]
 #[test]
 fn an_incompatible_function_pointer_conversion_is_rejected() {
     use crate::badc_codegen::diag::{Code, Config, Level};
@@ -6859,6 +6875,7 @@ fn a_brace_initializer_compares_function_pointer_leaves() {
 /// still the B3029 error. A `wchar_t *` passed by address to a `PCWSTR *`
 /// parameter (`const wchar_t **`) through a `WINAPI` function pointer is the
 /// first shape.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn a_nested_qualifier_difference_between_pointer_targets_warns() {
     use crate::diag::Code;
@@ -7323,6 +7340,7 @@ fn bare_aligned_follows_the_biggest_alignment() {
 /// the Apple M1's on it, a 2-byte `wchar_t` and no AAPCS64 macro on
 /// Windows, `__ARM_NEON` with the Advanced SIMD set, and
 /// `-mgeneral-regs-only` dropping the floating-point and SIMD ones.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn aarch64_targets_predefine_the_acle_macros() {
     use crate::{Aarch64Features, CompileOptions, Compiler, Target};

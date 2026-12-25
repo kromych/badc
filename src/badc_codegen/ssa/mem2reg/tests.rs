@@ -162,6 +162,7 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
 /// load through an address phi splits into after that phi: `e && (*i =
 /// h)` ends in a block of one phi its branch tests, and `*h` below reads
 /// the objects the phi merges. The SSA check holds after every pass.
+#[cfg(all(feature = "headers", feature = "optimizer"))]
 #[test]
 fn a_split_read_follows_the_phi_its_predecessor_branches_on() {
     let src = "int a(int *e) {\n\

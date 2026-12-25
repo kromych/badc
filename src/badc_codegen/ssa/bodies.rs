@@ -316,6 +316,7 @@ mod tests {
         lowered(src, target).expect("walk")
     }
 
+    #[cfg(feature = "inline-asm")]
     #[test]
     fn an_asm_template_keeps_the_function_its_assembler_name_names() {
         for (target, template) in [

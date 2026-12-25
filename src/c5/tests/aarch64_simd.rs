@@ -126,6 +126,7 @@ fn the_permutes_emit_their_instruction() {
 /// bounds, halving and rounding, absolute difference, the pairwise forms
 /// over both operands, 64-bit lanes, the bitwise forms, and the signed and
 /// unsigned compares.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_rows() {
     let src = "#include <arm_neon.h>\n\
@@ -192,6 +193,7 @@ fn the_rows_are_aarch64_only() {
 /// operation the Arm ARM defines over 128-bit integers: the fixture runs
 /// natively on the AArch64 lanes, and here under the interpreter on any
 /// host.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_integer_intrinsics() {
     let src = super::load_fixture("arm_neon_integer_arithmetic_bitwise_and_compares.c");
@@ -241,6 +243,7 @@ fn the_vector_operators_take_the_rows() {
 /// propagated and a signaling one quieted, `fmax` and `fmin` ordering -0
 /// below +0, the quiet `fcmeq` and the ordered compares, `fabs` and `fneg`
 /// on a NaN's sign, and `fmla` and `fmls` rounded once.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_floating_rows() {
     let src = "#include <arm_neon.h>\n\
@@ -294,6 +297,7 @@ fn the_interpreter_runs_the_floating_rows() {
 /// The widening and narrowing intrinsics on every element type, checked
 /// against the operation computed on the wide type: the fixture runs
 /// natively on the AArch64 lanes, and here under the interpreter.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_widening_intrinsics() {
     let src = super::load_fixture("arm_neon_widening_and_narrowing_lanes.c");
@@ -309,6 +313,7 @@ fn the_interpreter_runs_the_widening_intrinsics() {
 /// instructions give, checked against the hardware and the reference
 /// compiler: counts at and past the lane width either way, the low byte's
 /// sign, rounding at the boundary, saturation, and the scalar 64-bit forms.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_register_shifts() {
     let src = "#include <arm_neon.h>\n\
@@ -353,6 +358,7 @@ fn the_interpreter_runs_the_register_shifts() {
 /// The reductions across lanes, the pairwise long sums and the reversals,
 /// checked against the operations computed lane by lane: the fixture runs
 /// natively on the AArch64 lanes, and here under the interpreter.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_reductions() {
     let src = super::load_fixture("arm_neon_reductions_and_reversals.c");
@@ -367,6 +373,7 @@ fn the_interpreter_runs_the_reductions() {
 /// The lane permutes, checked against the permutations computed lane by
 /// lane: the fixture runs natively on the AArch64 lanes, and here under
 /// the interpreter.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_permutes() {
     let src = super::load_fixture("arm_neon_permutes.c");
@@ -381,6 +388,7 @@ fn the_interpreter_runs_the_permutes() {
 /// The saturating, rounding and narrowing shifts by an immediate, checked
 /// against the operations computed lane by lane: natively on the AArch64
 /// lanes, and here under the interpreter.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_immediate_shifts() {
     let src = super::load_fixture("arm_neon_immediate_shifts.c");
@@ -394,6 +402,7 @@ fn the_interpreter_runs_the_immediate_shifts() {
 
 /// The whole-vector loads, stores and broadcasts are C the interpreter
 /// runs, as are the rows of the halfword fixture.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_loads_stores_and_broadcasts() {
     let src = super::load_fixture("arm_neon_halfword_lanes.c");
@@ -1175,6 +1184,7 @@ fn the_dot_products_are_rows() {
 /// The scalar FEAT_RDM lane forms are lane 0 of the vector ones: the
 /// interpreter gives the values the hardware and clang give, saturated at
 /// both ends.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_scalar_rdm_lane_forms_saturate_as_the_hardware_does() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -1324,6 +1334,7 @@ fn the_qrshl_cvtx_and_recpx_forms_are_rows() {
 
 /// The pairwise sum of two 64-bit lanes wraps, as `addp` does: the
 /// interpreter computes it without overflowing its own arithmetic.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn a_pairwise_sum_of_64_bit_lanes_wraps() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -1361,6 +1372,7 @@ fn the_scalar_forms_are_lane_zero_of_the_vector_forms() {
 /// `__ARM_NEON` is predefined on AArch64, and code keyed on it takes the
 /// intrinsics: the 128-bit polynomial adds as an exclusive or and loads
 /// and stores whole.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn neon_keyed_code_takes_the_intrinsics() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -1516,6 +1528,7 @@ fn an_8_byte_vector_lane_stays_in_its_register() {
 /// holds across a call, the value staying in its object, which `&x`
 /// addresses, and a loop allocates it afresh each iteration within one
 /// frame. The interpreter runs it at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_objects_take_the_vector_length_and_copy_whole() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/objects_copy_whole.c");
@@ -1536,6 +1549,7 @@ fn sve_objects_take_the_vector_length_and_copy_whole() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn sve_conditionals_and_sequences_select_one_whole_value() {
     use crate::{CompileOptions, Compiler, Target};
@@ -1568,6 +1582,7 @@ fn sve_conditionals_and_sequences_select_one_whole_value() {
 
 /// SVE values live across calls, swap through phis, outnumber the registers
 /// and merge beside objects that keep storage, at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_values_survive_calls_and_register_exhaustion() {
     for src in [
@@ -1740,6 +1755,7 @@ fn sve_vectors_spill_to_the_vl_scaled_region() {
 
 /// SVE arguments, parameters and results cross calls by the SVE procedure
 /// call standard; the interpreter runs the fixture at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_arguments_and_results_follow_the_sve_pcs() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/pcs_arguments.c");
@@ -1880,6 +1896,7 @@ fn sve_pcs_functions_preserve_z8_to_z23_and_p4_to_p15() {
 /// svld1, svst1, svadd, svsub and svmul in each predication form and with a
 /// scalar operand, the compares, svaddv and svptrue -- compute what scalar C
 /// does; the interpreter runs the fixture at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn the_first_sve_rows_run_in_the_interpreter() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_basic.c");
@@ -1992,6 +2009,7 @@ fn a_governing_predicate_takes_p0_to_p6_or_is_reloaded_into_p7() {
 /// operand, the predicate logic svand_b_z to svnot_b_z, svsel of vectors
 /// and of predicates, and svptest compute what scalar C does; the
 /// interpreter runs the fixture at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_logic_select_and_test_rows_run_in_the_interpreter() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_logic.c");
@@ -2016,6 +2034,7 @@ fn the_sve_logic_select_and_test_rows_run_in_the_interpreter() {
 /// and with a scalar operand, and svnot, svabs and svneg in each form,
 /// compute what scalar C does over integer and floating lanes; the
 /// interpreter runs the fixture at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_arithmetic_rows_run_in_the_interpreter() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_arith.c");
@@ -2042,6 +2061,7 @@ fn the_sve_arithmetic_rows_run_in_the_interpreter() {
 /// interpreter runs the fixture at four vector lengths. Under `-O` a shift
 /// is its destructive instruction, and one into its count's register the
 /// reversed LSLR, LSRR or ASRR; a signed count does not convert.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_shift_rows_take_unsigned_counts() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_shift.c");
@@ -2099,6 +2119,7 @@ fn the_sve_shift_rows_take_unsigned_counts() {
 /// lane into the register extended as its type is, SMOV or UMOV, which
 /// leaves the return no extension or mask of its own; a doubleword one is
 /// FMOV and a floating one stays in its register.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_reductions_take_their_lanes_type() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_reduce.c");
@@ -2156,6 +2177,7 @@ fn the_sve_reductions_take_their_lanes_type() {
 /// svext the destructive EXT by bytes, in a scratch where the destination
 /// holds the second operand, and svreinterpret a move or nothing. An index
 /// past the type's range is diagnosed.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_permutes_move_lanes_across_the_vector() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_permute.c");
@@ -2218,6 +2240,7 @@ fn the_sve_permutes_move_lanes_across_the_vector() {
 /// at a time, so a zero divisor or a NaN compared in an inactive lane of
 /// svdiv_m, svdiv_z or svcmpgt sets no flag, where one in an active lane
 /// does; at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn an_inactive_sve_lane_raises_no_floating_exception() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_fenv.c");
@@ -2306,6 +2329,7 @@ fn the_sve_arithmetic_rows_emit_their_instructions() {
 /// UABD, FABD, SMULH and UMULH, svsqrt FSQRT, svqadd and svqsub the
 /// unpredicated SQADD to UQSUB, a constant their immediate form, a
 /// negative one's signed sum the difference of its negation.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_differences_high_products_roots_and_saturation() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_difference.c");
@@ -2357,6 +2381,7 @@ fn sve_differences_high_products_roots_and_saturation() {
 /// is the one the destination holds -- the addend for MLA, a factor for
 /// MAD -- where the other two are not there, a merging form's the first,
 /// and a negating floating row's never the second factor, else a scratch.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_multiply_adds_destroy_the_operand_the_destination_holds() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_fused.c");
@@ -2416,6 +2441,7 @@ fn sve_multiply_adds_destroy_the_operand_the_destination_holds() {
 /// the result's type, the operand's selecting the row. The interpreter
 /// runs the fixture at four vector lengths. Under `-O` each is its unary
 /// instruction: CNT, CLZ, CLS, SCVTF, UCVTF, FCVTZS and FCVTZU.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_bit_counts_and_conversions_change_the_element_type() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_count_convert.c");
@@ -2458,6 +2484,7 @@ fn sve_bit_counts_and_conversions_change_the_element_type() {
 /// bit of a lane, and svpfalse sets none, as scalar C computes over the
 /// bits; the interpreter runs the fixture at four vector lengths. Under
 /// `-O` each is its P-register instruction.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_predicate_permutes_move_whole_lanes() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_predicate_permute.c");
@@ -2501,6 +2528,7 @@ fn sve_predicate_permutes_move_whole_lanes() {
 /// vector lengths. Under `-O` it is INDEX, a base or a step from -16 to
 /// 15 its immediate and another a W or, for doubleword lanes, an X
 /// register.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_index_counts_from_its_base_by_its_step() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_index.c");
@@ -2540,6 +2568,7 @@ fn sve_index_counts_from_its_base_by_its_step() {
 /// shift forms of a `_x` row, the predicated shift and floating forms, the
 /// compares, DUP, FDUP and DUPM, and DUP (indexed) of a lane -- and no
 /// general register holds it.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_constant_operands_take_the_immediate_forms() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_immediate.c");
@@ -2893,6 +2922,7 @@ fn an_sve_pcs_leaf_saves_the_predicate_stages_its_sites_write() {
 /// text in proportion to its depth, not doubling with each level. A
 /// scalar before that operand, as in svcmplt's `_n` form, becomes a vector
 /// of its type; a `void`-typed call with no SVE operand is diagnosed.
+#[cfg(feature = "headers")]
 #[test]
 fn an_overloaded_sve_intrinsic_names_each_operand_once() {
     const HDR: &str = include_str!("../../../libc/compiler/include/arm_sve.h");
@@ -2961,6 +2991,7 @@ fn an_overloaded_sve_intrinsic_names_each_operand_once() {
     target_arch = "aarch64",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn a_spilled_zero_vector_keeps_its_width() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target, jit_run_with_options};

@@ -141,6 +141,7 @@ const ACCEPTED: &[&str] = &[
     "void f(void) { __try { g = ext(); } __except (({ int n = 0; for (;;) { if (++n > 2) break; } n == 3; })) { g = 2; } }",
 ];
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn each_placement_rule_is_an_error_on_both_pe_targets() {
     for target in WINDOWS {
@@ -160,6 +161,7 @@ fn each_placement_rule_is_an_error_on_both_pe_targets() {
     }
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_placements_cl_and_clang_accept_compile() {
     for target in WINDOWS {

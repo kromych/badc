@@ -844,6 +844,7 @@ mod tests {
 
     /// The pipeline's output passes the checks on both architectures
     /// when a release build asks for them.
+    #[cfg(all(feature = "headers", feature = "optimizer"))]
     #[test]
     fn the_optimized_pipeline_passes_under_the_flag() {
         let src = "struct P { long a, b; };\n\

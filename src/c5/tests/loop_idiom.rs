@@ -80,6 +80,7 @@ fn unoptimized_build_keeps_the_loop() {
     assert_eq!(calls(&f), 0, "no transform without -O: {:?}", f.insts);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn runtime_byte_fill_becomes_a_call() {
     let f = ssa(
@@ -89,6 +90,7 @@ fn runtime_byte_fill_becomes_a_call() {
     assert_eq!(calls(&f), 1, "one memset call: {:?}", f.insts);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn runtime_word_fill_of_zero_becomes_a_call() {
     let f = ssa(
@@ -99,6 +101,7 @@ fn runtime_word_fill_of_zero_becomes_a_call() {
 }
 
 /// A wider element only fills when every byte of the value agrees.
+#[cfg(feature = "headers")]
 #[test]
 fn runtime_word_fill_of_all_ones_becomes_a_call() {
     let f = ssa(
@@ -151,6 +154,7 @@ fn constant_copy_between_distinct_arrays_expands_inline() {
     assert_eq!(calls(&f), 0, "no call: {:?}", f.insts);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn runtime_copy_between_distinct_arrays_becomes_a_call() {
     let f = ssa(
@@ -163,6 +167,7 @@ fn runtime_copy_between_distinct_arrays_becomes_a_call() {
 /// Pointers prove nothing about overlap, so the copy is versioned: the
 /// transfer under a runtime disjointness test, the loop under its
 /// negation.
+#[cfg(feature = "headers")]
 #[test]
 fn copy_through_pointers_versions_on_a_runtime_test() {
     let f = ssa(
@@ -351,6 +356,7 @@ fn address_taken_limit_is_left_alone() {
 /// An address taken in an unevaluated operand takes none: the `&n` of a
 /// `sizeof` is not in the function's tree, so the limit does not escape
 /// and the loop becomes the fill.
+#[cfg(feature = "headers")]
 #[test]
 fn an_unevaluated_address_leaves_the_limit_unescaped() {
     let f = ssa(
@@ -362,6 +368,7 @@ fn an_unevaluated_address_leaves_the_limit_unescaped() {
 
 /// A store confined to a declared array cannot reach a distinct object,
 /// so the same shape transforms when the destination names an array.
+#[cfg(feature = "headers")]
 #[test]
 fn address_taken_limit_with_an_array_destination_transforms() {
     let f = ssa(
@@ -452,6 +459,7 @@ fn volatile_fill_value_is_left_alone() {
 
 /// A floating element stores the converted value, whose representation
 /// is a repeated byte only for zero.
+#[cfg(feature = "headers")]
 #[test]
 fn double_fill_of_zero_becomes_a_call() {
     let f = ssa(
@@ -472,6 +480,7 @@ fn double_fill_of_minus_one_is_left_alone() {
 
 /// A one-byte element takes a runtime fill value, but only an integer
 /// one: a floating operand converts rather than truncates.
+#[cfg(feature = "headers")]
 #[test]
 fn byte_fill_of_a_runtime_value_becomes_a_call() {
     let f = ssa(
@@ -492,6 +501,7 @@ fn byte_fill_of_a_floating_value_is_left_alone() {
 
 /// An array-shaped parameter is a pointer (C99 6.7.5.3p7), so two of
 /// them may alias and the copy takes the runtime test.
+#[cfg(feature = "headers")]
 #[test]
 fn copy_between_array_shaped_parameters_versions() {
     let f = ssa(
@@ -503,6 +513,7 @@ fn copy_between_array_shaped_parameters_versions() {
 
 /// The pointer-walking loops: a block of `k` element copies, the two
 /// pointers advanced by `k`, and the counter reduced by `k`.
+#[cfg(feature = "headers")]
 #[test]
 fn blocked_pointer_walk_becomes_a_call() {
     let f = ssa(
@@ -513,6 +524,7 @@ fn blocked_pointer_walk_becomes_a_call() {
     assert_eq!(calls(&f), 1, "one memmove call: {:?}", f.insts);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn blocked_pointer_walk_takes_the_ge_spelling() {
     let f = ssa(
@@ -525,6 +537,7 @@ fn blocked_pointer_walk_takes_the_ge_spelling() {
 }
 
 /// One element per iteration, through the dereference spelling.
+#[cfg(feature = "headers")]
 #[test]
 fn single_element_pointer_walk_becomes_a_call() {
     let f = ssa(
@@ -536,6 +549,7 @@ fn single_element_pointer_walk_becomes_a_call() {
 }
 
 /// A `for` with neither init nor post is the same loop.
+#[cfg(feature = "headers")]
 #[test]
 fn pointer_walk_in_a_for_header_becomes_a_call() {
     let f = ssa(
@@ -547,6 +561,7 @@ fn pointer_walk_in_a_for_header_becomes_a_call() {
 }
 
 /// The three steps may come in any order after the copies.
+#[cfg(feature = "headers")]
 #[test]
 fn pointer_walk_steps_may_be_reordered() {
     let f = ssa(
@@ -755,16 +770,19 @@ mod run {
         .expect("jit_run")
     }
 
+    #[cfg(all(feature = "headers", feature = "optimizer"))]
     #[test]
     fn transfer_fixture_runs() {
         assert_eq!(fixture_exit("loop_idiom_transfer.c"), 0);
     }
 
+    #[cfg(all(feature = "headers", feature = "optimizer"))]
     #[test]
     fn overlap_fixture_runs() {
         assert_eq!(fixture_exit("loop_idiom_overlap.c"), 0);
     }
 
+    #[cfg(all(feature = "headers", feature = "optimizer"))]
     #[test]
     fn version_fixture_runs() {
         assert_eq!(fixture_exit("loop_idiom_version.c"), 0);
@@ -784,6 +802,7 @@ void idiom(char *p, unsigned long n) { for (unsigned long i = 0; i < n; i++) p[i
 /// whatever the length -- the builtin, the library call and the
 /// loop-idiom's fill alike -- and a function it leaves out is still
 /// called.
+#[cfg(feature = "headers")]
 #[test]
 fn inline_stringops_leaves_no_call_to_the_functions_it_names() {
     use crate::InlineStringOps;

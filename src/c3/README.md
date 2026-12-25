@@ -68,6 +68,31 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    `std::collections::list` (`List{T}`), `std::collections::map`
    (`HashMap{K, V}`), `libc`, `std::libc`, and `compiler_rt`.
 
+## Builtin coverage
+
+The core prelude makes `@in` available without an import. It tests membership
+at compile time. For example, `@in(3, 1, 3, 5)` is true and `@in(3)` is false.
+The needle and every candidate must be constant.
+
+These are the public `@builtin` names in c3c 0.8.7's
+`lib/std/core/builtin.c3`. The bundled library and the compiler provide the
+first three rows by default. For the remaining names, pass
+`--c3-stdlib=/path/to/c3c/lib/std`.
+
+| Provided by | Names |
+| --- | --- |
+| Bundled library | `@catch`, `@in`, `@likely`, `@ok`, `@swap`, `@try`, `@try_catch`, `@unlikely`, `swizzle`, `swizzle2` |
+| Bundled library | `CAPACITY_EXCEEDED`, `NOT_FOUND`, `NOT_IMPLEMENTED`, `NO_MORE_ELEMENT`, `TIMEOUT`, `TYPE_MISMATCH` |
+| Compiler | `bitcast` |
+| External library | `@addr`, `@as_char_view`, `@bitsizeof`, `@clz`, `@expect`, `@prefetch`, `@rnd`, `@scope`, `@syscall`, `@typeid` |
+| External library | `any_make`, `anycast`, `bitsizeof`, `enum_by_name`, `may_member_eq`, `member_eq` |
+| External library | `@str_camelcase`, `@str_capitalize`, `@str_constantcase`, `@str_find`, `@str_hash`, `@str_lower`, `@str_pascalcase`, `@str_replace`, `@str_snakecase`, `@str_uncapitalize`, `@str_upper` |
+
+The `bundled_builtin_inventory` test checks the table against the bundled
+declarations. When the pinned c3c tree from
+[`demos/c3/setup.py`](../../demos/c3/setup.py) is present, it compares the
+complete table with that tree's public declarations too.
+
 ## CLI usage
 
 Files ending in `.c3` or `.c3i` (or passed after `-x c3` / `-x c3i`) route to

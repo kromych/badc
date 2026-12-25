@@ -7871,6 +7871,111 @@ fn flushing_stdout_leaves_other_streams() {
     assert_eq!(status, Ok(3));
 }
 
+#[cfg(feature = "std")]
+#[test]
+fn bundled_in_checks_every_constant_candidate_without_imports() {
+    assert_eq!(
+        run_all("fn int main() { if (@in(1, 1, 2)) return 0; return 1; }"),
+        0
+    );
+    let src = r#"
+        import std::io;
+        enum Arch { ARM, AARCH64, X86 }
+        fn int main() {
+            $assert !@in(1);
+            $assert !@in(3, 1, 2, );
+            $assert @in(Arch.AARCH64, ARM, AARCH64);
+            $assert @in(TIMEOUT, NO_MORE_ELEMENT, NOT_IMPLEMENTED, CAPACITY_EXCEEDED, TIMEOUT);
+            return 0;
+        }
+    "#;
+    assert_eq!(run_all(src), 0);
+    for args in ["v, 1", "1, v", "1, 1, v", "1, true"] {
+        let src = format!("fn bool test(int v) => @in({args});");
+        compile_source(&src).expect_err(&src);
+    }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn bundled_builtin_inventory() {
+    use alloc::collections::BTreeSet;
+    use ast::TopDecl;
+    use sema::{Visibility, has_attr, visibility_of};
+
+    fn public_builtins(file: &ast::ModuleFile) -> BTreeSet<&str> {
+        let mut names = BTreeSet::new();
+        for section in &file.sections {
+            for decl in &section.decls {
+                let (name, attrs) = match decl {
+                    TopDecl::FaultDef(d) => {
+                        if visibility_of(&d.attrs, &section.attrs) == Visibility::Public {
+                            for ((name, _), attrs) in d.names.iter().zip(&d.item_attrs) {
+                                if visibility_of(attrs, &d.attrs) == Visibility::Public
+                                    && (has_attr(attrs, "builtin") || has_attr(&d.attrs, "builtin"))
+                                {
+                                    names.insert(name.as_str());
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    TopDecl::Macro(d) => (&d.name, &d.attrs),
+                    TopDecl::Fn(d) => (&d.name, &d.attrs),
+                    TopDecl::Const(d) => (&d.name, &d.attrs),
+                    TopDecl::GlobalVar(d) => (&d.name, &d.attrs),
+                    TopDecl::Struct(d) => (&d.name, &d.attrs),
+                    TopDecl::Bitstruct(d) => (&d.name, &d.attrs),
+                    TopDecl::Enum(d) => (&d.name, &d.attrs),
+                    TopDecl::Interface(d) => (&d.name, &d.attrs),
+                    TopDecl::Alias(d) => (&d.name, &d.attrs),
+                    TopDecl::Typedef(d) => (&d.name, &d.attrs),
+                    _ => continue,
+                };
+                if has_attr(attrs, "builtin")
+                    && visibility_of(attrs, &section.attrs) == Visibility::Public
+                {
+                    names.insert(name.as_str());
+                }
+            }
+        }
+        names
+    }
+
+    let documented = |row: &str| {
+        include_str!("README.md")
+            .lines()
+            .filter(|line| line.starts_with(row))
+            .flat_map(|line| line.split('`').skip(1).step_by(2))
+            .collect::<BTreeSet<_>>()
+    };
+    let bundled = documented("| Bundled library |");
+    let external = documented("| External library |");
+    let compiler = documented("| Compiler |");
+    assert_eq!(compiler, BTreeSet::from(["bitcast"]));
+    let all = &(&bundled | &external) | &compiler;
+    assert_eq!(all.len(), 44, "public names in c3c 0.8.7's builtin.c3");
+    let builtin = resolve_stdlib_units(&[])
+        .into_iter()
+        .find(|u| u.default_module == "std::core::builtin")
+        .unwrap();
+    // badc also provides names outside the upstream module.
+    let declared = public_builtins(&builtin.file);
+    assert_eq!(&declared & &all, bundled);
+    assert!(external.is_disjoint(&declared));
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("demos/c3/src/lib/std/core/builtin.c3");
+    if path.is_file() {
+        let reference = parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let upstream = public_builtins(&reference);
+        assert_eq!(
+            all, upstream,
+            "update the builtin inventory in src/c3/README.md"
+        );
+    }
+}
+
 /// A bare enum constant passed through `$vaarg` takes the enum type of the
 /// value it is compared with, in folding and in `$defined`; a `$if` whose
 /// condition does not fold is an error, not the `$else` branch.

@@ -785,6 +785,7 @@ const STD_CORE_BUILTIN_SRC: &str = r#"
 module std::core::builtin;
 
 faultdef NOT_FOUND @builtin, TYPE_MISMATCH @builtin, OVERFLOW @builtin, UNDERFLOW @builtin, INVALID_ARG @builtin, OUT_OF_BOUNDS @builtin, FORMAT_ERROR @builtin, IO_ERROR @builtin, MALFORMED_UTF8 @builtin;
+faultdef NO_MORE_ELEMENT @builtin, CAPACITY_EXCEEDED @builtin, NOT_IMPLEMENTED @builtin, TIMEOUT @builtin;
 
 alias Allocator = void*;
 void* mem @builtin = null;
@@ -835,6 +836,18 @@ macro @swap(#a, #b) @builtin {
     var tmp = #a;
     #a = #b;
     #b = tmp;
+}
+
+// Check every candidate, including those after a match. Comparing in
+// place lets a bare enum constant take its type from the needle.
+macro bool @in($needle, ...) @builtin @const {
+    var $found = false;
+    $for var $i = 0; $i < $vaarg.len; $i++:
+        $if $needle == $vaarg[$i]:
+            $found = true;
+        $endif
+    $endfor
+    return $found;
 }
 
 macro min(a, b) @builtin => a < b ? a : b;

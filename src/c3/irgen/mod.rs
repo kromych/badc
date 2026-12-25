@@ -1131,6 +1131,9 @@ impl<'a> ModuleIrGen<'a> {
             if global_init_terminated {
                 break;
             }
+            // The constructor collects initializers from multiple files.
+            // A synthesized initializer has no line of its own.
+            b.set_src(Default::default());
             let mut local_slots = Vec::with_capacity(locals.len());
             for loc in locals {
                 let slot = if self.typed.types.is_aggregate(loc.ty) {
@@ -1156,11 +1159,11 @@ impl<'a> ModuleIrGen<'a> {
                 is_stdlib: false,
                 is_noreturn: false,
                 is_test: false,
-                source_file: 0,
+                source_file: self.typed.globals[gid.0 as usize].source_file,
                 init_priority: None,
                 finalizer_priority: None,
                 body: Vec::new(),
-                span: super::span::Span::DUMMY,
+                span: expr.span,
             };
             let mut fg = stmt::FuncIrGen {
                 m: self,
@@ -1174,6 +1177,7 @@ impl<'a> ModuleIrGen<'a> {
                 loop_targets: Vec::new(),
                 terminated: false,
             };
+            fg.set_src_from_span(expr.span);
             let off = fg.m.global_offsets[gid.0 as usize].unwrap_or(0);
             let dst = if fg.m.global_is_tls[gid.0 as usize] {
                 fg.b.tls_addr(off)

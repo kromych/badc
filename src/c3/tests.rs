@@ -912,6 +912,79 @@ fn constants_resolve_on_first_use() {
     analyze(src).expect(src);
 }
 
+fn parsed_unit((name, src): (&str, &str)) -> SourceUnit {
+    SourceUnit {
+        default_module: String::new(),
+        file_name: String::from(name),
+        external_only: false,
+        is_stdlib: false,
+        is_interface: false,
+        file: parse(src).unwrap(),
+    }
+}
+
+#[test]
+fn constant_cycle_reports_the_original_declaration_in_another_file() {
+    let first = "module t;\n\n\nconst FIRST = SECOND;\n";
+    let units = [
+        ("a.c3", first),
+        ("b.c3", "module t;\nconst SECOND = FIRST;\n"),
+    ]
+    .map(parsed_unit);
+    let errors = analyze_units(&units, crate::badc_codegen::target::Target::LinuxX64)
+        .expect_err("circular definition");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, "Recursive definition of 'FIRST'.");
+    assert_eq!(errors[0].file.as_deref(), Some("a.c3"));
+    assert_eq!(errors[0].span.start as usize, first.find("FIRST").unwrap());
+}
+
+#[test]
+fn imported_constant_spans_separate_the_read_from_its_initializer() {
+    let app = "module app;\nimport library;\nfn int get() => library::NUMBER;\n\
+               fn String pick(int index) => library::WORDS[index];\n";
+    let library = "module library;\n\n\n\n\nconst int NUMBER = 42;\n\
+                   const String[2] WORDS = { \"first\", \"second\" };\n";
+    let files = [("app.c3", app), ("library.c3", library)];
+    let units = files.map(parsed_unit);
+    let target = crate::badc_codegen::target::Target::LinuxX64;
+    let typed = analyze_units(&units, target).unwrap();
+    let get = typed.fns.iter().find(|f| f.name == "get").unwrap();
+    let hir::TypedStmtKind::Return(Some(value)) = &get.body[0].kind else {
+        panic!("expected a return");
+    };
+    assert_eq!(get.source_file, 0);
+    assert_eq!(
+        value.span.start as usize,
+        app.find("library::NUMBER").unwrap()
+    );
+
+    let opts = LowerOptions {
+        runtime_checks: false,
+        test_mode: false,
+        object_group: None,
+        debug_sources: files
+            .map(|(name, src)| (String::from(name), LineMap::new(src)))
+            .into(),
+        primary_source_idx: 0,
+    };
+    let program = lower_to_program(&typed, target, opts);
+    let funcs = crate::badc_codegen::ssa::bodies::prebuilt(&program);
+    let init = funcs.iter().find(|f| f.name == "__c3_global_init").unwrap();
+    assert!(
+        init.inst_src
+            .iter()
+            .any(|src| src.file == 1 && src.line == 7),
+        "{:?}",
+        init.inst_src
+    );
+    assert!(
+        init.inst_src
+            .iter()
+            .all(|src| src.line == 0 || src.file == 1)
+    );
+}
+
 /// A constant first used inside `$defined` is checked again after the
 /// probe, so its own error is reported, once.
 #[test]

@@ -4024,7 +4024,7 @@ async function boot() {
   setupSplitter();
   assistant.initAiAssistant();
 
-  const loaded = loadProjectStore(MAX_SAVED_BYTES);
+  const loaded = await loadProjectStore(MAX_SAVED_BYTES);
   projectStore = {
     cliOpen: loaded.cliOpen,
     activeProjectId: loaded.activeProjectId,

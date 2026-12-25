@@ -2,9 +2,10 @@
 // origin; a save past the origin's quota fails and is reported).
 // Automatically migrates legacy single-file storage entries (v1..v3).
 
+import { exampleEdits, expandExample } from "./example_edits.js";
 import { sourceKind } from "./extensions.js";
 import { LANGUAGES, langForFilename } from "./highlight.js";
-import { MAX_PROJECT_FILES, MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
+import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import {
   BINARY_KINDS,
   LANGUAGE_STARTERS,
@@ -296,11 +297,11 @@ function loadLegacySingleFile(maxTotalBytes) {
 }
 
 // Why the page cannot open the stored project `raw`, or null when it can.
-function projectProblem(raw, maxTotalBytes) {
+function projectProblem(raw, maxTotalBytes, maxFiles = MAX_SAVED_FILES) {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.files) || raw.files.length === 0) {
     return "cannot be read";
   }
-  if (raw.files.length > MAX_SAVED_FILES) return `has more than ${MAX_SAVED_FILES} files`;
+  if (raw.files.length > maxFiles) return `has more than ${maxFiles} files`;
   const names = new Set();
   let bytes = 0;
   for (const f of raw.files) {
@@ -313,20 +314,39 @@ function projectProblem(raw, maxTotalBytes) {
   return bytes > maxTotalBytes ? `is larger than ${maxTotalBytes / 1024} KiB` : null;
 }
 
+export function projectSources(project) {
+  if (project.base) return { example: exampleEdits(project.base, project.files) };
+  return { files: project.files.map(({ name, content }) => ({ name, content })) };
+}
+
+export async function openExampleProject(record) {
+  const { base, files, data } = await expandExample(record.example);
+  const problem = projectProblem({ files }, MAX_PROJECT_BYTES, MAX_PROJECT_FILES);
+  if (problem) throw new Error(problem);
+  return { ...makeDefaultProject({ ...record, files }), base, data };
+}
+
 // The stored `records` as `projects`, and in `unopened` those the page cannot
 // open: `{ record, name, problem }`, the record as it was stored.
-function openRecords(records, maxTotalBytes) {
+async function openRecords(records, maxTotalBytes) {
   const projects = [];
   const unopened = [];
   const ids = new Set();
   for (const record of records) {
-    const problem = projectProblem(record, maxTotalBytes) ??
-      (projects.length >= MAX_PROJECTS ? `is past the limit of ${MAX_PROJECTS} projects` : null);
-    if (problem) {
-      unopened.push({ record, name: sanitizeProjectName(record?.name, "Untitled"), problem });
+    let proj;
+    try {
+      if (projects.length >= MAX_PROJECTS) throw new Error(`is past the limit of ${MAX_PROJECTS} projects`);
+      if (record?.example) {
+        proj = await openExampleProject(record);
+      } else {
+        const problem = projectProblem(record, maxTotalBytes);
+        if (problem) throw new Error(problem);
+        proj = validateProjectRecord(record, maxTotalBytes);
+      }
+    } catch (err) {
+      unopened.push({ record, name: sanitizeProjectName(record?.name, "Untitled"), problem: err.message });
       continue;
     }
-    const proj = validateProjectRecord(record, maxTotalBytes);
     if (ids.has(proj.id)) proj.id = makeProjectId();
     ids.add(proj.id);
     projects.push(proj);
@@ -353,11 +373,11 @@ function readStoredRecords() {
 
 // The saved projects. Those in `unopened` stay stored, and a later load
 // tries them again.
-export function loadProjectStore(maxTotalBytes = MAX_SAVED_BYTES) {
+export async function loadProjectStore(maxTotalBytes = MAX_SAVED_BYTES) {
   let unopened = [];
   try {
     const { store, records } = readStoredRecords();
-    const opened = openRecords(records, maxTotalBytes);
+    const opened = await openRecords(records, maxTotalBytes);
     unopened = opened.unopened;
     const { projects } = opened;
     if (projects.length > 0) {
@@ -413,9 +433,10 @@ export function saveProjectStore(store) {
       version: 4,
       cliOpen: store.cliOpen === true,
       activeProjectId: store.activeProjectId,
-      projects: store.projects.slice(0, MAX_PROJECTS).map((p) =>
-        p.mode === normalizeProjectMode(p.mode) ? p : { ...p, mode: normalizeProjectMode(p.mode) }
-      ),
+      projects: store.projects.slice(0, MAX_PROJECTS).map((p) => {
+        const { base, data, files, ...settings } = p;
+        return { ...settings, mode: normalizeProjectMode(p.mode), ...projectSources(p) };
+      }),
       ...(store.unopened?.length ? { unopened: store.unopened.map((u) => u.record) } : {}),
     });
     localStorage.setItem(PROJECTS_STORAGE_KEY, payload);

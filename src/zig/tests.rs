@@ -5,6 +5,8 @@ use crate::{NativeOptions, Target, Vm, jit_run};
 
 use super::*;
 
+mod frame_slots;
+
 fn run_zig_vm(src: &str) -> i64 {
     let prog = compile_source(src).unwrap_or_else(|errs| {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));

@@ -197,7 +197,7 @@ impl ModuleIrGen<'_> {
         let newline = self.intern_bytes(b"\n", false);
         let dash = self.intern_bytes(b"-", false);
 
-        let mut b = SsaBuilder::hand_built(pc, PANIC_ARGS, false);
+        let mut b = SsaBuilder::with_movable_slots(pc, PANIC_ARGS, false, 0);
         b.set_name(name);
         let mut widths = ArgWidths::default();
         for i in 0..PANIC_ARGS {

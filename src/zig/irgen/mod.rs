@@ -1036,8 +1036,12 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn lower_all_fns(&mut self) {
+        // Skip the per-body walk when there are no volatile pointers.
+        let types = &self.hir.types;
+        let check_volatile = (0..types.len())
+            .any(|i| matches!(types.get(TypeId(i as u32)), TypeKind::Pointer(p) if p.is_volatile));
         for f in &self.hir.fns {
-            let ssa = expr::lower_fn(self, f);
+            let ssa = expr::lower_fn(self, f, check_volatile);
             self.ssa_funcs.push(ssa);
         }
     }
@@ -1070,7 +1074,7 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
 
         let ptr_w = self.ptr_size() as u32;
-        let mut b = SsaBuilder::hand_built(wrapper_pc, 2, false);
+        let mut b = SsaBuilder::with_movable_slots(wrapper_pc, 2, false, 0);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
@@ -1168,7 +1172,7 @@ impl<'a> ModuleIrGen<'a> {
         let total = self.hir.tests.len();
 
         let ptr_w = self.ptr_size() as u32;
-        let mut b = SsaBuilder::hand_built(wrapper_pc, 2, false);
+        let mut b = SsaBuilder::with_movable_slots(wrapper_pc, 2, false, 0);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);

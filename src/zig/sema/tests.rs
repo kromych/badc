@@ -822,3 +822,27 @@ fn truncation_and_negation_observe_integer_signedness() {
     }
     analyze_source("export fn f(x: u16) u8 { return @truncate(-%x); }").expect("wrapping negation");
 }
+
+#[test]
+fn branch_hints_are_first_statements_of_functions_or_branches() {
+    for body in [
+        "_ = 1; @branchHint(.likely);",
+        "if (true) { _ = 1; @branchHint(.likely); }",
+        "{ @branchHint(.cold); }",
+        "@branchHint(.cold); @branchHint(.cold);",
+        "_ = @branchHint(.cold);",
+    ] {
+        let src = format!("export fn f() void {{ {body} }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert!(errs.iter().any(|e| e.message == "'@branchHint' must appear as the first statement in a function or conditional branch"), "{src}: {errs:?}");
+    }
+    for body in [
+        "@branchHint(.cold);",
+        "if (true) { @branchHint(.likely); } else { @branchHint(.unlikely); }",
+        "switch (true) { true => { @branchHint(.likely); }, false => {} }",
+        "while (false) { @branchHint(.unlikely); }",
+    ] {
+        let src = format!("export fn f() void {{ {body} }}");
+        analyze_source(&src).unwrap_or_else(|errs| panic!("{src}: {errs:?}"));
+    }
+}

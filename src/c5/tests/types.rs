@@ -1032,6 +1032,34 @@ fn an_assignment_whose_value_is_used_reads_its_left_operand() {
 }
 
 #[test]
+fn pointer_integer_cast_warnings_follow_the_target_width_and_constant_addresses() {
+    use crate::badc_codegen::diag::Code;
+    use crate::{CompileOptions, Compiler, Target};
+    let src = "int f(int *p) { return (int)p; }\n\
+               int *g(int i) { return (int *)i; }\n\
+               void *k(void) { return (void *)(1 + 2); }\n\
+               int *nil(void) { return (int *)0; }\n\
+               _Bool test(void *p) { return (_Bool)p; }\n\
+               void *roundtrip(void *p) { return (void *)(__UINTPTR_TYPE__)p; }\n\
+               int main(void) { return 0; }";
+    for target in Target::ALL {
+        let program = Compiler::with_options(src.into(), target, CompileOptions::default())
+            .compile()
+            .expect("compile explicit casts");
+        let codes: alloc::vec::Vec<_> = program.warnings.iter().map(|w| w.code).collect();
+        if target.ptr_width_bytes() == 4 {
+            assert!(codes.is_empty(), "{target:?}: {codes:?}");
+        } else {
+            assert_eq!(
+                codes,
+                [Code::POINTER_TO_INT_CAST, Code::INT_TO_POINTER_CAST],
+                "{target:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn discarded_updates_distinguish_set_parameters_from_unused_parameters() {
     use crate::badc_codegen::diag::Code;
     let src = "void f(int a, int b, int c, int d) { a = 0; b++; --c; }\n\

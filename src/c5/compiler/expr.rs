@@ -941,6 +941,7 @@ impl Compiler {
             self.reject_void_value(self.ty)?;
             self.reject_incomplete_value(self.ty)?;
             self.check_cast(t, self.ty)?;
+            self.check_pointer_cast_size(t, self.ty, at);
         }
         if let Some(to) = type_name.fn_ty.as_ref().filter(|f| f.ptr_depth == 1)
             && let Some(from) = self.value_fn_type(self.ast_acc).filter(|f| f.1 == 1)

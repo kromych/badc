@@ -295,6 +295,12 @@ catalog! {
     3040, "range-exception", [], Warning, Controllable,
         [DEFAULT], Live,
         "a Modula-2 assignment, RETURN, or constructor element whose constant lies outside the destination subrange, which raises a range exception when it runs";
+    3041, "pointer-to-int-cast", ["void-pointer-to-int-cast"], Warning, Controllable,
+        [DEFAULT], Live,
+        "an explicit cast from a pointer to a non-boolean integer of a different size";
+    3042, "int-to-pointer-cast", ["int-to-void-pointer-cast"], Warning, Controllable,
+        [DEFAULT], Live,
+        "an explicit cast from a nonconstant integer to a pointer of a different size";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";
@@ -619,6 +625,8 @@ impl Code {
     pub const DEPRECATED_DECLARATIONS: Code = Code::new(3038);
     pub const UNAVAILABLE_DECLARATIONS: Code = Code::new(3039);
     pub const RANGE_EXCEPTION: Code = Code::new(3040);
+    pub const POINTER_TO_INT_CAST: Code = Code::new(3041);
+    pub const INT_TO_POINTER_CAST: Code = Code::new(3042);
     pub const UNSUPPORTED: Code = Code::new(4001);
     pub const LIMIT: Code = Code::new(4002);
     pub const INLINE: Code = Code::new(4003);

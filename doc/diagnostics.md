@@ -189,6 +189,8 @@ output of `badc --list-diagnostics`.
 | B3038 | `deprecated-declarations` | warning | controllable | default | a use of a function, object, structure member, enumerator, typedef, or tag declared with the `deprecated` attribute |
 | B3039 | `unavailable-declarations` | error | hard | - | a use of a function, object, enumerator, typedef, or tag that the `unavailable` attribute, or `availability` for the target's platform at its deployment target, makes unavailable |
 | B3040 | `range-exception` | warning | controllable | default | a Modula-2 assignment, RETURN, or constructor element whose constant lies outside the destination subrange, which raises a range exception when it runs |
+| B3041 | `pointer-to-int-cast` | warning | controllable | default | an explicit cast from a pointer to a non-boolean integer of a different size |
+| B3042 | `int-to-pointer-cast` | warning | controllable | default | an explicit cast from a nonconstant integer to a pointer of a different size |
 | B4001 | `unsupported` | error | hard | - | a well-formed construct badc does not implement |
 | B4002 | `limit` | error | hard | - | a translation limit badc imposes: nesting depth, include depth, alignment |
 | B4003 | `inline` | ignore | controllable | - | a function the source declared `inline` that the optimizer left out of line |

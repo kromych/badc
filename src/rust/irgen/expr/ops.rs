@@ -1330,18 +1330,6 @@ pub(super) fn invert_cmp_op(op: BinOpKind) -> Option<BinOpKind> {
     }
 }
 
-pub(crate) fn collect_pat_local_ids(pat: &HirPat, out: &mut Vec<LocalId>) {
-    pat.walk(&mut |p| {
-        let local = match &p.kind {
-            HirPatKind::Binding { local, .. } => Some(*local),
-            HirPatKind::Slice(s) => s.rest_binding,
-            _ => None,
-        };
-        // The alternatives of a pattern bind the same variables.
-        out.extend(local.filter(|l| !out.contains(l)));
-    });
-}
-
 pub(super) fn is_all_zero_expr(expr: &HirExpr, types: &TypeTable) -> bool {
     match &expr.kind {
         HirExprKind::Unit => true,

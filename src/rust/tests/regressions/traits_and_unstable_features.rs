@@ -1,9 +1,9 @@
-//! Phase 24 canonical rustc bring-up regression suites.
+//! Traits, their associated types, and unstable features of the language.
 
 use super::*;
 
 #[test]
-fn test_phase24_self_compile_inference_regressions() {
+fn casts_by_traits_and_shadowed_methods() {
     run_rust_both(
         r#"
 use std::collections::HashMap;
@@ -169,7 +169,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase24_rustc_bringup_waves1_to_6() {
+fn macro_items_specialization_and_opaque_associated_types() {
     run_rust_both(
         r#"
 #![feature(decl_macro, min_specialization, negative_impls, auto_traits, extern_types, const_trait_impl, pattern_types, pattern_type_macro, type_alias_impl_trait, impl_trait_in_assoc_type, ascii_char)]
@@ -304,7 +304,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase24_rustc_bringup_waves7_to_12() {
+fn metavariable_expressions_default_fields_and_deref_patterns() {
     run_rust_both(
         r#"
 #![feature(iter_order_by, map_try_insert)]
@@ -471,7 +471,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase24_rustc_bringup_waves13_to_15() {
+fn try_blocks_trait_aliases_and_borrowed_buffers() {
     run_rust_both(
         r#"
 #![feature(try_blocks, try_blocks_heterogeneous, yeet_expr, trait_alias, core_io_borrowed_buf, read_buf, const_trait_impl, const_option_ops)]
@@ -616,7 +616,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase24_rustc_bringup_waves16_to_18() {
+fn const_impls_niches_and_default_generic_associated_types() {
     run_rust_both(
         r#"
 #![feature(derive_const, f16, const_trait_impl, associated_type_defaults, const_default)]
@@ -754,7 +754,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase24_rustc_bringup_waves19_to_22() {
+fn auto_traits_opaque_aliases_and_macro_transparency() {
     run_rust_both(
         r#"
 #![feature(auto_traits, type_alias_impl_trait, decl_macro, rustc_attrs, option_into_flat_iter, iter_intersperse)]
@@ -954,7 +954,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase24_rustc_bringup_waves23_to_37() {
+fn visitors_small_vectors_and_interners() {
     run_rust_both(
         r#"
 use std::ops::ControlFlow;
@@ -1142,7 +1142,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn phase24_rustc_bringup_waves38_to_49() {
+fn reified_functions_bit_sets_and_double_indexing() {
     run_rust_both(
         r#"
 use std::ops::Index;
@@ -1293,7 +1293,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_wave50_rustc_trait_solver_regressions() {
+fn goals_projections_and_associated_interners() {
     run_rust_both(
         r#"
 use std::collections::HashMap;
@@ -1586,7 +1586,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_phase24_wave51_rustc_midtier_regressions() {
+fn merged_references_and_collected_results() {
     run_rust_both(
         r#"
 #![feature(control_flow_into_value, try_blocks)]
@@ -1807,7 +1807,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_rustc_mir_transform_and_hir_analysis_inference() {
+fn elaborated_clauses_and_upcasts() {
     run_rust_both(
         r#"
 use std::collections::VecDeque;
@@ -1980,7 +1980,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_rustc_driver_wave53_59_regressions() {
+fn competing_take_methods_and_the_arity_of_closures() {
     run_rust_both(
         r#"
 #![feature(default_field_values, option_reference_flattening)]
@@ -2143,7 +2143,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_rustc_live_runtime_fixes() {
+fn scrutinee_temporaries_promotion_and_forwarding_impls() {
     run_rust_both(
         r#"
 use std::borrow::Cow;
@@ -2386,7 +2386,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_phase24_upstream_ui_waves_abc() {
+fn guards_of_match_arms_packed_objects_and_wide_discriminants() {
     run_rust_both(
         r#"
 use std::cell::Cell;
@@ -2566,7 +2566,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_phase24_x86_simd_and_assoc_supertrait_bounds() {
+fn vector_lanes_and_transitive_supertrait_bounds() {
     run_rust_both(
         r#"
 #[cfg(target_arch = "x86_64")]
@@ -2626,7 +2626,7 @@ impl<T: Copy> MultiLane<[u32; 4]> for LaneVec<T> {
 #[derive(Copy, Clone)]
 struct Pair2<W>([W; 2]);
 
-// Competing 2-lane MultiLane impl (mirrors ppv-lite86 `x2<W, G>`).
+// Competing 2-lane MultiLane impl.
 impl<W: Copy> MultiLane<[W; 2]> for Pair2<W> {
     fn to_lanes(self) -> [W; 2] {
         self.0
@@ -2832,7 +2832,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn test_phase24_self_compile_inference_regressions_v2() {
+fn conditional_borrows_and_shadowed_getters() {
     run_rust_both(
         r#"
 use std::collections::BTreeMap;

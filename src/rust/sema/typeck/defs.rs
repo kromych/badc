@@ -14,6 +14,7 @@ use super::super::generics::{
 };
 use super::super::{ExternFnId, GlobalId, Sema, TraitId};
 use super::capture::Capture;
+use super::dyn_traits::Dispatch;
 use super::instance::Instances;
 use super::lower::Lower;
 use super::opaque::Definers;
@@ -48,18 +49,44 @@ pub(crate) enum Def {
     Ctor(AdtId, u32),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParamKind {
+    Type,
+    /// A constant of this type.
+    Const(Ty),
+    /// The allocator of a collection. The library has only the global one, and an impl for
+    /// `Vec<T, A>` is one for `Vec<T, Global>`.
+    Allocator,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Param {
     pub name: Symbol,
-    /// The type of a constant parameter.
-    pub konst: Option<Ty>,
+    pub kind: ParamKind,
     pub is_sized: bool,
     /// See [`TypeGenericParam::is_implicit`].
     pub is_implicit: bool,
 }
 
+impl Param {
+    pub fn const_ty(&self) -> Option<Ty> {
+        match self.kind {
+            ParamKind::Const(ty) => Some(ty),
+            ParamKind::Type | ParamKind::Allocator => None,
+        }
+    }
+
+    /// The parameter as an argument where it is declared, as the one with the index `i`.
+    pub fn as_arg(&self, i: u32, table: &mut TyTable) -> Arg {
+        match self.kind {
+            ParamKind::Const(_) => Arg::Const(Const::Param(i, self.name)),
+            _ => Arg::Ty(table.mk(TyKind::Param(i, self.name))),
+        }
+    }
+}
+
 /// The parameters of an item, after those of the impl or trait that contains it.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Generics {
     pub params: Vec<Param>,
     pub parent: usize,
@@ -67,11 +94,8 @@ pub(crate) struct Generics {
 
 impl Generics {
     pub fn identity(&self, table: &mut TyTable) -> Vec<Arg> {
-        let arg = |(i, p): (usize, &Param)| match p.konst {
-            Some(_) => Arg::Const(Const::Param(i as u32, p.name)),
-            None => Arg::Ty(table.mk(TyKind::Param(i as u32, p.name))),
-        };
-        self.params.iter().enumerate().map(arg).collect()
+        let params = self.params.iter().zip(0u32..);
+        params.map(|(p, i)| p.as_arg(i, table)).collect()
     }
 }
 
@@ -101,6 +125,8 @@ impl BoundDecls {
 pub(crate) struct Scope {
     pub mod_id: usize,
     pub generics: Rc<Generics>,
+    /// Why the generic parameters, which hide other names, cannot be used.
+    pub barred: Option<&'static str>,
     pub self_ty: Option<Ty>,
     /// The trait of a trait declaration or trait impl, whose associated types `Self::Name` means.
     pub self_trait: Option<TraitRef>,
@@ -284,6 +310,13 @@ pub(crate) struct DefTable {
     adts: Queries<AdtId, Rc<AdtInfo>>,
     adt_preds: HashMap<AdtId, Rc<[Pred]>>,
     pub trait_preds: HashMap<TraitId, Rc<[Pred]>>,
+    /// What objects can do with the functions of traits.
+    pub(super) dispatch: HashMap<DefId, Dispatch>,
+    pub(super) dyn_compatible: HashMap<TraitId, bool>,
+    /// The parameters that the fields of types use.
+    pub(super) used_params: HashSet<(AdtId, u32)>,
+    /// The associated types that object types state.
+    pub(super) open_types: HashMap<TraitId, Rc<[(TraitId, Symbol)]>>,
     traits: Queries<TraitId, Rc<TraitInfo>>,
     supers_with: Queries<(TraitId, Symbol), Rc<[TraitRef]>>,
     trait_impls: Queries<usize, Rc<ImplInfo>>,
@@ -593,13 +626,13 @@ impl Sema {
                 GenericParam::Const(p) => (&p.name, Some(&p.ty), true),
             };
             let name = self.tys.symbol(name);
-            let konst = match konst {
-                Some(te) => Some(Lower::new(self, &Rc::new(scope.clone())).ty(te)?),
-                None => None,
+            let kind = match konst {
+                Some(te) => ParamKind::Const(Lower::new(self, &Rc::new(scope.clone())).ty(te)?),
+                None => ParamKind::Type,
             };
             params.push(Param {
                 name,
-                konst,
+                kind,
                 is_sized,
                 is_implicit,
             });
@@ -785,10 +818,10 @@ impl Sema {
             Some(te) => lower.ty(te)?,
             None => lower.sema.tys.unit,
         };
-        let opaques = core::mem::take(&mut lower.opaques);
+        let (opaques, allocators) = (lower.opaques, lower.allocators);
         let preds = self.preds_of(&scope)?;
         Ok(DefInfo {
-            generics: Rc::clone(&scope.generics),
+            generics: self.with_allocators(&scope.generics, &allocators),
             sig: Sig {
                 params,
                 ret,
@@ -949,7 +982,7 @@ impl Sema {
             generics: Rc::new(Generics {
                 params: alloc::vec![Param {
                     name,
-                    konst: None,
+                    kind: ParamKind::Type,
                     is_sized: false,
                     is_implicit: false,
                 }],
@@ -1032,15 +1065,19 @@ impl Sema {
             where_clause: block.where_clause.clone(),
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;
-        let self_ty = Lower::new(self, &scope).ty(&block.target)?;
+        let mut lower = Lower::new(self, &scope);
+        let self_ty = lower.ty(&block.target)?;
+        let mut allocators = lower.allocators;
         let mut scope = Scope::clone(&*scope);
         scope.self_ty = Some(self_ty);
         if let (Some(trait_id), Some((_, args))) = (tid, &block.trait_path) {
             let mut lower = Lower::new(self, &Rc::new(scope.clone()));
             let args = lower.trait_args(trait_id, self_ty, args);
             let args = args.map_err(|e| e.or_at(block.trait_span))?;
+            allocators.append(&mut lower.allocators);
             scope.self_trait = Some(TraitRef { trait_id, args });
         }
+        scope.generics = self.with_allocators(&scope.generics, &allocators);
         let scope = Rc::new(scope);
         let preds = self.preds_of(&scope)?;
         Ok(Rc::new(ImplInfo {
@@ -1050,6 +1087,17 @@ impl Sema {
             preds,
             scope,
         }))
+    }
+
+    /// The generics of an impl or a function whose header names `allocators`.
+    fn with_allocators(&self, generics: &Rc<Generics>, allocators: &[Ty]) -> Rc<Generics> {
+        let mut out = Rc::clone(generics);
+        for &ty in allocators {
+            if let TyKind::Param(i, _) = *self.tys.kind(ty) {
+                Rc::make_mut(&mut out).params[i as usize].kind = ParamKind::Allocator;
+            }
+        }
+        out
     }
 
     /// The header of the trait impl `idx`.
@@ -1122,10 +1170,7 @@ impl Sema {
         let mut args = trait_ref.args.to_vec();
         let first = info.generics.params.len() as u32;
         for (i, p) in (first..).zip(own) {
-            args.push(match p.konst {
-                Some(_) => Arg::Const(Const::Param(i, p.name)),
-                None => Arg::Ty(self.tys.mk(TyKind::Param(i, p.name))),
-            });
+            args.push(p.as_arg(i, &mut self.tys));
         }
         Some(self.tys.subst(ty, &args))
     }

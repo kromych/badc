@@ -6,6 +6,7 @@ pub(crate) mod capture;
 mod coerce;
 mod coherence;
 pub(crate) mod defs;
+mod dyn_traits;
 mod exhaustive;
 pub(crate) mod expr;
 mod fields;

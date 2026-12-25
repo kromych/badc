@@ -504,7 +504,8 @@ impl<'a> Parser<'a> {
     fn parse_dyn_bounds(&mut self, start: Span) -> Result<TypeExpr, RustError> {
         let bounds = self.parse_bounds()?;
         let span = start.merge(self.prev_span());
-        if bounds.iter().all(|b| matches!(b, Bound::Relaxed(_))) {
+        let has_trait = bounds.iter().any(|b| !matches!(b, Bound::Relaxed(_)));
+        if !has_trait && !self.skip_macros {
             let msg = "at least one trait is required for an object type";
             return Err(RustError::new(Phase::Parse, span, msg));
         }

@@ -14,7 +14,7 @@ use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::hir::{HirPat, HirPatKind};
+use crate::rust::hir::{HirPat, HirPatKind, HirRest};
 use crate::rust::sema::constant::Constant;
 use crate::rust::span::Span;
 use crate::rust::types::IntKind;
@@ -1027,7 +1027,7 @@ fn hir_decon(p: &HirPat) -> Decon {
             ps.extend(suffix.map(|(i, p)| (At::End(n - i), hir_decon(p))));
             Decon::new(
                 Ctor::Slice {
-                    is_open: s.has_rest,
+                    is_open: s.rest != HirRest::Absent,
                 },
                 ps,
             )

@@ -1,5 +1,7 @@
 //! Structs, unions, and enums: their declarations, and the fields of their types.
 
+use alloc::collections::BTreeSet;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
@@ -245,6 +247,53 @@ impl Sema {
             RustError::new(Phase::Sema, value.span, message)
         };
         self.query(|s| &mut s.discriminants, (id, index), cycle, evaluate)
+    }
+
+    /// The errors in the discriminants that the enum `id` declares.
+    pub(super) fn check_discriminants(&mut self, id: AdtId) -> Res<()> {
+        let decl = self.adt_decl(id)?;
+        let variants = decl.variants();
+        let explicit = variants.iter().filter(|v| v.discriminant.is_some());
+        if explicit.count() == 0 {
+            return Ok(());
+        }
+        let err = |message: String| Err(RustError::new(Phase::Sema, decl.span, message));
+        let has_values = variants.iter().any(|v| v.ctor != CtorKind::Unit);
+        if has_values && decl.repr.int_tag.is_none() {
+            return err(String::from(
+                "`#[repr(inttype)]` must be specified for enums with explicit discriminants and \
+                 non-unit variants",
+            ));
+        }
+        // The parameters of the enum are not in scope, nor is its type if it has some.
+        let ty = match decl.generics.is_empty() {
+            true => Some(self.tys.adt(id, Vec::new())),
+            false => None,
+        };
+        let (mut found, mut next) = (BTreeSet::new(), 0i128);
+        for (v, variant) in variants.iter().enumerate() {
+            let value = match (variant.discriminant, ty) {
+                (None, _) => next,
+                (Some(e), Some(ty)) => {
+                    let id = self.name_type(ty)?;
+                    self.explicit_discriminant(id, v, e, &decl)?
+                }
+                (Some(e), None) => {
+                    let mut scope = self.decl_scope(id, &decl)?;
+                    Rc::make_mut(&mut scope).barred =
+                        Some("generic parameters may not be used in enum discriminant values");
+                    let value = self.expr_value(e, decl.discriminant_ty(), scope)?;
+                    value.as_i128().unwrap_or_default()
+                }
+            };
+            if !found.insert(value) {
+                return err(format!(
+                    "discriminant value `{value}` assigned more than once"
+                ));
+            }
+            next = value.wrapping_add(1);
+        }
+        Ok(())
     }
 
     /// The discriminant of a variant of the enum `id`, whose layout need not be known.

@@ -689,7 +689,11 @@ impl Lowerer<'_> {
                     elems.push(self.targets(x, elem, out)?);
                 }
                 let suffix = elems.split_off(rest.unwrap_or(elems.len()));
-                let kind = sequence(len, elems, suffix, rest.is_some(), None);
+                let between = match rest {
+                    Some(_) => HirRest::Unnamed,
+                    None => HirRest::Absent,
+                };
+                let kind = sequence(len, elems, suffix, between);
                 return Ok(pat(kind, ty, span));
             }
             ExprKind::StructLit(s) => {

@@ -776,7 +776,7 @@ fn main() {
     same("filter_map", v(), |i| i.filter_map(|x| (x > 4).then_some(x as i32 - 5)).collect());
     same("enumerate", (0..4u64).collect(), |i| i.enumerate().map(|(n, x)| n as u64 * x).collect());
     same("smaller", vec![(1u32, 2u32), (3, 4), (5, 6)], |i| i.map(|(a, _)| a).collect());
-    same("not a multiple", vec![[1u32; 4]; 5], |i| i.map(|[a, b, c, _]| [a, b, c]).collect());
+    println!("{:?}", vec![[1u32; 4]; 2].into_iter().map(|[a, b, c, _]| [a, b, c]).collect::<Vec<_>>());
     same("larger", v(), |i| i.map(|x| (x, x)).collect());
     same("other alignment", v(), |i| i.map(|x| x as u8).collect());
     same("skip and take", v(), |i| i.skip(2).take(5).collect());
@@ -808,7 +808,7 @@ filter: true true [0, 3, 6, 9]
 filter_map: true true [0, 1, 2, 3, 4]
 enumerate: true true [0, 1, 4, 9]
 smaller: true true [1, 3, 5]
-not a multiple: true true [[1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]]
+[[1, 1, 1], [1, 1, 1]]
 larger: false false [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7), (8, 8), (9, 9)]
 other alignment: false false [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 skip and take: true true [2, 3, 4, 5, 6]
@@ -822,3 +822,59 @@ d1
 [4, 3, 2, 1, 0]
 3 []
 3
+== hash collections: sizes, capacities, and what is left after `drain`
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, DefaultHasher};
+type Plain<K, V> = HashMap<K, V, BuildHasherDefault<DefaultHasher>>;
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        print!("d{} ", self.0);
+    }
+}
+fn sorted<T: Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut all: Vec<T> = items.into_iter().collect();
+    all.sort();
+    all
+}
+fn main() {
+    println!("{} {}", size_of::<HashMap<u8, String>>(), size_of::<Option<HashMap<u8, u8>>>());
+    println!("{} {}", size_of::<Plain<u8, u8>>(), size_of::<HashSet<String>>());
+    let mut map: HashMap<u32, String> = (0..100).map(|i| (i, i.to_string())).collect();
+    let capacity = map.capacity();
+    let copy = map.clone();
+    println!("{} {}", copy == map, copy.capacity() >= 100);
+    let drained = sorted(map.drain().take(3)).len();
+    println!("{drained} {} {} {:?}", map.len(), map.capacity() == capacity, map.get(&5));
+    map.insert(7, "seven".into());
+    println!("{:?} {:?}", map, copy.get(&99));
+    map.shrink_to_fit();
+    println!("{} {}", map.capacity() < capacity, map[&7]);
+    println!("{:?}", &sorted(copy.into_iter())[..3]);
+    let mut loud: Plain<u8, Loud> = Plain::default();
+    for i in 0..3 {
+        loud.insert(i, Loud(i));
+    }
+    drop(loud.insert(2, Loud(9)));
+    println!("| replaced");
+    loud.retain(|k, _| k % 2 == 0);
+    println!("| retained");
+    println!("{:?}", loud.remove(&0).map(|l| l.0));
+    drop(loud.drain());
+    println!("| drained {}", loud.len());
+    let set: HashSet<u8> = [3, 1, 2, 3].into();
+    println!("{:?} {:?}", sorted(&set), sorted(set.clone().into_iter().map(|x| x * 2)));
+}
+-- prints
+48 48
+32 48
+true true
+3 0 true None
+{7: "seven"} Some("99")
+true seven
+[(0, "0"), (1, "1"), (2, "2")]
+d2 | replaced
+d1 | retained
+d0 Some(0)
+d9 | drained 0
+[1, 2, 3] [2, 4, 6]

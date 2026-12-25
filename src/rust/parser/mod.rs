@@ -447,10 +447,7 @@ impl<'a> Parser<'a> {
             _ => Err(RustError::new(
                 Phase::Parse,
                 self.cur().span,
-                format!(
-                    "expected path segment, found `{}`",
-                    self.cur().kind.to_source_string()
-                ),
+                format!("expected identifier, found {}", self.cur().description()),
             )),
         }
     }
@@ -560,23 +557,19 @@ impl<'a> Parser<'a> {
         at: CallSite,
     ) -> Result<Vec<Token>, RustError> {
         self.check_depth(&def.name, at.span)?;
-        let prober = |tokens: &[Token], frag: FragSpec| -> Option<Mark> {
+        let parse = |tokens: &[Token], frag: FragSpec| -> Result<Mark, RustError> {
             let mut sub = self.sub_parser_slice(tokens);
             sub.skip_macros = true;
             sub.blocks = Rc::default();
-            let is_ok = match frag {
-                FragSpec::Path => sub.parse_type_path_fragment().is_ok(),
-                FragSpec::Expr | FragSpec::Expr2021 => sub.parse_expr().is_ok(),
-                FragSpec::Ty => sub.parse_type().is_ok(),
-                FragSpec::Pat => sub.parse_pat_elem().is_ok(),
-                FragSpec::PatParam => sub.parse_pat_no_or().is_ok(),
-                FragSpec::Stmt => sub.parse_stmt_fragment().is_ok(),
-                FragSpec::Item => sub.parse_outer_attrs().is_ok() && sub.skip_item().is_ok(),
-                FragSpec::Meta => sub.skip_attr_body().is_ok(),
-                _ => false,
-            };
+            let parsed = sub.skip_fragment(frag);
             let end = sub.cursor.end();
-            (is_ok && end > Mark::START).then_some(end)
+            parsed.map(|()| end).map_err(|mut error| {
+                if sub.at_eof() {
+                    error.span = at.span.end_of(1);
+                    error.message = error.message.replace("`<eof>`", "end of macro arguments");
+                }
+                error
+            })
         };
         let site = macros::Site {
             span: at.span,
@@ -595,9 +588,33 @@ impl<'a> Parser<'a> {
                 }
             },
             contexts: &self.env.contexts,
-            probe: &prober,
+            parse: &parse,
         };
         def.expand(input, &site)
+    }
+
+    fn skip_fragment(&mut self, frag: FragSpec) -> Result<(), RustError> {
+        match frag {
+            FragSpec::Path => self.parse_type_path_fragment()?,
+            FragSpec::Expr | FragSpec::Expr2021 { .. } => drop(self.parse_expr()?),
+            FragSpec::Ty => drop(self.parse_type()?),
+            FragSpec::Pat => drop(self.parse_pat_elem()?),
+            FragSpec::PatParam { .. } => drop(self.parse_pat_no_or()?),
+            FragSpec::Stmt => self.parse_stmt_fragment()?,
+            FragSpec::Item => {
+                self.parse_outer_attrs()?;
+                self.skip_item()?;
+            }
+            FragSpec::Meta => self.skip_attr_body()?,
+            // The matcher takes these.
+            FragSpec::Block
+            | FragSpec::Ident
+            | FragSpec::Lifetime
+            | FragSpec::Literal
+            | FragSpec::Tt
+            | FragSpec::Vis => {}
+        }
+        Ok(())
     }
 
     /// Checks that the macro `name` can be expanded inside those around it.

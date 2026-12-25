@@ -79,8 +79,13 @@ macro_rules! __hash_iterator_traits {
 }
 
 mod __hash_table {
+    use crate::__raw_vec::RawVec;
     use crate::__try_reserve::{TryReserveError, TryReserveErrorKind};
     use crate::alloc::handle_alloc_error;
+    use crate::marker::PhantomData;
+    use crate::mem::ManuallyDrop;
+    use crate::ptr::{self, NonNull};
+    use crate::{slice, vec};
 
     #[derive(Clone)]
     pub(super) struct Entry<T> {
@@ -91,14 +96,19 @@ mod __hash_table {
 
     /// Items that are found by their hash. No function of the item's type runs while the slots
     /// and the entries disagree.
-    #[derive(Clone)]
     pub(super) struct Table<T> {
-        entries: Vec<Entry<T>>,
-        /// A power of two of slots, or none. The slot of an entry is the first one that was free,
-        /// starting at the slot that the upper bits of its hash name. It has the index of the
-        /// entry in its lower bits, and the other bits of the hash above them.
-        slots: Vec<usize>,
+        /// The first `len` entries have values. There is memory for `capacity`.
+        entries: NonNull<Entry<T>>,
+        len: usize,
+        /// The slot of an entry is the first one that was free, starting at the slot that the
+        /// upper bits of its hash name. It has the index of the entry in its lower bits, and the
+        /// other bits of the hash above them.
+        slots: NonNull<usize>,
+        /// A power of two, or 0 without memory.
+        slot_count: usize,
     }
+    unsafe impl<T: Send> Send for Table<T> {}
+    unsafe impl<T: Sync> Sync for Table<T> {}
 
     const EMPTY: usize = usize::MAX;
     const MIN_SLOTS: usize = 8;
@@ -120,9 +130,37 @@ mod __hash_table {
         #[inline]
         pub(super) const fn new() -> Self {
             Self {
-                entries: Vec::new(),
-                slots: Vec::new(),
+                entries: NonNull::dangling(),
+                len: 0,
+                slots: NonNull::dangling(),
+                slot_count: 0,
             }
+        }
+
+        /// The memory of the entries and of the slots.
+        unsafe fn buffers(&self) -> (RawVec<Entry<T>>, RawVec<usize>) {
+            let entries = unsafe { RawVec::from_parts(self.entries, self.capacity()) };
+            (entries, unsafe { RawVec::from_parts(self.slots, self.slot_count) })
+        }
+
+        #[inline]
+        fn entries(&self) -> &[Entry<T>] {
+            unsafe { slice::from_raw_parts(self.entries.as_ptr(), self.len) }
+        }
+
+        #[inline]
+        fn entries_mut(&mut self) -> &mut [Entry<T>] {
+            unsafe { slice::from_raw_parts_mut(self.entries.as_ptr(), self.len) }
+        }
+
+        #[inline]
+        fn slots(&self) -> &[usize] {
+            unsafe { slice::from_raw_parts(self.slots.as_ptr(), self.slot_count) }
+        }
+
+        #[inline]
+        fn slots_mut(&mut self) -> &mut [usize] {
+            unsafe { slice::from_raw_parts_mut(self.slots.as_ptr(), self.slot_count) }
         }
 
         pub(super) fn with_capacity(capacity: usize) -> Self {
@@ -133,24 +171,24 @@ mod __hash_table {
 
         #[inline]
         pub(super) fn len(&self) -> usize {
-            self.entries.len()
+            self.len
         }
 
         #[inline]
         pub(super) fn capacity(&self) -> usize {
-            max_load(self.slots.len())
+            max_load(self.slot_count)
         }
 
         /// The first slot for the hash.
         #[inline]
         fn home(&self, hash: usize) -> usize {
-            hash >> (usize::BITS - self.slots.len().trailing_zeros())
+            hash >> (usize::BITS - self.slot_count.trailing_zeros())
         }
 
         /// The slot after `at`.
         #[inline]
         fn after(&self, at: usize) -> usize {
-            (at + 1) & (self.slots.len() - 1)
+            (at + 1) & (self.slot_count - 1)
         }
 
         /// The index of an item with this hash for which `is_match` holds.
@@ -160,20 +198,21 @@ mod __hash_table {
             hash: u64,
             mut is_match: impl FnMut(&T) -> bool,
         ) -> Option<usize> {
-            if self.entries.is_empty() {
+            if self.len == 0 {
                 return None;
             }
             let hash = spread(hash);
-            let mask = self.slots.len() - 1;
-            let tag = hash << self.slots.len().trailing_zeros();
+            let (entries, slots) = (self.entries(), self.slots());
+            let mask = slots.len() - 1;
+            let tag = hash << slots.len().trailing_zeros();
             let mut at = self.home(hash);
             loop {
-                let slot = self.slots[at];
+                let slot = slots[at];
                 if slot == EMPTY {
                     return None;
                 }
                 let index = slot & mask;
-                if slot ^ index == tag && is_match(&self.entries[index].item) {
+                if slot ^ index == tag && is_match(&entries[index].item) {
                     return Some(index);
                 }
                 at = self.after(at);
@@ -182,9 +221,9 @@ mod __hash_table {
 
         /// The slot of the entry at `index`.
         fn slot_of(&self, index: usize) -> usize {
-            let mask = self.slots.len() - 1;
-            let mut at = self.home(self.entries[index].hash);
-            while self.slots[at] & mask != index {
+            let mask = self.slot_count - 1;
+            let mut at = self.home(self.entries()[index].hash);
+            while self.slots()[at] & mask != index {
                 at = self.after(at);
             }
             at
@@ -192,85 +231,92 @@ mod __hash_table {
 
         /// Gives the entry at `index` a slot.
         fn link(&mut self, index: usize) {
-            let hash = self.entries[index].hash;
+            let hash = self.entries()[index].hash;
             let mut at = self.home(hash);
-            while self.slots[at] != EMPTY {
+            while self.slots()[at] != EMPTY {
                 at = self.after(at);
             }
-            self.slots[at] = hash << self.slots.len().trailing_zeros() | index;
+            self.slots_mut()[at] = hash << self.slot_count.trailing_zeros() | index;
         }
 
         #[inline]
         pub(super) fn get(&self, index: usize) -> &T {
-            &self.entries[index].item
+            &self.entries()[index].item
         }
 
         #[inline]
         pub(super) fn get_mut(&mut self, index: usize) -> &mut T {
-            &mut self.entries[index].item
+            &mut self.entries_mut()[index].item
         }
 
         /// Adds an item that the table does not have, and returns its index.
         pub(super) fn insert(&mut self, hash: u64, item: T) -> usize {
-            let index = self.entries.len();
+            let index = self.len;
             if index == self.capacity() {
                 self.reserve(1);
             }
             let hash = spread(hash);
-            self.entries.push(Entry { hash, item });
+            unsafe { self.entries.add(index).write(Entry { hash, item }) };
+            self.len += 1;
             self.link(index);
             index
         }
 
         /// Removes the item at `index`, which the last one takes.
         pub(super) fn remove(&mut self, index: usize) -> T {
-            let mask = self.slots.len() - 1;
+            let mask = self.slot_count - 1;
             let mut hole = self.slot_of(index);
             let mut at = hole;
             loop {
                 at = self.after(at);
-                let slot = self.slots[at];
+                let slot = self.slots()[at];
                 if slot == EMPTY {
                     break;
                 }
                 // An entry moves into the hole unless its first slot is after the hole.
-                let home = self.home(self.entries[slot & mask].hash);
+                let home = self.home(self.entries()[slot & mask].hash);
                 if at.wrapping_sub(home) & mask >= at.wrapping_sub(hole) & mask {
-                    self.slots[hole] = slot;
+                    self.slots_mut()[hole] = slot;
                     hole = at;
                 }
             }
-            self.slots[hole] = EMPTY;
-            let last = self.entries.len() - 1;
+            self.slots_mut()[hole] = EMPTY;
+            let last = self.len - 1;
             if index != last {
                 let at = self.slot_of(last);
-                self.slots[at] ^= last ^ index;
+                self.slots_mut()[at] ^= last ^ index;
+                self.entries_mut().swap(index, last);
             }
-            self.entries.swap_remove(index).item
+            self.len = last;
+            unsafe { self.entries.add(last).read() }.item
         }
 
-        /// Makes the table as small as `capacity` entries, or those that it has, allow.
+        /// Gives the table memory for `capacity` entries, or for those that it has.
         fn resize(&mut self, capacity: usize) -> Result<(), TryReserveError> {
-            let count = capacity.max(self.entries.len());
-            let slots = count.checked_mul(4).map(|n| n.div_ceil(3));
-            let Some(count) = slots.and_then(usize::checked_next_power_of_two) else {
+            let count = capacity.max(self.len).checked_mul(4).map(|n| n.div_ceil(3));
+            let Some(count) = count.and_then(usize::checked_next_power_of_two) else {
                 return Err(TryReserveErrorKind::CapacityOverflow.into());
             };
             let count = count.max(MIN_SLOTS);
-            let mut slots = Vec::new();
-            slots.try_reserve_exact(count)?;
-            slots.resize(count, EMPTY);
-            let more = max_load(count) - self.entries.len();
-            self.entries.try_reserve_exact(more)?;
-            self.slots = slots;
-            for index in 0..self.entries.len() {
+            let mut slots = RawVec::new();
+            slots.resize(count)?;
+            let (entries, old_slots) = unsafe { self.buffers() };
+            let mut entries = ManuallyDrop::new(entries);
+            let old_slots = ManuallyDrop::new(old_slots);
+            entries.resize(max_load(count))?;
+            drop(ManuallyDrop::into_inner(old_slots));
+            self.entries = entries.ptr();
+            self.slots = ManuallyDrop::new(slots).ptr();
+            self.slot_count = count;
+            self.slots_mut().fill(EMPTY);
+            for index in 0..self.len {
                 self.link(index);
             }
             Ok(())
         }
 
         pub(super) fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
-            let Some(needed) = self.entries.len().checked_add(additional) else {
+            let Some(needed) = self.len.checked_add(additional) else {
                 return Err(TryReserveErrorKind::CapacityOverflow.into());
             };
             match needed <= self.capacity() {
@@ -290,41 +336,99 @@ mod __hash_table {
         }
 
         pub(super) fn shrink_to(&mut self, capacity: usize) {
-            let capacity = capacity.max(self.entries.len());
+            let capacity = capacity.max(self.len);
             if capacity == 0 {
                 *self = Self::new();
-            } else if capacity <= self.capacity() / 2 && self.resize(capacity).is_ok() {
-                self.entries.shrink_to(self.capacity());
+            } else if capacity <= self.capacity() / 2 {
+                // Without memory for the smaller table, it stays as it is.
+                let _ = self.resize(capacity);
             }
         }
 
         /// Removes all items.
-        pub(super) fn drain(&mut self) -> crate::vec::Drain<'_, Entry<T>> {
-            if !self.entries.is_empty() {
-                self.slots.fill(EMPTY);
+        pub(super) fn drain(&mut self) -> Drain<'_, T> {
+            if self.len != 0 {
+                self.slots_mut().fill(EMPTY);
             }
-            self.entries.drain(..)
+            let (entries, len) = (self.entries.as_ptr(), self.len);
+            self.len = 0;
+            let all = unsafe { Vec::from_raw_parts(entries, len, self.capacity()) };
+            Drain {
+                items: ManuallyDrop::new(all.into_iter()),
+                table: PhantomData,
+            }
         }
 
         #[inline]
-        pub(super) fn iter(&self) -> crate::slice::Iter<'_, Entry<T>> {
-            self.entries.iter()
+        pub(super) fn iter(&self) -> slice::Iter<'_, Entry<T>> {
+            self.entries().iter()
         }
 
         #[inline]
-        pub(super) fn iter_mut(&mut self) -> crate::slice::IterMut<'_, Entry<T>> {
-            self.entries.iter_mut()
+        pub(super) fn iter_mut(&mut self) -> slice::IterMut<'_, Entry<T>> {
+            self.entries_mut().iter_mut()
         }
 
-        #[inline]
-        pub(super) fn into_iter(self) -> crate::vec::IntoIter<Entry<T>> {
-            self.entries.into_iter()
+        pub(super) fn into_iter(self) -> vec::IntoIter<Entry<T>> {
+            let this = ManuallyDrop::new(self);
+            let (entries, slots) = unsafe { this.buffers() };
+            drop(slots);
+            let (entries, capacity) = (ManuallyDrop::new(entries).as_ptr(), this.capacity());
+            unsafe { Vec::from_raw_parts(entries, this.len, capacity) }.into_iter()
         }
 
         #[inline]
         pub(super) fn extract(&mut self) -> Extract<'_, T> {
-            let left = self.entries.len();
+            let left = self.len;
             Extract { table: self, left }
+        }
+    }
+
+    impl<T> Drop for Table<T> {
+        fn drop(&mut self) {
+            let buffers = unsafe { self.buffers() };
+            unsafe { ptr::drop_in_place(self.entries_mut()) };
+            drop(buffers);
+        }
+    }
+
+    impl<T: Clone> Clone for Table<T> {
+        fn clone(&self) -> Self {
+            let mut copy = Self::with_capacity(self.capacity());
+            for entry in self.entries() {
+                unsafe { copy.entries.add(copy.len).write(entry.clone()) };
+                copy.len += 1;
+            }
+            copy.slots_mut().copy_from_slice(self.slots());
+            copy
+        }
+    }
+
+    /// The items that were in a table, which keeps its memory.
+    pub(super) struct Drain<'a, T> {
+        items: ManuallyDrop<vec::IntoIter<Entry<T>>>,
+        table: PhantomData<&'a mut Table<T>>,
+    }
+    impl<T> Drain<'_, T> {
+        pub(super) fn as_slice(&self) -> &[Entry<T>] {
+            self.items.as_slice()
+        }
+    }
+    impl<T> Iterator for Drain<'_, T> {
+        type Item = Entry<T>;
+        #[inline]
+        fn next(&mut self) -> Option<Entry<T>> {
+            self.items.next()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.items.size_hint()
+        }
+    }
+    impl<T> ExactSizeIterator for Drain<'_, T> {}
+    impl<T> Drop for Drain<'_, T> {
+        fn drop(&mut self) {
+            unsafe { ptr::drop_in_place(self.items.as_mut_slice()) };
         }
     }
 
@@ -776,7 +880,7 @@ mod __hash_map {
         ValuesMut<'a, K, V> = SliceMut<'a, K, V>, e => &mut e.item.1, &'a mut V, &e.item.1, V;
         IntoKeys<K, V> = Owned<K, V>, e => e.item.0, K, &e.item.0, K;
         IntoValues<K, V> = Owned<K, V>, e => e.item.1, V, &e.item.1, V;
-        Drain<'a, K, V> = crate::vec::Drain<'a, table::Entry<(K, V)>>,
+        Drain<'a, K, V> = table::Drain<'a, (K, V)>,
             e => e.item, (K, V), (&e.item.0, &e.item.1), K V;
     }
 
@@ -1448,7 +1552,7 @@ mod __hash_set {
     __hash_iterators! {
         Iter<'a, K> = crate::slice::Iter<'a, table::Entry<K>>, e => &e.item, &'a K, &e.item, K;
         IntoIter<K> = crate::vec::IntoIter<table::Entry<K>>, e => e.item, K, &e.item, K;
-        Drain<'a, K> = crate::vec::Drain<'a, table::Entry<K>>, e => e.item, K, &e.item, K;
+        Drain<'a, K> = table::Drain<'a, K>, e => e.item, K, &e.item, K;
     }
 
     __hash_iterator_traits! { default Iter<'a, K> IntoIter<K> }

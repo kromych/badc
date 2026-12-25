@@ -27,3 +27,156 @@ Some((5, 2)) Some((5, 3)) None Some((7, 2)) Some((7, 3)) None 73 83 44 55
 fn main() { match (1, 2) { (1, _) | (a, 1) => {} _ => {} } }
 -- error
 1:28 variable `a` is not bound in all patterns
+== a mutable binding in a pattern that borrows
+fn main() {
+    let [x, mut y] = &[(), ()];
+}
+-- error
+2:13 cannot mutably bind by value within an implicitly-borrowing pattern
+== an explicit reference in a pattern that borrows
+fn main() {
+    let [ref x] = &[()];
+}
+-- error
+2:10 cannot explicitly borrow within an implicitly-borrowing pattern
+== an explicit mutable reference in a pattern that borrows
+fn main() {
+    let [ref mut x] = &mut [()];
+}
+-- error
+2:10 cannot explicitly borrow within an implicitly-borrowing pattern
+== a reference pattern in a pattern that borrows
+fn main() {
+    let [&x] = &[&()];
+}
+-- error
+2:10 cannot explicitly dereference within an implicitly-borrowing pattern
+== the rest of a slice by reference in a pattern that borrows
+fn main() {
+    let [x, ref y @ ..] = &[1, 2, 3];
+}
+-- error
+2:13 cannot explicitly borrow within an implicitly-borrowing pattern
+== binding modes of the edition 2021, edition 2021
+fn main() {
+    let [x, mut y] = &[1, 2];
+    y += *x;
+    let [&z] = &[&3];
+    let (ref a, b) = &(String::from("a"), 5);
+    let [first, ref rest @ ..] = &[1, 2, 3];
+    println!("{y} {z} {a} {b} {first} {rest:?}");
+}
+-- prints
+3 3 a 5 1 [2, 3]
+== binding modes that a pattern states outside
+fn main() {
+    let &(ref a, mut b) = &(String::from("a"), 5);
+    b += 1;
+    let (&c, [d, ref e @ ..]) = (&7, [8, 9]);
+    if let Some(&x) = [3, 4].iter().find(|&&x| x > 3) {
+        println!("{a} {b} {c} {d} {e:?} {x}");
+    }
+}
+-- prints
+a 6 7 8 [9] 4
+== names for the rest of a slice
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        print!("d{} ", self.0);
+    }
+}
+fn make(n: u8) -> [Loud; 3] { [Loud(n), Loud(n + 1), Loud(n + 2)] }
+fn main() {
+    // The names bind parts of temporaries, which live as long as the names.
+    let [first, ref rest @ ..] = [10u32, 20, 30];
+    let [ref mut changed @ .., last] = [1u8, 2, 3];
+    changed[0] += 40;
+    let (&c, [d, ref e @ ..]) = (&7, [8, 9]);
+    println!("{first} {rest:?} {changed:?} {last} {c} {d} {e:?}");
+    // By value, and mutable.
+    let [head, mut tail @ ..] = [4u16, 5, 6];
+    tail[1] *= 2;
+    println!("{head} {tail:?}");
+    let [a, middle @ .., z] = [String::from("a"), String::from("b"), String::from("c")];
+    println!("{a} {middle:?} {z}");
+    let text = [1, 2, 3, 4];
+    if let [x, y @ .., 4] = &text[..] {
+        println!("{x} {y:?}");
+    }
+    let mut numbers = vec![1, 2, 3];
+    if let [one, others @ ..] = &mut numbers[..] {
+        *one = others.len();
+        others.reverse();
+    }
+    println!("{numbers:?}");
+    {
+        let [ref kept @ ..] = make(1);
+        println!("{}", kept.len());
+    }
+    println!("| temporary");
+    {
+        let [_, rest @ ..] = make(4);
+        println!("{}", rest.len());
+    }
+    println!("| moved");
+}
+-- prints
+10 [20, 30] [41, 2] 3 7 8 [9]
+4 [5, 12]
+a ["b"] c
+1 [2, 3]
+[2, 3, 2]
+3
+d1 d2 d3 | temporary
+d4 2
+d5 d6 | moved
+== destructors of values whose parts have names
+struct Loud(u8);
+impl Drop for Loud { fn drop(&mut self) { print!("d{} ", self.0); } }
+struct Two { a: Loud, b: Loud }
+fn make(n: u8) -> [Loud; 3] { [Loud(n), Loud(n + 1), Loud(n + 2)] }
+fn one(n: u8) -> Loud { Loud(n) }
+fn two(n: u8) -> (Loud, Loud) { (Loud(n), Loud(n + 1)) }
+fn st(n: u8) -> Two { Two { a: Loud(n), b: Loud(n + 1) } }
+fn main() {
+    { let [ref k @ ..] = make(1); print!("{} ", k.len()); } println!("| whole rest");
+    { let [ref a, ..] = make(1); print!("{} ", a.0); } println!("| first");
+    { let [ref a, _, _] = make(1); print!("{} ", a.0); } println!("| first of three");
+    { let [ref a, ref r @ ..] = make(1); print!("{} {} ", a.0, r.len()); } println!("| first and rest");
+    { let [a, ref r @ ..] = make(1); print!("{} {} ", a.0, r.len()); } println!("| first moved and rest");
+    { let ref a = make(1); print!("{} ", a.len()); } println!("| ref");
+    { let a = &make(1); print!("{} ", a.len()); } println!("| borrow");
+    { let (ref a, _) = two(1); print!("{} ", a.0); } println!("| tuple");
+    { let (a, ref b) = two(1); print!("{} {} ", a.0, b.0); } println!("| tuple moved");
+    { let Two { ref a, .. } = st(1); print!("{} ", a.0); } println!("| struct");
+    { let Two { a, ref b } = st(1); print!("{} {} ", a.0, b.0); } println!("| struct moved");
+    { let [ref k @ ..] = [one(1), one(2)]; print!("{} ", k.len()); } println!("| whole rest of an array expression");
+    { let [ref a, _] = [one(1), one(2)]; print!("{} ", a.0); } println!("| array expression");
+    { let [k @ ..] = &make(1); print!("{} ", k.len()); } println!("| whole rest by mode");
+    { let [k @ ..] = make(1); print!("{} ", k.len()); } println!("| whole rest by value");
+    { let v = make(1); let [ref k @ ..] = v; print!("{} ", k.len()); } println!("| whole rest of a variable");
+    { if let [ref k @ ..] = make(1) { print!("{} ", k.len()); } print!("x "); } println!("| if let");
+    { match make(1) { [ref k @ ..] => print!("{} ", k.len()) } print!("x "); } println!("| match");
+    { let [ref k @ ..] = make(1) else { return }; print!("{} ", k.len()); } println!("| let else");
+}
+-- prints
+3 d1 d2 d3 | whole rest
+1 d1 d2 d3 | first
+1 d1 d2 d3 | first of three
+1 2 d1 d2 d3 | first and rest
+1 2 d1 d2 d3 | first moved and rest
+3 d1 d2 d3 | ref
+3 d1 d2 d3 | borrow
+1 d1 d2 | tuple
+1 2 d1 d2 | tuple moved
+1 d1 d2 | struct
+1 2 d1 d2 | struct moved
+2 d1 d2 | whole rest of an array expression
+1 d1 d2 | array expression
+3 d1 d2 d3 | whole rest by mode
+3 d1 d2 d3 | whole rest by value
+3 d1 d2 d3 | whole rest of a variable
+3 d1 d2 d3 x | if let
+3 d1 d2 d3 x | match
+3 d1 d2 d3 | let else

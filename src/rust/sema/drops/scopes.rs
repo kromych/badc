@@ -288,20 +288,6 @@ fn is_constant(e: &HirExpr) -> bool {
     )
 }
 
-/// The variables that `p` declares.
-fn names(p: &HirPat) -> Vec<LocalId> {
-    let mut ids: Vec<LocalId> = Vec::new();
-    p.walk(&mut |p| {
-        let id = match &p.kind {
-            HirPatKind::Binding { local, .. } => Some(*local),
-            HirPatKind::Slice(s) => s.rest_binding,
-            _ => None,
-        };
-        ids.extend(id.filter(|id| !ids.contains(id)));
-    });
-    ids
-}
-
 /// The values that lead to the place `e`, in the order of their evaluation.
 fn place_operands<'e>(sema: &Sema, e: &'e mut HirExpr, out: &mut Vec<&'e mut HirExpr>) {
     let in_box = boxed(sema, e).is_some();
@@ -574,7 +560,7 @@ impl Drops<'_> {
 
     /// Puts the variables of `p` into a scope.
     fn register_names(&mut self, p: &HirPat, scope: usize, out: &mut Vec<HirStmt>) -> Res<()> {
-        let mut ids = names(p).into_iter();
+        let mut ids = p.variables().into_iter();
         ids.try_for_each(|id| self.register(id, scope, true, out))
     }
 
@@ -880,7 +866,7 @@ impl Drops<'_> {
                 init: None,
                 span,
             } => {
-                let ids = names(&pat);
+                let ids = pat.variables();
                 let init = None;
                 own.push(HirStmt::Let { pat, init, span });
                 for id in ids {
@@ -916,7 +902,7 @@ impl Drops<'_> {
         out: &mut Vec<HirStmt>,
     ) -> Res<()> {
         let here = self.scopes.len() - 1;
-        let ids = names(&p);
+        let ids = p.variables();
         let lives = ids.first().map(|id| self.locals[id.0 as usize].lives);
         let scope = match lives.unwrap_or_default() {
             Lives::Block => here,
@@ -1393,11 +1379,11 @@ impl Drops<'_> {
         let of = path(self.sema, &scrutinee);
         let mut then = Vec::new();
         self.take_parts(&pat, &scrutinee, &of, &mut then);
-        self.scopes[at].declared.extend(names(&pat));
+        self.scopes[at].declared.extend(pat.variables());
         self.register_names(&pat, at, &mut then)?;
         for s in others.stmts {
             if let HirStmt::Let { pat, .. } = &s {
-                self.scopes[at].declared.extend(names(pat));
+                self.scopes[at].declared.extend(pat.variables());
             }
             self.statement_in(s, &mut then)?;
         }

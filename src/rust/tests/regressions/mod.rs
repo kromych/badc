@@ -1,8 +1,8 @@
-//! End-to-end Rust frontend regression suites grouped by bring-up era.
+//! Larger programs, each with several constructs that interact.
 
 use super::*;
 
-mod early_and_vmm;
-mod flowey_cli_zed;
-mod infer_principled;
-mod rustc_bringup;
+mod inference;
+mod inference_and_dispatch;
+mod library_and_layout;
+mod traits_and_unstable_features;

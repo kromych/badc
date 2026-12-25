@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn infer_principled_positive_suite() {
+fn types_that_later_uses_determine() {
     run_rust_both(
         r#"
 use std::collections::HashMap;
@@ -514,7 +514,7 @@ fn status() -> i32 {
 }
 
 #[test]
-fn infer_principled_must_not_compile_suite() {
+fn types_that_nothing_determines() {
     // 1. Out-of-scope trait method must not be resolved.
     expect_compile_err(
         r#"

@@ -264,7 +264,7 @@ impl Sema {
         for (noun, is_const) in [("type parameter", false), ("const parameter", true)] {
             let of = |g: &Generics| {
                 let own = g.params[g.parent..].iter();
-                own.filter(|p| p.konst.is_some() == is_const).count()
+                own.filter(|p| p.const_ty().is_some() == is_const).count()
             };
             let (n, expected) = (of(&own.generics), of(&declared.generics));
             if n == expected {

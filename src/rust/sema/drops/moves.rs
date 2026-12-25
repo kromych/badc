@@ -152,7 +152,8 @@ pub(super) fn moved_parts(
             };
             let last = len as usize - s.suffix.len();
             let rest = s.prefix.len()..last;
-            if s.rest_binding.is_some() && sema.type_needs_drop(p.ty) {
+            let is_moved = matches!(s.rest, HirRest::Named { by_ref: false, .. });
+            if is_moved && sema.type_needs_drop(p.ty) {
                 for i in rest {
                     steps.push(Step::Element(i));
                     f(steps);

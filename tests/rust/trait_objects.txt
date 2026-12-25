@@ -93,3 +93,104 @@ fn main() {
 }
 -- prints
 Ok("xxx") Err("-1 is negative")
+== methods that objects do not have
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
+trait Shape {
+    fn area(&self) -> u32;
+    fn new() -> Self where Self: Sized;
+    fn same(&self, other: &Self) -> bool where Self: Sized;
+    fn map<T>(&self, f: fn(u32) -> T) -> T where Self: Sized { f(self.area()) }
+    fn into_area(self) -> u32 where Self: Sized { self.area() }
+    fn by_box(self: Box<Self>) -> u32 { self.area() + 1 }
+    fn by_rc(self: Rc<Self>) -> u32 { self.area() + 2 }
+    fn by_arc(self: Arc<Self>) -> u32 { self.area() + 3 }
+    fn by_pin(self: Pin<&mut Self>) -> u32 { self.area() + 4 }
+    fn by_pinned_box(self: Pin<Box<Self>>) -> u32 { self.area() + 5 }
+}
+struct Square(u32);
+impl Shape for Square {
+    fn area(&self) -> u32 { self.0 * self.0 }
+    fn new() -> Self { Square(1) }
+    fn same(&self, other: &Self) -> bool { self.0 == other.0 }
+}
+trait Named { type Name; type Other where Self: Sized; fn name(&self) -> Self::Name; }
+trait Fixed: Named<Name = u8> {}
+struct N;
+impl Named for N { type Name = u8; type Other = (); fn name(&self) -> u8 { 7 } }
+impl Fixed for N {}
+fn main() {
+    let s = Square::new();
+    println!("{} {} {}", s.same(&Square(1)), s.map(|a| a * 10), s.into_area());
+    let mut square = Square(3);
+    let objects: [Box<dyn Shape>; 2] = [Box::new(Square(2)), Box::new(Square(3))];
+    println!("{:?}", objects.map(|o| o.by_box()));
+    println!("{} {}", (Rc::new(Square(2)) as Rc<dyn Shape>).by_rc(), (Arc::new(Square(2)) as Arc<dyn Shape>).by_arc());
+    println!("{} {}", (Pin::new(&mut square) as Pin<&mut dyn Shape>).by_pin(), (Box::pin(Square(1)) as Pin<Box<dyn Shape>>).by_pinned_box());
+    let (n, f): (&dyn Named<Name = u8>, &dyn Fixed) = (&N, &N);
+    println!("{} {}", n.name(), f.name());
+}
+-- prints
+true 10 1
+[5, 10]
+6 7
+13 6
+7 7
+== objects of a trait with a function without `self`
+trait T { fn f(); }
+fn g(b: Box<dyn T>) {}
+fn main() {}
+-- error
+2:13 the trait `T` is not dyn compatible
+== objects of a trait whose method returns `Self`
+trait T { fn f(&self) -> Self; }
+struct S { t: Box<dyn T> }
+fn main() {}
+-- error
+2:19 the trait `T` is not dyn compatible
+== objects of a trait whose method has type parameters
+trait T { fn f<X>(&self, x: X); }
+fn main() {
+    let t: Option<Box<dyn T>> = None;
+}
+-- error
+* the trait `T` is not dyn compatible
+== objects of a trait with an associated constant
+trait T { const C: u8; }
+type A = Box<dyn T>;
+fn f(a: A) {}
+fn main() {}
+-- error
+3:9 the trait `T` is not dyn compatible
+== objects of a trait with a supertrait that has none
+trait T: Clone {}
+impl dyn T {}
+fn main() {}
+-- error
+2:6 the trait `T` is not dyn compatible
+== objects of a trait with an async function
+trait T { async fn f(&self); }
+fn f(t: &dyn T) {}
+fn main() {}
+-- error
+2:10 the trait `T` is not dyn compatible
+== an object type without the type that its trait leaves open
+fn f(t: Box<dyn Iterator>) {}
+fn main() {}
+-- error
+* the value of the associated type `Item` in `Iterator` must be specified
+== an object type without a type of a supertrait
+trait T: std::ops::Deref {}
+fn main() {
+    let v = Vec::<Box<dyn T>>::new();
+}
+-- error
+* the value of the associated type `Target` in `Deref` must be specified
+== objects of a trait whose supertrait takes `Self` as an argument
+trait U<X: ?Sized> {}
+trait T: U<Self> {}
+fn f(t: &dyn T) {}
+fn main() {}
+-- error
+* the trait `T` is not dyn compatible

@@ -126,12 +126,6 @@ pub(super) fn analyze(
             let (root, ty) = (Root::Local(LocalId(i)), out.locals[i as usize].ty);
             uses.record(&flow::Place::new(root, ty), Mode::Value);
         }
-        if !region.is_precise {
-            for &id in &info.names {
-                let ty = out.locals[id.0 as usize].ty;
-                uses.record(&flow::Place::new(Root::Local(id), ty), Mode::Ref);
-            }
-        }
         let mut i = region.points.start;
         while i < region.points.end {
             // What an inner closure captures counts where the closure is made.
@@ -149,6 +143,13 @@ pub(super) fn analyze(
                 Event::None | Event::Declare(_) => {}
             }
             i += 1;
+        }
+        // The variables that the closure names without a use come last.
+        if !region.is_precise {
+            for &id in &info.names {
+                let ty = out.locals[id.0 as usize].ty;
+                uses.record(&flow::Place::new(Root::Local(id), ty), Mode::Ref);
+            }
         }
         inner.insert(region.points.start, region.points.end);
         let (kind, captures) = (uses.kind, shortest(uses.uses).into());

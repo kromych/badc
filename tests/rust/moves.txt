@@ -273,3 +273,52 @@ fn pick(c: bool, r: &[u32], all: &[&mut [u32]]) -> usize {
 fn main() {}
 -- error
 2:31 cannot move out of type `[&mut [u32]]`, a non-copy slice
+== a discarded element of an array that has moved
+struct L(u8);
+fn main() {
+    let k = [L(1), L(2)];
+    drop(k);
+    let _ = k[0];
+}
+-- error
+5:13 use of moved value: `k`
+== an element of an array from which another one has moved
+struct L(u8);
+fn main() {
+    let k = [L(1), L(2)];
+    let [_first, _] = k;
+    println!("{}", k[1].0);
+}
+-- error
+5:20 use of partially moved value: `k`
+== an element of an array without a value
+struct L(u8);
+fn main() {
+    let k: [L; 2];
+    match k[0] {
+        _ => {}
+    }
+}
+-- error
+4:11 used binding `k` isn't initialized
+== a discarded element in a closure that owns the array
+struct L(u8);
+fn main() {
+    let k = [L(1), L(2)];
+    let f = move || {
+        let _ = k[0];
+    };
+    f();
+    drop(k);
+}
+-- error
+8:10 use of moved value: `k`
+== a reference to a variable that has moved
+fn main() {
+    let s = String::new();
+    drop(s);
+    let ref t = s;
+    println!("{t}");
+}
+-- error
+4:9 borrow of moved value: `s`

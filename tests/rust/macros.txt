@@ -340,3 +340,76 @@ fn main() {
 [A, B] [A, B]
 (B, A)
 S(0)
+== a macro is matched without lookahead
+macro_rules! m { ($($i:ident)* $j:ident) => {}; }
+fn main() {
+    m!(a);
+}
+-- error
+3:8 local ambiguity when calling macro `m`: multiple parsing options: built-in NTs ident ('i') or ident ('j').
+== a fragment that begins is not tried by another rule
+macro_rules! m { ($e:expr) => { 1 }; (a +) => { 2 }; }
+fn main() {
+    println!("{}", m!(a +));
+}
+-- error
+3:26 expected expression, found end of macro arguments
+== a rule is tried whose fragment cannot begin
+macro_rules! m {
+    ($e:expr) => { "expression" };
+    (+ +) => { "tokens" };
+    (let $n:ident) => { "let" };
+    ($a:ident : $b:ident) => { unreachable!() };
+    (fn $($t:tt)*) => { "function" };
+}
+macro_rules! literals { (1) => { "1" }; (0x1) => { "0x1" }; ("a") => { "a" }; (r"a") => { "r a" }; ($l:literal) => { "other" }; }
+macro_rules! rounds {
+    ($($k:ident $(= $v:expr)?),* $(; $($r:tt)*)?) => { [$(concat!(stringify!($k), $("=", stringify!($v))?)),* $(, concat!($(stringify!($r)),*))?] };
+}
+macro_rules! nested { ($([$($a:ident),*]),*) => { [$(&[$(stringify!($a)),*][..]),*] }; }
+macro_rules! visible { ($(#[$m:meta])* $v:vis struct $n:ident { $($fv:vis $f:ident : $t:ty),* $(,)? }) => { concat!($(stringify!($m), " ",)* "[", stringify!($v), "] ", stringify!($n) $(, " [", stringify!($fv), "] ", stringify!($f : $t))*) }; }
+fn main() {
+    println!("{} {} {} {}", m!(1 + 1), m!(+ +), m!(let x), m!(fn f() {}));
+    println!("{} {} {} {} {}", literals!(1), literals!(0x1), literals!("a"), literals!(r"a"), literals!(1u8));
+    println!("{:?} {:?}", rounds!(a = 1, b, c = 2 + 3), rounds!(a; b (c)));
+    println!("{:?}", nested!([a, b], [], [c]));
+    println!("{}", visible!(#[a] #[b = 1] pub(crate) struct S { x: u8, pub y: Vec<u8> }));
+    println!("{}", visible!(struct S {}));
+}
+-- prints
+expression tokens let function
+1 0x1 a r a other
+["a=1", "b", "c=2 + 3"] ["a", "b(c)"]
+[["a", "b"], [], ["c"]]
+a b = 1 [pub(crate)] S [] x : u8 [pub] y : Vec<u8>
+[] S
+== what cannot follow an expression
+macro_rules! m { ($e:expr + 1) => {}; }
+fn main() {}
+-- error
+1:27 `$e:expr` is followed by `+`, which is not allowed for `expr` fragments
+== what cannot follow a repetition of types
+macro_rules! m { ($($t:ty)* + 1) => {}; }
+fn main() {}
+-- error
+1:29 `$t:ty` is followed by `+`, which is not allowed for `ty` fragments
+== a separator that cannot follow the fragment before it
+macro_rules! m { ($($p:pat)|*) => {}; }
+fn main() {}
+-- error
+1:28 `$p:pat` is followed by `|`, which is not allowed for `pat` fragments
+== a repetition that matches nothing
+macro_rules! m { ($($v:vis)*) => {}; }
+fn main() {}
+-- error
+1:20 repetition matches empty token tree
+== a metavariable that is bound twice
+macro_rules! m { ($a:ident $a:ident) => {}; }
+fn main() {}
+-- error
+1:28 duplicate matcher binding
+== a metavariable without a specifier
+macro_rules! m { ($a) => {}; }
+fn main() {}
+-- error
+1:19 missing fragment specifier

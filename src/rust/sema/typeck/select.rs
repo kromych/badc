@@ -65,6 +65,8 @@ pub(crate) struct Lang {
     /// The traits that hold for every type.
     pub always: Vec<TraitId>,
     pub boxed: Option<GenericTypeId>,
+    /// The global allocator.
+    global: Option<AdtId>,
 }
 
 #[derive(Debug, Clone)]
@@ -222,6 +224,7 @@ impl Lang {
             callable: FnKind::ALL.map(|k| (k, get("ops", k.trait_name()))),
             always: always.into_iter().flatten().collect(),
             boxed: sema.core_box_gid(),
+            global: sema.core_adt("alloc", "Global"),
         }
     }
 }
@@ -346,9 +349,10 @@ impl<'a> Cx<'a> {
     pub fn fresh_args(&mut self, g: &Generics) -> Vec<Arg> {
         g.params
             .iter()
-            .map(|p| match p.konst {
-                Some(_) => Arg::Const(self.infer.fresh_const()),
-                None => Arg::Ty(self.fresh()),
+            .map(|p| match (p.kind, self.lang.global) {
+                (ParamKind::Const(_), _) => Arg::Const(self.infer.fresh_const()),
+                (ParamKind::Allocator, Some(id)) => Arg::Ty(self.sema.tys.adt(id, Vec::new())),
+                _ => Arg::Ty(self.fresh()),
             })
             .collect()
     }
@@ -1902,6 +1906,11 @@ impl<'a> Cx<'a> {
             TyKind::Tuple(ts) => {
                 let all_but_last = ts.iter().rev().skip(1);
                 all_but_last.for_each(|&t| self.require_sized(t));
+            }
+            TyKind::Dyn(d) => {
+                if let Some(message) = self.sema.object_error(d)? {
+                    return Err(RustError::new(Phase::Sema, self.span, message));
+                }
             }
             _ => {}
         }

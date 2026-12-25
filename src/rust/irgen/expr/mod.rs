@@ -29,7 +29,6 @@ use super::{ModuleIrGen, load_kind_for, store_kind_for};
 
 mod ops;
 mod variant;
-pub(super) use ops::collect_pat_local_ids;
 use ops::*;
 use variant::FieldValue;
 pub(super) use variant::{Test, switch_key};
@@ -593,9 +592,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Makes the innermost scope that of the variables of `pat`, unless they are declared.
     pub(super) fn record_names(&mut self, pat: &HirPat) {
-        let mut locals = Vec::new();
-        collect_pat_local_ids(pat, &mut locals);
-        for id in locals {
+        for id in pat.variables() {
             self.record_scope_slot(self.local_slots[id.0 as usize]);
         }
     }

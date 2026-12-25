@@ -308,3 +308,43 @@ fn main() {
 4
 7
 (2, 4)
+== impls for collections with their allocator
+#![feature(allocator_api)]
+use std::alloc::{Allocator, Global};
+trait Name {
+    fn name(&self) -> &'static str;
+}
+impl<T, A: Allocator> Name for Vec<T, A> {
+    fn name(&self) -> &'static str {
+        "vector"
+    }
+}
+impl<T, A> Name for Box<T, A>
+where
+    A: Allocator,
+{
+    fn name(&self) -> &'static str {
+        "box"
+    }
+}
+fn take(v: Vec<u8, Global>) -> usize {
+    v.len()
+}
+fn count<T, A: Allocator>(v: &Vec<T, A>) -> usize {
+    v.len()
+}
+fn main() {
+    println!("{} {} {}", vec![1].name(), Box::new(1).name(), take(vec![1, 2]));
+    println!("{} {}", count(&vec!['a']), count::<u8, Global>(&vec![1, 2]));
+}
+-- prints
+vector box 2
+1 2
+== an unknown type as the allocator of a collection
+#![feature(allocator_api)]
+fn take(v: Vec<u8, Missing>) -> usize {
+    v.len()
+}
+fn main() {}
+-- error
+2:20 cannot find type `Missing` in this scope

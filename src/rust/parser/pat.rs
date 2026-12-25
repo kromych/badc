@@ -18,18 +18,11 @@ use crate::rust::token::{FragGroup, Kw, TokenKind};
 /// An element of a tuple or slice pattern.
 pub(super) enum PatElem {
     Pat(Pat),
-    Rest(Option<RestBinding>),
+    Rest(RestPat),
 }
 
-/// `x @ ..`
-pub(super) struct RestBinding {
-    name: String,
-    /// `ref` or `ref mut`.
-    by_ref: Option<bool>,
-}
-
-/// The number of patterns before `..`, and its binding.
-type Rest = (usize, Option<RestBinding>);
+/// The number of patterns before `..`, and the latter.
+type Rest = (usize, RestPat);
 
 const ARBITRARY: &str = "arbitrary expressions aren't allowed in patterns";
 
@@ -89,11 +82,13 @@ impl<'a> Parser<'a> {
     /// The position of `..` in a pattern that cannot bind what it stands for.
     fn unnamed_rest(&self, rest: Option<Rest>, span: Span) -> Result<Option<usize>, RustError> {
         match rest {
-            Some((_, Some(b))) => {
-                let msg = format!("`{} @ ..` is only allowed in a slice pattern", b.name);
-                Err(RustError::new(Phase::Parse, span, msg))
-            }
-            Some((at, None)) => Ok(Some(at)),
+            Some((at, rest)) => match rest.binding {
+                Some(b) => {
+                    let msg = format!("`{} @ ..` is only allowed in a slice pattern", b.name);
+                    Err(RustError::new(Phase::Parse, span, msg))
+                }
+                None => Ok(Some(at)),
+            },
             None => Ok(None),
         }
     }
@@ -102,6 +97,7 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_pat_elem(&mut self) -> Result<PatElem, RustError> {
         let start = self.cursor.mark();
         let frag = self.eat(&TokenKind::FragOpen(FragGroup::Pat));
+        let first = self.cur().span;
         let by_ref = self.eat_kw(Kw::Ref);
         let is_mut = self.eat_kw(Kw::Mut);
         let mut binding = None;
@@ -119,9 +115,11 @@ impl<'a> Parser<'a> {
         {
             let binding = binding.map(|(name, context)| RestBinding {
                 name: self.bind(&name, context),
-                by_ref: by_ref.then_some(is_mut),
+                is_mut,
+                by_ref,
             });
-            return Ok(PatElem::Rest(binding));
+            let span = first.merge(self.prev_span());
+            return Ok(PatElem::Rest(RestPat { span, binding }));
         }
         self.cursor.reset(start);
         self.parse_pat().map(PatElem::Pat)
@@ -250,15 +248,13 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LBracket)?;
         let (mut prefix, rest, _) = self.parse_pat_list(&TokenKind::RBracket)?;
         self.expect(&TokenKind::RBracket)?;
-        let (suffix, rest, rest_ref) = match rest {
-            Some((at, Some(b))) => (prefix.split_off(at), Some(Some(b.name)), b.by_ref),
-            Some((at, None)) => (prefix.split_off(at), Some(None), None),
-            None => (Vec::new(), None, None),
+        let (suffix, rest) = match rest {
+            Some((at, rest)) => (prefix.split_off(at), Some(rest)),
+            None => (Vec::new(), None),
         };
         Ok(PatKind::Slice(Box::new(SlicePat {
             prefix,
             rest,
-            rest_ref,
             suffix,
         })))
     }

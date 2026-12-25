@@ -541,7 +541,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn lower_arg(&mut self, p: &Param, ga: &GenericArg) -> Res<Arg> {
-        Ok(match (p.konst, ga) {
+        Ok(match (p.const_ty(), ga) {
             (None, GenericArg::Type(te)) => Arg::Ty(self.lower_ty(te)?),
             (Some(ty), ga) => {
                 let ty = self.sema.type_id_of(ty)?;

@@ -1114,8 +1114,6 @@ jobs:
           - macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
-    env:
-      FRONTENDS: full modula2 hare c3 zig fortran
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust
@@ -1127,22 +1125,24 @@ jobs:
           key: frontends-${{ matrix.os }}
       - name: cargo clippy (frontends)
         if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy --all-targets --features "${{ env.FRONTENDS }}" -- -D warnings
+        run: python scripts/frontend_checks.py clippy
       - name: cargo doc (frontends' links)
         if: matrix.os == 'ubuntu-latest'
-        run: cargo doc --no-deps --features "${{ env.FRONTENDS }}" --document-private-items
+        run: python scripts/frontend_checks.py doc
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
       - name: badc with the frontends
-        run: cargo build --release --locked --features "${{ env.FRONTENDS }}"
+        run: python scripts/frontend_checks.py build
       - name: frontend unit tests
-        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_'
+        run: python scripts/frontend_checks.py unit
       - name: frontend CLI tests
-        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
-      # A debug build, where the compiler's `debug_assert!`s hold.
+        run: python scripts/frontend_checks.py cli
+      - name: frontend unit tests (debug)
+        if: runner.os == 'macOS'
+        run: python scripts/frontend_checks.py debug-unit
       - name: frontend CLI tests (debug)
         if: runner.os == 'macOS'
-        run: python scripts/cargo_test.py --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_variadic_calls
+        run: python scripts/frontend_checks.py debug-cli
       # Each runner builds the libgm2 helpers with its C++ compiler.
       - name: Modula-2 suites (gm2, ACK)
         run: python demos/modula2/smoke.py
@@ -1422,7 +1422,6 @@ jobs:
       - name: file the pull request run's records under this commit
         env:
           DEPLOY_KEY: ${{ secrets.PERF_DATA_DEPLOY_KEY }}
-          PERF_BRANCH: ${{ github.head_ref || github.ref_name }}
           HEAD_SHA: ${{ needs.verified.outputs.head }}
         shell: bash
         run: |

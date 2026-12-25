@@ -33,6 +33,7 @@ CHECKS = [
     ["demos/c3/ct_differential.py", "--self-test"],
     ["demos/c3/extern_names.py", "--self-test"],
     ["scripts/snapshots.py", "--self-test"],
+    ["scripts/frontend_checks.py", "--self-test"],
     ["scripts/validate_local_boxes.py", "--self-test"],
     ["scripts/cargo_test.py", "--self-test"],
     ["scripts/measure_header_targets.py", "--self-test"],

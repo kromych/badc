@@ -256,12 +256,23 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         }
     }
     if let Some(ref std_dir) = cli.front.zig_std {
-        let std_root = Path::new(std_dir).join("std.zig");
-        let std_path = if std_root.is_file() {
-            std_root
+        let path = Path::new(std_dir);
+        let std_path = if path.is_dir() {
+            path.join("std.zig")
         } else {
             PathBuf::from(std_dir)
         };
+        // The generated builtin module uses std.lang. Catch an older
+        // library layout here, before any errors can point into <builtin>.
+        if std_path.ends_with("std.zig")
+            && std_path.is_file()
+            && !std_path.with_file_name("lang.zig").is_file()
+        {
+            eprint_diagnostic(format!(
+                "badc: error: --zig-std `{std_dir}` is missing `lang.zig`, expected Zig 0.17.1's standard library"
+            ));
+            std::process::exit(1);
+        }
         add(&mut builder, "std", &std_path.to_string_lossy());
     }
     // As `zig test` does, a test runner is the `root` module and runs the

@@ -1083,6 +1083,49 @@ pub fn main() u8 {
 }
 
 #[test]
+fn zig_std_reports_an_older_library_at_the_supplied_path() {
+    let dir = TempDir::new("badc-zig-old-std");
+    let root = dir.join("root.zig");
+    let std_dir = dir.join("std");
+    std::fs::create_dir(&std_dir).unwrap();
+    let lib = std_dir.join("std.zig");
+    std::fs::write(&lib, "pub const debug = struct {};\n").unwrap();
+    std::fs::write(&root, "export fn demo() void {}\n").unwrap();
+    let build = |path: &std::path::Path| {
+        badc()
+            .arg("--zig-std")
+            .arg(path)
+            .arg("-c")
+            .arg(&root)
+            .arg("-o")
+            .arg(dir.join("demo.o"))
+            .output()
+            .unwrap()
+    };
+    for path in [&std_dir, &lib] {
+        let out = build(path);
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{msg}");
+        assert!(
+            msg.contains(&format!("--zig-std `{}`", path.display())),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("lang.zig") && msg.contains("Zig 0.17.1"),
+            "{msg}"
+        );
+        assert!(!msg.contains("<builtin>"), "{msg}");
+    }
+    std::fs::write(std_dir.join("lang.zig"), "").unwrap();
+    let out = build(&std_dir);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn zig_driver_rules() {
     let dir = TempDir::new("badc-cli-zig-rules");
     let root = dir.join("root.zig");

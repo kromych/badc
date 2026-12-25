@@ -822,7 +822,6 @@ impl Checker<'_> {
 
     fn field(&mut self, key: Key, base: &Expr, field: &FieldName) -> Res<Ty> {
         let ty = self.expr(base, Expect::None)?;
-        let ty = self.known(ty)?;
         let name = match field {
             FieldName::Named(n) => n.clone(),
             FieldName::Index(i) => alloc::format!("{i}"),
@@ -833,6 +832,7 @@ impl Checker<'_> {
             self.require(goal, 0);
             return Ok(self.assoc_type(into, "Output", alloc::vec![ty]));
         }
+        let ty = self.known(ty)?;
         let symbol = self.sema.tys.symbol(&name);
         let mut steps = Derefs::new(ty);
         while let Some((n, t)) = steps.next(self) {

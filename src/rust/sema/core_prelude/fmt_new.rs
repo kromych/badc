@@ -4,7 +4,7 @@ pub mod fmt {
     use crate::cell::Cell;
     use crate::iter::{IntoIterator, Iterator};
     use crate::marker::PhantomData;
-    use crate::mem;
+    use crate::mem::{self, MaybeUninit};
     use crate::ops::{Fn, FnOnce};
     use crate::option::Option::{self, None, Some};
     use crate::result::Result::{Err, Ok};
@@ -1079,6 +1079,55 @@ pub mod fmt {
     }
     integers!(u8 u8 u16 u16 u32 u32 u64 u64 usize usize u128 u128);
     integers!(i8 u8 i16 u16 i32 u32 i64 u64 isize usize i128 u128);
+
+    /// The integers, with room for the decimal digits of all their values and a sign.
+    pub trait NumBufferTrait {
+        type Buf: AsMut<[MaybeUninit<u8>]>;
+        const DEFAULT: Self::Buf;
+    }
+
+    /// Memory for the text of an integer.
+    pub struct NumBuffer<T: NumBufferTrait> {
+        buf: T::Buf,
+    }
+    impl<T: NumBufferTrait> NumBuffer<T> {
+        pub const fn new() -> Self {
+            NumBuffer { buf: T::DEFAULT }
+        }
+    }
+    impl<T: NumBufferTrait> Debug for NumBuffer<T> {
+        fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+            f.debug_struct("NumBuffer").finish()
+        }
+    }
+
+    macro_rules! num_buffers {
+        ($($sign:literal: $($t:ident)*;)*) => { $($(
+            impl NumBufferTrait for $t {
+                type Buf = [MaybeUninit<u8>; $t::MAX.ilog10() as usize + 1 + $sign];
+                const DEFAULT: Self::Buf = [MaybeUninit::uninit(); _];
+            }
+            impl $t {
+                pub fn format_into(self, buf: &mut NumBuffer<Self>) -> &str {
+                    let digits = Digits::new(__magnitude!($t self) as u128);
+                    let digits = digits.as_str().as_bytes();
+                    let buf = buf.buf.as_mut();
+                    let mut start = buf.len() - digits.len();
+                    buf[start..].write_copy_of_slice(digits);
+                    if $sign == 1 && (self as i128) < 0 {
+                        start -= 1;
+                        buf[start].write(b'-');
+                    }
+                    // SAFETY: the bytes from `start` on are written.
+                    text(unsafe { buf[start..].assume_init_ref() })
+                }
+            }
+        )*)* };
+    }
+    num_buffers! {
+        0: u8 u16 u32 u64 usize u128;
+        1: i8 i16 i32 i64 isize i128;
+    }
 
     /// Rounds the number `0.DIGITS * 10^point` to `len` digits, a tie to an even last digit.
     /// Returns how many digits are left without zeros at the end of a carry, and the point.

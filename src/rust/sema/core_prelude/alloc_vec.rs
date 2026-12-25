@@ -118,7 +118,8 @@ pub mod alloc {
     }
     impl crate::error::Error for AllocError {}
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[cfg_attr(not(badc_next), derive(Debug))]
+    #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct Layout {
         size_: usize,
         align_: usize,
@@ -535,6 +536,9 @@ pub mod alloc {
 }
 
 pub mod boxed {
+    #[cfg(badc_next)]
+    pub use crate::__impls::BoxedArrayIntoIter;
+
     #[repr(transparent)]
     #[rustc_layout_scalar_valid_range_start(1)]
     pub struct Box<T: ?Sized> {

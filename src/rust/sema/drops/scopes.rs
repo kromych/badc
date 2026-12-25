@@ -1433,10 +1433,13 @@ impl Drops<'_> {
     /// is for them.
     fn guard(&mut self, g: HirExpr) -> Res<HirExpr> {
         let at = self.push(Kind::Temporaries);
+        // What the guard makes is not there if an earlier part of it is false.
+        self.depth += 1;
         let g = match has_patterns(&g) {
             true => self.condition(g)?,
             false => self.lazy_operand(g)?,
         };
+        self.depth -= 1;
         let mut failed = Vec::new();
         self.drop_items(at, &mut failed)?;
         // They are declared where the arm sees them, too.

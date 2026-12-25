@@ -255,10 +255,10 @@ pub mod convert {
         fn try_from(value: T) -> crate::result::Result<Self, Self::Error>;
     }
 
-    const impl<T, U> TryFrom<U> for T where T: From<U> {
+    const impl<T, U> TryFrom<U> for T where U: Into<T> {
         type Error = Infallible;
         fn try_from(value: U) -> crate::result::Result<Self, Infallible> {
-            crate::result::Result::Ok(<T as From<U>>::from(value))
+            crate::result::Result::Ok(value.into())
         }
     }
 

@@ -964,8 +964,10 @@ impl<'a> Cx<'a> {
                     if f.callee != ty && !self.probe(|s| s.unify(f.callee, ty)) {
                         continue;
                     }
+                    let normal = |&p| self.normalize_at(p, depth + 1);
+                    let own: Vec<Ty> = f.params.iter().map(normal).collect();
                     let fits = params.is_none_or(|ps| {
-                        self.probe(|s| s.infer.unify_list(&mut s.sema.tys, &f.params, ps))
+                        self.probe(|s| s.infer.unify_list(&mut s.sema.tys, &own, ps))
                     });
                     if fits {
                         // The bound of an async function type only says what the output does.
@@ -979,7 +981,7 @@ impl<'a> Cx<'a> {
                         };
                         return Answer::Yes(Callable {
                             kind: f.kind,
-                            params: f.params,
+                            params: own,
                             ret,
                         });
                     }

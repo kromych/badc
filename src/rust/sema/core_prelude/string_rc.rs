@@ -536,7 +536,7 @@ pub mod string {
                 match res {
                     crate::result::Result::Ok(c) => out.push(c),
                     crate::result::Result::Err(_) => {
-                        return crate::result::Result::Err(FromUtf16Error(()));
+                        return crate::result::Result::Err(FromUtf16Error::__new());
                     }
                 }
             }
@@ -900,6 +900,9 @@ pub mod string {
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct FromUtf16Error(());
+    impl FromUtf16Error {
+        pub(crate) const fn __new() -> Self { FromUtf16Error(()) }
+    }
     impl crate::fmt::Display for FromUtf16Error {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Write::write_str(f, "invalid utf-16: lone surrogate found")

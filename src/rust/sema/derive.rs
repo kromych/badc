@@ -1078,7 +1078,7 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
             for (idx, v) in e.variants.iter().enumerate() {
                 let (pat, binds) = variant_pat(v, "h");
                 let mut stmts = Vec::with_capacity(binds.len() + 1);
-                if e.variants.len() > 1 {
+                if e.variants.len() > 1 && !crate::rust::next() {
                     stmts.push(Stmt {
                         kind: StmtKind::Expr {
                             expr: call_expr(
@@ -1116,8 +1116,15 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
                     span: D,
                 });
             }
+            // The value of the discriminant, in its type, comes first.
+            let mut first = Vec::new();
+            if e.variants.len() > 1 && crate::rust::next() {
+                let function = path_expr(&["core", "intrinsics", "discriminant_value"]);
+                let value = call_expr(function, vec![path_expr(&["self"])]);
+                first.push(hash_field(ref_expr(value)));
+            }
             block_of(
-                Vec::new(),
+                first,
                 Some(Expr {
                     kind: ExprKind::Match {
                         scrutinee: Box::new(path_expr(&["self"])),

@@ -1401,6 +1401,26 @@ pub mod str {
 
     impl FusedIterator for Lines<'_> {}
 
+    /// The older name of `Lines`.
+    #[derive(Clone, Debug)]
+    pub struct LinesAny<'a>(Lines<'a>);
+
+    impl<'a> Iterator for LinesAny<'a> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            self.0.next()
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.0.size_hint()
+        }
+    }
+    impl<'a> DoubleEndedIterator for LinesAny<'a> {
+        fn next_back(&mut self) -> Option<&'a str> {
+            self.0.next_back()
+        }
+    }
+    impl FusedIterator for LinesAny<'_> {}
+
     /// Defines the iterator over the words between characters that satisfy the predicate.
     macro_rules! words {
         ($($name:ident, $is_space:expr;)*) => { $(
@@ -1631,6 +1651,9 @@ pub mod str {
     }
     pub fn lines(s: &str) -> Lines<'_> {
         Lines(split_inclusive(s, '\n'))
+    }
+    pub fn lines_any(s: &str) -> LinesAny<'_> {
+        LinesAny(lines(s))
     }
     pub fn encode_utf16(s: &str) -> EncodeUtf16<'_> {
         EncodeUtf16 { chars: chars(s), extra: 0 }

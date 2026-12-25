@@ -139,7 +139,7 @@ impl Sema {
     /// so no live SSA register crosses a suspension point, and assign dense `await_idx`s.
     pub(crate) fn flatten_all_async_awaits(&mut self) {
         let mut fns = core::mem::take(&mut self.completed_hir_fns);
-        for hfn in &mut fns {
+        for hfn in fns.iter_mut() {
             Self::flatten_one_async_fn(&self.types, hfn);
         }
         self.completed_hir_fns = fns;
@@ -360,7 +360,7 @@ impl Sema {
             }
         }
         let types_ref = &self.types;
-        for hfn in &mut self.completed_hir_fns {
+        for hfn in self.completed_hir_fns.iter_mut() {
             refresh_block_field_offsets(&mut hfn.body, types_ref);
         }
 

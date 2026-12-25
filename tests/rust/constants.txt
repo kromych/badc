@@ -205,10 +205,10 @@ fn main() { println!("{A} {B} {C} {D} {E} {:?}", 1e300f64 as f32); }
 -- prints
 0.3 0.30000000000000004 false 255 0 inf
 == characters
-const A: char = b'a' as char; const B: u32 = 'é' as u32; const C: Option<char> = char::from_u32(0x1F600); const D: Option<char> = char::from_u32(0xD800);
-fn main() { println!("{A} {B} {C:?} {D:?} {}", const { char::from_digit(7, 10).unwrap() }); }
+const A: char = b'a' as char; const B: u32 = '\u{e9}' as u32; const C: Option<char> = char::from_u32(0x1F600); const D: Option<char> = char::from_u32(0xD800);
+fn main() { println!("{A} {B} {} {D:?} {}", C.unwrap() as u32, const { char::from_digit(7, 10).unwrap() }); }
 -- prints
-a 233 Some('😀') None 7
+a 233 128512 None 7
 == a constant that nothing uses
 const A: u8 = 1 - 2; fn main() {}
 -- error

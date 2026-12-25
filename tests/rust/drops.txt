@@ -379,3 +379,166 @@ e6
 --
 ~5
 ~4
+== a guard whose later part makes a value
+#[derive(PartialEq, Eq)]
+enum Class {
+    Literal,
+    Simple,
+    Complex,
+}
+use Class::*;
+struct Noisy(&'static str, u32);
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {} {}", self.0, self.1);
+    }
+}
+fn get(n: u32) -> Result<Noisy, Noisy> {
+    if n % 2 == 0 { Ok(Noisy("ok", n)) } else { Err(Noisy("err", n)) }
+}
+fn render(c: Class, n: u32) -> Noisy {
+    match c {
+        Literal if n != 4 && let Ok(s) = get(n) => s,
+        Literal | Simple => Noisy("simple", n),
+        Complex => {
+            if n == 1 {
+                Noisy("braces", n)
+            } else {
+                Noisy("_", n)
+            }
+        }
+    }
+}
+fn text(n: u32) -> Result<String, Vec<u8>> {
+    if n % 2 == 0 { Ok(format!("text {n}")) } else { Err(vec![n as u8; 3]) }
+}
+fn string(c: Class, n: u32) -> String {
+    match c {
+        Literal if n != 4 && let Ok(s) = text(n) => s,
+        Literal | Simple => format!("simple {n}"),
+        Complex => {
+            if n == 1 { "{ _ }".to_owned() } else { "_".to_owned() }
+        }
+    }
+}
+fn main() {
+    for n in 1..5 {
+        for c in [0, 1, 2] {
+            let c = || [Literal, Simple, Complex].into_iter().nth(c).unwrap();
+            let r = render(c(), n);
+            println!("{} {}", r.0, r.1);
+            println!("{}", string(c(), n));
+        }
+    }
+}
+-- prints
+drop err 1
+simple 1
+simple 1
+drop simple 1
+simple 1
+simple 1
+drop simple 1
+braces 1
+{ _ }
+drop braces 1
+ok 2
+text 2
+drop ok 2
+simple 2
+simple 2
+drop simple 2
+_ 2
+_
+drop _ 2
+drop err 3
+simple 3
+simple 3
+drop simple 3
+simple 3
+simple 3
+drop simple 3
+_ 3
+_
+drop _ 3
+simple 4
+simple 4
+drop simple 4
+simple 4
+simple 4
+drop simple 4
+_ 4
+_
+drop _ 4
+== a future that never ends
+use std::cell::Cell;
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll, Waker};
+
+struct Later(u32);
+impl Future for Later {
+    type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u32> {
+        if self.0 % 2 == 0 {
+            return Poll::Ready(self.0);
+        }
+        self.0 += 1;
+        Poll::Pending
+    }
+}
+struct Guard<'a>(&'a Cell<u32>);
+impl Drop for Guard<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 100);
+    }
+}
+struct Reaper {
+    n: u32,
+    count: Cell<u32>,
+}
+impl Reaper {
+    async fn lock(&self) -> Guard<'_> {
+        Later(1).await;
+        Guard(&self.count)
+    }
+    async fn wait(&self) {
+        Later(self.n).await;
+    }
+    async fn reap(&'static self, _g: Guard<'_>) -> ! {
+        loop {
+            self.wait().await;
+            println!("reaped {}", self.count.get());
+            self.count.set(self.count.get() + 1);
+            Later(3).await;
+        }
+    }
+    fn drive(&'static self) -> impl Future<Output = u32> {
+        async move {
+            let g = self.lock().await;
+            self.reap(g).await
+        }
+    }
+}
+fn main() {
+    let r: &'static Reaper = Box::leak(Box::new(Reaper { n: 11, count: Cell::new(0) }));
+    {
+        let mut f = pin!(r.drive());
+        for _ in 0..7 {
+            println!("{:?}", f.as_mut().poll(&mut Context::from_waker(Waker::noop())));
+        }
+    }
+    println!("{}", r.count.get());
+}
+-- prints
+Pending
+Pending
+reaped 0
+Pending
+Pending
+reaped 1
+Pending
+Pending
+reaped 2
+Pending
+103

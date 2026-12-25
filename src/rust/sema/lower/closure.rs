@@ -257,7 +257,9 @@ impl Lowerer<'_> {
         if has_attr(attrs, "rustc_inherit_overflow_checks") {
             self.sema.inherit_overflow_fns.insert(f);
         }
-        if let Some(value) = &self.waiting {
+        if self.sema.completed_hir_fns.has(f) {
+            // The value of a constant is lowered each time that it is evaluated.
+        } else if let Some(value) = &self.waiting {
             let closures = &mut self.sema.constants.closures;
             closures.insert(f, Rc::clone(value));
         } else {
@@ -313,7 +315,7 @@ impl Lowerer<'_> {
     pub(super) fn coroutine(&mut self, e: &Expr, a: &AsyncExpr, state: TypeId) -> Res<HirExpr> {
         let span = e.span;
         let (ty, id, def) = self.nested(e)?;
-        let mut captures = self.captures(&def, span)?;
+        let captures = self.captures(&def, span)?;
         let f = self.sema.poll_fn(ty)?;
         let args = Rc::clone(&self.args);
         let output = self.sema.closure_types(id, &args)?.1;
@@ -323,6 +325,9 @@ impl Lowerer<'_> {
             return self.err(span, "malformed `core::task::Poll`");
         };
         let drop_fn = self.sema.defs.instances.closures_once[&ty];
+        if self.sema.completed_hir_fns.has(f) {
+            return Ok(unresumed(captures, state, span));
+        }
 
         self.frames.push(Frame::new(output));
         let locals = &mut self.frame().locals;
@@ -360,10 +365,7 @@ impl Lowerer<'_> {
             unresumed: None,
         });
         self.sema.completed_hir_fns.push(hf);
-
-        captures.insert(0, hir(HirExprKind::IntLit(0), TY_U32, span));
-        let fields = captures.into_iter().enumerate().collect();
-        Ok(hir(HirExprKind::StructInit { fields }, state, span))
+        Ok(unresumed(captures, state, span))
     }
 
     /// The method of a `core` trait for the type `ty`, and its result type.
@@ -373,4 +375,12 @@ impl Lowerer<'_> {
         let ret = self.sema.fn_types(def, &args)?.1;
         Ok((self.sema.fn_value(def, &args)?, ret))
     }
+}
+
+/// A coroutine that has not started: the number of its state, and its captures.
+fn unresumed(captures: Vec<HirExpr>, state: TypeId, span: Span) -> HirExpr {
+    let number = hir(HirExprKind::IntLit(0), TY_U32, span);
+    let fields = core::iter::once(number).chain(captures).enumerate();
+    let fields = fields.collect();
+    hir(HirExprKind::StructInit { fields }, state, span)
 }

@@ -220,3 +220,96 @@ fn main() {
 }
 -- prints
 (5, 3)
+== a method of a raw pointer to an unknown type, edition 2015
+fn main() {
+    let p = std::ptr::null_mut();
+    println!("{}", p.is_null());
+    let _: *mut u8 = p;
+}
+-- prints
+true
+== parenthesized arguments of a type that is no function trait
+struct A;
+fn f(_: A(u8)) {}
+fn main() {}
+-- error
+2:9 parenthesized type parameters may only be used with a `Fn` trait
+== function bounds of opaque types with associated types
+trait Command {
+    type Response;
+}
+struct C;
+impl Command for C {
+    type Response = u8;
+}
+struct Session(u32);
+impl Session {
+    fn one<T: Command>() -> impl FnOnce(T::Response) -> u32 {
+        |_| 1
+    }
+    fn respond<T: Command>(n: u32) -> impl FnOnce(&mut Self, Option<T::Response>, &mut u32) -> Option<T::Response> {
+        move |this, r, c| {
+            this.0 += n;
+            *c += 1;
+            r
+        }
+    }
+    fn request<T: Command>(
+        &mut self,
+        f: impl FnOnce(&mut Self, Option<T::Response>, &mut u32) -> Option<T::Response>,
+        r: T::Response,
+    ) -> Option<T::Response> {
+        f(self, Some(r), &mut 0)
+    }
+}
+fn call(f: impl FnOnce(u8) -> u32) -> u32 {
+    f(1)
+}
+fn main() {
+    let mut s = Session(1);
+    println!("{} {:?} {}", call(Session::one::<C>()), s.request::<C>(Session::respond::<C>(5), 9), s.0);
+}
+-- prints
+1 Some(9) 6
+== awaiting a value whose type is found later
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Waker};
+
+async fn sleep(n: u32) {
+    println!("sleep {n}");
+}
+async fn number() -> u32 {
+    7
+}
+async fn retry() -> u32 {
+    let mut delay = None;
+    let mut last = None;
+    for i in 1u32.. {
+        if let Some((n, sleep)) = delay.take() {
+            println!("delay {n:?}");
+            sleep.await;
+        }
+        if let Some(f) = last.take() {
+            let x = f.await;
+            println!("{}", x + 1);
+        }
+        if i == 3 {
+            return i;
+        }
+        delay = Some((i, sleep(i * 10)));
+        last = Some(number());
+    }
+    0
+}
+fn main() {
+    println!("{:?}", pin!(retry()).as_mut().poll(&mut Context::from_waker(Waker::noop())));
+}
+-- prints
+delay 1
+sleep 10
+8
+delay 2
+sleep 20
+8
+Ready(3)

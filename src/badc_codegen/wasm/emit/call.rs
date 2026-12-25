@@ -127,10 +127,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             Some(SjLjKind::Longjmp) => return self.emit_longjmp_call(call),
             None => {}
         }
-        let (wasm_idx, target_sig, callee_variadic, callee_ret, sym_ov) =
+        let (wasm_idx, target_sig, callee_ret, sym_ov) =
             self.resolve_direct_callee(v, target_pc, call)?;
-        let site = call_abi(call, &self.func.agg_descs, self.ctx.target, callee_variadic);
-        self.push_call_args_matching(call, &site.fixed_params, &target_sig, callee_variadic);
+        let site = call_abi(call, &self.func.agg_descs, self.ctx.target);
+        self.push_call_args_matching(call, &site.fixed_params, &target_sig);
         self.emit_call_idx_sym(wasm_idx, sym_ov);
         self.finish_call_result(v, call, callee_ret, &target_sig.results);
         Ok(())
@@ -142,10 +142,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         target: ValueId,
         call: &CallOperands,
     ) -> Result<(), C5Error> {
-        let variadic = call.callee_variadic;
-        let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
+        let site = call_abi(call, &self.func.agg_descs, self.ctx.target);
         let type_idx = self.ctx.intern_type(site.sig.clone());
-        self.push_call_args_matching(call, &site.fixed_params, &site.sig, variadic);
+        self.push_call_args_matching(call, &site.fixed_params, &site.sig);
         self.emit_addr(target);
         self.emit_call_indirect_idx(type_idx);
         self.finish_call_result(v, call, site.ret, &site.sig.results);
@@ -187,9 +186,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 alloc::format!("undefined external call binding {binding_idx}"),
             )
         })?;
-        let variadic = call.callee_variadic || call.fixed_args < call.args.len();
-        let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
-        self.push_call_args_matching(call, &site.fixed_params, &target_sig, variadic);
+        let site = call_abi(call, &self.func.agg_descs, self.ctx.target);
+        self.push_call_args_matching(call, &site.fixed_params, &target_sig);
         self.emit_call_idx(wasm_idx);
         self.finish_call_result(v, call, site.ret, &target_sig.results);
         Ok(())
@@ -273,7 +271,6 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             return false;
         };
         if call.callee_variadic
-            || call.fixed_args < call.args.len()
             || (!call.must_tail
                 && (call.ret_agg.is_some() || call.arg_aggs.iter().any(Option::is_some)))
         {
@@ -284,17 +281,15 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 if self.classify_call_sjlj(v, Some(*target_pc), None).is_some() {
                     return false;
                 }
-                let Ok((_, target_sig, callee_variadic, callee_ret, _)) =
+                let Ok((_, target_sig, callee_ret, _)) =
                     self.resolve_direct_callee(v, *target_pc, call)
                 else {
                     return false;
                 };
-                !callee_variadic
-                    && target_sig.results == self.abi.sig.results
-                    && callee_ret == self.abi.ret
+                target_sig.results == self.abi.sig.results && callee_ret == self.abi.ret
             }
             Inst::CallIndirect { call, .. } => {
-                let site = call_abi(call, &self.func.agg_descs, self.ctx.target, false);
+                let site = call_abi(call, &self.func.agg_descs, self.ctx.target);
                 site.sig.results == self.abi.sig.results && site.ret == self.abi.ret
             }
             Inst::CallExt { binding_idx, call } => {
@@ -307,7 +302,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 let Some((_, target_sig)) = self.resolve_binding_callee(*binding_idx) else {
                     return false;
                 };
-                let site = call_abi(call, &self.func.agg_descs, self.ctx.target, false);
+                let site = call_abi(call, &self.func.agg_descs, self.ctx.target);
                 target_sig.results == self.abi.sig.results && site.ret == self.abi.ret
             }
             _ => false,
@@ -322,17 +317,17 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
         match self.func.insts[v as usize].clone() {
             Inst::Call { target_pc, call } => {
-                let (wasm_idx, target_sig, _, _, sym_ov) =
+                let (wasm_idx, target_sig, _, sym_ov) =
                     self.resolve_direct_callee(v, target_pc, &call)?;
-                let site = call_abi(&call, &self.func.agg_descs, self.ctx.target, false);
-                self.push_call_args_matching(&call, &site.fixed_params, &target_sig, false);
+                let site = call_abi(&call, &self.func.agg_descs, self.ctx.target);
+                self.push_call_args_matching(&call, &site.fixed_params, &target_sig);
                 self.emit_epilogue();
                 self.emit_return_call_idx_sym(wasm_idx, sym_ov);
             }
             Inst::CallIndirect { target, call, .. } => {
-                let site = call_abi(&call, &self.func.agg_descs, self.ctx.target, false);
+                let site = call_abi(&call, &self.func.agg_descs, self.ctx.target);
                 let type_idx = self.ctx.intern_type(site.sig.clone());
-                self.push_call_args_matching(&call, &site.fixed_params, &site.sig, false);
+                self.push_call_args_matching(&call, &site.fixed_params, &site.sig);
                 self.emit_addr(target);
                 self.emit_epilogue();
                 self.emit_return_call_indirect_idx(type_idx);
@@ -345,8 +340,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                             alloc::format!("undefined external call binding {binding_idx}"),
                         )
                     })?;
-                let site = call_abi(&call, &self.func.agg_descs, self.ctx.target, false);
-                self.push_call_args_matching(&call, &site.fixed_params, &target_sig, false);
+                let site = call_abi(&call, &self.func.agg_descs, self.ctx.target);
+                self.push_call_args_matching(&call, &site.fixed_params, &target_sig);
                 self.emit_epilogue();
                 self.emit_return_call_idx_sym(wasm_idx, None);
             }
@@ -360,24 +355,17 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         v: ValueId,
         target_pc: usize,
         call: &CallOperands,
-    ) -> Result<(u32, WasmFuncType, bool, ReturnLowering, Option<u32>), C5Error> {
+    ) -> Result<(u32, WasmFuncType, ReturnLowering, Option<u32>), C5Error> {
         if let Some(&sym_idx) = self.extern_call_map.get(&v) {
             let sym = &self.ctx.program.symbols[sym_idx as usize];
             let name = sym.link_name();
             let sym_ov = self.ctx.reloc.fn_sym_by_name.get(name).copied();
             if let Some((wasm_idx, abi)) = self.ctx.func_by_name.get(name) {
-                return Ok((
-                    *wasm_idx,
-                    abi.sig.clone(),
-                    abi.varargs_wasm_param.is_some(),
-                    abi.ret,
-                    sym_ov,
-                ));
+                return Ok((*wasm_idx, abi.sig.clone(), abi.ret, sym_ov));
             }
             if let Some((wasm_idx, sig)) = self.ctx.import_by_name.get(name) {
-                let variadic = sym.is_variadic() || call.callee_variadic;
-                let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
-                return Ok((*wasm_idx, sig.clone(), variadic, site.ret, sym_ov));
+                let site = call_abi(call, &self.func.agg_descs, self.ctx.target);
+                return Ok((*wasm_idx, sig.clone(), site.ret, sym_ov));
             }
             return Err(C5Error::hard(
                 Code::UNDEFINED_SYMBOL,
@@ -387,18 +375,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         let key = (self.ctx.unit_idx, target_pc);
         if let Some(&wasm_idx) = self.ctx.func_by_ent_pc.get(&key) {
             let abi = &self.ctx.func_abis[&key];
-            return Ok((
-                wasm_idx,
-                abi.sig.clone(),
-                abi.varargs_wasm_param.is_some(),
-                abi.ret,
-                None,
-            ));
+            return Ok((wasm_idx, abi.sig.clone(), abi.ret, None));
         }
         if let Some((wasm_idx, sig)) = self.ctx.import_by_ent_pc.get(&key) {
-            let variadic = call.callee_variadic || call.fixed_args < call.args.len();
-            let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
-            return Ok((*wasm_idx, sig.clone(), variadic, site.ret, None));
+            let site = call_abi(call, &self.func.agg_descs, self.ctx.target);
+            return Ok((*wasm_idx, sig.clone(), site.ret, None));
         }
         if let Some((_, name)) = self
             .ctx
@@ -409,18 +390,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         {
             let sym_ov = self.ctx.reloc.fn_sym_by_name.get(name).copied();
             if let Some((wasm_idx, abi)) = self.ctx.func_by_name.get(name) {
-                return Ok((
-                    *wasm_idx,
-                    abi.sig.clone(),
-                    abi.varargs_wasm_param.is_some(),
-                    abi.ret,
-                    sym_ov,
-                ));
+                return Ok((*wasm_idx, abi.sig.clone(), abi.ret, sym_ov));
             }
             if let Some((wasm_idx, sig)) = self.ctx.import_by_name.get(name) {
-                let variadic = call.callee_variadic || call.fixed_args < call.args.len();
-                let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
-                return Ok((*wasm_idx, sig.clone(), variadic, site.ret, sym_ov));
+                let site = call_abi(call, &self.func.agg_descs, self.ctx.target);
+                return Ok((*wasm_idx, sig.clone(), site.ret, sym_ov));
             }
             return Err(C5Error::hard(
                 Code::UNDEFINED_SYMBOL,
@@ -441,9 +415,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         call: &CallOperands,
         fixed_params: &[ParamLowering],
         target_sig: &WasmFuncType,
-        callee_variadic: bool,
     ) {
-        let fixed_wasm_target = if callee_variadic && !target_sig.params.is_empty() {
+        let fixed_wasm_target = if call.callee_variadic && !target_sig.params.is_empty() {
             target_sig.params.len() - 1
         } else {
             target_sig.params.len()
@@ -506,7 +479,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             pushed += 1;
         }
 
-        if callee_variadic && pushed < target_sig.params.len() {
+        if call.callee_variadic && pushed < target_sig.params.len() {
             let fixed = call.fixed_args.min(call.args.len());
             if fixed >= call.args.len() {
                 self.emit_ptr_const(0);

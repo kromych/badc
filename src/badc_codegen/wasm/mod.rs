@@ -728,7 +728,6 @@ pub(crate) fn lower_unit(
             StructuredCfg::Tree(_) => None,
         };
         let is_dispatch = block_to_id.is_some();
-        let callee_variadic = |inst: &Inst| -> bool { is_call_variadic(inst, *uid, &ctx) };
         let layout = locals::build_layout(
             f,
             abi,
@@ -737,7 +736,6 @@ pub(crate) fn lower_unit(
             has_setjmp,
             options.optimize,
             precomputed_live[*uid][*fi].take(),
-            &callee_variadic,
         );
         let emit_debug = options.debug_info && *uid == 0;
         let (body, decl_locals, relocs, prologue_end, line_rows) = {
@@ -1053,20 +1051,6 @@ fn pull_compiler_rt(
     Ok(result)
 }
 
-fn is_call_variadic(inst: &Inst, unit_idx: usize, ctx: &ModuleCtx<'_>) -> bool {
-    match inst {
-        Inst::Call { target_pc, call } => {
-            if let Some(abi) = ctx.func_abis.get(&(unit_idx, *target_pc)) {
-                return abi.varargs_wasm_param.is_some();
-            }
-            call.callee_variadic || call.fixed_args < call.args.len()
-        }
-        Inst::CallIndirect { call, .. } => call.callee_variadic,
-        Inst::CallExt { call, .. } => call.callee_variadic || call.fixed_args < call.args.len(),
-        _ => false,
-    }
-}
-
 fn default_import_module(_target: Target) -> &'static str {
     "env"
 }
@@ -1286,8 +1270,7 @@ fn collect_imports(
                     Inst::Call { target_pc, call } => {
                         if let Some(&sym_i) = ext_call_map.get(&v) {
                             let sym = &program.symbols[sym_i as usize];
-                            let variadic = sym.is_variadic() || call.callee_variadic;
-                            let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
+                            let sig = call_abi(call, &f.agg_descs, target).sig;
                             note_import(
                                 sym.link_name(),
                                 sig,
@@ -1300,9 +1283,7 @@ fn collect_imports(
                             && let Some(&name) = extern_pc_names.get(target_pc)
                         {
                             let sym_i = sidx.fun_by_name.get(name).copied();
-                            let sym_var = sym_i.is_some_and(|i| program.symbols[i].is_variadic());
-                            let variadic = sym_var || call.callee_variadic;
-                            let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
+                            let sig = call_abi(call, &f.agg_descs, target).sig;
                             note_import(
                                 name,
                                 sig,
@@ -1316,10 +1297,7 @@ fn collect_imports(
                     Inst::CallExt { binding_idx, call } => {
                         if let Some(&sym_i) = binding_syms.get(binding_idx) {
                             let sym = &program.symbols[sym_i];
-                            let variadic = sym.is_variadic()
-                                || call.callee_variadic
-                                || call.fixed_args < call.args.len();
-                            let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
+                            let sig = call_abi(call, &f.agg_descs, target).sig;
                             note_import(
                                 sym.link_name(),
                                 sig,

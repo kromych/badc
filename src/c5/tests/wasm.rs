@@ -33,6 +33,10 @@ fn run_wasm_vm(src: &str, target: Target) -> i64 {
 
 fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
     let prog = compile_wasm(src, Target::Wasm32, true);
+    optimize_wasm_program(&prog, optimize)
+}
+
+fn optimize_wasm_program(prog: &crate::Program, optimize: bool) -> OptimizedUnit {
     let native = NativeOptions {
         optimize,
         ..Default::default()
@@ -41,8 +45,8 @@ fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
     let mut sink = Sink::new(Default::default(), prog.diag_control.clone());
     optimize_unit(
         crate::badc_backend::vm::run_ctfe_call,
-        &prog,
-        Target::Wasm32,
+        prog,
+        prog.target,
         &native,
         &imports,
         None,
@@ -52,6 +56,67 @@ fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
         &mut sink,
     )
     .expect("optimize_unit on wasm32")
+}
+
+/// A frontend supplying SSA can leave a call's declaration for the shared
+/// lowering to resolve. In particular, argument counts alone cannot tell
+/// the two one-argument calls apart.
+#[test]
+fn variadic_calls_with_no_extra_arguments_use_the_callee_signature() {
+    use crate::badc_codegen::ir::FpMask;
+    use crate::badc_codegen::ssa::bodies::{Bodies, SsaBodies};
+    use crate::badc_codegen::ssa::build::SsaBuilder;
+    use crate::badc_codegen::target::CallConv;
+
+    let src = r#"
+        #pragma dylib(lib, "lib.so")
+        #pragma binding(lib::external, "external")
+        #pragma binding(lib::record, "record")
+        int external(int, ...);
+        struct large { int fields[8]; };
+        struct large record(int, ...);
+        int main(void) { return external(42); }
+    "#;
+    for target in [
+        Target::Wasm32,
+        Target::Wasm64,
+        Target::Wasm32Wasi,
+        Target::Wasm64Wasi,
+    ] {
+        let mut prog = compile_wasm(src, target, true);
+        let pc = prog.entry_pc;
+        let mut b = SsaBuilder::new(pc, 0, false);
+        let n = b.imm(42);
+        b.call_ext(0, vec![n], FpMask::EMPTY, false);
+        let slot = b.alloc_synthetic_struct(32, 4);
+        let ptr = b.local_addr(slot);
+        let result = b.call_ext(1, vec![ptr, n], FpMask::EMPTY, false);
+        b.set_call_out_slot(result, slot);
+        b.call(pc + 2, vec![n], 1, false, FpMask::EMPTY, CallConv::Target);
+        let v = b.call(pc + 4, vec![n], 1, false, FpMask::EMPTY, CallConv::Target);
+        b.return_(v);
+        let mut funcs = vec![b.finish()];
+        for (entry, variadic) in [(pc + 2, true), (pc + 4, false)] {
+            let mut b = SsaBuilder::new(entry, 1, variadic);
+            let v = b.imm(1);
+            b.return_(v);
+            funcs.push(b.finish());
+        }
+        prog.bodies = Bodies::new(SsaBodies(funcs));
+        let unit = optimize_wasm_program(&prog, false);
+        let f = unit.funcs.iter().find(|f| f.ent_pc == pc).unwrap();
+        let calls: Vec<_> = f
+            .insts
+            .iter()
+            .filter_map(Inst::call_operands)
+            .map(|c| (c.callee_variadic, c.fixed_args))
+            .collect();
+        assert_eq!(
+            calls,
+            [(true, 1), (true, 2), (true, 1), (false, 1)],
+            "{target:?}"
+        );
+    }
 }
 
 #[test]

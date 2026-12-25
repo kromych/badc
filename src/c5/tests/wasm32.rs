@@ -82,6 +82,7 @@ fn nested_calls_share_the_outgoing_varargs_area() {
         }
         int main(void) {
             int (*volatile indirect)(int, ...) = sum;
+            if (sum(0) != 0 || indirect(0) != 0) return 4;
             if (sum(2, 7, sum(1, 42)) != 49) return 1;
             if (sum(3, 7, 16, 2 * indirect(1, 42)) != 107) return 2;
             if (wide(2, 10LL, wide(2, 15LL, 19LL)) != 44) return 3;

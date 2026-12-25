@@ -84,7 +84,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let naked = f.callconv == CallConvKind::Naked;
     let conv = abi.conv;
-    let mut b = SsaBuilder::new(ent_pc, abi.params.len(), f.is_varargs);
+    let mut b = SsaBuilder::hand_built(ent_pc, abi.params.len(), f.is_varargs);
     b.set_name(f.link_name.clone());
     b.set_param_widths(abi.widths);
     if !abi.extra_widths.is_empty() {

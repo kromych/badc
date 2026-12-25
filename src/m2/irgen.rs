@@ -852,7 +852,7 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             build_proc_abi(&self.typed.types, &self.abi, proc)
         };
-        let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+        let mut b = SsaBuilder::hand_built(ent_pc, abi.params.len(), false);
         b.set_name(proc.name.clone());
         b.set_conv(CallConv::Target);
         b.set_end_pc(ent_pc + 1);

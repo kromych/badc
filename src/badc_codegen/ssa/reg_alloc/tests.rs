@@ -2122,7 +2122,7 @@ fn compute_calls_after_def_flags_tls_addr_on_macos_aarch64() {
     use crate::badc_codegen::ir::StoreKind;
     use crate::badc_codegen::ssa::build::SsaBuilder;
 
-    let mut b = SsaBuilder::new(0, 0, false);
+    let mut b = SsaBuilder::hand_built(0, 0, false);
     let v_imm = b.imm(42);
     let v_tls = b.tls_addr(0);
     b.store(v_tls, v_imm, StoreKind::I32);
@@ -2193,7 +2193,7 @@ fn compute_calls_after_def_flags_tls_addr_on_macos_aarch64() {
 fn calls_after_def_flags_value_across_call_at_lower_pc() {
     use crate::badc_codegen::ssa::build::SsaBuilder;
 
-    let mut b = SsaBuilder::new(0, 0, false);
+    let mut b = SsaBuilder::hand_built(0, 0, false);
     let mid = b.new_block();
     let body = b.new_block();
     let exit = b.new_block();
@@ -2255,7 +2255,7 @@ fn binop_rhs_coalesce_fires_when_lhs_outlives_rhs() {
     // also returned). v_rhs dies at the binop. The binop is Add
     // (commutative). Return v_lhs (not v_sum) so the return hint
     // does not steal the binop's slot.
-    let mut b = SsaBuilder::new(0, 0, false);
+    let mut b = SsaBuilder::hand_built(0, 0, false);
     let v_lhs = b.imm(7);
     let v_rhs = b.imm(11);
     let v_sum = b.binop(crate::badc_codegen::ir::BinOp::Add, v_lhs, v_rhs);
@@ -2285,7 +2285,7 @@ fn load_addr_coalesce_fires_when_addr_dies_at_load() {
     use crate::badc_codegen::ir::StoreKind;
     use crate::badc_codegen::ssa::build::SsaBuilder;
 
-    let mut b = SsaBuilder::new(0, 0, false);
+    let mut b = SsaBuilder::hand_built(0, 0, false);
     let v_addr = b.imm(0x1000);
     let v_load = b.load(v_addr, LoadKind::I64);
     let v_dst = b.imm(0);
@@ -2320,7 +2320,7 @@ fn load_addr_coalesce_fires_when_addr_dies_at_load() {
 #[test]
 fn the_emit_only_analyses_wait_for_emission() {
     use crate::badc_codegen::ssa::build::SsaBuilder;
-    let mut b = SsaBuilder::new(0, 0, false);
+    let mut b = SsaBuilder::hand_built(0, 0, false);
     let k = b.imm(7);
     b.return_(k);
     let func = b.finish();
@@ -2353,7 +2353,7 @@ fn mcpy_dst_coalesce_fires_when_dst_dies_at_mcpy() {
             Target::LinuxX64,
             Target::WindowsX64,
         ];
-        let mut b = SsaBuilder::new(0, 0, false);
+        let mut b = SsaBuilder::hand_built(0, 0, false);
         let v_dst = b.imm(0x2000);
         let v_src = b.imm(0x3000);
         let v_copy = b.mcpy(v_dst, v_src, 8, 8);
@@ -2369,7 +2369,7 @@ fn mcpy_dst_coalesce_fires_when_dst_dies_at_mcpy() {
             );
         }
 
-        let mut b = SsaBuilder::new(0, 0, false);
+        let mut b = SsaBuilder::hand_built(0, 0, false);
         let v_dst = b.imm(0x2000);
         let v_src = b.imm(0x3000);
         let v_copy = b.mcpy(v_dst, v_src, 8, 8);

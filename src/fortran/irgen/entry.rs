@@ -59,7 +59,7 @@ pub(crate) fn lower_entry_thunk(
     let (abi, mabi) = (m.proc_abis[&pid].clone(), m.proc_abis[&master].clone());
     let (target, ptr) = (m.target, m.ptr_size());
     let ent_pc = m.proc_pcs[&pid];
-    let mut b = SsaBuilder::new(ent_pc, abi.slots.len(), false);
+    let mut b = SsaBuilder::hand_built(ent_pc, abi.slots.len(), false);
     if let Some(src) = super::stmt::src_at(m, proc.source_file, proc.span) {
         b.set_src(src);
     }

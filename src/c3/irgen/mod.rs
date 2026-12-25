@@ -1121,7 +1121,7 @@ impl<'a> ModuleIrGen<'a> {
         let runtime_inits: Vec<_> = order.into_iter().filter_map(|i| slots[i].take()).collect();
         let ent_pc = self.alloc_ent_pc();
         let name = String::from("__c3_global_init");
-        let mut b = SsaBuilder::new(ent_pc, 0, false);
+        let mut b = SsaBuilder::hand_built(ent_pc, 0, false);
         b.set_name(name.clone());
         b.set_ret_type_tag(void_ty(), self.target);
         let _alloca = b.alloca_init(0);
@@ -1232,7 +1232,7 @@ impl<'a> ModuleIrGen<'a> {
         }
         let ent_pc = self.alloc_ent_pc();
         let name = String::from("__c3_iface_init");
-        let mut b = SsaBuilder::new(ent_pc, 0, false);
+        let mut b = SsaBuilder::hand_built(ent_pc, 0, false);
         b.set_name(name.clone());
         b.set_ret_type_tag(void_ty(), self.target);
         let _alloca = b.alloca_init(0);
@@ -1394,7 +1394,7 @@ impl<'a> ModuleIrGen<'a> {
         _ret_ty: TypeId,
         abi: &AbiSig,
     ) -> (SsaBuilder, Vec<i64>, Option<i64>) {
-        let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+        let mut b = SsaBuilder::hand_built(ent_pc, abi.params.len(), false);
         b.set_name(String::from(name));
         b.set_param_widths(abi.widths);
         if !abi.extra_widths.is_empty() {
@@ -1532,7 +1532,7 @@ impl<'a> ModuleIrGen<'a> {
         let ptr_lk = self.ptr_load_kind();
         let ptr_sk = self.ptr_store_kind();
         let nparams = if takes_c_args { 2 } else { 0 };
-        let mut b = SsaBuilder::new(ent_pc, nparams, false);
+        let mut b = SsaBuilder::hand_built(ent_pc, nparams, false);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         if takes_c_args {
@@ -1730,7 +1730,7 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             (part_name(group.index), count_tag)
         };
-        let mut b = SsaBuilder::new(ent_pc, 0, false);
+        let mut b = SsaBuilder::hand_built(ent_pc, 0, false);
         b.set_name(name.clone());
         b.set_ret_type_tag(ret_tag, self.target);
         let _alloca = b.alloca_init(0);

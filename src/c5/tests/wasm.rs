@@ -85,7 +85,7 @@ fn variadic_calls_with_no_extra_arguments_use_the_callee_signature() {
     ] {
         let mut prog = compile_wasm(src, target, true);
         let pc = prog.entry_pc;
-        let mut b = SsaBuilder::new(pc, 0, false);
+        let mut b = SsaBuilder::hand_built(pc, 0, false);
         let n = b.imm(42);
         b.call_ext(0, vec![n], FpMask::EMPTY, false);
         let slot = b.alloc_synthetic_struct(32, 4);
@@ -97,7 +97,7 @@ fn variadic_calls_with_no_extra_arguments_use_the_callee_signature() {
         b.return_(v);
         let mut funcs = vec![b.finish()];
         for (entry, variadic) in [(pc + 2, true), (pc + 4, false)] {
-            let mut b = SsaBuilder::new(entry, 1, variadic);
+            let mut b = SsaBuilder::hand_built(entry, 1, variadic);
             let v = b.imm(1);
             b.return_(v);
             funcs.push(b.finish());

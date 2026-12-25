@@ -159,7 +159,7 @@ impl ModuleIrGen<'_> {
         self.symbols.push(sym);
 
         if matches!(self.target, crate::Target::Wasm32 | crate::Target::Wasm64) {
-            let mut b = SsaBuilder::new(pc, PANIC_ARGS, false);
+            let mut b = SsaBuilder::hand_built(pc, PANIC_ARGS, false);
             b.set_name(name);
             let mut widths = ArgWidths::default();
             for i in 0..PANIC_ARGS {
@@ -197,7 +197,7 @@ impl ModuleIrGen<'_> {
         let newline = self.intern_bytes(b"\n", false);
         let dash = self.intern_bytes(b"-", false);
 
-        let mut b = SsaBuilder::new(pc, PANIC_ARGS, false);
+        let mut b = SsaBuilder::hand_built(pc, PANIC_ARGS, false);
         b.set_name(name);
         let mut widths = ArgWidths::default();
         for i in 0..PANIC_ARGS {

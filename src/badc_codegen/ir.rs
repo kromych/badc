@@ -2638,15 +2638,11 @@ pub(crate) struct FunctionSsa {
     /// repeat (case-value holes point at the default block). Empty
     /// for functions with no jump table.
     pub jump_tables: Stamped<Vec<BlockId>>,
-    /// Boundary between the parser's declared local slots and the SSA
-    /// builder's synthetic slots. `set_locals` records the declared-
-    /// plus-alloca count here; every slot reserved afterward by
-    /// `alloc_synthetic_local` / `alloc_synthetic_struct` has an offset
-    /// magnitude greater than this. The declared/synthetic boundary:
-    /// `slot_coalesce` confines itself to the synthetic range when
-    /// debug info is emitted (preserving per-local `DW_OP_fbreg`
-    /// locations); without debug info it coalesces the declared range
-    /// too. -1 for SSA built outside the walker, which disables coalescing.
+    /// Initial cell count for a frame built with `with_movable_slots`.
+    /// The coalescer may repack the whole movable frame, including those
+    /// initial cells. Debug locations follow the remap and are unavailable
+    /// for shared slots. A negative value disables coalescing and copy
+    /// elision for a hand-built frame.
     pub synthetic_base: i64,
     /// `(base_offset, cells)` for each slot group -- a declared aggregate of
     /// any cell count / a multi-cell scalar (seeded from the parser) or a

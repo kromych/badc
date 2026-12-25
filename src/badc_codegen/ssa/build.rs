@@ -3,7 +3,7 @@
 //! Ergonomic API:
 //!
 //! ```text
-//! let mut b = SsaBuilder::new(ent_pc, n_params, is_variadic);
+//! let mut b = SsaBuilder::with_movable_slots(ent_pc, n_params, is_variadic, 0);
 //! let v_n = b.load_local(2, LoadKind::I32);
 //! let v_test = b.binop_imm(BinOp::Lt, v_n, 2);
 //! let then_b = b.new_block();
@@ -288,10 +288,27 @@ pub(crate) struct SsaBuilder {
 }
 
 impl SsaBuilder {
-    /// Create a builder for a function with the given identity and
-    /// initial entry block (block 0). The entry block is the
-    /// builder's initial focus; the first push lands there.
-    pub(crate) fn new(ent_pc: usize, n_params: usize, is_variadic: bool) -> Self {
+    /// A frontend whose frame the slot passes can repack. All objects
+    /// with more than one cell, special alignment, volatile access or
+    /// implicit uses must be recorded. The CFG must describe all transfers,
+    /// including the flags for returns-twice calls and stack-pointer asm.
+    /// `declared` counts cells already assigned before lowering the body.
+    pub(crate) fn with_movable_slots(
+        ent_pc: usize,
+        n_params: usize,
+        is_variadic: bool,
+        declared: i64,
+    ) -> Self {
+        debug_assert!(declared >= 0);
+        let mut builder = Self::hand_built(ent_pc, n_params, is_variadic);
+        builder.func.locals = declared;
+        builder.func.synthetic_base = declared;
+        builder
+    }
+
+    /// A function whose frame must retain its original slot numbers.
+    /// The entry block (block 0) is the builder's initial focus.
+    pub(crate) fn hand_built(ent_pc: usize, n_params: usize, is_variadic: bool) -> Self {
         let func = FunctionSsa {
             name: alloc::string::String::new(),
             ent_pc,
@@ -401,8 +418,7 @@ impl SsaBuilder {
         own_slots: i64,
         allocates: bool,
     ) -> (Self, i64) {
-        let mut b = Self::new(ent_pc, 2, false);
-        b.set_locals(own_slots);
+        let mut b = Self::with_movable_slots(ent_pc, 2, false, own_slots);
         b.parent_frame = Some(frame);
         let top = allocates.then(|| b.alloc_synthetic_local());
         b.alloca_init(top.and_then(|t| b.own_slot(t)).unwrap_or(0));
@@ -544,15 +560,6 @@ impl SsaBuilder {
     pub(crate) fn finish_funclet(mut self) -> (FunctionSsa, Vec<FrameLevel>) {
         let frame = (self.parent_frame.take()).expect("a funclet builder");
         (self.finish(), frame.levels)
-    }
-
-    /// Record that the function reserves `n` natural-width local
-    /// bytes. Consumed by the per-arch emit's frame layout.
-    pub(crate) fn set_locals(&mut self, n: i64) {
-        self.func.locals = n;
-        // Slots reserved after this point are synthetic; `slot_coalesce`
-        // reuses only those, leaving the declared range untouched.
-        self.func.synthetic_base = n;
     }
 
     /// One-past-the-last ent_pc the source function spans.
@@ -2676,7 +2683,7 @@ mod tests {
                 Some(types::size_t_ty(target)),
                 Some(types::void_ptr_ty()),
             ] {
-                let mut b = SsaBuilder::new(0, 0, false);
+                let mut b = SsaBuilder::hand_built(0, 0, false);
                 let callee = CCallee::external(1, None, tag, target);
                 let value = b.call_c(callee, Vec::new(), FpMask::EMPTY, false);
                 b.return_(value);
@@ -2715,7 +2722,7 @@ mod tests {
             (BinOp::Divu, 0),
         ];
         for defer in [false, true] {
-            let mut b = SsaBuilder::new(0, 1, false);
+            let mut b = SsaBuilder::hand_built(0, 1, false);
             b.set_defer_divmod(defer);
             let n = b.load_local(2, LoadKind::I64);
             let mut acc = n;
@@ -2748,7 +2755,7 @@ mod tests {
         // (caller pushed 8 bytes at [fp + 16]); a sign-extending
         // `LoadLocal(2, I32)` reads the low 4 bytes.
         let fake_ent_pc = 0;
-        let mut b = SsaBuilder::new(fake_ent_pc, 1, false);
+        let mut b = SsaBuilder::hand_built(fake_ent_pc, 1, false);
 
         // Block 0 (entry): n_test = (n < 2).
         let v_n = b.load_local(2, LoadKind::I32);
@@ -2866,11 +2873,10 @@ mod tests {
     /// (TODO).
     #[test]
     fn loop_back_edge_round_trip() {
-        let mut b = SsaBuilder::new(0, 1, false);
         // Local layout: `i` is the only true local; reserve one
         // 8-byte slot. c5 ABI: `limit` is the declared parameter
         // at slot 2 (caller pushed an 8-byte value).
-        b.set_locals(8);
+        let mut b = SsaBuilder::with_movable_slots(0, 1, false, 1);
         let i_off: i64 = -1; // c5 slot index; codegen multiplies by 8.
 
         let header = b.new_block();
@@ -2952,7 +2958,7 @@ mod tests {
     /// `load_local`'s doc-comment.
     #[test]
     fn load_local_cse_collapses_repeats() {
-        let mut b = SsaBuilder::new(0, 1, false);
+        let mut b = SsaBuilder::hand_built(0, 1, false);
         let v_first = b.load_local(2, LoadKind::I32);
         let v_second = b.load_local(2, LoadKind::I32);
         assert_eq!(v_first, v_second, "repeat load_local must reuse ValueId");
@@ -2975,7 +2981,7 @@ mod tests {
     /// stale pre-store value.
     #[test]
     fn store_local_invalidates_cse_entry() {
-        let mut b = SsaBuilder::new(0, 1, false);
+        let mut b = SsaBuilder::hand_built(0, 1, false);
         let v_first = b.load_local(2, LoadKind::I64);
         let v_imm = b.imm(7);
         let _ = b.store_local(2, v_imm, StoreKind::I64);
@@ -3000,7 +3006,7 @@ mod tests {
     /// in another block with no phi node to merge it.
     #[test]
     fn block_transition_clears_cse() {
-        let mut b = SsaBuilder::new(0, 1, false);
+        let mut b = SsaBuilder::hand_built(0, 1, false);
         let v_entry = b.load_local(2, LoadKind::I32);
         let body = b.new_block();
         b.jmp(body);
@@ -3030,7 +3036,7 @@ mod tests {
     /// -- escape analysis would shrink it.
     #[test]
     fn call_invalidates_cse() {
-        let mut b = SsaBuilder::new(0, 1, false);
+        let mut b = SsaBuilder::hand_built(0, 1, false);
         let v_pre = b.load_local(2, LoadKind::I32);
         let _ = b.call(
             0,
@@ -3052,7 +3058,7 @@ mod tests {
     /// ValueId. Pure value, no side effects.
     #[test]
     fn imm_cse_collapses_repeats() {
-        let mut b = SsaBuilder::new(0, 0, false);
+        let mut b = SsaBuilder::hand_built(0, 0, false);
         let v_a = b.imm(7);
         let v_b = b.imm(7);
         let v_c = b.imm(7);
@@ -3071,7 +3077,7 @@ mod tests {
     /// Different Imm values stay distinct.
     #[test]
     fn imm_cse_keeps_distinct_values_apart() {
-        let mut b = SsaBuilder::new(0, 0, false);
+        let mut b = SsaBuilder::hand_built(0, 0, false);
         let v_a = b.imm(7);
         let v_b = b.imm(8);
         assert_ne!(v_a, v_b);
@@ -3081,7 +3087,7 @@ mod tests {
     /// Repeat `binop_imm(op, lhs, k)` returns the cached ValueId.
     #[test]
     fn binop_imm_cse_collapses_repeats() {
-        let mut b = SsaBuilder::new(0, 1, false);
+        let mut b = SsaBuilder::hand_built(0, 1, false);
         let v_x = b.load_local(2, LoadKind::I32);
         let v_a = b.binop_imm(BinOp::Mul, v_x, 4);
         let v_b = b.binop_imm(BinOp::Mul, v_x, 4);
@@ -3092,7 +3098,7 @@ mod tests {
     /// Repeat `binop(op, lhs, rhs)` returns the cached ValueId.
     #[test]
     fn binop_cse_collapses_repeats() {
-        let mut b = SsaBuilder::new(0, 2, false);
+        let mut b = SsaBuilder::hand_built(0, 2, false);
         let v_x = b.load_local(2, LoadKind::I32);
         let v_y = b.load_local(3, LoadKind::I32);
         let v_a = b.binop(BinOp::Add, v_x, v_y);
@@ -3113,7 +3119,7 @@ mod tests {
     /// would need a phi to bridge the value across blocks.
     #[test]
     fn imm_cse_clears_across_blocks() {
-        let mut b = SsaBuilder::new(0, 0, false);
+        let mut b = SsaBuilder::hand_built(0, 0, false);
         let v_entry = b.imm(7);
         let body = b.new_block();
         b.jmp(body);
@@ -3130,7 +3136,7 @@ mod tests {
     #[test]
     fn shl_shr_pair_canonicalizes_to_extend() {
         for (k, kind) in [(32, LoadKind::I32), (48, LoadKind::I16), (56, LoadKind::I8)] {
-            let mut b = SsaBuilder::new(0, 1, false);
+            let mut b = SsaBuilder::hand_built(0, 1, false);
             let v = b.load_local(2, LoadKind::I64);
             let shl = b.binop_imm(BinOp::Shl, v, k);
             let res = b.binop_imm(BinOp::Shr, shl, k);
@@ -3150,7 +3156,7 @@ mod tests {
     /// sub-word bitfield extraction) also stays a shift.
     #[test]
     fn non_signed_narrow_shifts_stay_shifts() {
-        let mut b = SsaBuilder::new(0, 1, false);
+        let mut b = SsaBuilder::hand_built(0, 1, false);
         let v = b.load_local(2, LoadKind::I64);
         let shl32 = b.binop_imm(BinOp::Shl, v, 32);
         let shru = b.binop_imm(BinOp::Shru, shl32, 32);

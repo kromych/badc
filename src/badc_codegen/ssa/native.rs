@@ -309,7 +309,7 @@ mod tests {
     /// platform-specific signing rules.
     #[test]
     fn sum3_compiles_to_nonempty_bytes_aarch64() {
-        let mut b = SsaBuilder::new(0, 3, false);
+        let mut b = SsaBuilder::hand_built(0, 3, false);
         let va = b.load_local(2, LoadKind::I32);
         let vb = b.load_local(3, LoadKind::I32);
         let vc = b.load_local(4, LoadKind::I32);
@@ -352,7 +352,7 @@ mod tests {
     /// where the caller pushed it.
     #[test]
     fn sum3_compiles_to_nonempty_bytes_x86_64() {
-        let mut b = SsaBuilder::new(0, 3, false);
+        let mut b = SsaBuilder::hand_built(0, 3, false);
         let va = b.load_local(2, LoadKind::I32);
         let vb = b.load_local(3, LoadKind::I32);
         let vc = b.load_local(4, LoadKind::I32);
@@ -378,7 +378,7 @@ mod tests {
     /// targets.
     fn build_max2() -> crate::badc_codegen::ir::FunctionSsa {
         use crate::badc_codegen::ir::StoreKind;
-        let mut b = SsaBuilder::new(0, 2, false);
+        let mut b = SsaBuilder::hand_built(0, 2, false);
         let a = b.load_local(2, LoadKind::I32);
         let b_param = b.load_local(3, LoadKind::I32);
         // `a > b` lowers as `gt` -> 0/1; branch on the bool.

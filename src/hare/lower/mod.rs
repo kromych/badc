@@ -320,7 +320,7 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
     let hidden_outptr = matches!(ret_abi, ReturnAbi::AggOutPtr { .. });
     let total_abi_params = usize::from(hidden_outptr) + abi_params.len();
 
-    let mut b = SsaBuilder::new(finfo.ent_pc, total_abi_params, is_c_variadic);
+    let mut b = SsaBuilder::hand_built(finfo.ent_pc, total_abi_params, is_c_variadic);
     b.set_name(sym.link_name.clone());
     b.set_end_pc(finfo.ent_pc + 1);
     b.set_conv(CallConv::Target);

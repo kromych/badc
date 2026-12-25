@@ -544,7 +544,7 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        let mut b = SsaBuilder::new(thunk_pc, thunk_slots.len(), false);
+        let mut b = SsaBuilder::hand_built(thunk_pc, thunk_slots.len(), false);
         b.set_name(thunk_name.clone());
         b.set_param_widths(thunk_widths);
         if !thunk_extra_widths.is_empty() {
@@ -965,7 +965,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let (argc_g, argv_g) = self.ensure_argc_argv_globals();
 
-        let mut b = SsaBuilder::new(ent_pc, 2, false);
+        let mut b = SsaBuilder::hand_built(ent_pc, 2, false);
         b.set_name(String::from("main"));
         let ptr_w = self.ptr_size();
         let ptr_lk = self.ptr_load_kind();

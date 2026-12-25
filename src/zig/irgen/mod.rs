@@ -1070,7 +1070,7 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
 
         let ptr_w = self.ptr_size() as u32;
-        let mut b = SsaBuilder::new(wrapper_pc, 2, false);
+        let mut b = SsaBuilder::hand_built(wrapper_pc, 2, false);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
@@ -1168,7 +1168,7 @@ impl<'a> ModuleIrGen<'a> {
         let total = self.hir.tests.len();
 
         let ptr_w = self.ptr_size() as u32;
-        let mut b = SsaBuilder::new(wrapper_pc, 2, false);
+        let mut b = SsaBuilder::hand_built(wrapper_pc, 2, false);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);

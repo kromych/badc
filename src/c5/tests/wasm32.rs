@@ -1166,6 +1166,23 @@ fn wasm32_simd128_autovec_slp_gnu_vectors_and_gating() {
     );
 }
 
+/// The golden fib.c module folds to a constant at -O. Keep a separate
+/// execution check whose recursive calls depend on a runtime load.
+#[test]
+fn wasm32_fibonacci_with_a_runtime_input() {
+    check_wasm_src(
+        &mut NodeWorker::spawn(),
+        r#"
+        static long fib(int n) {
+            return n < 2 ? n : fib(n - 1) + fib(n - 2);
+        }
+        int main(void) {
+            volatile int input = 20;
+            return fib(input) != 6765;
+        }"#,
+    );
+}
+
 #[test]
 fn wasm32_wat_golden_snapshots() {
     const CURATED: &[&str] = &[

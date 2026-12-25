@@ -4,7 +4,7 @@ use super::{
     BTreeMap, Box, Builtin, BuiltinCall, Callee, CaseLabel, CompilationUnit, ConstVal, Designator,
     ErrorKind, ExprId, LocalId, LocalVar, M2TypeId, M2TypeKind, Operand, Sema, Span,
     StaticLinkSource, StmtId, StmtKind, String, Sym, TypedArg, TypedBinaryOp, TypedCaseBranch,
-    TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind, Vec, format,
+    TypedExpr, TypedExprKind, TypedLValueKind, TypedStmt, TypedStmtKind, Vec, format,
 };
 
 impl Sema {
@@ -131,6 +131,24 @@ impl Sema {
                     span: var.span,
                 };
                 let lval = self.check_lvalue(unit, &desig)?;
+                // A module body runs as a synthetic procedure. Its own
+                // variables are globals, unlike those of a declared procedure.
+                let local = match lval.kind {
+                    TypedLValueKind::Local(_) | TypedLValueKind::Param { is_var: false, .. } => {
+                        true
+                    }
+                    TypedLValueKind::Global(id) => {
+                        self.globals[id.index()].qualified_name == self.qualify(&var.name)
+                    }
+                    _ => false,
+                };
+                if !local {
+                    self.error(
+                        ErrorKind::Semantic,
+                        var.span,
+                        "FOR control variable must be local and cannot be a VAR parameter",
+                    );
+                }
                 if !self.types.is_ordinal(lval.ty) && lval.ty != self.types.ty_error {
                     self.error(
                         ErrorKind::Type,

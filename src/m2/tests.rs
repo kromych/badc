@@ -1975,6 +1975,41 @@ fn a_constant_is_checked_and_folded_as_at_run_time() {
     }
 }
 
+#[test]
+fn for_control_variables_belong_to_the_enclosing_block() {
+    for dialect in [Dialect::Iso, Dialect::Pim, Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let check = |decl: &str| {
+            let src = format!("MODULE M; {decl} END M.");
+            let opts = ParseOptions {
+                dialect,
+                ..ParseOptions::iso()
+            };
+            analyze_unit(&parse_with_options(&src, opts).expect(decl))
+        };
+        for decl in [
+            "VAR i: INTEGER; PROCEDURE P; BEGIN FOR i := 1 TO 2 DO END END P;",
+            "PROCEDURE P(VAR i: INTEGER); BEGIN FOR i := 1 TO 2 DO END END P;",
+            "PROCEDURE P; VAR i: INTEGER; PROCEDURE Q; BEGIN FOR i := 1 TO 2 DO END END Q; END P;",
+            "VAR r: RECORD i: INTEGER END; BEGIN WITH r DO FOR i := 1 TO 2 DO END END",
+        ] {
+            let errs = check(decl).expect_err(decl);
+            assert_eq!(errs.len(), 1, "{dialect:?} {decl}: {errs:?}");
+            assert!(
+                errs[0]
+                    .message
+                    .contains("FOR control variable must be local")
+            );
+        }
+        for decl in [
+            "VAR i: INTEGER; BEGIN FOR i := 1 TO 2 DO END",
+            "PROCEDURE P(i: INTEGER); BEGIN FOR i := 1 TO 2 DO END END P;",
+            "VAR i: INTEGER; PROCEDURE P; VAR i: INTEGER; BEGIN FOR i := 1 TO 2 DO END END P;",
+        ] {
+            check(decl).expect(decl);
+        }
+    }
+}
+
 /// Subrange bounds, CASE labels, FOR steps, array bounds, LEN dimensions
 /// and repetition counts are constant expressions checked and folded as
 /// CONST declarations are; a subrange's bounds are of one ordinal type,
@@ -2032,15 +2067,15 @@ fn every_constant_site_checks_and_folds_as_a_declaration() {
             "a CASE label is not of the selector's type",
         ),
         (
-            "PROCEDURE P; BEGIN FOR i := 1 TO 2 BY 1 DIV 0 DO END END P",
+            "PROCEDURE P; VAR i: INTEGER; BEGIN FOR i := 1 TO 2 BY 1 DIV 0 DO END END P",
             "division by zero in constant",
         ),
         (
-            "PROCEDURE P; BEGIN FOR i := 1 TO 2 BY 1.0 DO END END P",
+            "PROCEDURE P; VAR i: INTEGER; BEGIN FOR i := 1 TO 2 BY 1.0 DO END END P",
             "a FOR step is not a whole-number constant",
         ),
         (
-            "PROCEDURE P; BEGIN FOR c := 'a' TO 'z' BY 'b' DO END END P",
+            "PROCEDURE P; VAR c: CHAR; BEGIN FOR c := 'a' TO 'z' BY 'b' DO END END P",
             "a FOR step is not a whole-number constant",
         ),
     ] {
@@ -2057,7 +2092,7 @@ fn every_constant_site_checks_and_folds_as_a_declaration() {
         "T = ['a'..CHR(ORD('a') + 25)]",
         "T = ARRAY [0..2 * 3 - 1] OF Color",
         "PROCEDURE P; BEGIN CASE i OF 2 + 2, 3 * 3: END END P",
-        "PROCEDURE P; BEGIN FOR i := 10 TO 1 BY -(2 * 2) DO END END P",
+        "PROCEDURE P; VAR i: INTEGER; BEGIN FOR i := 10 TO 1 BY -(2 * 2) DO END END P",
     ] {
         let src = module(decl);
         assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{decl}");

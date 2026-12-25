@@ -1286,6 +1286,34 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// The address of a register's place in memory, which holds the value of `init`, extended by
+    /// zeros. `None` if that never ends.
+    fn asm_slot(&mut self, is_vector: bool, init: Option<&HirExpr>) -> Option<ValueId> {
+        let value = match init {
+            Some(init) => Some((self.eval_expr(init), init.ty)),
+            None => None,
+        };
+        if self.terminated {
+            return None;
+        }
+        let slot = match is_vector {
+            true => self.b.alloc_synthetic_struct(16, 16),
+            false => self.b.alloc_synthetic_local(),
+        };
+        self.record_scope_slot(slot);
+        let addr = self.local_addr_tracked(slot);
+        if let Some((value, ty)) = value {
+            let zero = self.b.imm(0);
+            self.b.store(addr, zero, StoreKind::I64);
+            if is_vector {
+                let high = self.b.binop_imm(BinOp::Add, addr, 8);
+                self.b.store(high, zero, StoreKind::I64);
+            }
+            self.store_irval_to_addr(addr, value, ty, false);
+        }
+        Some(addr)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn eval_inline_asm(
         &mut self,
@@ -1305,201 +1333,87 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let mut pre_template = String::new();
         let mut post_template = String::new();
 
-        let map_reg = |reg: HirAsmReg| -> (AsmConstraint, u8, bool, u32, u32, Option<u8>) {
-            match reg {
-                HirAsmReg::Reg => (AsmConstraint::Reg, 0, false, 0, 0, None),
-                HirAsmReg::Fp => (AsmConstraint::Fp, 0, true, 0, 0, None),
-                HirAsmReg::FpLimit(lim) => (AsmConstraint::Fp, lim, true, 0, 0, None),
-                HirAsmReg::FixedGp(r) if is_a64 && matches!(r, 16 | 17) => {
-                    (AsmConstraint::Reg, 0, false, 1u32 << r, 0, Some(r))
-                }
-                HirAsmReg::FixedGp(r) => (AsmConstraint::Fixed(r), 0, false, 1u32 << r, 0, None),
-                HirAsmReg::FixedFp(r) => (AsmConstraint::Fp, 0, true, 0, 1u32 << r, None),
-            }
-        };
-
         for op in operands {
-            let op_idx = c5_ops.len();
-            match op {
-                HirAsmOperand::In { reg, expr } => {
-                    let (constraint, fp_limit, is_fp, gpr_c, fpr_c, a64_scratch) = map_reg(*reg);
-                    if let Some(sr) = a64_scratch {
-                        use core::fmt::Write as _;
-                        let _ = writeln!(pre_template, "mov x{sr}, %x{op_idx}");
-                    }
-                    clobber_regs |= gpr_c;
-                    clobber_fp_regs |= fpr_c;
-                    let val = self.eval_expr(expr);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    if is_fp {
-                        let slot = self.b.alloc_synthetic_struct(16, 16);
-                        self.record_scope_slot(slot);
-                        let slot_addr = self.local_addr_tracked(slot);
-                        let z = self.b.imm(0);
-                        self.b.store(slot_addr, z, StoreKind::I64);
-                        let hi = self.b.binop_imm(BinOp::Add, slot_addr, 8);
-                        self.b.store(hi, z, StoreKind::I64);
-                        self.store_irval_to_addr(slot_addr, val, expr.ty, false);
-                        args.push(slot_addr);
-                        c5_ops.push(AsmOperand {
-                            constraint,
-                            is_output: false,
-                            is_rw: false,
-                            width: 16,
-                            seg: AsmSeg::None,
-                            static_arg: false,
-                            value: false,
-                            volatile_object: false,
-                            early_clobber: false,
-                            fp_limit,
-                        });
-                    } else {
-                        let sz = self.types().size_of(expr.ty);
-                        let width = match sz {
-                            1 => 1,
-                            2 => 2,
-                            4 => 4,
-                            _ => 8,
-                        };
-                        let arg_val = if matches!(self.types().get(expr.ty), TypeKind::Float(_))
-                            || self.types().is_aggregate(expr.ty)
-                        {
-                            let slot = self.b.alloc_synthetic_local();
-                            self.record_scope_slot(slot);
-                            let slot_addr = self.local_addr_tracked(slot);
-                            let z = self.b.imm(0);
-                            self.b.store(slot_addr, z, StoreKind::I64);
-                            self.store_irval_to_addr(slot_addr, val, expr.ty, false);
-                            self.b.load(slot_addr, LoadKind::I64)
-                        } else {
-                            self.as_scalar(val, expr.ty)
-                        };
-                        args.push(arg_val);
-                        c5_ops.push(AsmOperand {
-                            constraint,
-                            is_output: false,
-                            is_rw: false,
-                            width,
-                            seg: AsmSeg::None,
-                            static_arg: false,
-                            value: false,
-                            volatile_object: false,
-                            early_clobber: false,
-                            fp_limit,
-                        });
-                    }
+            let at = c5_ops.len();
+            let (reg, ty) = match op {
+                HirAsmOperand::In { reg, expr } => (*reg, expr.ty),
+                HirAsmOperand::Out { reg, ty, .. } | HirAsmOperand::InOut { reg, ty, .. } => {
+                    (*reg, *ty)
                 }
-                HirAsmOperand::Out {
-                    reg,
-                    late,
-                    place,
-                    ty: oty,
-                } => {
-                    let (constraint, fp_limit, is_fp, gpr_c, fpr_c, a64_scratch) = map_reg(*reg);
-                    if let Some(sr) = a64_scratch {
-                        use core::fmt::Write as _;
-                        let _ = writeln!(post_template, "mov %x{op_idx}, x{sr}");
-                    }
-                    clobber_regs |= gpr_c;
-                    clobber_fp_regs |= fpr_c;
-                    let (slot_addr, width) = if is_fp {
-                        let slot = self.b.alloc_synthetic_struct(16, 16);
-                        self.record_scope_slot(slot);
-                        (self.local_addr_tracked(slot), 16u8)
-                    } else {
-                        let slot = self.b.alloc_synthetic_local();
-                        self.record_scope_slot(slot);
-                        let sz = self.types().size_of(*oty);
-                        let w = match sz {
-                            1 => 1,
-                            2 => 2,
-                            4 => 4,
-                            _ => 8,
-                        };
-                        (self.local_addr_tracked(slot), w)
-                    };
-                    args.push(slot_addr);
-                    c5_ops.push(AsmOperand {
-                        constraint,
-                        is_output: true,
-                        is_rw: false,
-                        width,
-                        seg: AsmSeg::None,
-                        static_arg: false,
-                        value: false,
-                        volatile_object: false,
-                        early_clobber: !*late,
-                        fp_limit,
-                    });
-                    if let Some(p) = place {
-                        post_writes.push((slot_addr, p, *oty));
-                    }
+            };
+            let (constraint, fp_regs) = match reg {
+                HirAsmReg::Reg => (AsmConstraint::Reg, FpRegs::Any),
+                // The code around the template uses these two.
+                HirAsmReg::FixedGp(16 | 17) if is_a64 => (AsmConstraint::Reg, FpRegs::Any),
+                HirAsmReg::FixedGp(r) => (AsmConstraint::Fixed(r), FpRegs::Any),
+                HirAsmReg::Fp => (AsmConstraint::Fp, FpRegs::Any),
+                HirAsmReg::FpLimit(count) => (AsmConstraint::Fp, FpRegs::First(count)),
+                HirAsmReg::FixedFp(r) => (AsmConstraint::Fp, FpRegs::Only(r)),
+            };
+            match reg {
+                HirAsmReg::FixedGp(r) => clobber_regs |= 1 << r,
+                HirAsmReg::FixedFp(r) => clobber_fp_regs |= 1 << r,
+                _ => {}
+            }
+            if let (HirAsmReg::FixedGp(r), AsmConstraint::Reg) = (reg, constraint) {
+                use core::fmt::Write as _;
+                if !matches!(op, HirAsmOperand::Out { .. }) {
+                    let _ = writeln!(pre_template, "mov x{r}, %x{at}");
                 }
-                HirAsmOperand::InOut {
-                    reg,
-                    late,
-                    in_expr,
-                    out_place,
-                    ty: oty,
-                } => {
-                    let (constraint, fp_limit, is_fp, gpr_c, fpr_c, a64_scratch) = map_reg(*reg);
-                    if let Some(sr) = a64_scratch {
-                        use core::fmt::Write as _;
-                        let _ = writeln!(pre_template, "mov x{sr}, %x{op_idx}");
-                        let _ = writeln!(post_template, "mov %x{op_idx}, x{sr}");
-                    }
-                    clobber_regs |= gpr_c;
-                    clobber_fp_regs |= fpr_c;
-                    let in_val = self.eval_expr(in_expr);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    let (slot_addr, width) = if is_fp {
-                        let slot = self.b.alloc_synthetic_struct(16, 16);
-                        self.record_scope_slot(slot);
-                        let a = self.local_addr_tracked(slot);
-                        let z = self.b.imm(0);
-                        self.b.store(a, z, StoreKind::I64);
-                        let hi = self.b.binop_imm(BinOp::Add, a, 8);
-                        self.b.store(hi, z, StoreKind::I64);
-                        self.store_irval_to_addr(a, in_val, in_expr.ty, false);
-                        (a, 16u8)
-                    } else {
-                        let slot = self.b.alloc_synthetic_local();
-                        self.record_scope_slot(slot);
-                        let a = self.local_addr_tracked(slot);
-                        let z = self.b.imm(0);
-                        self.b.store(a, z, StoreKind::I64);
-                        self.store_irval_to_addr(a, in_val, in_expr.ty, false);
-                        let sz = self.types().size_of(*oty);
-                        let w = match sz {
-                            1 => 1,
-                            2 => 2,
-                            4 => 4,
-                            _ => 8,
-                        };
-                        (a, w)
-                    };
-                    args.push(slot_addr);
-                    c5_ops.push(AsmOperand {
-                        constraint,
-                        is_output: true,
-                        is_rw: true,
-                        width,
-                        seg: AsmSeg::None,
-                        static_arg: false,
-                        value: false,
-                        volatile_object: false,
-                        early_clobber: !*late,
-                        fp_limit,
-                    });
-                    if let Some(p) = out_place {
-                        post_writes.push((slot_addr, p, *oty));
-                    }
+                if !matches!(op, HirAsmOperand::In { .. }) {
+                    let _ = writeln!(post_template, "mov %x{at}, x{r}");
                 }
             }
+            let is_vector = constraint == AsmConstraint::Fp;
+            let (arg, late) = match op {
+                HirAsmOperand::In { expr, .. } => {
+                    let is_scalar = !matches!(self.types().get(ty), TypeKind::Float(_))
+                        && !self.types().is_aggregate(ty);
+                    let arg = if !is_vector && is_scalar {
+                        let value = self.eval_expr(expr);
+                        (!self.terminated).then(|| self.as_scalar(value, ty))
+                    } else {
+                        let slot = self.asm_slot(is_vector, Some(expr));
+                        slot.map(|slot| match is_vector {
+                            true => slot,
+                            false => self.b.load(slot, LoadKind::I64),
+                        })
+                    };
+                    (arg, true)
+                }
+                HirAsmOperand::Out { late, .. } => (self.asm_slot(is_vector, None), *late),
+                HirAsmOperand::InOut { late, in_expr, .. } => {
+                    (self.asm_slot(is_vector, Some(in_expr)), *late)
+                }
+            };
+            let Some(arg) = arg else {
+                return IrVal::Void;
+            };
+            if let HirAsmOperand::Out { place, .. }
+            | HirAsmOperand::InOut {
+                out_place: place, ..
+            } = op
+                && let Some(place) = place
+            {
+                post_writes.push((arg, place, ty));
+            }
+            args.push(arg);
+            c5_ops.push(AsmOperand {
+                constraint,
+                is_output: !matches!(op, HirAsmOperand::In { .. }),
+                is_rw: matches!(op, HirAsmOperand::InOut { .. }),
+                width: match (is_vector, self.types().size_of(ty)) {
+                    (true, _) => 16,
+                    (_, size @ (1 | 2 | 4)) => size as u8,
+                    _ => 8,
+                },
+                seg: AsmSeg::None,
+                static_arg: false,
+                value: false,
+                volatile_object: false,
+                early_clobber: !late,
+                fp_regs,
+            });
         }
 
         let full_template = if pre_template.is_empty() && post_template.is_empty() {

@@ -104,7 +104,7 @@ pub(super) fn path_ty(segs: &[&str]) -> TypeExpr {
     }
 }
 
-fn ref_expr(e: Expr) -> Expr {
+pub(super) fn ref_expr(e: Expr) -> Expr {
     Expr {
         kind: ExprKind::Unary {
             op: UnaryOp::AddrOf,
@@ -1291,6 +1291,7 @@ impl Sema {
                 })));
             }
             let decl = FnDecl {
+                name_span: D,
                 name: String::from(method),
                 generics,
                 where_clause: Vec::new(),

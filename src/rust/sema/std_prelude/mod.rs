@@ -18,6 +18,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("std/io_error.rs", include_str!("io_error.rs")),
     ("std/io.rs", include_str!("io.rs")),
     ("std/io_new.rs", include_str!("io_new.rs")),
+    ("std/testing.rs", include_str!("testing.rs")),
     ("std/std_streams.rs", include_str!("std_streams.rs")),
     ("std/fs_path.rs", include_str!("fs_path.rs")),
     ("std/process_env.rs", include_str!("process_env.rs")),

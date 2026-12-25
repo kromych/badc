@@ -50,6 +50,7 @@ impl Sema {
         let mut call = call_expr(start, vec![argument]);
         call.span = span;
         let decl = FnDecl {
+            name_span: span,
             name: format!("start_{name}"),
             generics: Vec::new(),
             where_clause: Vec::new(),

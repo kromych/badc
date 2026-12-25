@@ -208,7 +208,7 @@ pub mod io {
     #[cfg(unix)]
     pub(crate) use crate::__io_error::{__cvt, __cvt_r, __errno};
     use crate::__std_streams::{self, Stream};
-    use crate::cell::RefCell;
+    use crate::cell::{Cell, RefCell};
     use crate::collections::VecDeque;
     use crate::fmt;
     use crate::fs::File;
@@ -217,7 +217,9 @@ pub mod io {
     use crate::ops::{Deref, DerefMut};
     use crate::panic::{RefUnwindSafe, UnwindSafe};
     use crate::result::Result as CoreResult;
-    use crate::sync::{Mutex, MutexGuard, OnceLock, PoisonError, ReentrantLock, ReentrantLockGuard};
+    use crate::sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, ReentrantLock, ReentrantLockGuard,
+    };
     use crate::vec;
 
     const BUFFER_SIZE: usize = 8 * 1024;
@@ -2430,12 +2432,66 @@ pub mod io {
     }
     locked_outputs! { StdoutLock<'_> StderrLock<'_> }
 
+    crate::thread_local! {
+        /// Where `print!` and `eprint!` of the thread write instead of the standard streams.
+        static CAPTURED: Cell<Option<Arc<Mutex<Vec<u8>>>>> = const { Cell::new(None) };
+    }
+
+    /// The functions that use `CAPTURED`: a program that never sets it does not contain them.
+    struct Capture {
+        write: fn(fmt::Arguments<'_>) -> bool,
+        share: fn() -> Box<dyn FnOnce() + Send>,
+    }
+    static CAPTURE: OnceLock<Capture> = OnceLock::new();
+
+    #[doc(hidden)]
+    #[unstable(feature = "internal_output_capture")]
+    pub fn set_output_capture(
+        sink: Option<Arc<Mutex<Vec<u8>>>>,
+    ) -> Option<Arc<Mutex<Vec<u8>>>> {
+        if sink.is_none() && CAPTURE.get().is_none() {
+            return None;
+        }
+        CAPTURE.get_or_init(|| Capture {
+            write: |args| {
+                // What the arguments print themselves goes to the standard streams.
+                let Ok(Some(sink)) = CAPTURED.try_with(Cell::take) else {
+                    return false;
+                };
+                let _ = sink.lock().unwrap_or_else(PoisonError::into_inner).write_fmt(args);
+                CAPTURED.set(Some(sink));
+                true
+            },
+            share: || {
+                let sink = CAPTURED.take();
+                CAPTURED.set(sink.clone());
+                Box::new(|| CAPTURED.set(sink))
+            },
+        });
+        CAPTURED.replace(sink)
+    }
+
+    /// Whether the output of the thread is captured. If so, it contains the text now.
+    pub(crate) fn __write_captured(args: fmt::Arguments<'_>) -> bool {
+        CAPTURE.get().is_some_and(|c| (c.write)(args))
+    }
+    /// What a new thread does so that its output goes where that of this one does.
+    pub(crate) fn __share_capture() -> Option<Box<dyn FnOnce() + Send>> {
+        CAPTURE.get().map(|c| (c.share)())
+    }
+
     pub fn _print(args: fmt::Arguments<'_>) {
+        if __write_captured(args) {
+            return;
+        }
         if let Err(e) = stdout().write_fmt(args) {
             panic!("failed printing to stdout: {e}");
         }
     }
     pub fn _eprint(args: fmt::Arguments<'_>) {
+        if __write_captured(args) {
+            return;
+        }
         if let Err(e) = stderr().write_fmt(args) {
             panic!("failed printing to stderr: {e}");
         }

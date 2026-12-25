@@ -1980,9 +1980,14 @@ pub mod rt {
 }
 
 pub mod any {
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct TypeId {
         pub __id: u64,
+    }
+    impl crate::fmt::Debug for TypeId {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            write!(f, "TypeId({:#034x})", self.__id)
+        }
     }
 
     impl TypeId {
@@ -1996,7 +2001,7 @@ pub mod any {
         fn type_id(&self) -> TypeId;
     }
 
-    impl<T> Any for T {
+    impl<T: 'static + ?Sized> Any for T {
         fn type_id(&self) -> TypeId {
             TypeId::of::<T>()
         }

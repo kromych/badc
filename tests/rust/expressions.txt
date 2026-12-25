@@ -366,3 +366,31 @@ have 7
 drop 7
 8 2 2
 drop 8
+== operands in named vector registers
+use std::arch::asm;
+
+#[cfg(target_arch = "aarch64")]
+fn both(a: f64, b: f64) -> (f64, f64, f64) {
+    let (sum, difference, copy): (f64, f64, f64);
+    unsafe {
+        asm!("fadd d9, d30, d3", in("v30") a, in("v3") b, lateout("v9") sum);
+        asm!("fsub d0, d0, d1", inout("v0") a => difference, in("v1") b);
+        asm!("fmov {c:d}, d0", c = out(vreg) copy, in("v0") b, out("v1") _);
+    }
+    (sum, difference, copy)
+}
+#[cfg(target_arch = "x86_64")]
+fn both(a: f64, b: f64) -> (f64, f64, f64) {
+    let (sum, difference, copy): (f64, f64, f64);
+    unsafe {
+        asm!("movapd xmm9, xmm14", "addsd xmm9, xmm3", in("xmm14") a, in("xmm3") b, out("xmm9") sum);
+        asm!("subsd xmm0, xmm1", inout("xmm0") a => difference, in("xmm1") b);
+        asm!("movapd {c}, xmm0", c = out(xmm_reg) copy, in("xmm0") b, out("xmm1") _);
+    }
+    (sum, difference, copy)
+}
+fn main() {
+    println!("{:?}", both(std::hint::black_box(1.5), std::hint::black_box(2.25)));
+}
+-- prints
+(3.75, -0.75, 2.25)

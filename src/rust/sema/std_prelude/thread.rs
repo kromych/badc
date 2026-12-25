@@ -276,12 +276,16 @@ pub mod thread {
             let thread = Thread::new(ThreadId::new(), self.name);
             let outcome = Arc::new(Outcome { scope, value: UnsafeCell::new(None), _of: PhantomData });
             let (theirs, handle) = (Arc::clone(&outcome), thread.clone());
+            let share_capture = crate::io::__share_capture();
             let main = move || {
                 __at_exit::expect();
                 if let Some(name) = handle.c_name() {
                     __native::set_name(name);
                 }
                 set_current(handle);
+                if let Some(share_capture) = share_capture {
+                    share_capture();
+                }
                 let value = panic::catch_unwind(AssertUnwindSafe(f));
                 unsafe { *theirs.value.get() = Some(value) };
                 drop(theirs);

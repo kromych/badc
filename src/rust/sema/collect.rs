@@ -510,16 +510,7 @@ impl Sema {
         if has_attr(attrs, "panic_handler") {
             return Some(Role::PanicHandler);
         }
-        let module = &self.modules[mod_id];
-        let is_test = is_test_attr(attrs) && !module.is_transparent_scope;
-        is_test.then(|| Role::Test {
-            name: match module.path_prefix.as_str() {
-                "" => f.name.clone(),
-                prefix => format!("{prefix}::{}", f.name),
-            },
-            should_panic: has_attr(attrs, "should_panic"),
-            ignored: has_attr(attrs, "ignore"),
-        })
+        self.test_case(mod_id, f, attrs).map(Role::Test)
     }
 
     pub(super) fn reserve_fn(

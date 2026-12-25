@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use super::super::constant::Queries;
 use super::super::generics::{GenericFnId, GenericTypeId, GenericTypeKind};
+use super::super::resolve::has_attr;
 use super::super::{Sema, TraitId};
 use super::body::{Body, BodyDecl, BodyTypes};
 use super::defs::*;
@@ -308,7 +309,10 @@ impl Sema {
             let items = 0..t.decl.items.len() as u32;
             all.extend(items.map(|k| (Def::Trait(id, k), t.mod_id)));
         }
-        all.retain(|&(def, _)| self.body_of(def).is_some());
+        // The body of a function that the compiler expands is one for the old type checker.
+        all.retain(|&(def, _)| {
+            self.body_of(def).is_some() && !has_attr(self.attrs_of(def), "rustc_intrinsic")
+        });
         all
     }
 }

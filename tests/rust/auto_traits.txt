@@ -73,7 +73,7 @@ fn main() { let (n, s) = (3usize, String::from("abc")); let f = || s.len() + n; 
 fn twice<F: Fn() -> usize + Copy>(f: F) -> usize { f() }
 fn main() { let s = String::from("abc"); println!("{}", twice(move || s.len())); }
 -- error
-2:63 the trait bound `String: Copy` is not satisfied in `{closure@/private/tmp/claude-501/s/036072799180/scratchpad/ce/t/gen.rs:2:63: 2:70}`
+2:63 the trait bound `String: Copy` is not satisfied
 == the message of a trait
 #[diagnostic::on_unimplemented(message = "`{Self}` has no shape for `{T}`", label = "x")]
 trait Shape<T> {} fn f<X: Shape<u8>>(_: X) {}

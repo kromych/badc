@@ -118,6 +118,8 @@ pub(crate) struct ExternFnSig {
     pub is_variadic: bool,
     pub link_lib: Option<String>,
     pub link_kind: Option<String>,
+    /// See `HirExternFn::is_system`.
+    pub is_system: bool,
 }
 
 /// What concerns a crate as a whole.
@@ -1243,6 +1245,7 @@ impl Sema {
                 is_variadic: e.is_variadic,
                 link_lib: e.link_lib,
                 link_kind: e.link_kind,
+                is_system: e.is_system,
             })
             .collect();
 
@@ -1743,7 +1746,10 @@ impl Sema {
         &mut self,
         block: Option<(&[HirStmt], Option<&HirExpr>)>,
     ) -> bool {
-        if self.discarded_pending_fns.is_empty() && self.pending_rpit_fns.is_empty() {
+        if self.discarded_pending_fns.is_empty()
+            && self.pending_rpit_fns.is_empty()
+            && self.constants.closures.is_empty()
+        {
             return false;
         }
         let reach = self.compute_sema_reachability(block, true, &[]);
@@ -1755,6 +1761,8 @@ impl Sema {
         for fid in to_resurrect {
             if let Some(pf) = self.discarded_pending_fns.remove(&fid) {
                 self.mono_worklist.push_back(pf);
+            } else if let Err(e) = self.lower_waiting_closures(fid) {
+                self.errors.push(e);
             }
         }
         for fid in rpit_to_check {
@@ -1856,7 +1864,9 @@ impl Sema {
                 hf.async_meta = None;
             }
         }
-        for (gid, g) in self.globals.iter_mut().enumerate() {
+        // A constant that is evaluated again can read data that only constants use.
+        let is_read = self.has_late_constants();
+        for (gid, g) in self.globals.iter_mut().enumerate().filter(|_| !is_read) {
             if !visited_globals.get(gid).copied().unwrap_or(false)
                 && let Some(init) = g.init_mut()
             {
@@ -2373,7 +2383,9 @@ impl Sema {
             let mut resurrected = Vec::new();
             let mut rpits = Vec::new();
             while let Some(fid) = r.fn_queue.pop_front() {
-                if self.discarded_pending_fns.contains_key(&fid) {
+                if self.discarded_pending_fns.contains_key(&fid)
+                    || self.constants.closures.contains_key(&fid)
+                {
                     resurrected.push(fid);
                 } else if self.pending_rpit_fns.contains_key(&fid) {
                     rpits.push(fid);

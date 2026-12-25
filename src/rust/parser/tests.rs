@@ -618,7 +618,7 @@ fn order_of_attributes_and_derives() {
     let text = "#[derive(Missing)] struct S;";
     check_errors(
         &[("main.rs", text)],
-        &["main.rs:1:1: unknown derive macro `Missing`"],
+        &["main.rs:1:10: cannot find derive macro `Missing` in this scope"],
     );
 }
 

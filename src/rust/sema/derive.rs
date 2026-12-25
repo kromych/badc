@@ -924,7 +924,12 @@ fn enum_repr_int_name(attrs: &[Attr]) -> &'static str {
     }
 }
 
+/// The discriminant of the enum behind the reference `scrutinee`.
 fn variant_disc_expr(scrutinee: &str, e: &EnumDecl, attrs: &[Attr]) -> Expr {
+    if crate::rust::next() {
+        let function = path_expr(&["core", "intrinsics", "discriminant_value"]);
+        return call_expr(function, vec![path_expr(&[scrutinee])]);
+    }
     let is_c_like = e
         .variants
         .iter()

@@ -89,9 +89,14 @@ impl<'a> AwaitFlattener<'a> {
     pub(super) fn flatten_stmt(&mut self, stmt: HirStmt, out: &mut Vec<HirStmt>) {
         match stmt {
             HirStmt::Let { pat, init, span } => {
+                let is_super = pat.any(&mut |p| {
+                    matches!(p.kind, HirPatKind::Binding { local, .. }
+                        if self.locals[local.0 as usize].is_super)
+                });
+                let first = out.len();
                 let new_init = init.map(|ie| {
                     let ie = *ie;
-                    let may_extend = let_init_may_extend_temps(self.types, &pat, &ie);
+                    let may_extend = is_super || let_init_may_extend_temps(self.types, &pat, &ie);
                     let mut stmt_hoist = Vec::new();
                     let hoist_out: &mut Vec<HirStmt> =
                         if may_extend { out } else { &mut stmt_hoist };
@@ -148,6 +153,14 @@ impl<'a> AwaitFlattener<'a> {
                         }
                     })
                 });
+                // What the value of a `super let` refers to lives as long as it.
+                for s in out[first..].iter().filter(|_| is_super) {
+                    if let HirStmt::Let { pat, .. } = s
+                        && let HirPatKind::Binding { local, .. } = pat.kind
+                    {
+                        self.locals[local.0 as usize].is_super = true;
+                    }
+                }
                 out.push(HirStmt::Let {
                     pat,
                     init: new_init,

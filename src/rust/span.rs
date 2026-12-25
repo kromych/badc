@@ -257,6 +257,29 @@ impl SourceMap {
         self.find(span.start).map_or(Origin::Own, |(_, s)| s.origin)
     }
 
+    /// The place of `part`, which starts at the byte `offset` of the value of the string literal
+    /// at `span`; `span` if an escape sequence comes before it.
+    pub fn in_literal(&self, span: Span, offset: usize, part: &str) -> Span {
+        let Some((_, source)) = self.find(span.start) else {
+            return span;
+        };
+        let at = (span.start - source.start) as usize;
+        let literal = source.text.get(at..).unwrap_or_default();
+        let is_open = |c: char| matches!(c, 'r' | '#');
+        let quote = literal.find(|c| !is_open(c)).unwrap_or(0);
+        let (start, end) = (quote + 1 + offset, quote + 1 + offset + part.len());
+        let before = literal.get(quote + 1..start).unwrap_or("\\");
+        let has_escape = quote == 0 && before.contains('\\');
+        if !literal[quote..].starts_with('"') || has_escape || literal.get(start..end) != Some(part)
+        {
+            return span;
+        }
+        Span {
+            start: span.start + start as u32,
+            end: span.start + end as u32,
+        }
+    }
+
     /// The place of the segment `index` of the path at `span`, or `span` if the path is not
     /// written there as a whole.
     // TODO: keep the places of segments in the syntax tree.

@@ -1,6 +1,5 @@
 //! The files of a crate: where `mod name;` and `include!` look for them.
 
-use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -10,7 +9,7 @@ use super::ParseEnv;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::lexer;
 use crate::rust::span::{Source, Span};
-use crate::rust::token::{Kw, Token, TokenKind};
+use crate::rust::token::Token;
 
 /// Where the files that a place in a source file names are. The place is in the file itself or
 /// in an inline module or a function body of it.
@@ -155,7 +154,6 @@ impl ParseEnv<'_> {
     /// The tokens of a file of the crate.
     pub(super) fn lex(&self, source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
         let tokens = lexer::lex(source)?;
-        note_path_roots(&tokens, &mut self.path_roots.borrow_mut());
         Ok(tokens)
     }
 
@@ -195,36 +193,6 @@ impl ParseEnv<'_> {
             let message = format!("cannot read `{path}`: {why}");
             RustError::new(Phase::Parse, span, message)
         })
-    }
-}
-
-/// Adds the names with which the paths in `tokens` begin: before `::`, after a leading `::`,
-/// and alone in `use` and `extern crate`.
-pub(super) fn note_path_roots(tokens: &[Token], roots: &mut BTreeSet<String>) {
-    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
-    let is_segment = |i: Option<usize>| match i.and_then(kind) {
-        Some(TokenKind::Ident(_) | TokenKind::Gt | TokenKind::Shr) => true,
-        Some(TokenKind::Kw(kw)) => kw.is_path_root(),
-        _ => false,
-    };
-    let mut in_use = false;
-    for (i, token) in tokens.iter().enumerate() {
-        match &token.kind {
-            TokenKind::Kw(Kw::Use) => in_use = true,
-            TokenKind::Semi => in_use = false,
-            TokenKind::Ident(name) => {
-                let before = i.checked_sub(1).and_then(kind);
-                let is_root = match before {
-                    Some(TokenKind::ColonColon) => !is_segment(i.checked_sub(2)),
-                    Some(TokenKind::Kw(Kw::Crate | Kw::Use)) => true,
-                    _ => in_use || kind(i + 1) == Some(&TokenKind::ColonColon),
-                };
-                if is_root && !roots.contains(name) {
-                    roots.insert(name.clone());
-                }
-            }
-            _ => {}
-        }
     }
 }
 

@@ -67,7 +67,7 @@ impl Checker<'_> {
 
     /// What messages call the item that the path of an expression should name.
     fn sought(&self, name: &str) -> &'static str {
-        match self.calls {
+        match self.call.is_some() {
             true if name.starts_with(char::is_uppercase) => {
                 "function, tuple struct or tuple variant"
             }

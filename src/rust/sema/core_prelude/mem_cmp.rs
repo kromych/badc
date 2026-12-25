@@ -16,6 +16,8 @@ pub mod marker {
     pub trait StructuralPartialEq {}
     /// The type of the discriminants of `Self`. The compiler implements it for every type.
     #[cfg(badc_next)]
+    pub use crate::ops::FnPtr;
+    #[cfg(badc_next)]
     pub trait DiscriminantKind {
         type Discriminant: crate::clone::Clone
             + Copy
@@ -859,7 +861,7 @@ pub mod mem {
             &mut self.value
         }
         pub const unsafe fn assume_init_read(&self) -> T {
-            unsafe { *(&self.value as *const T) }
+            unsafe { crate::ptr::read(&self.value as *const T) }
         }
         pub const unsafe fn assume_init_drop(&mut self) {
             unsafe {
@@ -912,9 +914,8 @@ pub mod mem {
     }
 }
 
+#[cfg(not(badc_next))]
 pub mod ptr {
-    #[cfg(badc_next)]
-    pub use crate::mem::Alignment;
     use crate::option::Option;
 
     pub const fn null<T>() -> *const T {
@@ -1043,8 +1044,8 @@ pub mod ptr {
             return;
         }
         unsafe {
-            let tmp = crate::mem::ManuallyDrop::new(*x);
-            crate::ptr::write::<T>(x, *y);
+            let tmp = crate::mem::ManuallyDrop::new(crate::ptr::read(x));
+            crate::ptr::write::<T>(x, crate::ptr::read(y));
             crate::ptr::write::<T>(y, crate::mem::ManuallyDrop::into_inner(tmp));
         }
     }
@@ -1351,6 +1352,10 @@ pub mod cell {
         pub const fn into_inner(self) -> T {
             self.value
         }
+        #[inline]
+        pub const unsafe fn replace(&self, value: T) -> T {
+            unsafe { crate::ptr::replace(self.get(), value) }
+        }
     }
 
     impl<T: ?Sized> UnsafeCell<T> {
@@ -1361,6 +1366,18 @@ pub mod cell {
         #[inline]
         pub const fn raw_get(this: *const UnsafeCell<T>) -> *mut T {
             this as *mut T
+        }
+        #[inline]
+        pub const fn from_mut(value: &mut T) -> &mut UnsafeCell<T> {
+            unsafe { &mut *(value as *mut T as *mut UnsafeCell<T>) }
+        }
+        #[inline]
+        pub const unsafe fn as_ref_unchecked(&self) -> &T {
+            unsafe { &*self.get() }
+        }
+        #[inline]
+        pub const unsafe fn as_mut_unchecked(&self) -> &mut T {
+            unsafe { &mut *self.get() }
         }
         #[inline]
         pub const fn get_mut(&mut self) -> &mut T {

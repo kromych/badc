@@ -291,8 +291,8 @@ impl Lowerer<'_> {
     ) -> Res<HirExpr> {
         let mutable = match adjust.autoref {
             Autoref::Ref(m) => m,
-            // A mutable reference behind other pointers is borrowed from them.
-            _ => adjust.derefs > 0 && self.is_mut_ref(e, adjust.derefs)?,
+            // A mutable reference is reborrowed, which takes mutable access to its place.
+            _ => self.is_mut_ref(e, adjust.derefs)?,
         };
         let p = self.derefs(e, adjust.derefs, mutable)?;
         let p = self.reached(p)?;

@@ -1,0 +1,241 @@
+== a value is used after it moved
+fn take(_: String) {}
+fn main() { let s = String::from("a"); take(s); println!("{s}"); }
+-- error
+2:60 borrow of moved value: `s`
+== a value moves in a loop
+fn take(_: String) {}
+fn main() { let s = String::from("a"); for _ in 0..2 { take(s); } }
+-- error
+2:61 use of moved value: `s`
+== a value moves in one branch
+fn main() { let s = String::from("a"); if s.len() > 3 { drop(s); } println!("{}", s.len()); }
+-- error
+1:83 borrow of moved value: `s`
+== a value moves in a branch that does not return
+fn main() { let s = String::from("a"); if s.len() > 3 { drop(s); return; } println!("{}", s.len()); }
+-- prints
+1
+== a variable gets a new value after the move
+fn main() { let mut s = String::from("a"); for i in 0..3 { drop(s); s = format!("b{i}"); } println!("{s}"); }
+-- prints
+b2
+== a field moves
+struct P { a: String, b: String } fn main() { let p = P { a: "a".into(), b: "b".into() }; drop(p.a); println!("{}", p.b); let q = p; }
+-- error
+1:131 use of partially moved value: `p`
+== the other fields after a field moved
+struct P { a: String, b: (String, u8) } fn main() { let mut p = P { a: "a".into(), b: ("b".into(), 1) }; drop(p.a); println!("{}", p.b.0); p.a = "c".into(); drop(p.b.0); println!("{} {}", p.a, p.b.1); p.b.0 = "d".into(); let q = p; println!("{}{}", q.a, q.b.0); }
+-- prints
+b
+c 1
+cd
+== a match moves a part of a value
+fn main() { let o = Some(String::from("a")); match o { Some(s) => drop(s), None => {} } println!("{:?}", o); }
+-- error
+1:106 borrow of partially moved value: `o`
+== a pattern moves two parts of a variant
+enum E { A(String, String), B } fn main() { let e = E::A("a".into(), "b".into()); match e { E::A(x, y) => println!("{x}{y}"), E::B => {} } let (a, b) = (String::from("c"), String::from("d")); let t = (a, b); let (c, d) = t; println!("{c}{d}"); }
+-- prints
+ab
+cd
+== a guard sees a value before it moves
+fn main() { let o = Some(String::from("ab")); let n = match o { Some(s) if s.len() > 5 => s, Some(s) if s.len() == 2 => s + "!", _ => String::new() }; println!("{n}"); }
+-- prints
+ab!
+== elements move out of an array by a pattern
+fn main() { let a = [String::from("a"), String::from("b"), String::from("c")]; let [x, .., z] = a; println!("{x}{z}"); let b = [String::from("d"), String::from("e")]; let [p, q] = b; println!("{p}{q}"); }
+-- prints
+ac
+de
+== a variable without a value
+fn main() { let x: i32; println!("{x}"); }
+-- error
+1:36 used binding `x` isn't initialized
+== a variable that only one branch gives a value
+fn main() { let x: i32; if std::env::args().count() > 5 { x = 1; } println!("{x}"); }
+-- error
+1:79 used binding `x` is possibly-uninitialized
+== variables that every branch gives a value
+fn main() { let n = std::env::args().count(); let x; let y; if n > 5 { x = 1; y = 2; } else { y = 3; x = 4; } let z; loop { if n > 0 { z = x + y; break; } } let w: u8; match n { 0 => return, _ => w = 9 } println!("{x} {y} {z} {w}"); }
+-- prints
+4 3 7 9
+== an immutable variable is assigned twice
+fn main() { let x = 1; println!("{x}"); x = 2; println!("{x}"); }
+-- error
+1:41 cannot assign twice to immutable variable `x`
+== an immutable variable is assigned in a loop
+fn main() { let x; for i in 0..3 { x = i; println!("{x}"); } }
+-- error
+1:36 cannot assign twice to immutable variable `x`
+== a field of an immutable variable is assigned
+struct P { a: u8 } fn main() { let p = P { a: 1 }; p.a = 2; println!("{}", p.a); }
+-- error
+1:52 cannot assign to `p.a`, as `p` is not declared as mutable
+== an immutable variable is borrowed mutably
+fn main() { let v = vec![1]; v.push(2); println!("{v:?}"); }
+-- error
+1:30 cannot borrow `v` as mutable, as it is not declared as mutable
+== a write through a shared reference
+fn f(x: &u8) { *x = 1; } fn main() { let n = 1; f(&n); }
+-- error
+1:16 cannot assign to `*x`, which is behind a `&` reference
+== a mutable borrow behind a shared reference
+struct P { v: Vec<u8> } fn f(p: &P) { p.v.push(1); } fn main() { f(&P { v: vec![] }); }
+-- error
+1:39 cannot borrow `p.v` as mutable, as it is behind a `&` reference
+== a variable with a mutable reference needs no mut
+fn f(v: &mut Vec<u8>) { v.push(1); let w = v; w.push(2); let b = Box::new(1); let r = &mut 5; *r += *b; println!("{w:?} {r}"); } fn main() { f(&mut vec![]); }
+-- prints
+[1, 2] 6
+== a value moves out of a reference
+fn f(x: &Option<String>) -> String { match *x { Some(s) => s, None => String::new() } } fn main() { f(&None); }
+-- error
+1:44 cannot move out of `x` as enum variant `Some` which is behind a shared reference
+== a value moves out of a vector
+fn main() { let v = vec![String::from("a")]; let s = v[0]; println!("{s}"); }
+-- error
+1:54 cannot move out of index of `Vec<String>`
+== a value moves out of a slice
+fn f(v: &[String]) -> String { v[0] } fn main() { f(&[String::new()]); }
+-- error
+1:32 cannot move out of type `[String]`, a non-copy slice
+== a value moves out of a shared pointer
+use std::rc::Rc; fn main() { let r = Rc::new(String::from("a")); let s = *r; println!("{s}"); }
+-- error
+1:74 cannot move out of an `Rc`
+== a value moves out of a box
+fn main() { let b = Box::new((String::from("a"), String::from("b"))); let s = b.0; println!("{s} {}", b.1); let c = Box::new(String::from("c")); let t = *c; println!("{t}"); }
+-- prints
+a b
+c
+== a field moves out of a type with a destructor
+struct D { s: String } impl Drop for D { fn drop(&mut self) {} } fn main() { let d = D { s: "a".into() }; let s = d.s; println!("{s}"); }
+-- error
+1:115 cannot move out of type `D`, which implements the `Drop` trait
+== a static is not moved or assigned
+static S: String = String::new(); fn main() { let s = S; println!("{s}"); }
+-- error
+1:55 cannot move out of static item `S`
+== a closure takes a value
+fn main() { let s = String::from("a"); let f = move || s.len(); println!("{} {}", f(), s); }
+-- error
+1:88 borrow of moved value: `s`
+== a closure uses a moved value
+fn main() { let s = String::from("a"); drop(s); let f = || s.len(); println!("{}", f()); }
+-- error
+1:57 borrow of moved value: `s`
+== a closure drops its capture twice
+fn main() { let s = String::from("a"); let f = || { drop(s); drop(s); }; f(); }
+-- error
+1:67 use of moved value: `s`
+== a closure that can be called again does not give its capture away
+fn call(mut f: impl FnMut()) { f(); } fn main() { let s = String::from("a"); call(|| drop(s)); }
+-- error
+1:91 cannot move out of `s`, a captured variable in an `FnMut` closure
+== a closure changes an immutable variable
+fn main() { let n = 1; let mut f = || n += 1; f(); }
+-- error
+1:39 cannot assign to `n`, as it is not declared as mutable
+== a closure that changes a variable has to be mutable
+fn main() { let mut n = 1; let f = || n += 1; f(); println!("{n}"); }
+-- error
+1:47 cannot borrow `f` as mutable, as it is not declared as mutable
+== a function once called is gone
+fn main() { let s = String::from("a"); let f = move || s; println!("{}", f()); println!("{}", f()); }
+-- error
+1:95 use of moved value: `f`
+== a method takes its receiver
+struct S(String); impl S { fn done(self) -> usize { self.0.len() } } fn main() { let s = S("a".into()); println!("{}", s.done()); println!("{}", s.done()); }
+-- error
+1:146 use of moved value: `s`
+== the wildcard does not use a value
+fn main() { let s = String::from("a"); let _ = s; println!("{s}"); drop(s); let _ = s; let t: u8; let _ = t; match 1 { _ => println!("end") } }
+-- prints
+a
+end
+== a match on a moved value
+fn main() { let s = String::from("a"); drop(s); match s { _ => println!("end") } }
+-- prints
+end
+== a value after a diverging call
+fn stop() -> ! { std::process::exit(0) } fn main() { let s = String::from("a"); drop(s); if s_is_gone() { println!("end"); stop(); } let x: u8; if true { println!("no"); stop(); } } fn s_is_gone() -> bool { true }
+-- prints
+end
+== a part of a variable without a value is assigned
+struct P { a: u8, b: u8 } fn main() { let mut p: P; p.a = 1; p.b = 2; println!("{}", p.a + p.b); }
+-- error
+1:53 partially assigned binding `p` isn't fully initialized
+== a reference moves and is reborrowed
+fn add(v: &mut Vec<u8>) { v.push(1); } fn main() { let mut w = vec![]; let r = &mut w; add(r); add(r); let q = r; add(q); println!("{q:?}"); let s = q; println!("{s:?}"); println!("{q:?}"); }
+-- error
+1:183 borrow of moved value: `q`
+== the operands of an assignment
+fn main() { let mut a = [String::from("a"), String::from("b")]; let s = String::from("c"); let i = 1; a[i] = s; let t = (a, i); println!("{:?}", t.0); println!("{:?}", a); }
+-- error
+1:169 borrow of moved value: `a`
+== a short circuit skips a move
+fn yes(_: String) -> bool { true } fn main() { let s = String::from("a"); let n = std::env::args().count(); if n > 5 && yes(s) { return; } println!("{s}"); }
+-- error
+1:151 borrow of moved value: `s`
+== a try leaves before a value is there
+fn f(o: Option<u8>) -> Option<u8> { let x; let y: Option<u8> = try_it(o, &mut 1); x = y?; Some(x) } fn try_it(o: Option<u8>, _: &mut u8) -> Option<u8> { o } fn main() { println!("{:?} {:?}", f(Some(1)), f(None)); }
+-- prints
+Some(1) None
+== the wildcard of an assignment does not use a value
+fn main() { let s = String::from("a"); let t = (String::from("b"), String::from("c")); let mut x; _ = s; (x, _) = t; println!("{s} {x} {}", t.1); [_, x, ..] = [String::from("d"), String::from("e"), String::from("f")]; println!("{x}"); }
+-- prints
+a b c
+e
+== a part moves out of a box, which is filled again
+enum T { P(String), Q } struct G { elem: Box<T> }
+fn f(mut g: G, b: bool) -> T { if b { if let T::P(mut s) = *g.elem { let a = &mut s; if a.is_empty() { a.push('x'); return T::P(s); } else { *g.elem = T::P(s); } } } *g.elem }
+fn main() { println!("{}", match f(G { elem: Box::new(T::P("ab".into())) }, true) { T::P(s) => s, T::Q => String::new() }); }
+-- prints
+ab
+== a box that moved is not filled
+fn main() { let mut b = Box::new(String::from("a")); drop(b); *b = String::from("c"); }
+-- error
+1:63 use of moved value: `b`
+== a value that a destructuring assignment moves
+fn main() { let t = (String::from("b"), 1); let (x, y); (x, y) = t; println!("{x} {y} {}", t.0); }
+-- error
+1:92 borrow of moved value: `t.0`
+== a loop that takes a list apart
+struct N { v: u8, next: Option<Box<N>> }
+fn main() { let mut n = N { v: 1, next: Some(Box::new(N { v: 2, next: None })) }; let mut sum = 0; loop { sum += n.v; match n.next { Some(m) => n = *m, None => break } } println!("{sum}"); }
+-- prints
+3
+== a closure in a loop takes a value again
+fn main() { let s = String::from("a"); for _ in 0..2 { let f = move || s.len(); println!("{}", f()); } }
+-- error
+1:64 use of moved value: `s`
+== an async block takes values
+fn main() { let (a, b) = (String::from("a"), String::from("b")); let f = async { println!("{a}"); drop(b); }; drop(f); println!("{a}"); println!("{b}"); }
+-- error
+1:148 borrow of moved value: `b`
+== a mutable parameter
+fn f(mut a: String, b: String) -> String { a.push('x'); b.push('y'); a + &b } fn main() { println!("{}", f("a".into(), "b".into())); }
+-- error
+1:57 cannot borrow `b` as mutable, as it is not declared as mutable
+== a constant and a temporary are written to
+struct S { n: u8 } fn make() -> S { S { n: 1 } } const C: S = S { n: 2 }; fn main() { make().n = 3; let r = &mut make(); r.n += 1; println!("{} {}", r.n, C.n); *(&mut 5) = 6; }
+-- prints
+2 2
+== a union field
+union U { a: u32, b: f32 } fn main() { let mut u = U { a: 1 }; u.b = 1.0; println!("{:#x}", unsafe { u.a }); let v = U { a: 2 }; v.a = 3; }
+-- error
+1:130 cannot assign to `v.a`, as `v` is not declared as mutable
+== a closure without captures is copied
+fn main() { let f = |x: u8| x + 1; let n = 5; let g = move |x: u8| x + n; let v: Vec<u8> = [1, 2].into_iter().map(f).map(g).map(f).map(g).collect(); println!("{v:?}"); let s = String::new(); let h = |x: u8| x + s.len() as u8; let k = h; println!("{}", h(1) + k(2)); }
+-- prints
+[13, 14]
+3
+== a closure that owns a value moves
+fn main() { let s = String::from("a"); let f = move |x: usize| x + s.len(); let g = f; println!("{} {}", g(1), f(2)); }
+-- error
+1:112 borrow of moved value: `f`
+== a cast does not take a mutable reference
+fn main() { let mut n = 1; let r = &mut n; let p = r as *mut i32; let q = r as *const _; assert_eq!(p.cast_const(), q); *r += 1; println!("{r}"); }
+-- prints
+2

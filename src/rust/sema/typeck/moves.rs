@@ -1,0 +1,686 @@
+//! Checks that a body uses a variable only while it has a value, moves only what it owns, and
+//! writes only where it may.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use hashbrown::HashMap;
+
+use super::body::*;
+use super::capture::{Mode, call_access, captures_of, has_destructor, taken};
+use super::flow::{Access, Event, Flow, Overloaded, Place, Root, Step};
+use super::select::Cx;
+use super::ty::*;
+use crate::rust::ast::FnKind;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::names;
+use crate::rust::span::Span;
+
+/// A variable or a part of one that moves on its own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Path(u32);
+
+struct PathInfo {
+    place: Place,
+    parts: Vec<Path>,
+}
+
+/// What is known at a point, for each path.
+#[derive(Clone, PartialEq, Eq)]
+struct State {
+    /// The value may have moved.
+    moved: Bits,
+    /// It may not have a value yet.
+    unset: Bits,
+    /// It may have a value.
+    set: Bits,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Bits(Vec<u64>);
+
+impl Bits {
+    fn new(len: usize) -> Self {
+        Self(alloc::vec![0; len.div_ceil(64)])
+    }
+
+    fn has(&self, p: Path) -> bool {
+        self.0[p.0 as usize / 64] >> (p.0 % 64) & 1 != 0
+    }
+
+    fn put(&mut self, p: Path, value: bool) {
+        let (word, bit) = (&mut self.0[p.0 as usize / 64], 1 << (p.0 % 64));
+        match value {
+            true => *word |= bit,
+            false => *word &= !bit,
+        }
+    }
+
+    /// Adds the bits of `other`. The result is whether there were new ones.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            changed |= *b & !*a != 0;
+            *a |= b;
+        }
+        changed
+    }
+}
+
+impl State {
+    fn join(&mut self, other: &Self) -> bool {
+        let moved = self.moved.join(&other.moved);
+        let unset = self.unset.join(&other.unset);
+        self.set.join(&other.set) || moved || unset
+    }
+}
+
+struct Check<'u, 'a> {
+    cx: &'u mut Cx<'a>,
+    out: &'u BodyTypes,
+    flow: &'u Flow,
+    paths: Vec<PathInfo>,
+    by_place: HashMap<(LocalId, Vec<Step>), Path>,
+    errors: Vec<RustError>,
+}
+
+/// The errors of the body, in the order of their places.
+pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustError> {
+    let mut c = Check {
+        cx,
+        out,
+        flow,
+        paths: Vec::new(),
+        by_place: HashMap::new(),
+        errors: Vec::new(),
+    };
+    let uses: Vec<Vec<(Place, Access)>> = flow.nodes.iter().map(|n| c.uses(&n.event)).collect();
+    for (place, access) in uses.iter().flatten() {
+        if matches!(access, Access::Move | Access::Assign | Access::Init) {
+            c.path_of(place);
+        }
+    }
+    for node in &flow.nodes {
+        if let Event::Declare(id) = node.event {
+            c.path_of(&Place::new(Root::Local(id), out.locals[id.0 as usize].ty));
+        }
+    }
+    let states = c.states(&uses);
+    for (i, state) in states.iter().enumerate() {
+        // Nothing leads to a point without a state.
+        if let Some(state) = state {
+            let mut state = state.clone();
+            for (place, access) in &uses[i] {
+                c.check(place, *access, i as u32, &state);
+                c.apply(place, *access, &mut state);
+            }
+        }
+    }
+    c.errors.sort_by_key(|e| e.span);
+    c.errors
+}
+
+impl Check<'_, '_> {
+    /// The uses that an event makes.
+    fn uses(&mut self, event: &Event) -> Vec<(Place, Access)> {
+        match event {
+            Event::Use(place, access) => {
+                alloc::vec![(place.clone(), taken(self.cx, *access, place.ty()))]
+            }
+            Event::Call(_, place) => {
+                alloc::vec![(place.clone(), call_access(self.cx, place.ty()))]
+            }
+            Event::Capture(id) => {
+                let captures = captures_of(self.cx, *id);
+                let mut out = Vec::with_capacity(captures.len());
+                for c in captures.iter() {
+                    let access = match c.mode {
+                        Mode::Ref => Access::Borrow,
+                        Mode::Mut => Access::BorrowMut,
+                        Mode::Value => taken(self.cx, Access::Take, c.place.ty()),
+                    };
+                    out.push((c.place.used(), access));
+                }
+                out
+            }
+            Event::None | Event::Declare(_) => Vec::new(),
+        }
+    }
+
+    /// The steps of `place` that lead to a part of the variable itself. The rest are behind
+    /// a reference, or at a position that is not known.
+    fn own_steps(&self, place: &Place) -> usize {
+        let is_own = |i: usize| match place.steps[i].0 {
+            Step::Deref => matches!(self.cx.kind(place.before(i)), TyKind::Adt(..)),
+            Step::Field(_) | Step::Variant(_) | Step::Element(_) => true,
+            Step::Overlap(_) | Step::Index => false,
+        };
+        let count = place.steps.len();
+        (0..count).find(|&i| !is_own(i)).unwrap_or(count)
+    }
+
+    /// The path of the part of a variable that `place` is, or is in.
+    fn path_of(&mut self, place: &Place) -> Option<Path> {
+        let Root::Local(id) = place.root else {
+            return None;
+        };
+        let count = self.own_steps(place);
+        let mut parent = None;
+        for n in 0..=count {
+            let steps: Vec<Step> = place.steps[..n].iter().map(|s| s.0).collect();
+            let known = self.by_place.get(&(id, steps.clone())).copied();
+            parent = Some(known.unwrap_or_else(|| {
+                let path = Path(self.paths.len() as u32);
+                let mut part = place.clone();
+                part.steps.truncate(n);
+                self.paths.push(PathInfo {
+                    place: part,
+                    parts: Vec::new(),
+                });
+                if let Some(Path(p)) = parent {
+                    self.paths[p as usize].parts.push(path);
+                }
+                self.by_place.insert((id, steps), path);
+                path
+            }));
+        }
+        parent
+    }
+
+    /// The longest path that `place` is in, and whether it is the place itself.
+    fn find(&self, place: &Place) -> Option<(Path, bool)> {
+        let Root::Local(id) = place.root else {
+            return None;
+        };
+        let steps: Vec<Step> = place.steps.iter().map(|s| s.0).collect();
+        (0..=self.own_steps(place)).rev().find_map(|n| {
+            let path = self.by_place.get(&(id, steps[..n].to_vec()))?;
+            Some((*path, n == steps.len()))
+        })
+    }
+
+    fn with_parts(&self, path: Path, f: &mut dyn FnMut(Path)) {
+        f(path);
+        for &p in &self.paths[path.0 as usize].parts {
+            self.with_parts(p, f);
+        }
+    }
+
+    /// The state before each point that control reaches.
+    fn states(&self, uses: &[Vec<(Place, Access)>]) -> Vec<Option<State>> {
+        let count = self.flow.nodes.len();
+        let mut next: Vec<Vec<u32>> = alloc::vec![Vec::new(); count];
+        for (from, to) in &self.flow.edges {
+            next[from.0 as usize].push(to.0);
+        }
+        let mut states: Vec<Option<State>> = alloc::vec![None; count];
+        let empty = Bits::new(self.paths.len());
+        let mut set = empty.clone();
+        // A closure starts with the variables around it, which have values.
+        (0..self.paths.len()).for_each(|i| set.put(Path(i as u32), true));
+        for region in &self.flow.regions {
+            states[region.points.start as usize] = Some(State {
+                moved: empty.clone(),
+                unset: empty.clone(),
+                set: set.clone(),
+            });
+        }
+        states[0] = Some(State {
+            moved: empty.clone(),
+            unset: empty.clone(),
+            set: empty,
+        });
+        let mut open: Vec<u32> = (0..count as u32).rev().collect();
+        let mut waits = alloc::vec![true; count];
+        while let Some(i) = open.pop() {
+            waits[i as usize] = false;
+            let Some(mut state) = states[i as usize].clone() else {
+                continue;
+            };
+            if let Event::Declare(id) = self.flow.nodes[i as usize].event
+                && let Some(&path) = self.by_place.get(&(id, Vec::new()))
+            {
+                self.with_parts(path, &mut |p| {
+                    state.moved.put(p, false);
+                    state.unset.put(p, true);
+                    state.set.put(p, false);
+                });
+            }
+            for (place, access) in &uses[i as usize] {
+                self.apply(place, *access, &mut state);
+            }
+            for &n in &next[i as usize] {
+                let changed = match &mut states[n as usize] {
+                    Some(known) => known.join(&state),
+                    none => {
+                        *none = Some(state.clone());
+                        true
+                    }
+                };
+                if changed && !core::mem::replace(&mut waits[n as usize], true) {
+                    open.push(n);
+                }
+            }
+        }
+        states
+    }
+
+    /// What a use changes.
+    fn apply(&self, place: &Place, access: Access, state: &mut State) {
+        let (Some((path, true)), Access::Move | Access::Assign | Access::Init) =
+            (self.find(place), access)
+        else {
+            return;
+        };
+        let is_move = access == Access::Move;
+        self.with_parts(path, &mut |p| {
+            state.moved.put(p, is_move);
+            if !is_move {
+                state.unset.put(p, false);
+                state.set.put(p, true);
+            }
+        });
+    }
+
+    fn error(&mut self, span: Span, message: String) {
+        let is_new = |e: &RustError| e.span != span;
+        if self.errors.iter().all(is_new) {
+            self.errors.push(RustError::new(Phase::Sema, span, message));
+        }
+    }
+
+    fn check(&mut self, place: &Place, access: Access, at: u32, state: &State) {
+        let span = self.flow.nodes[at as usize].span;
+        // What an inner closure does is checked in its body.
+        let is_capture = matches!(self.flow.nodes[at as usize].event, Event::Capture(_));
+        match access {
+            Access::Init => {}
+            Access::Assign => {
+                if place.steps.is_empty() && matches!(place.root, Root::Local(_)) {
+                    self.check_assigned(place, span, at, state);
+                } else {
+                    self.check_base(place, span, state);
+                    self.check_mutable(place, true, span, at);
+                }
+            }
+            _ => {
+                if self.check_value(place, access, span, state) {
+                    return;
+                }
+                match access {
+                    Access::BorrowMut if !is_capture => {
+                        self.check_mutable(place, false, span, at);
+                    }
+                    Access::Move if !is_capture => self.check_move(place, span, at),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Checks that `place` and its parts have values. The result is whether there is an error.
+    fn check_value(&mut self, place: &Place, access: Access, span: Span, state: &State) -> bool {
+        let Some((path, is_whole)) = self.find(place) else {
+            return false;
+        };
+        let mut found = None;
+        if state.moved.has(path) || state.unset.has(path) {
+            found = Some(path);
+        } else if is_whole {
+            self.with_parts(path, &mut |p| {
+                if state.moved.has(p) || state.unset.has(p) {
+                    found.get_or_insert(p);
+                }
+            });
+        }
+        let Some(found) = found else {
+            return false;
+        };
+        let name = self.name_of(path);
+        let message = if state.moved.has(found) {
+            let action = match access {
+                Access::Borrow | Access::BorrowMut => "borrow",
+                _ => "use",
+            };
+            let is_box = |p: Path| {
+                let place = &self.paths[p.0 as usize].place;
+                matches!(place.steps[..], [(Step::Deref, _)])
+            };
+            let partially = match found != path && !is_box(found) {
+                true => "partially ",
+                false => "",
+            };
+            format!("{action} of {partially}moved value: `{name}`")
+        } else if state.set.has(found) {
+            format!("used binding `{name}` is possibly-uninitialized")
+        } else {
+            format!("used binding `{name}` isn't initialized")
+        };
+        self.error(span, message);
+        true
+    }
+
+    /// A variable without `mut` gets one value.
+    fn check_assigned(&mut self, place: &Place, span: Span, at: u32, state: &State) {
+        let Root::Local(id) = place.root else {
+            return;
+        };
+        let local = &self.out.locals[id.0 as usize];
+        if local.is_mut {
+            return self.check_mutable(place, true, span, at);
+        }
+        let name = names::written(&local.name);
+        if self.owner_of(id, at) {
+            let is_set = self.find(place).is_some_and(|(p, _)| state.set.has(p));
+            if is_set {
+                let message = format!("cannot assign twice to immutable variable `{name}`");
+                self.error(span, message);
+            }
+            return;
+        }
+        let message = format!("cannot assign to `{name}`, as it is not declared as mutable");
+        self.error(span, message);
+    }
+
+    /// Checks that what the assigned place is a part of has a value.
+    fn check_base(&mut self, place: &Place, span: Span, state: &State) {
+        for i in (0..place.steps.len()).rev() {
+            let mut base = place.clone();
+            base.steps.truncate(i);
+            let needs_value = match place.steps[i].0 {
+                Step::Deref | Step::Index => true,
+                Step::Field(_) => has_destructor(self.cx, base.ty()),
+                Step::Overlap(_) | Step::Variant(_) | Step::Element(_) => false,
+            };
+            if needs_value {
+                // The parts of it can have moved.
+                let has_value = self
+                    .find(&base)
+                    .is_none_or(|(path, _)| !state.moved.has(path) && !state.unset.has(path));
+                if !has_value {
+                    self.check_value(&base, Access::Read, span, state);
+                }
+                return;
+            }
+            let Some((path, _)) = self.find(&base) else {
+                continue;
+            };
+            let name = self.name_of(path);
+            if state.moved.has(path) {
+                return self.error(span, format!("assign to part of moved value: `{name}`"));
+            }
+            if state.unset.has(path) {
+                let what = match state.set.has(path) {
+                    true => "is possibly-uninitialized",
+                    false => "isn't fully initialized",
+                };
+                let message = format!("partially assigned binding `{name}` {what}");
+                return self.error(span, message);
+            }
+        }
+    }
+
+    /// The closure whose body has the point `at`, the innermost one.
+    fn region(&self, at: u32) -> Option<u32> {
+        let mut regions = self.flow.regions.iter();
+        regions.find(|r| r.points.contains(&at)).map(|r| r.id)
+    }
+
+    /// Whether the variable belongs to the innermost body with the point `at`, and not to one
+    /// around it.
+    fn owner_of(&self, id: LocalId, at: u32) -> bool {
+        let region = self.region(at);
+        region.is_none_or(|r| self.out.closures[&r].locals.contains(&id.0))
+    }
+
+    /// Checks that `place` can be written, or borrowed mutably.
+    fn check_mutable(&mut self, place: &Place, is_write: bool, span: Span, at: u32) {
+        let action = |what: &str, why: &str| match is_write {
+            true => format!("cannot assign to {what}{why}"),
+            false => format!("cannot borrow {what} as mutable{why}"),
+        };
+        let name = self.describe(place);
+        for i in (0..place.steps.len()).rev() {
+            if place.steps[i].0 != Step::Deref {
+                continue;
+            }
+            let pointer = match self.cx.kind(place.before(i)) {
+                TyKind::Ref(true, _) => {
+                    // The reference itself must not be behind a shared one.
+                    continue;
+                }
+                TyKind::Ptr(true, _) => return,
+                TyKind::Ref(false, _) => match (i, place.root) {
+                    (0, Root::Returned(by)) => self.describe_result(by, true),
+                    _ => String::from("a `&` reference"),
+                },
+                TyKind::Ptr(false, _) => String::from("a `*const` pointer"),
+                _ => continue,
+            };
+            let message = match (&name, is_write) {
+                (Some(n), true) => {
+                    action(&format!("`{n}`"), &format!(", which is behind {pointer}"))
+                }
+                (Some(n), false) => {
+                    action(&format!("`{n}`"), &format!(", as it is behind {pointer}"))
+                }
+                (None, _) => action(&format!("data in {pointer}"), ""),
+            };
+            return self.error(span, message);
+        }
+        let name = name.unwrap_or_default();
+        let is_part = !place.steps.is_empty();
+        match place.root {
+            Root::Local(id) => {
+                let through_ref = |i: usize| {
+                    place.steps[i].0 == Step::Deref
+                        && matches!(self.cx.kind(place.before(i)), TyKind::Ref(true, _))
+                };
+                let is_reached = (0..place.steps.len()).any(through_ref);
+                let local = &self.out.locals[id.0 as usize];
+                if !local.is_mut && !is_reached {
+                    let of = names::written(&local.name);
+                    let why = match is_part {
+                        true => format!(", as `{of}` is not declared as mutable"),
+                        false => String::from(", as it is not declared as mutable"),
+                    };
+                    return self.error(span, action(&format!("`{name}`"), &why));
+                }
+                if !self.owner_of(id, at) && self.kind_at(at) == Some(FnKind::Fn) {
+                    let why = match is_part {
+                        true => ", as `Fn` closures cannot mutate their captured variables",
+                        false => ", as it is a captured variable in a `Fn` closure",
+                    };
+                    self.error(span, action(&format!("`{name}`"), why));
+                }
+            }
+            Root::Static(id) if !self.cx.sema.globals[id.0 as usize].is_mut => {
+                let message = match is_part {
+                    false => action(&format!("immutable static item `{name}`"), ""),
+                    true => {
+                        let of = Place::new(place.root, place.of);
+                        let of = self.describe(&of).unwrap_or_default();
+                        let why = format!(", as `{of}` is an immutable static item");
+                        action(&format!("`{name}`"), &why)
+                    }
+                };
+                self.error(span, message);
+            }
+            _ => {}
+        }
+    }
+
+    /// The function trait that the context demands of the closure around the point `at`.
+    fn kind_at(&self, at: u32) -> Option<FnKind> {
+        self.out.closures.get(&self.region(at)?)?.kind
+    }
+
+    /// Checks that the body owns the value in `place`, which moves.
+    fn check_move(&mut self, place: &Place, span: Span, at: u32) {
+        for i in 0..place.steps.len() {
+            let before = place.before(i);
+            let message = match (place.steps[i].0, self.cx.kind(before)) {
+                (Step::Deref, TyKind::Ref(..) | TyKind::Ptr(..)) => {
+                    // What fields of the target are there does not matter for an array in it.
+                    let target = place.steps[i].1;
+                    if let TyKind::Slice(_) | TyKind::Array(..) = self.cx.kind(target)
+                        && place.steps.len() > i + 1
+                        && matches!(place.steps[i + 1].0, Step::Index | Step::Element(_))
+                    {
+                        self.interior_of(target)
+                    } else {
+                        self.behind(place, i)
+                    }
+                }
+                (Step::Index, TyKind::Slice(_) | TyKind::Array(..)) => self.interior_of(before),
+                (Step::Element(_), TyKind::Slice(_)) => self.interior_of(before),
+                (Step::Field(_), TyKind::Adt(..)) if has_destructor(self.cx, before) => {
+                    let ty = self.cx.sema.show_ty(before);
+                    format!("cannot move out of type `{ty}`, which implements the `Drop` trait")
+                }
+                _ => continue,
+            };
+            return self.error(span, message);
+        }
+        match place.root {
+            Root::Static(_) => {
+                let of = self.describe(&Place::new(place.root, place.of));
+                let of = of.unwrap_or_default();
+                self.error(span, format!("cannot move out of static item `{of}`"));
+            }
+            Root::Local(id) if !self.owner_of(id, at) => {
+                if let Some(kind @ (FnKind::Fn | FnKind::FnMut)) = self.kind_at(at) {
+                    let (name, kind) =
+                        (self.describe(place).unwrap_or_default(), kind.trait_name());
+                    let message = format!(
+                        "cannot move out of `{name}`, a captured variable in an `{kind}` closure"
+                    );
+                    self.error(span, message);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn interior_of(&mut self, ty: Ty) -> String {
+        let what = match self.cx.kind(ty) {
+            TyKind::Slice(_) => "slice",
+            _ => "array",
+        };
+        let ty = self.cx.sema.show_ty(ty);
+        format!("cannot move out of type `{ty}`, a non-copy {what}")
+    }
+
+    /// The error for a value that moves although the step `i` leads behind a pointer.
+    fn behind(&mut self, place: &Place, i: usize) -> String {
+        if let (0, Root::Returned(by)) = (i, place.root) {
+            return format!("cannot move out of {}", self.describe_result(by, false));
+        }
+        let pointer = match self.cx.kind(place.before(i)) {
+            TyKind::Ref(false, _) => "shared reference",
+            TyKind::Ref(true, _) => "mutable reference",
+            _ => "raw pointer",
+        };
+        // A pattern takes the field of a variant.
+        let variant = place
+            .steps
+            .iter()
+            .position(|s| matches!(s.0, Step::Variant(_)));
+        let shown = match variant {
+            Some(v) => {
+                let mut of = place.clone();
+                of.steps.truncate(v);
+                while matches!(of.steps.last(), Some((Step::Deref, _))) {
+                    of.steps.pop();
+                }
+                of
+            }
+            None => place.clone(),
+        };
+        let Some(name) = self.describe(&shown) else {
+            return format!("cannot move out of a {pointer}");
+        };
+        let as_variant = match variant.map(|v| (place.steps[v].0, place.before(v))) {
+            Some((Step::Variant(index), ty)) => {
+                let name = self.variant_name(ty, index).unwrap_or_default();
+                format!(" as enum variant `{name}`")
+            }
+            _ => String::new(),
+        };
+        format!("cannot move out of `{name}`{as_variant} which is behind a {pointer}")
+    }
+
+    fn variant_name(&mut self, ty: Ty, index: u32) -> Option<String> {
+        let TyKind::Adt(id, _) = self.cx.kind(ty) else {
+            return None;
+        };
+        let info = self.cx.sema.adt_info(id).ok()?;
+        let name = info.variants.get(index as usize)?.name;
+        Some(self.cx.sema.tys.name(name).into())
+    }
+
+    /// Names the target of what a method returned.
+    fn describe_result(&mut self, by: Overloaded, is_borrow: bool) -> String {
+        let article = |s: String| if is_borrow { format!("an {s}") } else { s };
+        match by {
+            Overloaded::Deref(ty) => {
+                if let TyKind::Adt(id, _) = self.cx.kind(ty) {
+                    for (module, name) in [("rc", "Rc"), ("sync", "Arc")] {
+                        if self.cx.sema.core_adt(module, name) == Some(id) {
+                            return format!("an `{name}`");
+                        }
+                    }
+                }
+                format!("dereference of `{}`", self.cx.sema.show_ty(ty))
+            }
+            Overloaded::Index(ty) => article(format!("index of `{}`", self.cx.sema.show_ty(ty))),
+        }
+    }
+
+    fn name_of(&mut self, path: Path) -> String {
+        let place = self.paths[path.0 as usize].place.clone();
+        self.describe(&place).unwrap_or_default()
+    }
+
+    /// The text that names a place, unless a value of an expression is in it.
+    fn describe(&mut self, place: &Place) -> Option<String> {
+        let mut text = match place.root {
+            Root::Local(id) => String::from(names::written(&self.out.locals[id.0 as usize].name)),
+            Root::Static(id) => self.cx.sema.globals[id.0 as usize].name.clone(),
+            Root::Temp | Root::Returned(_) => return None,
+        };
+        for (i, (step, _)) in place.steps.iter().enumerate() {
+            let is_last = place.steps[i + 1..]
+                .iter()
+                .all(|(s, _)| matches!(s, Step::Deref));
+            match step {
+                Step::Deref if is_last => text.insert(0, '*'),
+                // The dot and the brackets look through pointers.
+                Step::Deref | Step::Variant(_) => {}
+                Step::Field(n) | Step::Overlap(n) => {
+                    text.push('.');
+                    text += &self.field_name(place, i, *n);
+                }
+                Step::Element(_) | Step::Index => text += "[_]",
+            }
+        }
+        Some(text)
+    }
+
+    /// The name of the field `n` that the step `i` of `place` reaches.
+    fn field_name(&mut self, place: &Place, i: usize, n: u32) -> String {
+        let variant = match i.checked_sub(1).map(|i| place.steps[i].0) {
+            Some(Step::Variant(v)) => v,
+            _ => 0,
+        };
+        if let TyKind::Adt(id, _) = self.cx.kind(place.before(i))
+            && let Ok(info) = self.cx.sema.adt_info(id)
+            && let Some(v) = info.variants.get(variant as usize)
+            && let Some(f) = v.fields.get(n as usize)
+        {
+            return self.cx.sema.tys.name(f.name).into();
+        }
+        format!("{n}")
+    }
+}

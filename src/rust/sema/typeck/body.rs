@@ -39,6 +39,8 @@ pub(crate) struct LocalInfo {
     pub name: String,
     pub ty: Ty,
     pub span: Span,
+    /// Declared with `mut`.
+    pub is_mut: bool,
 }
 
 /// What an expression path names.
@@ -222,8 +224,9 @@ pub(crate) struct Checker<'a> {
     pub(super) names: Vec<InScope>,
     pub(super) frames: Vec<Frame>,
     pub(super) diverges: bool,
-    /// Whether the expression is what a call calls.
-    pub(super) calls: bool,
+    /// The places of the arguments, the receiver of a method first, while the path or the name
+    /// of a called function is checked.
+    pub(super) call: Option<Vec<Span>>,
     pub(super) casts: Vec<Cast>,
     pub(super) out: BodyTypes,
 }
@@ -271,7 +274,7 @@ impl Sema {
             names: Vec::new(),
             frames: Vec::new(),
             diverges: false,
-            calls: false,
+            call: None,
             casts: Vec::new(),
             out: BodyTypes::default(),
         };
@@ -387,8 +390,13 @@ impl Checker<'_> {
         }
         for (p, &ty) in decl.params.iter().zip(&params) {
             match p {
-                FnParam::SelfParam { span, .. } => {
-                    self.declare("self", ty, *span);
+                FnParam::SelfParam {
+                    span,
+                    is_mut,
+                    is_ref,
+                } => {
+                    let id = self.declare("self", ty, *span);
+                    self.out.locals[id.0 as usize].is_mut = *is_mut && !is_ref;
                 }
                 FnParam::Typed { pat, .. } => self.param(pat, ty)?,
             }
@@ -501,8 +509,14 @@ impl Checker<'_> {
             return self.err("type annotations needed for the arguments of a function");
         }
         super::exhaustive::check(&mut self.cx, &out, decl)?;
-        let kinds = super::capture::analyze(&mut self.cx, &out, decl.def, decl.body)?;
-        for (callee, kind) in kinds {
+        let flow = super::flow::build(&mut self.cx, &out, decl.params, decl.body)?;
+        let calls = super::capture::analyze(&mut self.cx, &out, decl.def, &flow);
+        let mut errors = super::moves::check(&mut self.cx, &out, &flow).into_iter();
+        // TODO: report all errors of a body.
+        if let Some(first) = errors.next() {
+            return Err(first);
+        }
+        for (callee, kind) in calls {
             if let Some(c) = out.calls.get_mut(&callee) {
                 c.1 = kind;
             }
@@ -521,7 +535,12 @@ impl Checker<'_> {
     pub(super) fn new_local(&mut self, name: &str, ty: Ty, span: Span) -> LocalId {
         let id = LocalId(self.out.locals.len() as u32);
         let name = String::from(name);
-        self.out.locals.push(LocalInfo { name, ty, span });
+        self.out.locals.push(LocalInfo {
+            name,
+            ty,
+            span,
+            is_mut: false,
+        });
         id
     }
 

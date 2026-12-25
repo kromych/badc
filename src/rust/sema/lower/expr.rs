@@ -15,7 +15,8 @@ impl Lowerer<'_> {
     /// The value of `e` before a coercion. A place stands for the value in it.
     pub(super) fn expr(&mut self, e: &Expr) -> Res<HirExpr> {
         let r = match self.is_place(e) {
-            true => self.hir_place(e, false),
+            // A reborrow takes the access to the place that the new reference gives.
+            true => self.hir_place(e, self.types.reborrows.get(&expr_key(e)) == Some(&true)),
             false => self.value(e),
         };
         r.map_err(|err| err.or_at(e.span))
@@ -134,7 +135,7 @@ impl Lowerer<'_> {
                 return self.compound_assign(e, *op, lhs, rhs);
             }
             ExprKind::Cast { expr, .. } => {
-                let v = match self.named_discriminant(expr)? {
+                let v = match self.named_discriminant(expr, ty)? {
                     Some(v) => v,
                     None => self.expr(expr)?,
                 };
@@ -324,9 +325,9 @@ impl Lowerer<'_> {
         Ok(self.sema.const_val_to_hir(&value, ty, span))
     }
 
-    /// The discriminant of the variant that the path `e` names. It does not depend on the
-    /// layout of the enum, whose other discriminants can depend on it.
-    fn named_discriminant(&mut self, e: &Expr) -> Res<Option<HirExpr>> {
+    /// The discriminant of the variant that the path `e` names, for a cast to `to`. It does not
+    /// depend on the layout of the enum, whose other discriminants can depend on it.
+    fn named_discriminant(&mut self, e: &Expr, to: TypeId) -> Res<Option<HirExpr>> {
         let key = expr_key(e);
         let (Some(&Value::Unit(_, index)), Some(&ty)) =
             (self.types.values.get(&key), self.types.exprs.get(&key))
@@ -335,7 +336,8 @@ impl Lowerer<'_> {
         };
         let ty = self.sema.instance_ty(ty, &self.args)?;
         let id = self.sema.type_id_of(ty)?;
-        let Some(ty) = self.sema.declaration(id).map(|d| d.discriminant_ty()) else {
+        let declared = self.sema.declaration(id).filter(|_| id != to);
+        let Some(ty) = declared.map(|d| d.discriminant_ty()) else {
             return Ok(None);
         };
         let value = self.sema.discriminant(id, index as usize)?;

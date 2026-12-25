@@ -599,8 +599,13 @@ impl<'a> Cx<'a> {
             if !self.is_auto(&tr) {
                 break;
             }
-            let Answer::Yes(Selection::Builtin(parts)) = self.select(&tr, 0) else {
-                break;
+            let parts = match self.select(&tr, 0) {
+                Answer::Yes(Selection::Builtin(parts)) => parts,
+                Answer::Yes(Selection::Impl(idx)) => match self.match_impl(idx, &tr) {
+                    Some(args) => self.impl_bounds(idx, &args),
+                    None => break,
+                },
+                _ => break,
             };
             let unmet = parts.into_iter().find_map(|p| match p {
                 Pred::Trait(t) if self.trait_holds(&t, 0) == Holds::No => Some(t),
@@ -609,7 +614,13 @@ impl<'a> Cx<'a> {
             let Some(part) = unmet else {
                 break;
             };
-            tr = part;
+            tr = TraitRef {
+                args: self
+                    .infer
+                    .resolve_args(&mut self.sema.tys, &part.args)
+                    .into(),
+                ..part
+            };
         }
         tr
     }

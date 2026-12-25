@@ -10,6 +10,7 @@ use super::defs::*;
 use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::span::Span;
 use crate::rust::types::{FloatKind, IntKind, int_type};
 
 /// An associated item that a name can mean.
@@ -469,8 +470,36 @@ impl Checker<'_> {
                 }
             }
         }
-        self.require_all(&info.preds, args);
+        let outer = self.span;
+        for p in info.preds.iter() {
+            self.span = self.blamed(&info, p).unwrap_or(outer);
+            let p = p.subst(&mut self.cx.sema.tys, args);
+            let p = self.normalize_goal(&p);
+            self.require(p, 0);
+        }
+        self.span = outer;
         Ok(())
+    }
+
+    /// The place of the only argument of the call whose type in the signature depends on the
+    /// parameter of the function that the bound `p` is about.
+    fn blamed(&self, info: &DefInfo, p: &Pred) -> Option<Span> {
+        let spans = self.call.as_ref()?;
+        let tys = &self.sema.tys;
+        let mut about = Vec::new();
+        tys.params_of(p.self_ty(tys), &mut about);
+        let about = about
+            .first()
+            .filter(|&&p| p as usize >= info.generics.parent);
+        let depends = |ty: &Ty| {
+            let mut params = Vec::new();
+            tys.params_of(*ty, &mut params);
+            about.is_some_and(|p| params.contains(p))
+        };
+        let mut found = info.sig.params.iter().zip(spans);
+        let mut found = found.by_ref().filter(|(t, _)| depends(t));
+        let (_, span) = found.next()?;
+        found.next().is_none().then_some(*span)
     }
 
     pub(super) fn lower_arg(&mut self, p: &Param, ga: &GenericArg) -> Res<Arg> {

@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::bridge::Exchange;
-use super::files::{ModuleFile, note_path_roots};
+use super::files::ModuleFile;
 use super::scan::scan;
 use super::{Expansion, ParseEnv, Parser, Place};
 use crate::rust::ast::{Attr, AttrArgs, AttrMeta, ExprKind, Item};
@@ -208,13 +208,11 @@ impl<'a> Parser<'a> {
             Input::Bang(args) | Input::Derive(args) => (args, &[][..]),
             Input::Attr(args, item) => (args, item),
         };
-        let tokens = match mac {
-            MacroRef::Rules(def) => self.expand_user_macro(def, input, site)?,
-            MacroRef::Proc(mac) => self.expand_proc_macro(mac, args, item, site)?,
-            MacroRef::Std(..) => Vec::new(),
-        };
-        note_path_roots(&tokens, &mut self.env.path_roots.borrow_mut());
-        Ok(tokens)
+        match mac {
+            MacroRef::Rules(def) => self.expand_user_macro(def, input, site),
+            MacroRef::Proc(mac) => self.expand_proc_macro(mac, args, item, site),
+            MacroRef::Std(..) => Ok(Vec::new()),
+        }
     }
 
     /// Runs a procedural macro; `item` is what an attribute applies to.

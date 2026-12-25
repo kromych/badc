@@ -1021,7 +1021,7 @@ impl<'a> Parser<'a> {
         {
             self.bump();
             let is_move = self.eat_kw(Kw::Move);
-            let mut cl = self.parse_closure_expr(is_move, allow_struct)?;
+            let mut cl = self.parse_closure_expr(start, is_move, allow_struct)?;
             if let ExprKind::Closure {
                 attrs,
                 is_move: cl_move,
@@ -1296,12 +1296,12 @@ impl<'a> Parser<'a> {
                     span: start.merge(end),
                 })
             }
-            TokenKind::Or | TokenKind::OrOr => self.parse_closure_expr(false, allow_struct),
+            TokenKind::Or | TokenKind::OrOr => self.parse_closure_expr(start, false, allow_struct),
             TokenKind::Kw(Kw::Move)
                 if matches!(self.peek(1).kind, TokenKind::Or | TokenKind::OrOr) =>
             {
                 self.bump();
-                self.parse_closure_expr(true, allow_struct)
+                self.parse_closure_expr(start, true, allow_struct)
             }
             _ if self.is_path_start() => self.parse_path_or_struct_or_macro(allow_struct),
             _ => Err(RustError::new(
@@ -1505,8 +1505,13 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_closure_expr(&mut self, is_move: bool, allow_struct: bool) -> Result<Expr, RustError> {
-        let start = self.cur().span;
+    /// Parses a closure, of which the keywords before the parameters are at `start`.
+    fn parse_closure_expr(
+        &mut self,
+        start: Span,
+        is_move: bool,
+        allow_struct: bool,
+    ) -> Result<Expr, RustError> {
         let outer = (self.place.text.clone(), core::mem::take(&mut self.bound));
         let mut params = Vec::new();
         self.expect_first(&TokenKind::Or)?;

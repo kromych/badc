@@ -54,3 +54,13 @@ fn main() {
 -- prints
 [9, 3, 2, 1] 0
 6
+== opaque types in the result of async functions
+use std::future::Future; use std::pin::pin; use std::task::{Context, Poll, Waker};
+trait Name { fn name(&self) -> String; } impl Name for u8 { fn name(&self) -> String { format!("u8 {self}") } }
+async fn make(n: &u8) -> impl Name + Clone { let m = *n; m + 1 }
+async fn two(n: u8) -> (impl Name, Vec<impl Fn() -> u8>) { (n, vec![move || n]) }
+async fn wide(n: u8) -> Box<dyn Name> { if n > 1 { return Box::new(n); } Box::new(0) }
+fn run<F: Future>(f: F) -> F::Output { let mut f = pin!(f); loop { if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return v; } } }
+fn main() { println!("{}", run(async { let a = make(&4).await; let b = a.clone(); let (c, d) = two(7).await; format!("{} {} {} {}", b.name(), c.name(), d[0](), wide(2).await.name()) })); }
+-- prints
+u8 5 u8 7 7 u8 2

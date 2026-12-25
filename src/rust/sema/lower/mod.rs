@@ -24,6 +24,7 @@ use alloc::vec::Vec;
 use hashbrown::HashMap;
 
 use super::Sema;
+use super::constant::ValueBody;
 use super::typeck::body::{Body, BodyTypes, Key, LocalId as Var, expr_key, pat_key};
 use super::typeck::capture::{Place as Captured, Step};
 use super::typeck::defs::{DefId, Res};
@@ -67,6 +68,15 @@ pub(crate) struct Lowerer<'a> {
     /// The modules of the function and of the enclosing blocks with items.
     mods: Vec<usize>,
     frames: Vec<Frame>,
+    /// The value that is being lowered without the bodies of its closures.
+    waiting: Option<Rc<ValueBody>>,
+}
+
+/// When the bodies of the closures in a value are lowered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Closures {
+    Now,
+    Later,
 }
 
 impl Locals {
@@ -204,20 +214,17 @@ impl Sema {
         Ok(self.hir_fn(id, ids, locals.0, body, span))
     }
 
-    /// The variables and the value of a constant with the type `ty` for the concrete arguments
-    /// `args`.
+    /// The variables and the value of a constant.
     pub(crate) fn lower_value(
         &mut self,
-        mod_id: usize,
-        value: &Expr,
-        types: Rc<BodyTypes>,
-        args: &Args,
-        ty: TypeId,
+        body: &Rc<ValueBody>,
+        closures: Closures,
     ) -> Res<(Vec<HirLocal>, HirExpr)> {
-        let mut l = Lowerer::new(self, mod_id, ty);
-        l.types = types;
-        l.args = Rc::clone(args);
-        let value = l.expr_to(value, ty)?;
+        let mut l = Lowerer::new(self, body.mod_id, body.ty);
+        l.types = Rc::clone(&body.types);
+        l.args = Rc::clone(&body.args);
+        l.waiting = (closures == Closures::Later).then(|| Rc::clone(body));
+        let value = l.expr_to(&body.value, body.ty)?;
         let locals = l.frames.pop().map(|f| f.locals).unwrap_or_default();
         Ok((locals.0, value))
     }
@@ -232,6 +239,7 @@ impl<'a> Lowerer<'a> {
             ids: HashMap::new(),
             mods: alloc::vec![mod_id],
             frames: alloc::vec![Frame::new(ret)],
+            waiting: None,
         }
     }
 }

@@ -445,9 +445,11 @@ impl<'a> Parser<'a> {
                 }
                 let i = known.unwrap_or(args.len());
                 if known.is_none() {
+                    let offset = name.as_ptr() as usize - source.as_ptr() as usize;
+                    let place = self.env.sources.in_literal(at, offset, name);
                     args.push(Arg {
                         name: Some(name.into()),
-                        value: path(&[&self.variable(name, context)], at),
+                        value: path(&[&self.variable(name, context)], place),
                         is_used: true,
                     });
                 }

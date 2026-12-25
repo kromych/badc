@@ -603,6 +603,14 @@ pub mod sync {
                 AtomicBool { v: UnsafeCell::new(v) }
             }
             #[inline]
+            pub const fn as_ptr(&self) -> *mut bool {
+                self.v.get()
+            }
+            #[inline]
+            pub const unsafe fn from_ptr<'a>(ptr: *mut bool) -> &'a AtomicBool {
+                unsafe { &*(ptr as *const AtomicBool) }
+            }
+            #[inline]
             pub const fn load(&self, order: Ordering) -> bool {
                 let p = self.v.get() as *const bool;
                 unsafe {

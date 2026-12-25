@@ -227,7 +227,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) global_sym_indices: Vec<Option<u32>>,
     pub(crate) vtable_offsets: Vec<i64>,
     pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
-    pub(crate) const_blob_cache: BTreeMap<(Vec<u8>, usize), i64>,
+    /// The offsets of read-only data by alignment, bytes, and relocations.
+    pub(crate) const_blobs: hashbrown::HashMap<(usize, Vec<u8>, Vec<HirReloc>), i64>,
     /// The offsets of shared buffers by address and alignment, with the buffers.
     pub(crate) const_rc_blob_cache: BTreeMap<(usize, usize, usize), (i64, SharedBytes)>,
     /// The constants of type `Location` by the position that they describe.
@@ -307,7 +308,7 @@ impl<'a> ModuleIrGen<'a> {
             global_sym_indices: vec![None; hir.globals.len()],
             vtable_offsets: vec![0; hir.vtables.len()],
             string_cache: BTreeMap::new(),
-            const_blob_cache: BTreeMap::new(),
+            const_blobs: hashbrown::HashMap::new(),
             const_rc_blob_cache: BTreeMap::new(),
             locations: BTreeMap::new(),
             root_file: hir
@@ -514,15 +515,21 @@ impl<'a> ModuleIrGen<'a> {
         off
     }
 
+    /// Read-only data. Equal constants have one address.
     pub(crate) fn alloc_const_blob(
         &mut self,
         bytes: &[u8],
         align: usize,
         relocs: &[HirReloc],
     ) -> i64 {
+        let key = (align, bytes.to_vec(), relocs.to_vec());
+        if let Some(&off) = self.const_blobs.get(&key) {
+            return off;
+        }
         let is_const = relocs.is_empty();
         let off = self.alloc_data(bytes, align, is_const);
         self.apply_hir_relocs(off, relocs);
+        self.const_blobs.insert(key, off);
         off
     }
 
@@ -571,24 +578,12 @@ impl<'a> ModuleIrGen<'a> {
                             Rc::as_ptr(sub_relocs) as usize,
                             *align,
                         );
-                        let shared = (Rc::clone(bytes), Rc::clone(sub_relocs));
                         if let Some(&(off, _)) = self.const_rc_blob_cache.get(&rc_key) {
                             off
-                        } else if sub_relocs.is_empty() {
-                            let key = (bytes.as_ref().clone(), *align);
-                            let off = if let Some(&off) = self.const_blob_cache.get(&key) {
-                                off
-                            } else {
-                                let off = self.alloc_data(bytes, *align, true);
-                                self.const_blob_cache.insert(key, off);
-                                off
-                            };
-                            self.const_rc_blob_cache.insert(rc_key, (off, shared));
-                            off
                         } else {
-                            let off = self.alloc_data(bytes, *align, false);
+                            let off = self.alloc_const_blob(bytes, *align, sub_relocs);
+                            let shared = (Rc::clone(bytes), Rc::clone(sub_relocs));
                             self.const_rc_blob_cache.insert(rc_key, (off, shared));
-                            self.apply_hir_relocs(off, sub_relocs);
                             off
                         }
                     } else {
@@ -767,7 +762,11 @@ impl<'a> ModuleIrGen<'a> {
                 self.extern_fn_pcs.insert(ef.id, fs_pc);
                 continue;
             }
-            if is_known_libc_fn(self.target, &ef.link_name) || is_known_libm_fn(&ef.link_name) {
+            let is_system = ef.is_system && !self.target.is_windows() && !self.freestanding;
+            if is_system
+                || is_known_libc_fn(self.target, &ef.link_name)
+                || is_known_libm_fn(&ef.link_name)
+            {
                 let bidx =
                     self.ensure_c_binding_typed(&ef.link_name, &ef.params, ef.ret, ef.is_variadic);
                 self.extern_fn_bindings.insert(ef.id, bidx);

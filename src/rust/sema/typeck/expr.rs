@@ -212,6 +212,7 @@ impl Checker<'_> {
             ExprKind::Cast { expr, ty } => {
                 let to = self.lower_ty(ty)?;
                 let from = self.expr(expr, Expect::Cast(to))?;
+                self.reborrow(expr, from, to);
                 let span = e.span;
                 self.casts.push(Cast { from, to, span });
                 Ok(to)
@@ -692,9 +693,10 @@ impl Checker<'_> {
     }
 
     fn call(&mut self, callee: &Expr, args: &[Expr], exp: Expect) -> Res<Ty> {
-        self.calls = matches!(callee.kind, ExprKind::Path { .. });
+        let is_path = matches!(callee.kind, ExprKind::Path { .. });
+        self.call = is_path.then(|| args.iter().map(|a| a.span).collect());
         let ty = self.expr(callee, Expect::None)?;
-        self.calls = false;
+        self.call = None;
         let ty = self.known(ty)?;
         for (n, t) in self.derefs(ty).into_iter().enumerate() {
             let is_variadic = match self.kind(t) {
@@ -741,12 +743,15 @@ impl Checker<'_> {
 
     fn method_call(&mut self, key: Key, m: &MethodCallExpr, exp: Expect) -> Res<Ty> {
         let recv = self.expr(&m.receiver, Expect::None)?;
+        self.span = m.span;
         let Some((found, adjust, _)) = self.find_method(recv, &m.method)? else {
-            self.span = m.span;
             return self.not_found("method", &m.method, recv);
         };
         let def = found.def;
+        let args = m.args.iter().map(|a| a.span);
+        self.call = Some([m.receiver.span].into_iter().chain(args).collect());
         self.complete_assoc(def, &found.args, &m.ty_args)?;
+        self.call = None;
         let info = self.sema.def_info(def)?;
         let (params, ret) = self.instantiate_sig(&info.sig, &found.args);
         let args = found.args.into();

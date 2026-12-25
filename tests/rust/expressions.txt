@@ -28,3 +28,67 @@ const fn four<T: [const] Twice>(x: T) -> T { x.twice().twice() } fn dynamic<T: c
 const A: u8 = four(3); fn main() { println!("{A} {}", dynamic(4u8)); }
 -- prints
 12 8
+== derived comparisons order the variants by their discriminants
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)] #[repr(u8)] enum A { X = 5, Y = 1, Z }
+#[derive(Debug, PartialEq, PartialOrd, Clone)] #[repr(i16)] enum B { P(f32) = 7, Q { a: u8 } = -2, R }
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)] enum C<T> { One(T), Two(T, u8), Three }
+fn main() { let mut a = [A::X, A::Y, A::Z]; a.sort(); println!("{a:?} {:?}", A::X.cmp(&A::Y)); println!("{:?} {:?} {:?}", B::P(1.0).partial_cmp(&B::Q { a: 1 }), B::R < B::P(0.5), B::P(f32::NAN).partial_cmp(&B::P(1.0)));
+  let mut c = vec![C::Three, C::Two(1, 2), C::One(5), C::Two(1, 1)]; c.sort(); println!("{c:?} {}", C::One(3) == C::One(3)); }
+-- prints
+[Y, Z, X] Greater
+Some(Greater) true None
+[One(5), Two(1, 1), Two(1, 2), Three] true
+== temporaries of format arguments live across an await
+use std::future::Future; use std::pin::pin; use std::task::{Context, Poll, Waker};
+fn run<F: Future>(f: F) -> F::Output { let mut f = pin!(f); loop { if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return v; } } }
+struct D(u8); impl Drop for D { fn drop(&mut self) { print!("drop{} ", self.0); } } impl D { fn n(&self) -> u8 { self.0 } }
+struct Later(bool); impl Future for Later { type Output = u8; fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u8> { if self.0 { Poll::Ready(9) } else { self.0 = true; Poll::Pending } } }
+async fn make(n: u8) -> D { D(n + Later(false).await) } fn name(n: u8) -> String { format!("u{n}") }
+fn main() { println!("{}", run(async { let s = format!("{} {}", name(1), name(Later(false).await)); println!("{} {} {}", D(1).n(), make(2).await.n(), name(Later(false).await)); assert!(make(1).await.n() == 10, "{}", name(Later(false).await)); s })); }
+-- prints
+1 11 u9
+drop11 drop1 drop10 u1 u9
+== reborrows through overloaded dereferences
+use std::ops::{Deref, DerefMut, Index, IndexMut};
+struct P<T> { v: T, log: std::cell::RefCell<String> }
+impl<T> Deref for P<T> { type Target = T; fn deref(&self) -> &T { self.log.borrow_mut().push('d'); &self.v } }
+impl<T> DerefMut for P<T> { fn deref_mut(&mut self) -> &mut T { self.log.borrow_mut().push('M'); &mut self.v } }
+impl<T> Index<u8> for P<T> { type Output = T; fn index(&self, _: u8) -> &T { self.log.borrow_mut().push('i'); &self.v } }
+impl<T> IndexMut<u8> for P<T> { fn index_mut(&mut self, _: u8) -> &mut T { self.log.borrow_mut().push('I'); &mut self.v } }
+struct F<'a> { s: &'a mut u32 }
+trait X { fn bump(&mut self) -> u32; fn look(&self) -> u32; } impl X for u32 { fn bump(&mut self) -> u32 { *self += 1; *self } fn look(&self) -> u32 { *self } }
+trait Y { fn eat(self) -> u32; } impl Y for &mut u32 { fn eat(self) -> u32 { *self += 10; *self } }
+fn take(r: &mut u32) -> u32 { *r += 100; *r }
+fn show(r: &u32) -> u32 { *r }
+fn gen_take<T: X>(r: T) -> u32 { r.look() }
+fn p<T>(v: T) -> P<T> { P { v, log: Default::default() } }
+fn main() {
+    let mut a = 1u32;
+    let mut b = p(F { s: &mut a });
+    let r1 = b.s.bump(); let r2 = b.s.look(); let r3 = b.s.eat();
+    let r4 = take(b.s); let r5 = show(b.s); let r6 = { let x: &mut u32 = b.s; *x += 1; *x };
+    println!("{r1} {r2} {r3} {r4} {r5} {r6} {}", b.log.borrow());
+    let mut c = 1u32; let mut d = p(F { s: &mut c });
+    let r1 = d[0].s.bump(); let r2 = d[0].s.look(); let r3 = d[0].s.eat(); let r4 = take(d[0].s); *d[0].s += 1; let r5 = *d[0].s; *d.s = 7; let r6 = &mut *d.s; *r6 += 1;
+    println!("{r1} {r2} {r3} {r4} {r5} {}", d.log.borrow());
+    let mut e = 1u32; let mut f = p(Some(&mut e));
+    let r1 = match f.as_mut() { Some(x) => x.bump(), None => 0 }; let r2 = match *f { Some(ref mut x) => x.bump(), None => 0 }; let r3 = match &mut *f { Some(x) => { **x += 1; x.look() } None => 0 }; let r4 = if let Some(x) = &*f { x.look() } else { 0 };
+    println!("{r1} {r2} {r3} {r4} {}", f.log.borrow());
+    let mut g = 5u32; let mut h = p(p(F { s: &mut g })); let r1 = h.s.bump(); let r2 = h.s.eat(); let r3 = h.s.look();
+    println!("{r1} {r2} {r3} {} {}", h.log.borrow(), h.v.log.borrow());
+    let mut n = 1u32; let mut w = p([Some(1u8), None]); w[0][0] = None; if let Some(q) = w[0][1].as_mut() { *q += 1; } n += w.len() as u32; println!("{n} {}", w.log.borrow());
+    println!("{}", gen_take(3u32));
+}
+-- prints
+2 2 12 112 112 113 MdMMdM
+2 2 12 112 113 IiIIIiMM
+2 3 4 4 MMMd
+6 16 16 MMd MMd
+3 IId
+3
+== casts of a variant to its own enum
+#[derive(Debug, Clone, Copy, PartialEq)] #[repr(i32)] enum Code { Ok = 0, Bad = -2 }
+fn f(x: bool) -> Code { if x { return Code::Bad as _; } Code::Ok as Code }
+fn main() { println!("{:?} {:?} {} {}", f(true), f(false), Code::Bad as i32, Code::Bad as u8); }
+-- prints
+Bad Ok -2 254

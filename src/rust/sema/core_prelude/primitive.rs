@@ -607,9 +607,6 @@ mod __primitive {
                 pub const fn is_empty(self) -> bool {
                     self.len() == 0
                 }
-                pub const fn as_array<const N: usize>(self) -> Option<*$m [T; N]> {
-                    if self.len() == N { Some(self as *$m [T; N]) } else { None }
-                }
             }
         )*};
     }
@@ -686,6 +683,9 @@ mod __primitive {
         }
     }
     impl<T> *const [T] {
+        pub const fn as_array<const N: usize>(self) -> Option<*const [T; N]> {
+            if self.len() == N { Some(self as *const [T; N]) } else { None }
+        }
         pub const fn as_ptr(self) -> *const T {
             self as *const T
         }
@@ -697,6 +697,20 @@ mod __primitive {
         }
     }
     impl<T> *mut [T] {
+        pub const fn as_mut_array<const N: usize>(self) -> Option<*mut [T; N]> {
+            if self.len() == N { Some(self as *mut [T; N]) } else { None }
+        }
+        #[track_caller]
+        pub unsafe fn split_at_mut(self, mid: usize) -> (*mut [T], *mut [T]) {
+            assert!(mid <= self.len());
+            unsafe { self.split_at_mut_unchecked(mid) }
+        }
+        pub unsafe fn split_at_mut_unchecked(self, mid: usize) -> (*mut [T], *mut [T]) {
+            let start = self as *mut T;
+            let rest = unsafe { start.add(mid) };
+            let first = crate::ptr::slice_from_raw_parts_mut(start, mid);
+            (first, crate::ptr::slice_from_raw_parts_mut(rest, self.len() - mid))
+        }
         pub const fn as_mut_ptr(self) -> *mut T {
             self as *mut T
         }

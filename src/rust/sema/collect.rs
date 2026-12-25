@@ -24,7 +24,7 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
 use crate::rust::names;
-use crate::rust::span::Span;
+use crate::rust::span::{Origin, Span};
 use crate::rust::types::*;
 
 impl Sema {
@@ -339,6 +339,7 @@ impl Sema {
                                     is_variadic: ef.is_variadic,
                                     link_lib,
                                     link_kind,
+                                    is_system: self.sources.origin(ef.span) == Origin::Library,
                                 });
                                 self.modules[mod_id].extern_fns.insert(ef.name.clone(), eid);
                                 if crate::rust::next() {

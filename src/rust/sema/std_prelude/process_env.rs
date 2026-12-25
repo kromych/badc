@@ -791,6 +791,17 @@ pub mod process {
         }
     }
 
+    macro_rules! opaque_debug {
+        ($($name:ident)*) => {$(
+            impl crate::fmt::Debug for $name {
+                fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                    f.debug_struct(stringify!($name)).finish_non_exhaustive()
+                }
+            }
+        )*};
+    }
+    opaque_debug!(ChildStdin ChildStdout ChildStderr Stdio);
+
     pub struct ChildStdin {
         fd: i32,
         #[cfg(windows)]

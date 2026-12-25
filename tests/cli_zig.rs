@@ -652,6 +652,77 @@ fn zig_trap_executes_a_trap_instruction() {
     }
 }
 
+/// Keep 24 results live across setjmp. The calls between setjmp and
+/// longjmp must leave the spill slots holding the first 24 values intact.
+#[cfg(unix)]
+#[test]
+fn zig_preserves_live_values_across_longjmp() {
+    use std::fmt::Write;
+
+    let dir = TempDir::new("badc-zig-longjmp");
+    let zig = dir.join("spill.zig");
+    let c = dir.join("driver.c");
+    let mut source = String::from(
+        "extern fn supply(i: c_int) c_int;\n\
+         extern fn consume(i: c_int) void;\n\
+         extern fn setjmp(env: *anyopaque) c_int;\n\
+         extern fn longjmp(env: *anyopaque, n: c_int) noreturn;\n\
+         export fn spill_check(env: *anyopaque) c_int {\n",
+    );
+    let values = |prefix: &str, start: i32, source: &mut String| {
+        let mut names = Vec::new();
+        for i in 0..24 {
+            let name = format!("{prefix}{i}");
+            writeln!(source, "const {name} = supply({});", start + i).unwrap();
+            names.push(name);
+        }
+        names.join(" + ")
+    };
+    let before = values("v", 0, &mut source);
+    source.push_str("if (setjmp(env) == 0) {\n");
+    let after = values("t", 1000, &mut source);
+    writeln!(
+        source,
+        "consume({after}); longjmp(env, 1); }} return {before}; }}"
+    )
+    .unwrap();
+    std::fs::write(&zig, source).unwrap();
+    std::fs::write(
+        &c,
+        r#"
+#include <setjmp.h>
+extern int spill_check(void *);
+static volatile int consumed;
+int supply(int n) { return 3*n + 7; }
+void consume(int n) { consumed = n; }
+int main(void) {
+    jmp_buf env;
+    int sum = spill_check(env);
+    // Sum 3*n+7 over 0..23 and over 1000..1023.
+    return sum != 996 || consumed != 72996;
+}
+"#,
+    )
+    .unwrap();
+    for (tag, flags) in [("plain", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let exe = exe_path(&dir, tag);
+        let build = badc()
+            .args(flags)
+            .arg(&zig)
+            .arg(&c)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("build Zig and C");
+        assert!(
+            build.status.success(),
+            "{tag}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(Command::new(exe).status().unwrap().code(), Some(0), "{tag}");
+    }
+}
+
 #[test]
 fn zig_mixed_with_c() {
     let dir = TempDir::new("badc-cli-zig-c-mix");

@@ -1,3 +1,5 @@
+block_function_declaration_hides_outer_binding.c:48: warning: cast from pointer to integer of different size [B3041] [-Wpointer-to-int-cast]
+            return later(7) + 0 * (int)later;
 ; --- SSA dump (ok=true) ent_pc=11 ---
 ; name=hides_library
 fn ent_pc=11 n_params=0 variadic=false locals=0

@@ -415,6 +415,8 @@ struct Solver<'a> {
     states: Vec<FuncState>,
     cfg_worklist: Vec<(u32, BlockId)>,
     ssa_worklist: Vec<(u32, ValueId)>,
+    /// Wide phis whose inputs or executable edges changed this round.
+    pending_phis: BTreeSet<(u32, ValueId)>,
     ctfe_cache: BTreeMap<(usize, Vec<i64>), Option<i64>>,
     ctfe_calls_used: usize,
     data: &'a [u8],
@@ -501,6 +503,7 @@ impl<'a> Solver<'a> {
             states,
             cfg_worklist,
             ssa_worklist: Vec::new(),
+            pending_phis: BTreeSet::new(),
             ctfe_cache: BTreeMap::new(),
             ctfe_calls_used: 0,
             data: &program.data,
@@ -531,7 +534,7 @@ impl<'a> Solver<'a> {
                     let u = self.states[fi].users[i];
                     let ub = self.states[fi].inst_block[u as usize];
                     if self.states[fi].block_exec[ub as usize] {
-                        self.visit_inst(fi, u);
+                        self.revisit_inst(fi, u);
                     }
                 }
                 for i in self.states[fi].term_user_span(v) {
@@ -541,6 +544,23 @@ impl<'a> Solver<'a> {
                     }
                 }
             }
+            // Drain both sources of new inputs before rejoining a wide phi.
+            // The join can enqueue further SSA work, including a back edge.
+            while let Some((fi, v)) = self.pending_phis.pop_first() {
+                self.visit_inst(fi as usize, v);
+            }
+        }
+    }
+
+    /// A switch can make thousands of edges to the same join executable
+    /// in one round. Scanning all inputs once per edge and again per SSA
+    /// update costs the square of the case count. Keep small joins eager.
+    fn revisit_inst(&mut self, fi: usize, v: ValueId) {
+        if matches!(&self.funcs[fi].insts[v as usize], Inst::Phi { incoming, .. } if incoming.len() > 8)
+        {
+            self.pending_phis.insert((fi as u32, v));
+        } else {
+            self.visit_inst(fi, v);
         }
     }
 
@@ -552,7 +572,7 @@ impl<'a> Solver<'a> {
                 let range = self.funcs[fi].blocks[to as usize].inst_range.clone();
                 for v in range {
                     if matches!(self.funcs[fi].insts[v as usize], Inst::Phi { .. }) {
-                        self.visit_inst(fi, v);
+                        self.revisit_inst(fi, v);
                     } else {
                         break;
                     }

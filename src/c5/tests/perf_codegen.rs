@@ -6374,6 +6374,23 @@ mod scaling {
         }
     }
 
+    /// Here every case feeds a single phi. Both newly live predecessors
+    /// and changed SSA inputs used to rescan the full list of cases.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
+    fn a_switch_with_a_shared_result_joins_its_cases_once_per_round() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("int f(int x) { int y = 0; switch (x) {\n");
+            for i in 0..n {
+                let _ = writeln!(src, "case {i}: y = {}; break;", i * 7 % 1000 + 1);
+            }
+            src + "} return y; }\n"
+        };
+        let growth = compile_growth(source, (1000, 8000), true);
+        assert!(growth < 24.0, "8x the cases took {growth:.1}x the CPU time");
+    }
+
     /// A `||` of thousands of operands. The parser's integer fold and the
     /// walker's branch prediction keep what they found for an operand, where
     /// each asked again about the whole left operand at every operator after

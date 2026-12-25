@@ -30,9 +30,8 @@ pub fn crate_key(segment: &str) -> Option<&str> {
 pub const LIBRARY: &str = "$.";
 
 pub fn library(path: &[&str]) -> Vec<String> {
-    // The old checker knows the names of the library's crates only.
-    let root: &[&str] = &[LIBRARY];
-    root.iter().chain(path).map(|s| String::from(*s)).collect()
+    let segments = [LIBRARY].into_iter().chain(path.iter().copied());
+    segments.map(String::from).collect()
 }
 
 /// A path as the source text has it.

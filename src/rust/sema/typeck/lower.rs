@@ -120,9 +120,6 @@ impl<'a> Lower<'a> {
             })),
             TypeExprKind::Impl(bounds) => return self.opaque(te.span, bounds),
             TypeExprKind::Dyn(bounds) => self.dyn_ty(bounds, te.span)?,
-            TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait(_) | TypeExprKind::DynTrait(_) => {
-                return self.err(te.span, String::from("a type of the old type checker"));
-            }
             TypeExprKind::Qualified(q) => {
                 let Some(path) = &q.trait_path else {
                     return self.assoc_ty(&q.self_ty, &q.assoc, &q.args, te.span);

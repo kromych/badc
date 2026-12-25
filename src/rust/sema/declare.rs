@@ -263,8 +263,6 @@ impl Sema {
             name_span: span,
             generics: Vec::new(),
             where_clause: Vec::new(),
-            where_assoc_bounds: Vec::new(),
-            where_trait_bounds: Vec::new(),
             is_unsafe: false,
             is_const: false,
             abi: None,

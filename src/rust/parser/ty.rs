@@ -7,7 +7,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::expand::{CallSite, Invoked, misplaced_macro};
-use super::old_checker::{self, OldBounds};
 use super::path::PathStyle;
 use super::{GenericArgList, Parser};
 use crate::rust::ast::*;
@@ -440,7 +439,6 @@ impl<'a> Parser<'a> {
                 })));
             } else {
                 let (name, mut end) = self.expect_ident()?;
-                let subject = TypeExpr::ident(&name, end);
                 let mut bounds = Vec::new();
                 if self.eat(&TokenKind::Colon) {
                     bounds = self.parse_bounds()?;
@@ -453,8 +451,12 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                let old = OldBounds::new(&subject, &bounds, &mut self.implied_bounds);
-                params.push(old.param(name, bounds, default, pstart.merge(end)));
+                params.push(GenericParam::Type(Box::new(TypeGenericParam {
+                    name,
+                    bounds,
+                    default,
+                    span: pstart.merge(end),
+                })));
             }
             if !self.eat(&TokenKind::Comma) {
                 break;
@@ -496,17 +498,6 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(out)
-    }
-
-    /// The where clause `list` as the old type checker reads it, with the bounds of associated
-    /// types that the declaration has before it.
-    pub(crate) fn old_where_bounds(
-        &mut self,
-        list: &[WherePredicate],
-        generics: &mut [GenericParam],
-    ) -> WhereBounds {
-        let implied = core::mem::take(&mut self.implied_bounds);
-        old_checker::where_bounds(list, generics, implied)
     }
 
     /// Parses the bounds of a trait object.

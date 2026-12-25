@@ -47,8 +47,8 @@ pub(crate) enum CCallee {
         pc: usize,
         fixed: Option<usize>,
         ret: crate::badc_codegen::ReturnExt,
-        /// The return type a typed call signature (Wasm) states; `None` on other targets.
-        ret_tag: Option<i64>,
+        /// The declared result, including an explicit void tag.
+        ret_tag: i64,
         /// The argument widths of a typed call signature (Wasm).
         widths: crate::badc_codegen::ir::ArgWidths,
     },
@@ -71,8 +71,7 @@ impl CCallee {
         let ret = ret_tag.map_or(crate::badc_codegen::ReturnExt::None, |tag| {
             crate::badc_codegen::return_extension(tag, target)
         });
-        let void = crate::badc_codegen::types::void_ty();
-        let ret_tag = target.is_wasm().then(|| ret_tag.unwrap_or(void));
+        let ret_tag = ret_tag.unwrap_or_else(crate::badc_codegen::types::void_ty);
         let widths = crate::badc_codegen::ir::ArgWidths::default();
         CCallee::External {
             pc,
@@ -2387,9 +2386,7 @@ impl SsaBuilder {
         if let Some(fixed) = fixed {
             self.set_call_variadic(v, fixed);
         }
-        if ret_tag.is_some() {
-            self.set_call_ret_type_tag(v, ret_tag);
-        }
+        self.set_call_ret_type_tag(v, Some(ret_tag));
         match ret {
             ReturnExt::None => v,
             ReturnExt::Sign8 => self.extend(v, LoadKind::I8),
@@ -2657,6 +2654,38 @@ impl super::super::magic::DivSink for SsaBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(
+        feature = "modula2",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
+    #[test]
+    fn external_c_calls_keep_the_declared_return_type_on_every_target() {
+        use crate::badc_codegen::{Target, ir::FpMask, types};
+        for target in Target::ALL {
+            for tag in [
+                None,
+                Some(types::size_t_ty(target)),
+                Some(types::void_ptr_ty()),
+            ] {
+                let mut b = SsaBuilder::new(0, 0, false);
+                let callee = CCallee::external(1, None, tag, target);
+                let value = b.call_c(callee, Vec::new(), FpMask::EMPTY, false);
+                b.return_(value);
+                let f = b.finish();
+                let Inst::Call { call, .. } = &f.insts[0] else {
+                    panic!("expected direct C call");
+                };
+                assert_eq!(
+                    call.ret_type_tag,
+                    Some(tag.unwrap_or_else(types::void_ty)),
+                    "{target:?}"
+                );
+            }
+        }
+    }
 
     /// The `BinopI` divisions and remainders of `func`.
     fn divmod_imms(func: &FunctionSsa) -> usize {

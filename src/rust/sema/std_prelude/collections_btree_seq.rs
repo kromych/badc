@@ -1,3 +1,13 @@
+    #[cfg(badc_next)]
+    pub mod btree_map {
+        pub use crate::__btree_map::*;
+    }
+    #[cfg(badc_next)]
+    pub mod btree_set {
+        pub use crate::__btree_set::*;
+    }
+
+    #[cfg(not(badc_next))]
     pub mod btree_map {
         use crate::borrow::Borrow;
         use crate::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};
@@ -1680,6 +1690,7 @@
         }
     }
 
+    #[cfg(not(badc_next))]
     pub mod btree_set {
         use crate::borrow::Borrow;
         use crate::cmp::{Eq, Ord, PartialEq};

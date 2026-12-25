@@ -498,6 +498,26 @@ impl<'a> ModuleIrGen<'a> {
         idx
     }
 
+    /// Binds references to `name` to the object of the C library, if it has one.
+    fn bind_c_library_object(&mut self, name: &str) {
+        let Some(real_symbol) = c_library_object(self.target, name) else {
+            return;
+        };
+        self.bindings.push((
+            CLibrary::C,
+            Binding {
+                is_variadic: false,
+                prototyped: false,
+                fixed_args: 0,
+                return_type_tag: None,
+                param_types: Vec::new(),
+                local_name: String::from(name),
+                real_symbol: String::from(real_symbol),
+                is_data: true,
+            },
+        ));
+    }
+
     /// The number of the file of `span` in the debug information, and the line there.
     pub(crate) fn place(&self, span: Span) -> Option<(u32, u32)> {
         let (index, source) = self.hir.sources.find(span.start)?;
@@ -627,6 +647,15 @@ impl<'a> ModuleIrGen<'a> {
                 }
             }
         }
+    }
+
+    /// The entry of a function that code refers to.
+    pub(crate) fn entry_of(&self, id: FnId) -> usize {
+        let entry = self.fn_ent_pcs.get(&id).copied();
+        entry.unwrap_or_else(|| {
+            let name = self.hir.fns[id.0 as usize].symbol();
+            panic!("`{name}` is called, but was not found to be reachable")
+        })
     }
 
     /// Writes the value of a pointer that a relocation is for.
@@ -841,6 +870,7 @@ impl<'a> ModuleIrGen<'a> {
             } = &g.def
             else {
                 let sym_idx = self.symbols.len() as u32;
+                self.bind_c_library_object(&g.symbol());
                 let mut sym = make_symbol(g.symbol(), Token::Id as i64);
                 sym.class = Token::Glo as i64;
                 sym.data_byte_size = sz as i64;
@@ -2046,6 +2076,21 @@ fn c_library_binding(target: Target, name: &str) -> (CLibrary, &str) {
             | "tan" | "tanh" => (CLibrary::C, name),
             _ => (CLibrary::Math, name),
         },
+    }
+}
+
+/// The name under which the C library exports the object that programs know as `name`.
+// TODO: the objects of all libraries, from the tables that the C headers are made of.
+fn c_library_object(target: Target, name: &str) -> Option<&str> {
+    match (target, name) {
+        // The runtime has an object with this name too.
+        (Target::LinuxX64 | Target::LinuxAarch64, "environ") => Some("__environ"),
+        (
+            Target::LinuxX64 | Target::LinuxAarch64,
+            "stdin" | "stdout" | "stderr" | "tzname" | "timezone" | "daylight" | "optarg"
+            | "optind" | "opterr" | "optopt",
+        ) => Some(name),
+        _ => None,
     }
 }
 

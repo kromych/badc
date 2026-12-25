@@ -918,6 +918,24 @@ impl_uint_widening_mul!(u16, u32, 16);
 impl_uint_widening_mul!(u32, u64, 32);
 impl_uint_widening_mul!(u64, u128, 64);
 impl_uint_widening_mul!(usize, u128, 64);
+impl u128 {
+    pub const fn widening_mul(self, rhs: u128) -> (u128, u128) {
+        self.carrying_mul_add(rhs, 0, 0)
+    }
+    pub const fn carrying_mul(self, rhs: u128, carry: u128) -> (u128, u128) {
+        self.carrying_mul_add(rhs, carry, 0)
+    }
+    pub const fn carrying_mul_add(self, rhs: u128, carry: u128, add: u128) -> (u128, u128) {
+        // The products of the halves. No sum below overflows.
+        const LOW: u128 = u64::MAX as u128;
+        let (a, b, c, d) = (self & LOW, self >> 64, rhs & LOW, rhs >> 64);
+        let low = a * c + (carry & LOW) + (add & LOW);
+        let middle = b * c + (low >> 64) + (carry >> 64);
+        let other = a * d + (middle & LOW) + (add >> 64);
+        let high = b * d + (middle >> 64) + (other >> 64);
+        (other << 64 | low & LOW, high)
+    }
+}
 
 pub mod prelude {
     pub use crate::f16;

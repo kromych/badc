@@ -3898,7 +3898,7 @@ pub mod ascii {
 
     impl crate::fmt::Debug for EscapeDefault {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Display::fmt(self, f)
+            f.debug_struct("EscapeDefault").finish_non_exhaustive()
         }
     }
 

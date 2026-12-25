@@ -66,8 +66,6 @@ mod __auto_traits {
     owners! {
         crate::vec::Vec, <T>;
         crate::vec::IntoIter, <T>;
-        crate::collections::BTreeMap, <K, V>;
-        crate::collections::btree_map::Iter, <K, V>;
         crate::option::Iter, <T>;
         crate::option::IterMut, <T>;
     }
@@ -81,10 +79,6 @@ mod __auto_traits {
         )* };
     }
     borrowers! {
-        crate::collections::btree_map::IterMut, <K, V>;
-        crate::collections::btree_map::ValuesMut, <K, V>;
-        crate::collections::btree_map::OccupiedEntry, <K, V>;
-        crate::collections::btree_map::VacantEntry, <K, V>;
         crate::collections::hash_map::IterMut, <K, V>;
         crate::collections::hash_map::ValuesMut, <K, V>;
     }

@@ -14,6 +14,10 @@ use crate::badc_codegen::program::Program;
 use crate::badc_codegen::symbol::Linkage;
 use crate::badc_codegen::symbol::SymbolClass;
 
+/// A data offset outside every image. The heap follows the arguments,
+/// environment and stack, so its address is known only when the VM loads.
+pub(super) const WASM_HEAP_BASE: i64 = i64::MIN;
+
 /// A definition's place in its unit: an `ent_pc`, a data or a TLS offset.
 #[derive(Clone, Copy)]
 enum Def {
@@ -221,6 +225,7 @@ impl VmUnit {
                 !self.weak.contains(*n)
                     && !internal.contains(n)
                     && !self.data_bound(n)
+                    && !(self.program.target.is_wasm() && *n == "__heap_base")
                     && super::supplied_name(n, &|x| ssa::interp_supplies(x) || host_supplies(x))
                         .is_none()
             })
@@ -334,6 +339,9 @@ fn pull_members(
 pub(super) struct Linked {
     pub(super) funcs: Vec<FunctionSsa>,
     pub(super) data: Vec<u8>,
+    /// Present when the program uses the linker-defined heap. Contains
+    /// the data slots to relocate to its address, with their addends.
+    pub(super) wasm_heap: Option<Vec<(usize, i64)>>,
     /// The interpreter's stdio block in `data`.
     pub(super) stdio: usize,
     pub(super) tls_base: usize,
@@ -538,6 +546,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     let mut out = Linked {
         funcs: Vec::new(),
         data: Vec::new(),
+        wasm_heap: None,
         stdio,
         tls_base: tls_block,
         binding_names,
@@ -626,6 +635,10 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                     }
                     _ => match bound_object(&u, stdio, name) {
                         Some(at) if !tls => Inst::ImmData(at),
+                        None if !tls && target.is_wasm() && name == "__heap_base" => {
+                            out.wasm_heap.get_or_insert_default();
+                            Inst::ImmData(WASM_HEAP_BASE)
+                        }
                         _ if u.weak.contains(name) => Inst::Imm(0),
                         _ => return Err(unreachable_object(&u, name)),
                     },
@@ -752,6 +765,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 }
                 None => match bound_object(&u, stdio, &r.symbol_name) {
                     Some(at) => at as u64,
+                    None if target.is_wasm() && r.symbol_name == "__heap_base" => {
+                        out.wasm_heap
+                            .get_or_insert_default()
+                            .push((at + super::host_index_u64(r.data_offset), r.addend));
+                        continue;
+                    }
                     None if u.weak.contains(r.symbol_name.as_str()) => 0,
                     None => return Err(unreachable_object(&u, &r.symbol_name)),
                 },

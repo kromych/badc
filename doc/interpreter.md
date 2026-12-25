@@ -63,6 +63,12 @@ Windows target. Reaching `__builtin_trap()`,
 `__builtin_unreachable()`, or a check under `-fsanitize-trap` stops it with an
 error saying the program trapped.
 
+On `wasm32`, `wasm64`, and their WASI targets, the interpreter resolves
+`__heap_base` just past the stack. `__builtin_wasm_memory_size(0)` counts
+64 KiB pages. `__builtin_wasm_memory_grow(0, n)` adds `n` zero-filled pages
+and returns the old count. If the new size would exceed the VM memory
+limit or allocation fails, it returns `(size_t)-1` and leaves memory intact.
+
 ### Pointer tracking
 
 `--track-pointers` checks every heap access and every `free`:

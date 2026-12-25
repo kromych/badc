@@ -139,6 +139,8 @@ pub struct Vm<H: Host> {
 #[derive(Default)]
 struct Launch {
     data: Vec<u8>,
+    /// Runtime relocations for the WebAssembly heap, when referenced.
+    wasm_heap: Option<Vec<(usize, i64)>>,
     /// The stdio block in `data`.
     stdio: usize,
     /// Base address (within `data`) of the thread-local block.
@@ -244,6 +246,7 @@ impl Linked {
             binding_names: linked.binding_names,
             launch: Launch {
                 data: linked.data,
+                wasm_heap: linked.wasm_heap,
                 stdio: linked.stdio,
                 tls_base: linked.tls_base,
                 entry_pc: linked.entry_pc,

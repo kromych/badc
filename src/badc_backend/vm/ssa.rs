@@ -253,6 +253,9 @@ pub(super) struct Memory {
     heap_base: usize,
     /// Next free byte in the heap, a multiple of [`Memory::MAX_ALIGN`].
     heap_top: usize,
+    /// Memory claimed by the Wasm module itself, kept separate from
+    /// malloc blocks so that free and realloc cannot release these pages.
+    wasm_ranges: Vec<core::ops::Range<usize>>,
     /// First byte of the stack region (= `data_end`). Stack
     /// addresses are exempt from the allocations check since
     /// frames come and go on every call.
@@ -730,6 +733,7 @@ pub(super) fn run_program<H: Host>(
     let stdio = reserve_stdio(&mut data);
     let launch = super::Launch {
         data,
+        wasm_heap: None,
         stdio,
         tls_base: 0,
         entry_pc,
@@ -1646,6 +1650,10 @@ pub(super) fn run_inst<H: Host>(
             return Err(C5Error::Runtime(
                 "CTFE: an object or a function of another unit".to_string(),
             ));
+        }
+        Inst::ImmData(super::link::WASM_HEAP_BASE) if prog.target.is_wasm() => {
+            frame.regs[v as usize] = mem.heap_base as i64;
+            return Ok(());
         }
         Inst::ImmData(off) => {
             // Data-segment offset lands directly in the
@@ -2620,6 +2628,38 @@ mod tests {
             ),
             7,
         );
+    }
+
+    #[test]
+    fn wasm_growth_obeys_the_byte_limit_and_keeps_guest_pages_out_of_malloc() {
+        use crate::badc_codegen::target::Target;
+        const PAGE: usize = 65536;
+        for target in [Target::Wasm32, Target::Wasm64] {
+            let mut data = alloc::vec![0; 32];
+            let stdio = reserve_stdio(&mut data);
+            let limit = 12 * PAGE + 1;
+            let mut mem = Memory::try_new(&data, data.len(), stdio, target, limit as u64)
+                .expect("initial memory")
+                .with_track_pointers(true);
+            let old = mem.wasm_pages();
+            assert_eq!(mem.bytes.len(), old * PAGE);
+            assert!(old < 11);
+            mem.claim_wasm_heap(mem.heap_base);
+            assert_eq!(mem.wasm_grow(1), Some(old));
+            let addr = old * PAGE;
+            mem.write_ptr(addr, 17).unwrap();
+            let block = mem.heap_alloc(16);
+            assert!(block >= addr + PAGE);
+            assert_eq!(mem.read_ptr(addr).unwrap(), 17);
+            assert!(mem.free(addr).is_err());
+            let remaining = 12 - mem.wasm_pages();
+            assert_eq!(mem.wasm_grow(remaining as u64), Some(12 - remaining));
+            assert_eq!(mem.wasm_grow(1), None);
+            assert_eq!(mem.wasm_grow(u64::MAX), None);
+            assert_eq!(mem.wasm_grow(0), Some(12));
+            assert_eq!(mem.bytes.len(), 12 * PAGE);
+            assert_eq!(mem.read_ptr(addr).unwrap(), 17);
+        }
     }
 
     /// A freed block goes to the next allocation it fits, unless pointers

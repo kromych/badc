@@ -1,6 +1,7 @@
 //! Checks that a body uses a variable only while it has a value, moves only what it owns, and
 //! writes only where it may.
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -23,7 +24,8 @@ struct Path(u32);
 
 struct PathInfo {
     place: Place,
-    parts: Vec<Path>,
+    /// Its parts that are paths of their own.
+    parts: Vec<(Step, Path)>,
 }
 
 /// What is known at a point, for each path.
@@ -37,20 +39,41 @@ struct State {
     set: Bits,
 }
 
+/// A bit for each path. Few bodies have more of them than one word has bits.
 #[derive(Clone, PartialEq, Eq)]
-struct Bits(Vec<u64>);
+enum Bits {
+    Word(u64),
+    Words(Vec<u64>),
+}
 
 impl Bits {
     fn new(len: usize) -> Self {
-        Self(alloc::vec![0; len.div_ceil(64)])
+        match len {
+            0..=64 => Self::Word(0),
+            _ => Self::Words(alloc::vec![0; len.div_ceil(64)]),
+        }
+    }
+
+    fn words(&self) -> &[u64] {
+        match self {
+            Self::Word(word) => core::slice::from_ref(word),
+            Self::Words(words) => words,
+        }
+    }
+
+    fn words_mut(&mut self) -> &mut [u64] {
+        match self {
+            Self::Word(word) => core::slice::from_mut(word),
+            Self::Words(words) => words,
+        }
     }
 
     fn has(&self, p: Path) -> bool {
-        self.0[p.0 as usize / 64] >> (p.0 % 64) & 1 != 0
+        self.words()[p.0 as usize / 64] >> (p.0 % 64) & 1 != 0
     }
 
     fn put(&mut self, p: Path, value: bool) {
-        let (word, bit) = (&mut self.0[p.0 as usize / 64], 1 << (p.0 % 64));
+        let (word, bit) = (&mut self.words_mut()[p.0 as usize / 64], 1 << (p.0 % 64));
         match value {
             true => *word |= bit,
             false => *word &= !bit,
@@ -60,7 +83,7 @@ impl Bits {
     /// Adds the bits of `other`. The result is whether there were new ones.
     fn join(&mut self, other: &Self) -> bool {
         let mut changed = false;
-        for (a, b) in self.0.iter_mut().zip(&other.0) {
+        for (a, b) in self.words_mut().iter_mut().zip(other.words()) {
             changed |= *b & !*a != 0;
             *a |= b;
         }
@@ -81,8 +104,23 @@ struct Check<'u, 'a> {
     out: &'u BodyTypes,
     flow: &'u Flow,
     paths: Vec<PathInfo>,
-    by_place: HashMap<(LocalId, Vec<Step>), Path>,
+    /// The paths of whole variables.
+    variables: HashMap<LocalId, Path>,
     errors: Vec<RustError>,
+}
+
+/// The uses that the events of a body make.
+struct Uses<'u> {
+    list: Vec<(Cow<'u, Place>, Access)>,
+    /// Where in the list those of each point end.
+    ends: Vec<u32>,
+}
+
+impl<'u> Uses<'u> {
+    fn at(&self, point: usize) -> &[(Cow<'u, Place>, Access)] {
+        let start = point.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.list[start as usize..self.ends[point] as usize]
+    }
 }
 
 /// The errors of the body, in the order of their places.
@@ -92,11 +130,16 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
         out,
         flow,
         paths: Vec::new(),
-        by_place: HashMap::default(),
+        variables: HashMap::default(),
         errors: Vec::new(),
     };
-    let uses: Vec<Vec<(Place, Access)>> = flow.nodes.iter().map(|n| c.uses(&n.event)).collect();
-    for (place, access) in uses.iter().flatten() {
+    let (list, ends) = (Vec::new(), Vec::with_capacity(flow.nodes.len()));
+    let mut uses = Uses { list, ends };
+    for node in &flow.nodes {
+        c.uses(&node.event, &mut uses.list);
+        uses.ends.push(uses.list.len() as u32);
+    }
+    for (place, access) in &uses.list {
         if matches!(access, Access::Move | Access::Assign | Access::Init) {
             c.path_of(place);
         }
@@ -111,7 +154,7 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
         // Nothing leads to a point without a state.
         if let Some(state) = state {
             let mut state = state.clone();
-            for (place, access) in &uses[i] {
+            for (place, access) in uses.at(i) {
                 c.check(place, *access, i as u32, &state);
                 c.apply(place, *access, &mut state);
             }
@@ -122,29 +165,27 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
 }
 
 impl Check<'_, '_> {
-    /// The uses that an event makes.
-    fn uses(&mut self, event: &Event) -> Vec<(Place, Access)> {
+    /// Adds the uses that an event makes to `out`.
+    fn uses<'u>(&mut self, event: &'u Event, out: &mut Vec<(Cow<'u, Place>, Access)>) {
         match event {
             Event::Use(place, access) => {
-                alloc::vec![(place.clone(), taken(self.cx, *access, place.ty()))]
+                let access = taken(self.cx, *access, place.ty());
+                out.push((Cow::Borrowed(place), access));
             }
             Event::Call(_, place) => {
-                alloc::vec![(place.clone(), call_access(self.cx, place.ty()))]
+                out.push((Cow::Borrowed(place), call_access(self.cx, place.ty())));
             }
             Event::Capture(id) => {
-                let captures = captures_of(self.cx, *id);
-                let mut out = Vec::with_capacity(captures.len());
-                for c in captures.iter() {
+                for c in captures_of(self.cx, *id).iter() {
                     let access = match c.mode {
                         Mode::Ref => Access::Borrow,
                         Mode::Mut => Access::BorrowMut,
                         Mode::Value => taken(self.cx, Access::Take, c.place.ty()),
                     };
-                    out.push((c.place.used(), access));
+                    out.push((Cow::Owned(c.place.used()), access));
                 }
-                out
             }
-            Event::None | Event::Declare(_) => Vec::new(),
+            Event::None | Event::Declare(_) => {}
         }
     }
 
@@ -160,32 +201,42 @@ impl Check<'_, '_> {
         (0..count).find(|&i| !is_own(i)).unwrap_or(count)
     }
 
-    /// The path of the part of a variable that `place` is, or is in.
-    fn path_of(&mut self, place: &Place) -> Option<Path> {
+    fn new_path(&mut self, place: &Place, steps: usize) -> Path {
+        let mut place = place.clone();
+        place.steps.truncate(steps);
+        let parts = Vec::new();
+        self.paths.push(PathInfo { place, parts });
+        Path(self.paths.len() as u32 - 1)
+    }
+
+    /// The part of `path` that `step` leads to.
+    fn part_of(&self, path: Path, step: &Step) -> Option<Path> {
+        let mut parts = self.paths[path.0 as usize].parts.iter();
+        parts.find(|(s, _)| s == step).map(|(_, part)| *part)
+    }
+
+    /// Makes a path of the part of a variable that `place` is, or is in.
+    fn path_of(&mut self, place: &Place) {
         let Root::Local(id) = place.root else {
-            return None;
+            return;
         };
-        let count = self.own_steps(place);
-        let mut parent = None;
-        for n in 0..=count {
-            let steps: Vec<Step> = place.steps[..n].iter().map(|s| s.0).collect();
-            let known = self.by_place.get(&(id, steps.clone())).copied();
-            parent = Some(known.unwrap_or_else(|| {
-                let path = Path(self.paths.len() as u32);
-                let mut part = place.clone();
-                part.steps.truncate(n);
-                self.paths.push(PathInfo {
-                    place: part,
-                    parts: Vec::new(),
-                });
-                if let Some(Path(p)) = parent {
-                    self.paths[p as usize].parts.push(path);
-                }
-                self.by_place.insert((id, steps), path);
+        let mut path = match self.variables.get(&id) {
+            Some(path) => *path,
+            None => {
+                let path = self.new_path(place, 0);
+                self.variables.insert(id, path);
                 path
-            }));
+            }
+        };
+        for n in 0..self.own_steps(place) {
+            let step = &place.steps[n].0;
+            path = self.part_of(path, step).unwrap_or_else(|| {
+                let part = self.new_path(place, n + 1);
+                let parts = &mut self.paths[path.0 as usize].parts;
+                parts.push((*step, part));
+                part
+            });
         }
-        parent
     }
 
     /// The longest path that `place` is in, and whether it is the place itself.
@@ -193,22 +244,26 @@ impl Check<'_, '_> {
         let Root::Local(id) = place.root else {
             return None;
         };
-        let steps: Vec<Step> = place.steps.iter().map(|s| s.0).collect();
-        (0..=self.own_steps(place)).rev().find_map(|n| {
-            let path = self.by_place.get(&(id, steps[..n].to_vec()))?;
-            Some((*path, n == steps.len()))
-        })
+        let mut path = *self.variables.get(&id)?;
+        let own = &place.steps[..self.own_steps(place)];
+        for (n, (step, _)) in own.iter().enumerate() {
+            match self.part_of(path, step) {
+                Some(part) => path = part,
+                None => return Some((path, n == place.steps.len())),
+            }
+        }
+        Some((path, own.len() == place.steps.len()))
     }
 
     fn with_parts(&self, path: Path, f: &mut dyn FnMut(Path)) {
         f(path);
-        for &p in &self.paths[path.0 as usize].parts {
-            self.with_parts(p, f);
+        for (_, p) in &self.paths[path.0 as usize].parts {
+            self.with_parts(*p, f);
         }
     }
 
     /// The state before each point that control reaches.
-    fn states(&self, uses: &[Vec<(Place, Access)>]) -> Vec<Option<State>> {
+    fn states(&self, uses: &Uses<'_>) -> Vec<Option<State>> {
         let count = self.flow.nodes.len();
         let mut next: Vec<Vec<u32>> = alloc::vec![Vec::new(); count];
         for (from, to) in &self.flow.edges {
@@ -239,7 +294,7 @@ impl Check<'_, '_> {
                 continue;
             };
             if let Event::Declare(id) = self.flow.nodes[i as usize].event
-                && let Some(&path) = self.by_place.get(&(id, Vec::new()))
+                && let Some(&path) = self.variables.get(&id)
             {
                 self.with_parts(path, &mut |p| {
                     state.moved.put(p, false);
@@ -247,7 +302,7 @@ impl Check<'_, '_> {
                     state.set.put(p, false);
                 });
             }
-            for (place, access) in &uses[i as usize] {
+            for (place, access) in uses.at(i as usize) {
                 self.apply(place, *access, &mut state);
             }
             for &n in &next[i as usize] {

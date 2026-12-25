@@ -223,10 +223,13 @@ fn analyze_rust_sources(
     let analyzed = loaded.and_then(|(graph, counts)| {
         if stats {
             eprintln!(
-                "rust-stats: parse={parse_ms:.1}ms rss={}MiB files={} proc_macros={}",
+                "rust-stats: parse={parse_ms:.1}ms rss={}MiB files={} proc_macros={} (questions={} built={}ms ran={}ms)",
                 badc::rust::process::memory_mib(),
                 counts.files,
-                counts.expansions
+                counts.macros.expansions,
+                counts.macros.questions,
+                counts.macros.built.as_millis(),
+                counts.macros.ran.as_millis()
             );
         }
         let start = std::time::Instant::now();

@@ -2338,6 +2338,16 @@ impl Sema {
         }
         if let (Some(x), Some(y)) = (self.float_value(&a, pty), self.float_value(&b, pty)) {
             let fmt = float_format(&self.types, pty);
+            if name == "divExact" {
+                if y.is_zero() {
+                    self.div_by_zero(file, span);
+                    return None;
+                }
+                if !x.rem_in(y, fmt).is_zero() {
+                    self.err(file, span, "exact division produced remainder");
+                    return None;
+                }
+            }
             let negative = x.compare(F128::ZERO) == Some(core::cmp::Ordering::Less);
             let r = match name {
                 "divFloor" => x.div(y, fmt).integral_in(F128::floor, fmt),

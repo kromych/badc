@@ -553,11 +553,8 @@ impl<'a> FnAnalyzer<'a> {
         {
             return self.void_expr(span);
         }
-        if let Some(value) = literal_val(&v.kind).or_else(|| self.const_value(&v))
-            && !value.holds_runtime()
-        {
+        if let Some(val) = self.constant_operand(&v) {
             let reports = self.sema.reports;
-            let val = TypedComptime::new(v.ty, value);
             match self.sema.numeric_cast(name, self.file, span, val, dst) {
                 Some(folded) => return self.comptime_to_hir(folded, None, span),
                 None if reports != self.sema.reports => return self.void_expr(span),

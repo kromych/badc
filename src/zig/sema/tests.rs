@@ -714,3 +714,53 @@ fn memset_needs_a_writable_sequence_of_known_length() {
     analyze_source("export fn f(p: *[4]u8) void { @memset(p, 1); @memset(p[1..], 0); }")
         .expect("array and slice");
 }
+
+#[test]
+fn known_sized_arithmetic_rejects_illegal_results() {
+    for (body, want) in [
+        (
+            "const a: u8 = 200; const b: u8 = 100; _ = a + b;",
+            "overflow of integer type `u8` with value `300`",
+        ),
+        (
+            "const a: u8 = 10; const z: u8 = 0; _ = a / z;",
+            "division by zero",
+        ),
+        (
+            "const a: u16 = 300; _ = @as(u8, @intCast(a));",
+            "cannot represent integer value `300`",
+        ),
+        ("const a: u8 = 0x81; _ = @shlExact(a, 1);", "shifted out"),
+        ("const a: u8 = 3; _ = @mod(a, 0);", "division by zero"),
+        (
+            "const a: f32 = 7.0; _ = @divExact(a, 2.0);",
+            "exact division produced remainder",
+        ),
+    ] {
+        for src in [
+            format!("comptime {{ {body} }}"),
+            format!("export fn f() void {{ {body} }}"),
+        ] {
+            let errs = analyze_source(&src).expect_err(&src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(want)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sized_arithmetic_keeps_runtime_and_wrapping_operations() {
+    for body in [
+        "return (a + b) / b;",
+        "return @as(u8, @intCast(@as(u16, a) + b));",
+        "return @shlExact(a, 1) +% @mod(a, b);",
+        "const x: u8 = 200; const y: u8 = 100; return a +% b +% (x +% y) +% (x +| y);",
+    ] {
+        let src = format!("export fn f(a: u8, b: u8) u8 {{ {body} }}");
+        analyze_source(&src).unwrap_or_else(|errs| panic!("{src}: {errs:?}"));
+    }
+    analyze_source("comptime { if (@divExact(-6.0, 2.0) != -3.0) @compileError(\"division\"); }")
+        .expect("exact quotient");
+}

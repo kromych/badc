@@ -639,6 +639,9 @@ impl<'a> FnAnalyzer<'a> {
                 },
                 _ => r,
             };
+            if let Some(h) = self.fold_arithmetic(op, &l, &r, span) {
+                return h;
+            }
             return HirExpr {
                 kind: HirExprKind::Binary {
                     op: hop,
@@ -694,6 +697,9 @@ impl<'a> FnAnalyzer<'a> {
         };
         let l = self.coerce(src.map(|(a, _)| a), l, pty);
         let r = self.coerce(src.map(|(_, b)| b), r, pty);
+        if !cmp && let Some(h) = self.fold_arithmetic(op, &l, &r, span) {
+            return h;
+        }
 
         let res_ty = if matches!(
             hop,

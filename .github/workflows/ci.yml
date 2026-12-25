@@ -1073,6 +1073,17 @@ jobs:
       # this builds it with the feature-gated modules `cargo install` uses.
       - name: cargo package --all-features
         run: cargo package --locked --all-features
+      - name: Check the crates.io upload size
+        run: |
+          archive=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '
+            .target_directory as $dir | .packages[] | select(.name == "badc") |
+            "\($dir)/package/\(.name)-\(.version).crate"')
+          bytes=$(wc -c < "$archive")
+          echo "$archive is $bytes bytes"
+          if (( bytes > 10 * 1024 * 1024 )); then
+            echo "::error::The compressed crate exceeds the 10 MiB upload limit."
+            exit 1
+          fi
       # The playground links the library for wasm32-unknown-unknown, whose
       # std starts no thread and has no clock or dynamic loader; a change
       # that needs one there fails here rather than in the pages build.

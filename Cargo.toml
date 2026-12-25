@@ -8,18 +8,24 @@ repository = "https://github.com/kromych/badc"
 readme = "README.md"
 keywords = ["compiler", "cross-compiler", "linker", "jit", "c"]
 categories = ["compilers", "development-tools"]
-# The bundled C headers, runtime and the data files next to the
-# sources are `include_str!`'d into the library at build time, so they
-# must ship in the published package otherwise `cargo install` fails.
+# Anchor paths at the crate root so demo caches cannot contribute files.
+# Ship the embedded headers, runtime, and source data. The unit tests and
+# their reference measurements run from a checkout with the test fixtures.
 include = [
-    "src/**",
-    "libc/**",
-    "build.rs",
-    "Cargo.toml",
-    "README.md",
+    "/src/**",
+    "!/src/**/tests/**",
+    "!/src/**/tests.rs",
+    "!/src/**/*_tests.rs",
+    "/libc/**",
+    "!/libc/header-constants/**",
+    "!/libc/prototypes/**",
+    "!/libc/record-layouts/**",
+    "/build.rs",
+    "/Cargo.toml",
+    "/README.md",
     # The README is the crate's front page and links into `doc/`.
-    "doc/**",
-    "LICENSE",
+    "/doc/**",
+    "/LICENSE",
 ]
 
 [lib]

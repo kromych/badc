@@ -462,8 +462,22 @@ impl Target {
     }
 
     /// The `<stdint.h>` and `<stddef.h>` types of the target, or of its
-    /// i386 data model under `i386`. clang's wasm32 keeps `intptr_t` `long`.
+    /// i386 data model under `i386`. WASI uses musl's 32-bit fast types.
+    /// Freestanding WebAssembly follows clang's predefined types.
     pub fn stdint_model(self, i386: bool) -> StdintModel {
+        if self.is_wasm() {
+            return StdintModel {
+                int64: CInt::LongLong,
+                intmax: CInt::LongLong,
+                intptr: CInt::Long,
+                fast16: if self.is_wasi() {
+                    CInt::Int
+                } else {
+                    CInt::Short
+                },
+                fast32: CInt::Int,
+            };
+        }
         let lp64 = !i386 && !self.is_ilp32() && !self.is_windows();
         let apple = self == Target::MacOSAarch64;
         let (fast16, fast32) = match (lp64, apple) {

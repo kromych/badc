@@ -1134,12 +1134,18 @@ fn stdint_types_are_the_platforms() {
     const LINUX: [&str; 5] = ["long", "long", "long", "long", "long"];
     const APPLE: [&str; 5] = ["long long", "long", "long", "short", "int"];
     const WINDOWS: [&str; 5] = ["long long", "long long", "long long", "int", "int"];
+    const WASM: [&str; 5] = ["long long", "long", "long long", "short", "int"];
+    const WASI: [&str; 5] = ["long long", "long", "long long", "int", "int"];
     for (target, [i64_ty, ptr_ty, max_ty, f16_ty, f32_ty]) in [
         (Target::LinuxX64, LINUX),
         (Target::LinuxAarch64, LINUX),
         (Target::MacOSAarch64, APPLE),
         (Target::WindowsX64, WINDOWS),
         (Target::WindowsAarch64, WINDOWS),
+        (Target::Wasm32, WASM),
+        (Target::Wasm64, WASM),
+        (Target::Wasm32Wasi, WASI),
+        (Target::Wasm64Wasi, WASI),
     ] {
         // A conversion string's size: length modifier, conversion, terminator.
         let len = |ty: &str| match ty {
@@ -1155,7 +1161,7 @@ fn stdint_types_are_the_platforms() {
             len(f32_ty),
         );
         let src = format!(
-            "#include <inttypes.h>\n\
+            "#include <stdint.h>\n\
              #include <stddef.h>\n\
              #define IS(e, T) _Generic((e), T: 1, default: 0)\n\
              #define BOTH(t, T) (IS((t)0, T) && IS((u##t)0, unsigned T))\n\
@@ -1177,6 +1183,8 @@ fn stdint_types_are_the_platforms() {
              _Static_assert(INT_FAST16_MIN == -INT_FAST16_MAX - 1, \"fast16 min\");\n\
              _Static_assert((uint_fast16_t)-1 == UINT_FAST16_MAX, \"fast16 umax\");\n\
              _Static_assert((uint_fast32_t)-1 == UINT_FAST32_MAX, \"fast32 umax\");\n\
+             #if !defined(__wasm__) || defined(__wasi__)\n\
+             #include <inttypes.h>\n\
              static const char d64[] = PRId64, x64[] = PRIx64, s64[] = SCNu64;\n\
              static const char dmax[] = PRIdMAX, smax[] = SCNxMAX, uptr[] = PRIuPTR;\n\
              static const char df16[] = PRIdFAST16, sf16[] = SCNuFAST16;\n\
@@ -1185,7 +1193,8 @@ fn stdint_types_are_the_platforms() {
              _Static_assert(sizeof dmax == {nmax} && sizeof smax == {nmax}, \"MAX\");\n\
              _Static_assert(sizeof uptr == {nptr}, \"PTR\");\n\
              _Static_assert(sizeof df16 == {n16} && sizeof sf16 == {n16}, \"FAST16\");\n\
-             _Static_assert(sizeof xf32 == {n32} && sizeof sf32 == {n32}, \"FAST32\");\n"
+             _Static_assert(sizeof xf32 == {n32} && sizeof sf32 == {n32}, \"FAST32\");\n\
+             #endif\n"
         );
         if let Err(err) = compile(&src, target) {
             panic!("{}: {err}", target.id_str());

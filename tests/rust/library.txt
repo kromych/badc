@@ -59,3 +59,179 @@ true
 true true
 true
 true
+== addresses as text
+use std::net::*;
+
+fn main() {
+    let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 1, 0, 0, 1);
+    let v4 = Ipv4Addr::new(192, 0, 2, 1);
+    println!("{v4} {v6} {:?} {}", IpAddr::from(v4), v4.to_ipv6_mapped());
+    println!("[{v4:>12}] [{v6:<20}] [{:^9}]", Ipv6Addr::LOCALHOST);
+    let scoped = SocketAddrV6::new(v6, 80, 0, 7);
+    println!("{} {scoped:?}", SocketAddr::from((v4, 8080)));
+    println!("{} {:?} {}", v4 & Ipv4Addr::from(0xffff_0000), !v4, v4 | Ipv4Addr::LOCALHOST);
+    for text in ["1.2.3.4", "01.2.3.4", "1.2.3", "::", "1::2::3", "::ffff:1.2.3.4", "1:2:3:4:5:6:7::"] {
+        println!("{text}: {:?}", text.parse::<IpAddr>());
+    }
+    for text in ["[::1%4]:80", "1.2.3.4:65536", "[::1]:", "::1:80"] {
+        match text.parse::<SocketAddr>() {
+            Ok(addr) => println!("{text}: {addr} {}", addr.port()),
+            Err(e) => println!("{text}: {e}"),
+        }
+    }
+}
+-- prints
+192.0.2.1 2001:db8::1:0:0:1 192.0.2.1 ::ffff:192.0.2.1
+[   192.0.2.1] [2001:db8::1:0:0:1   ] [   ::1   ]
+192.0.2.1:8080 [2001:db8::1:0:0:1%7]:80
+192.0.0.0 63.255.253.254 255.0.2.1
+1.2.3.4: Ok(1.2.3.4)
+01.2.3.4: Err(AddrParseError(Ip))
+1.2.3: Err(AddrParseError(Ip))
+::: Ok(::)
+1::2::3: Err(AddrParseError(Ip))
+::ffff:1.2.3.4: Ok(::ffff:1.2.3.4)
+1:2:3:4:5:6:7::: Ok(1:2:3:4:5:6:7:0)
+[::1%4]:80: [::1%4]:80 80
+1.2.3.4:65536: invalid socket address syntax
+[::1]:: invalid socket address syntax
+::1:80: invalid socket address syntax
+== a connection of two sockets
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::*;
+use std::time::Duration;
+
+fn main() -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let client = std::thread::spawn(move || -> io::Result<String> {
+        let mut stream = TcpStream::connect(addr)?;
+        stream.write_all(b"hello")?;
+        stream.shutdown(Shutdown::Write)?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        Ok(answer)
+    });
+    let (mut stream, peer) = listener.accept()?;
+    println!("{} {}", peer.ip(), stream.peer_addr()? == peer);
+    let mut text = String::new();
+    stream.read_to_string(&mut text)?;
+    stream.write_all(text.to_uppercase().as_bytes())?;
+    drop(stream);
+    println!("{text} {}", client.join().unwrap()?);
+
+    let stream = TcpStream::connect(addr)?;
+    let _other = listener.accept()?;
+    stream.set_nodelay(true)?;
+    stream.set_ttl(41)?;
+    println!("{} {}", stream.nodelay()?, stream.ttl()?);
+    println!("{:?}", stream.set_read_timeout(Some(Duration::ZERO)).map_err(|e| e.to_string()));
+    stream.set_read_timeout(Some(Duration::from_millis(20)))?;
+    let late = (&stream).read(&mut [0]).map_err(|e| e.kind());
+    println!("{}", matches!(late, Err(ErrorKind::WouldBlock | ErrorKind::TimedOut)));
+    stream.set_nonblocking(true)?;
+    println!("{:?}", (&stream).read(&mut [0]).map_err(|e| e.kind()));
+    println!("{:?}", TcpStream::connect(&[][..]).map(drop).map_err(|e| e.to_string()));
+    Ok(())
+}
+-- prints
+127.0.0.1 true
+hello HELLO
+true 41
+Err("cannot set a 0 duration timeout")
+true
+Err(WouldBlock)
+Err("could not resolve to any addresses")
+== messages between sockets
+use std::io;
+use std::net::*;
+
+fn main() -> io::Result<()> {
+    let a = UdpSocket::bind("127.0.0.1:0")?;
+    let b = UdpSocket::bind(("127.0.0.1", 0))?;
+    let mut buffer = [0; 8];
+    println!("{}", a.send_to(b"one", b.local_addr()?)?);
+    println!("{:?}", b.peek_from(&mut buffer).map(|(n, from)| (n, Ok(from) == a.local_addr().map_err(|_| ()))));
+    let (n, from) = b.recv_from(&mut buffer)?;
+    b.connect(from)?;
+    println!("{:?} {}", &buffer[..n], b.send(b"three")?);
+    println!("{} {}", a.recv(&mut buffer)?, b.peer_addr()? == from);
+    a.set_broadcast(true)?;
+    a.set_multicast_ttl_v4(7)?;
+    println!("{} {}", a.broadcast()?, a.multicast_ttl_v4()?);
+    println!("{:?}", a.set_multicast_ttl_v4(300).map_err(|e| e.kind()));
+    Ok(())
+}
+-- prints
+3
+Ok((3, true))
+[111, 110, 101] 5
+5 true
+true 7
+Err(InvalidInput)
+== arithmetic with 128 bits
+fn show(a: u128, b: u128) {
+    println!("{} {}", a / b, a % b);
+}
+fn main() {
+    let n = u128::MAX;
+    show(n, 1);
+    show(n, 10);
+    show(n, u64::MAX as u128);
+    show(n, u64::MAX as u128 + 1);
+    show(n - 5, n);
+    show(0x1234_5678_9abc_def0 << 64 | 77, 0xffff_ffff_0000_0001);
+    show(1 << 100, (1 << 70) + 3);
+    let m = i128::MIN;
+    println!("{} {} {}", m / 7, m % 7, (m + 1) / -1);
+    println!("{} {}", -17i128 / 5, -17i128 % 5);
+}
+-- prints
+340282366920938463463374607431768211455 0
+34028236692093846346337460743176821145 5
+18446744073709551617 0
+18446744073709551615 18446744073709551615
+0 340282366920938463463374607431768211450
+1311768467769210216 11150031896934533861
+1073741823 1180591620714190077955
+-24305883351495604533098186245126300818 -2 170141183460469231731687303715884105727
+-3 -2
+== durations and points in time
+use std::time::*;
+
+fn main() {
+    let texts = [
+        Duration::from_millis(1500),
+        Duration::from_nanos(999_999_999),
+        Duration::from_micros(12),
+        Duration::from_nanos(7),
+        Duration::ZERO,
+        Duration::MAX,
+    ];
+    for d in texts {
+        let text = format!("{d:?} {d:.1?} {d:.0?} [{d:>14.3?}] [{d:*^+9.2?}]");
+        println!("{}", text.escape_default());
+    }
+    println!("{:?}", Duration::from_secs(2).mul_f32(1.1));
+    println!("{} {}", size_of::<Option<Duration>>(), size_of::<Option<Instant>>());
+    let now = Instant::now();
+    let year = Duration::from_secs(365 * 24 * 60 * 60);
+    println!("{:?} {}", now - (now - year), (now - year).elapsed() >= year);
+    println!("{:?}", now.checked_add(Duration::MAX));
+    println!("{:?}", (UNIX_EPOCH - year).duration_since(UNIX_EPOCH));
+    let total: Duration = texts[..3].iter().sum();
+    println!("{total:?} {:?}", Duration::try_from_secs_f64(-1.0).map_err(|e| e.to_string()));
+}
+-- prints
+1.5s 1.5s 2s [        1.500s] [*+1.50s**]
+999.999999ms 1000.0ms 1000ms [    1000.000ms] [+1000.00ms]
+12\u{b5}s 12.0\u{b5}s 12\u{b5}s [      12.000\u{b5}s] [+12.00\u{b5}s*]
+7ns 7.0ns 7ns [       7.000ns] [*+7.00ns*]
+0ns 0.0ns 0ns [       0.000ns] [*+0.00ns*]
+18446744073709551615.999999999s 18446744073709551616.0s 18446744073709551616s [18446744073709551616.000s] [+18446744073709551616.00s]
+2.200000048s
+16 16
+31536000s true
+None
+Err(SystemTimeError(31536000s))
+2.500011999s Err("cannot convert float seconds to Duration: value is negative")

@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use super::Parser;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{Token, TokenKind};
 use crate::rust::types::IntKind;
@@ -328,15 +329,14 @@ fn expr(kind: ExprKind, span: Span) -> Expr {
     Expr { kind, span }
 }
 
-fn path(segs: &[&str], span: Span) -> Expr {
-    let segs = segs.iter().map(|s| String::from(*s)).collect();
+fn path(segs: Vec<String>, span: Span) -> Expr {
     let args = PathArgs::EMPTY;
     expr(ExprKind::Path { segs, args }, span)
 }
 
 /// `::core::fmt::<name>(args)`
 fn call(name: &[&str], args: Vec<Expr>, span: Span) -> Expr {
-    let callee = Box::new(path(&[&["", "core", "fmt"], name].concat(), span));
+    let callee = Box::new(path(names::library(&[&["fmt"], name].concat()), span));
     expr(ExprKind::Call { callee, args }, span)
 }
 
@@ -468,7 +468,7 @@ impl<'a> Parser<'a> {
                     let place = self.env.sources.in_literal(at, offset, name);
                     args.push(Arg {
                         name: Some(name.into()),
-                        value: path(&[&self.variable(name, context)], place),
+                        value: path(vec![self.variable(name, context)], place),
                         is_used: true,
                     });
                 }
@@ -577,7 +577,7 @@ fn arguments(template: Template, args: Vec<Arg>, span: Span) -> Expr {
         stmts.push(super_let_args(expr(ExprKind::Tuple(values), span)));
         let elements = template.elements.iter();
         let value = |&(arg, new): &(usize, _)| {
-            let base = Box::new(path(&["args"], span));
+            let base = Box::new(path(vec!["args".into()], span));
             let field = FieldName::Index(arg as u32);
             argument(new, expr(ExprKind::Field { base, field }, span))
         };
@@ -585,7 +585,7 @@ fn arguments(template: Template, args: Vec<Arg>, span: Span) -> Expr {
     };
     stmts.push(super_let_args(expr(ExprKind::Array(elements), span)));
     let bytes = expr(ExprKind::ByteStrLit(template.bytes), span);
-    let args = borrow(path(&["args"], span));
+    let args = borrow(path(vec!["args".into()], span));
     let block = |is_unsafe, stmts, value| {
         let block = Box::new(Block {
             stmts,

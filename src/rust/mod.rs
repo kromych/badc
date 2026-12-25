@@ -207,12 +207,14 @@ pub fn compile_source_with_options(source: &str, opts: &CompileOptions) -> Resul
 }
 
 /// The texts of the bundled library: the macros that are defined by rules, `core` with `alloc`,
-/// the files of `core::arch`, and `std`.
+/// the modules of `core::arch`, and `std`.
 #[derive(Clone)]
 pub struct LibrarySources {
     pub macros: Rc<str>,
     pub core: Rc<str>,
     pub arch: Rc<str>,
+    pub aarch64: Rc<str>,
+    pub x86_64: Rc<str>,
     pub std: Rc<str>,
 }
 
@@ -222,22 +224,28 @@ impl LibrarySources {
     pub fn assemble<E>(
         mut replace: impl FnMut(&str) -> Result<Option<String>, E>,
     ) -> Result<LibrarySources, E> {
-        let mut parts = ["", "\n", "\n", "\n"].map(String::from);
+        let mut parts = ["", "\n", "\n", "\n", "\n", "\n"].map(String::from);
         for (name, body) in library_files() {
             let text = replace(name)?;
-            let part = match name {
-                "core/macros.rs" => 0,
-                _ if name.starts_with("core/arch_") => 2,
-                _ if name.starts_with("std/") => 3,
-                _ => 1,
+            let used: &[usize] = match name {
+                "core/macros.rs" => &[0],
+                "core/arch_aarch64.rs" => &[2],
+                "core/arch_neon.rs" => &[3],
+                "core/arch_x86.rs" => &[2, 4],
+                _ if name.starts_with("std/") => &[5],
+                _ => &[1],
             };
-            parts[part].push_str(text.as_deref().unwrap_or(body));
+            for &part in used {
+                parts[part].push_str(text.as_deref().unwrap_or(body));
+            }
         }
-        let [macros, core, arch, std] = parts.map(Rc::from);
+        let [macros, core, arch, aarch64, x86_64, std] = parts.map(Rc::from);
         Ok(LibrarySources {
             macros,
             core,
             arch,
+            aarch64,
+            x86_64,
             std,
         })
     }

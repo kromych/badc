@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -560,25 +560,28 @@ impl Runner {
 
     /// Why the program ended without an answer.
     fn end(mut self, error: &std::io::Error) -> String {
-        let messages = self.finish();
-        let messages = String::from_utf8_lossy(&messages);
-        match messages.trim() {
-            "" => format!("its program failed: {error}"),
-            text => format!("its program failed:\n{text}"),
+        let (status, messages) = self.finish();
+        let how = match status {
+            Ok(status) if !status.success() => status.to_string(),
+            _ => error.to_string(),
+        };
+        match String::from_utf8_lossy(&messages).trim() {
+            "" => format!("its program failed, {how}"),
+            text => format!("its program failed, {how}:\n{text}"),
         }
     }
 
-    fn finish(&mut self) -> Vec<u8> {
+    fn finish(&mut self) -> (std::io::Result<ExitStatus>, Vec<u8>) {
         drop(self.child.stdin.take());
-        let _ = self.child.wait();
+        let status = self.child.wait();
         let messages = self.messages.take().map(JoinHandle::join);
-        messages.and_then(Result::ok).unwrap_or_default()
+        (status, messages.and_then(Result::ok).unwrap_or_default())
     }
 }
 
 impl Drop for Runner {
     fn drop(&mut self) {
         // What the macros have printed is for the user.
-        let _ = std::io::stderr().write_all(&self.finish());
+        let _ = std::io::stderr().write_all(&self.finish().1);
     }
 }

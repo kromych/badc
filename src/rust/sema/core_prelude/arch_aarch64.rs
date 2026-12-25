@@ -1,3 +1,4 @@
+#[cfg(not(badc_next))]
 pub mod arch {
     pub mod aarch64 {
         #[repr(C, align(16))]

@@ -617,7 +617,13 @@ impl<'a> Lower<'a> {
                 let of = self.constrained(&tr, &a.name, a.span)?;
                 let proj = self.projection(&of, &a.name, &a.args)?;
                 match &a.kind {
-                    AssocConstraintKind::Is(te) => out.push(Pred::Proj(proj, self.ty(te)?)),
+                    AssocConstraintKind::Is(te) => match &te.kind {
+                        // A type of the caller's choice.
+                        TypeExprKind::Impl(list) if self.opaque_of.is_none() => {
+                            self.bounds(proj, list, out)?;
+                        }
+                        _ => out.push(Pred::Proj(proj, self.ty(te)?)),
+                    },
                     AssocConstraintKind::Bounds(list) => self.bounds(proj, list, out)?,
                 }
             }

@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use super::span::{Edition, Span};
+use super::span::Span;
 use super::token::{FloatSuffix, IntSuffix};
 
 /// Heap-boxed vector stored as a single nullable pointer (8 bytes on 64-bit),
@@ -258,7 +258,6 @@ impl PathArgs {
 
 #[derive(Debug, Clone)]
 pub struct Crate {
-    pub edition: Edition,
     pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
     /// The names with which its paths begin, also those that macros make. Those of other crates
@@ -1281,6 +1280,11 @@ impl BinOpKind {
         use BinOpKind::*;
         matches!(self, Eq | Ne | Lt | Le | Gt | Ge)
     }
+
+    /// Whether the second operand is not always evaluated.
+    pub fn is_lazy(self) -> bool {
+        matches!(self, Self::LogAnd | Self::LogOr)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1468,10 +1472,12 @@ impl AsmOperandSpec {
             }
             AsmOperandKind::Out { expr, .. } => expr.iter().for_each(|e| f(ExprPart::Expr(e))),
             AsmOperandKind::InOut {
-                in_expr, out_expr, ..
+                in_expr, output, ..
             } => {
                 f(ExprPart::Expr(in_expr));
-                out_expr.iter().for_each(|e| f(ExprPart::Expr(e)));
+                if let AsmOutput::Place(e) = output {
+                    f(ExprPart::Expr(e));
+                }
             }
             AsmOperandKind::Label(b) => f(ExprPart::Block(b)),
         }
@@ -1758,13 +1764,21 @@ pub enum AsmOperandKind {
         reg: String,
         late: bool,
         in_expr: Box<Expr>,
-        out_expr: Option<Box<Expr>>,
-        is_split: bool,
+        output: AsmOutput,
     },
     Const(Box<Expr>),
     /// The path of a function or static.
     Sym(Box<Expr>),
     Label(Block),
+}
+
+/// Where the value of a register goes that an operand has also set.
+#[derive(Debug, Clone)]
+pub enum AsmOutput {
+    /// To the place that the operand is.
+    Same,
+    Place(Box<Expr>),
+    Discarded,
 }
 
 #[derive(Debug, Clone, Default)]

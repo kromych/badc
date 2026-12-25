@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use super::ParseEnv;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::lexer;
-use crate::rust::span::{Source, Span};
-use crate::rust::token::Token;
+use crate::rust::span::{Origin, Source, Span};
+use crate::rust::token::{Token, TokenKind};
 
 /// Where the files that a place in a source file names are. The place is in the file itself or
 /// in an inline module or a function body of it.
@@ -98,6 +98,9 @@ impl ParseEnv<'_> {
         path: Option<&str>,
         span: Span,
     ) -> Result<ModuleFile, Vec<RustError>> {
+        if self.part.origin == Origin::Library {
+            return self.library_module(dirs, name, span);
+        }
         let fail = |message: String| Err(RustError::new(Phase::Parse, span, message).into());
         let (file, is_named, text) = if let Some(path) = path {
             let file = join(&dirs.own, path);
@@ -135,6 +138,25 @@ impl ParseEnv<'_> {
         self.module_file(file, text, own, span)
     }
 
+    /// The text of a module of `core::arch`, or nothing if the program does not name one.
+    fn library_module(
+        &self,
+        dirs: &Rc<Dirs>,
+        name: &str,
+        span: Span,
+    ) -> Result<ModuleFile, Vec<RustError>> {
+        let source = self.sources.named(&format!("<{name}>"));
+        let tokens = match source.filter(|_| self.sources.names_arch()) {
+            Some(source) => self.lex(&source)?,
+            None => alloc::vec![Token::new(TokenKind::Eof, span)],
+        };
+        Ok(ModuleFile {
+            stream: self.new_stream(),
+            tokens,
+            dirs: Rc::clone(dirs),
+        })
+    }
+
     /// Reads the file that `include!` at `span` names. A module of it is next to it.
     pub(super) fn read_included(
         &self,
@@ -154,6 +176,9 @@ impl ParseEnv<'_> {
     /// The tokens of a file of the crate.
     pub(super) fn lex(&self, source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
         let tokens = lexer::lex(source)?;
+        if source.origin != Origin::Library {
+            self.sources.note(&tokens);
+        }
         Ok(tokens)
     }
 

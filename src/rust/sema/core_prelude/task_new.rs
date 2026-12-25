@@ -122,6 +122,7 @@ pub mod task {
     }
 
     impl RawWaker {
+        #[rustc_promotable]
         pub const fn new(data: *const (), vtable: &'static RawWakerVTable) -> RawWaker {
             RawWaker { data, vtable }
         }
@@ -141,6 +142,7 @@ pub mod task {
     }
 
     impl RawWakerVTable {
+        #[rustc_promotable]
         pub const fn new(
             clone: unsafe fn(*const ()) -> RawWaker,
             wake: unsafe fn(*const ()),

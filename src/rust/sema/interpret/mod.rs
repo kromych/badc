@@ -144,6 +144,15 @@ enum Callee {
 /// The data of a value, and the addresses in it.
 type Data = (Vec<u8>, Vec<HirReloc>);
 
+/// What only some values of a type can have.
+#[derive(Clone, Copy)]
+enum Quality {
+    /// A part can change behind a shared reference.
+    Changes,
+    /// Dropping the value has an effect.
+    Drops,
+}
+
 impl Sema {
     /// The value of a lowered expression with these variables.
     pub(crate) fn interpret(&mut self, locals: &[HirLocal], e: &HirExpr) -> Res<ConstVal> {
@@ -155,6 +164,29 @@ impl Sema {
     }
 
     pub(crate) fn interpret_data(&mut self, locals: &[HirLocal], e: &HirExpr) -> Res<Data> {
+        self.interpret_with(locals, e, |machine, value| Ok(machine.export(value)))
+    }
+
+    /// The value of `e` if one static can stand for all its evaluations: nothing changes it
+    /// behind a shared reference, and dropping it does nothing.
+    pub(super) fn interpret_shareable(&mut self, e: &HirExpr) -> Res<Option<Data>> {
+        self.interpret_with(&[], e, |machine, value| {
+            let place = Place::thin(machine.temporary(value.clone(), e.ty, false));
+            for quality in [Quality::Changes, Quality::Drops] {
+                if machine.has(quality, e.ty, &place, e.span)? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(machine.export(value)))
+        })
+    }
+
+    fn interpret_with<T>(
+        &mut self,
+        locals: &[HirLocal],
+        e: &HirExpr,
+        finish: impl FnOnce(&mut Machine<'_>, &Image) -> Eval<T>,
+    ) -> Res<T> {
         let span = e.span;
         let mut machine = Machine {
             sema: self,
@@ -169,21 +201,24 @@ impl Sema {
         let is_library = machine.sema.sources.origin(span) == Origin::Library;
         let entered = machine.enter(None, is_library, types, span);
         let value = match entered.and_then(|()| machine.expr(e)) {
-            Ok(value) | Err(Stop::Return(value)) => value,
+            Err(Stop::Return(value)) => Ok(value),
+            value => value,
+        };
+        match value.and_then(|value| finish(&mut machine, &value)) {
+            Ok(result) => Ok(result),
             Err(Stop::Error(failure)) => {
                 let mut error = failure.error.or_at(span);
                 if let Some((name, at)) = failure.inside {
                     let place = self.sources.place(at).unwrap_or_default();
                     error.message += &format!(" (inside `{name}`, at {place})");
                 }
-                return Err(error);
+                Err(error)
             }
-            Err(Stop::Break(..) | Stop::Continue(_)) => {
+            Err(Stop::Break(..) | Stop::Continue(_) | Stop::Return(_)) => {
                 let message = "a constant leaves a loop that it is not in";
-                return Err(RustError::new(Phase::Sema, span, message));
+                Err(RustError::new(Phase::Sema, span, message))
             }
-        };
-        Ok(machine.memory.export(&value, &mut HashMap::new()))
+        }
     }
 }
 
@@ -1243,6 +1278,52 @@ impl Machine<'_> {
                 Image::number(n as u128, size)
             }
         })
+    }
+
+    fn export(&mut self, value: &Image) -> Data {
+        self.memory.export(value, &mut HashMap::new())
+    }
+
+    fn has(&mut self, quality: Quality, ty: TypeId, place: &Place, span: Span) -> Eval<bool> {
+        let sema = &mut *self.sema;
+        let (of_values, of_type) = match quality {
+            Quality::Changes => (
+                sema.types.has_interior_mutability(ty),
+                matches!(sema.types.get(ty), TypeKind::Struct(s) if s.repr.is_cell),
+            ),
+            Quality::Drops => (
+                sema.type_needs_drop(ty),
+                sema.has_explicit_drop_impl(ty) || sema.box_inner_ty(ty).is_some(),
+            ),
+        };
+        if !of_values || of_type {
+            return Ok(of_values);
+        }
+        let of_fields = |fields: &[StructFieldInfo], start: u64| -> Vec<(u64, TypeId)> {
+            fields.iter().map(|f| (start + f.offset, f.ty)).collect()
+        };
+        let parts = match sema.types.get(ty).clone() {
+            TypeKind::Struct(s) => of_fields(&s.fields, 0),
+            TypeKind::Tuple(t) => {
+                let offsets = t.offsets.iter().map(|&o| o as u64);
+                offsets.zip(t.elems.iter().copied()).collect()
+            }
+            TypeKind::Array { elem, len } => {
+                let size = self.size(elem) as u64;
+                (0..len).map(|i| (i * size, elem)).collect()
+            }
+            TypeKind::Enum(en) => {
+                let variant = self.variant_at(&en, place, span)?;
+                of_fields(&en.variants[variant].fields, en.payload_offset)
+            }
+            _ => return Ok(true),
+        };
+        for (offset, ty) in parts {
+            if self.has(quality, ty, &place.plus(offset), span)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     // Enums and patterns

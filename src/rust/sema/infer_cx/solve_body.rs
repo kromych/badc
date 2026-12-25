@@ -461,10 +461,10 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     }
                 }
                 AsmOperandKind::InOut {
-                    in_expr, out_expr, ..
+                    in_expr, output, ..
                 } => {
                     let _ = self.lower_value_expr(in_expr, env);
-                    if let Some(e) = out_expr {
+                    if let AsmOutput::Place(e) = output {
                         let _ = self.lower_value_expr(e, env);
                     }
                 }

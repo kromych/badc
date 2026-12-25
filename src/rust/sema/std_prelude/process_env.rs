@@ -1,3 +1,4 @@
+#[cfg(not(badc_next))]
 pub mod env {
     use crate::ffi::{CStr, CString, OsString};
     use crate::io::{Error, ErrorKind, Result as IoResult};
@@ -461,6 +462,7 @@ pub mod env {
     }
 }
 
+#[cfg(not(badc_next))]
 pub mod process {
     use crate::convert::AsRef;
     use crate::ffi::CString;
@@ -494,6 +496,15 @@ pub mod process {
         fn setenv(name: *const crate::ffi::c_char, value: *const crate::ffi::c_char, overwrite: i32) -> i32;
         fn unsetenv(name: *const crate::ffi::c_char) -> i32;
         fn chdir(path: *const crate::ffi::c_char) -> i32;
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    /// Programs do not expect the way in which `rt::lang_start` sets up this signal.
+    #[cfg(not(windows))]
+    unsafe fn default_sigpipe() {
+        #[cfg(badc_next)]
+        unsafe {
+            signal(13, 0);
+        }
     }
     #[cfg(windows)]
     #[link(name = "kernel32")]
@@ -1425,6 +1436,7 @@ pub mod process {
                 }
             }
             unsafe {
+                default_sigpipe();
                 let _ = execvp(argv[0], argv.as_ptr());
             }
             Error::last_os_error()
@@ -1541,6 +1553,7 @@ pub mod process {
                     if let crate::option::Option::Some(ref cd) = cwd_c {
                         let _ = chdir(cd.as_ptr());
                     }
+                    default_sigpipe();
                     let _ = execvp(argv[0], argv.as_ptr());
                     _exit(127);
                 }
@@ -1943,10 +1956,20 @@ pub mod process {
 pub mod rt {
     /// Run `main`; the result is the exit status of the program.
     pub fn lang_start<T: crate::process::Termination>(main: fn() -> T) -> i32 {
+        #[cfg(all(badc_next, unix))]
+        {
+            unsafe extern "C" {
+                fn signal(signum: i32, handler: usize) -> usize;
+            }
+            const SIGPIPE: i32 = 13;
+            const SIG_IGN: usize = 1;
+            // A write to a closed pipe is an error and does not end the program.
+            unsafe { signal(SIGPIPE, SIG_IGN) };
+        }
         #[cfg(all(badc_next, any(unix, windows)))]
         crate::__std_panicking::enter_main();
         #[cfg(badc_next)]
-        return crate::thread::__run_main(|| main().report().0 as i32);
+        return crate::thread::__run_main(|| main().report().__number());
         #[cfg(not(badc_next))]
         return main().report().0 as i32;
     }

@@ -66,9 +66,11 @@ mod __primitive {
                 pub const fn to_le_bytes(self) -> [u8; $bytes] {
                     self.to_le().to_ne_bytes()
                 }
+                #[rustc_promotable]
                 pub const fn min_value() -> $t {
                     $t::MIN
                 }
+                #[rustc_promotable]
                 pub const fn max_value() -> $t {
                     $t::MAX
                 }

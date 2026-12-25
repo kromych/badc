@@ -6,10 +6,11 @@
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use super::LibrarySources;
 use super::diag::{Phase, RustError};
+use super::token::{Token, TokenKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub struct Span {
@@ -139,7 +140,9 @@ pub struct Source {
 impl Source {
     /// Whether an identifier that begins with `__` is private to the library in this text.
     pub fn hides_names(&self) -> bool {
-        self.origin == Origin::Library && self.name != SourceMap::ARCH
+        let arch = [SourceMap::ARCH, SourceMap::AARCH64, SourceMap::X86_64];
+        let is_arch = arch.contains(&self.name.as_str());
+        self.origin == Origin::Library && !is_arch
     }
 
     fn end(&self) -> u32 {
@@ -229,14 +232,18 @@ fn char_width(c: char) -> u32 {
 #[derive(Debug, Default)]
 pub struct SourceMap {
     sources: RefCell<Vec<Rc<Source>>>,
+    names_arch: Cell<bool>,
 }
 
 impl SourceMap {
     /// The names of the texts of the bundled library.
     pub const MACROS: &'static str = "<macros>";
     pub const CORE: &'static str = "<core>";
-    /// The parts of `core::arch` whose names begin with `__` in the interface of the library.
+    /// The modules of `core::arch`, in which names that begin with `__` are public. Each of the
+    /// last two has the name of the module that it is the file of.
     pub const ARCH: &'static str = "<arch>";
+    pub const AARCH64: &'static str = "<aarch64>";
+    pub const X86_64: &'static str = "<x86_64>";
     pub const STD: &'static str = "<std>";
 
     pub fn add_library(&self, library: &LibrarySources) -> Result<(), RustError> {
@@ -244,6 +251,8 @@ impl SourceMap {
             (Self::MACROS, &library.macros),
             (Self::CORE, &library.core),
             (Self::ARCH, &library.arch),
+            (Self::AARCH64, &library.aarch64),
+            (Self::X86_64, &library.x86_64),
             (Self::STD, &library.std),
         ];
         for (name, text) in texts {
@@ -295,6 +304,22 @@ impl SourceMap {
             .iter()
             .find(|s| s.name == name)
             .cloned()
+    }
+
+    /// Notes whether one of `tokens`, which are of a program, names a module of `core::arch`.
+    pub fn note(&self, tokens: &[Token]) {
+        let is_module = |t: &Token| match &t.kind {
+            TokenKind::Ident(name) => matches!(name.as_str(), "aarch64" | "x86" | "x86_64"),
+            _ => false,
+        };
+        if !self.names_arch.get() && tokens.iter().any(is_module) {
+            self.names_arch.set(true);
+        }
+    }
+
+    /// Whether the program can use the modules of `core::arch`.
+    pub fn names_arch(&self) -> bool {
+        self.names_arch.get()
     }
 
     pub fn all(&self) -> Vec<Rc<Source>> {

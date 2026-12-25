@@ -308,14 +308,16 @@ impl<'a> Parser<'a> {
         if self.is_path_start() {
             let (save_start, context) = (self.cursor.mark(), self.cur().context);
             let (segs, mut span) = self.parse_simple_path()?;
-            if self.at(&TokenKind::LParen)
-                && segs.last().is_some_and(|s| {
-                    matches!(
-                        s.as_str(),
-                        "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce"
-                    )
-                })
-            {
+            if self.at(&TokenKind::LParen) {
+                let is_fn_trait = matches!(
+                    segs.last().map_or("", String::as_str),
+                    "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce"
+                );
+                if !is_fn_trait {
+                    let message =
+                        "parenthesized type parameters may only be used with a `Fn` trait";
+                    return Err(RustError::new(Phase::Parse, span, message));
+                }
                 // Bare Edition 2015/2018 trait object without `dyn`: e.g. `Fn() + Send + Sync`.
                 self.cursor.reset(save_start);
                 return self.parse_dyn_bounds(start);

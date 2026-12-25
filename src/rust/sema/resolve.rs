@@ -1603,6 +1603,7 @@ pub(super) fn fn_head(path: &str, decl: &FnDecl, attrs: &[Attr]) -> FnHead {
         is_c_abi: is_c_abi(decl.abi.as_deref()),
         inline: inline_of(attrs),
         is_cold: has_attr(attrs, "cold"),
+        is_promotable: has_attr(attrs, "rustc_promotable"),
     }
 }
 
@@ -1642,6 +1643,7 @@ fn read_repr(item: &AttrMeta, repr: &mut Repr) {
         AttrMeta::Word(w) => match w.as_str() {
             "C" => repr.is_c = true,
             "transparent" => repr.is_transparent = true,
+            "simd" => repr.is_simd = true,
             "packed" => pack(1),
             other => repr.int_tag = IntKind::from_repr_name(other).or(repr.int_tag),
         },

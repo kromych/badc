@@ -3,13 +3,13 @@
 pub(crate) mod __sync {
     use crate::__lock;
     use crate::__lock::Outcome;
-    use crate::cell::UnsafeCell;
+    use crate::cell::{Cell, UnsafeCell};
     use crate::error::Error;
     use crate::fmt;
     use crate::mem;
     use crate::ops::{Deref, DerefMut};
     use crate::ptr::NonNull;
-    use crate::sync::atomic::{AtomicBool, Ordering};
+    use crate::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use crate::thread;
     use crate::time::{Duration, Instant};
 
@@ -210,6 +210,119 @@ pub(crate) mod __sync {
         }
     }
     impl<T: ?Sized + fmt::Display> fmt::Display for MutexGuard<'_, T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            (**self).fmt(f)
+        }
+    }
+
+    /// A lock that the thread which has it can take again.
+    pub struct ReentrantLock<T: ?Sized> {
+        lock: __lock::Mutex,
+        /// The number of the thread that has the lock, or zero.
+        owner: AtomicU64,
+        /// Used by the owner alone.
+        count: Cell<u32>,
+        data: T,
+    }
+
+    #[must_use = "if unused the ReentrantLock will immediately unlock"]
+    pub struct ReentrantLockGuard<'a, T: ?Sized + 'a> {
+        lock: &'a ReentrantLock<T>,
+    }
+
+    impl<T> ReentrantLock<T> {
+        #[unstable(feature = "reentrant_lock")]
+        pub const fn new(value: T) -> Self {
+            let (lock, owner) = (__lock::Mutex::new(), AtomicU64::new(0));
+            Self { lock, owner, count: Cell::new(0), data: value }
+        }
+        #[unstable(feature = "reentrant_lock")]
+        pub fn into_inner(self) -> T {
+            self.data
+        }
+    }
+    impl<T: ?Sized> ReentrantLock<T> {
+        #[unstable(feature = "reentrant_lock")]
+        pub fn lock(&self) -> ReentrantLockGuard<'_, T> {
+            let taken = self.take(|| {
+                self.lock.lock();
+                true
+            });
+            assert!(taken, "lock count overflow in reentrant mutex");
+            ReentrantLockGuard { lock: self }
+        }
+        #[unstable(feature = "reentrant_lock")]
+        pub fn try_lock(&self) -> Option<ReentrantLockGuard<'_, T>> {
+            let taken = self.take(|| self.lock.try_lock());
+            taken.then(|| ReentrantLockGuard { lock: self })
+        }
+        /// Counts the lock once more, or takes it with `lock` if another thread or none has it.
+        fn take(&self, lock: impl FnOnce() -> bool) -> bool {
+            let this_thread = thread::current_id().as_u64().get();
+            if self.owner.load(Ordering::Relaxed) == this_thread {
+                let count = self.count.get().checked_add(1);
+                self.count.set(count.unwrap_or(u32::MAX));
+                return count.is_some();
+            }
+            let taken = lock();
+            if taken {
+                self.owner.store(this_thread, Ordering::Relaxed);
+                self.count.set(1);
+            }
+            taken
+        }
+        #[unstable(feature = "reentrant_lock")]
+        pub fn get_mut(&mut self) -> &mut T {
+            &mut self.data
+        }
+        #[unstable(feature = "reentrant_lock_data_ptr")]
+        pub const fn data_ptr(&self) -> *const T {
+            &raw const self.data
+        }
+    }
+    impl<T> From<T> for ReentrantLock<T> {
+        fn from(value: T) -> Self {
+            Self::new(value)
+        }
+    }
+    impl<T: Default> Default for ReentrantLock<T> {
+        fn default() -> Self {
+            Self::new(T::default())
+        }
+    }
+    impl<T: ?Sized + fmt::Debug> fmt::Debug for ReentrantLock<T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let mut out = f.debug_struct("ReentrantLock");
+            match self.try_lock() {
+                Some(guard) => out.field("data", &&*guard),
+                None => out.field("data", &format_args!("<locked>")),
+            };
+            out.finish_non_exhaustive()
+        }
+    }
+    impl<T: ?Sized> Deref for ReentrantLockGuard<'_, T> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            &self.lock.data
+        }
+    }
+    impl<T: ?Sized> Drop for ReentrantLockGuard<'_, T> {
+        fn drop(&mut self) {
+            let count = self.lock.count.get() - 1;
+            self.lock.count.set(count);
+            if count == 0 {
+                self.lock.owner.store(0, Ordering::Relaxed);
+                // SAFETY: the guard is of this thread, which has the lock.
+                unsafe { self.lock.lock.unlock() };
+            }
+        }
+    }
+    impl<T: ?Sized + fmt::Debug> fmt::Debug for ReentrantLockGuard<'_, T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            (**self).fmt(f)
+        }
+    }
+    impl<T: ?Sized + fmt::Display> fmt::Display for ReentrantLockGuard<'_, T> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             (**self).fmt(f)
         }

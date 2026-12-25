@@ -2490,11 +2490,10 @@ impl<'a> BodyChecker<'a> {
                     match &op.kind {
                         AsmOperandKind::InOut {
                             in_expr,
-                            out_expr,
-                            is_split: true,
+                            output: output @ (AsmOutput::Place(_) | AsmOutput::Discarded),
                             ..
                         } => {
-                            if let Some(oe) = out_expr
+                            if let AsmOutput::Place(oe) = output
                                 && is_var_path(oe, name)
                                 && let Some(t) = self.quick_infer_expr_ty(in_expr)
                             {
@@ -2507,7 +2506,7 @@ impl<'a> BodyChecker<'a> {
                         AsmOperandKind::In { expr, .. }
                         | AsmOperandKind::InOut {
                             in_expr: expr,
-                            is_split: false,
+                            output: AsmOutput::Same,
                             ..
                         } => {
                             if let Some(t) = self.scan_expr_for_var_hint(name, expr) {

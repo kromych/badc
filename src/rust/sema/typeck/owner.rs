@@ -99,6 +99,18 @@ impl Sema {
         }
     }
 
+    /// The module that declares the function `def`.
+    pub(super) fn module_of_fn(&self, def: Def) -> Option<usize> {
+        match def {
+            Def::Free(g) => Some(self.generic_fns[g.0 as usize].mod_id),
+            Def::Extern(id) => Some(self.extern_decls[id.0 as usize].0),
+            Def::Inherent(i, _) => Some(self.generic_impls[i].mod_id),
+            Def::ImplItem(i, _) => Some(self.trait_impls[i].mod_id),
+            Def::Trait(t, _) => Some(self.traits[t.0 as usize].mod_id),
+            _ => None,
+        }
+    }
+
     /// The expression that gives the constant or static `def` its value.
     fn value_of(&self, def: Def) -> Option<&Rc<Expr>> {
         match def {

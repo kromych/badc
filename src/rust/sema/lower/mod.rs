@@ -11,6 +11,7 @@ mod functions;
 mod intrinsics;
 mod pat;
 mod place;
+mod promote;
 mod types;
 mod vtable;
 

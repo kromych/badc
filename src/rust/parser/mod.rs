@@ -147,6 +147,9 @@ impl<'a> ParseEnv<'a> {
 
     /// Notes the first name of a path.
     fn note_root(&self, name: &str) {
+        if name == names::LIBRARY {
+            return;
+        }
         let name = names::crate_key(name).unwrap_or(name);
         let mut roots = self.path_roots.borrow_mut();
         if !roots.contains(name) {
@@ -192,7 +195,6 @@ impl<'a> ParseEnv<'a> {
         match parsed {
             Ok((attrs, items)) if errors.is_empty() => {
                 return Ok(Crate {
-                    edition: self.part.edition,
                     attrs,
                     items,
                     path_roots: self.path_roots(),

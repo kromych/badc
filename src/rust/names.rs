@@ -25,6 +25,19 @@ pub fn crate_key(segment: &str) -> Option<&str> {
     segment.strip_prefix("$:")
 }
 
+/// The first segment of a path into the library that the compiler makes. What the source calls
+/// `core` does not matter for it, and it reaches what a program must not use.
+pub const LIBRARY: &str = "$.";
+
+pub fn library(path: &[&str]) -> Vec<String> {
+    // The old checker knows the names of the library's crates only.
+    let root: &[&str] = match super::next() {
+        true => &[LIBRARY],
+        false => &["", "core"],
+    };
+    root.iter().chain(path).map(|s| String::from(*s)).collect()
+}
+
 /// A path as the source text has it.
 pub fn path(segs: &[String]) -> String {
     let [first, rest @ ..] = segs else {
@@ -32,6 +45,7 @@ pub fn path(segs: &[String]) -> String {
     };
     let first = match first.as_str() {
         ROOT => "",
+        LIBRARY => "core",
         first => crate_key(first).unwrap_or(first),
     };
     let rest = rest.iter().map(String::as_str);

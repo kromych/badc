@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::borrow::Borrow;
 
 use super::body::*;
-use super::coerce::Join;
+use super::coerce::{Derefs, Join};
 use super::defs::*;
 use super::fields::Rest;
 use super::infer::VarKind;
@@ -704,7 +704,8 @@ impl Checker<'_> {
         let ty = self.expr(callee, Expect::None)?;
         self.call = None;
         let ty = self.known(ty)?;
-        for (n, t) in self.derefs(ty).into_iter().enumerate() {
+        let mut steps = Derefs::new(ty);
+        while let Some((n, t)) = steps.next(self) {
             let is_variadic = match self.kind(t) {
                 TyKind::FnPtr(f) => f.is_variadic,
                 TyKind::FnDef(d, _) => self.sema.def_info(d)?.sig.is_variadic,
@@ -712,7 +713,7 @@ impl Checker<'_> {
             };
             match self.callable(t, None, 0) {
                 Answer::Yes(c) => {
-                    self.out.calls.insert(expr_key(callee), (n as u32, c.kind));
+                    self.out.calls.insert(expr_key(callee), (n, c.kind));
                     self.const_args(callee, t, args)?;
                     let values = self.out.values_of(callee, args);
                     self.args(&c.params, c.ret, &values, is_variadic, exp)?;
@@ -754,6 +755,7 @@ impl Checker<'_> {
             return self.not_found("method", &m.method, recv);
         };
         let def = found.def;
+        self.check_feature(def)?;
         let args = m.args.iter().map(|a| a.span);
         self.call = Some([m.receiver.span].into_iter().chain(args).collect());
         self.complete_assoc(def, &found.args, &m.ty_args)?;
@@ -832,13 +834,14 @@ impl Checker<'_> {
             return Ok(self.assoc_type(into, "Output", alloc::vec![ty]));
         }
         let symbol = self.sema.tys.symbol(&name);
-        for (n, t) in self.derefs(ty).into_iter().enumerate() {
+        let mut steps = Derefs::new(ty);
+        while let Some((n, t)) = steps.next(self) {
             match self.kind(t) {
                 TyKind::Tuple(ts) => {
                     if let FieldName::Index(i) = field
                         && let Some(&t) = ts.get(*i as usize)
                     {
-                        self.out.fields.insert(key, (*i, n as u32));
+                        self.out.fields.insert(key, (*i, n));
                         return Ok(t);
                     }
                 }
@@ -856,7 +859,7 @@ impl Checker<'_> {
                             && self.sema.is_vis_accessible(&f.vis, info.mod_id, use_mod)
                     });
                     if let Some(i) = found {
-                        self.out.fields.insert(key, (i as u32, n as u32));
+                        self.out.fields.insert(key, (i as u32, n));
                         let t = self.sema.tys.subst(v.fields[i].ty, &args);
                         return Ok(self.normalize(t));
                     }
@@ -1275,24 +1278,19 @@ impl Checker<'_> {
                 AsmOperandKind::In { expr, .. } => self.asm_input(expr)?,
                 AsmOperandKind::Out { expr, .. } => {
                     if let Some(e) = expr {
-                        self.expr(e, Expect::None)?;
+                        self.asm_place(e)?;
                     }
                 }
                 AsmOperandKind::InOut {
-                    in_expr,
-                    out_expr,
-                    is_split,
-                    ..
-                } => {
-                    if *is_split {
+                    in_expr, output, ..
+                } => match output {
+                    AsmOutput::Same => self.asm_place(in_expr)?,
+                    AsmOutput::Discarded => self.asm_input(in_expr)?,
+                    AsmOutput::Place(e) => {
                         self.asm_input(in_expr)?;
-                    } else {
-                        self.expr(in_expr, Expect::None)?;
+                        self.asm_place(e)?;
                     }
-                    if let Some(e) = out_expr {
-                        self.expr(e, Expect::None)?;
-                    }
-                }
+                },
                 AsmOperandKind::Const(e) => {
                     self.names.push(InScope::Barrier);
                     self.expr(e, Expect::None)?;
@@ -1316,6 +1314,52 @@ impl Checker<'_> {
         Ok(reaches_end)
     }
 
+    /// The place that a register is for.
+    fn asm_place(&mut self, e: &Expr) -> Res<()> {
+        let ty = self.expr(e, Expect::None)?;
+        self.registers.push((ty, e.span));
+        Ok(())
+    }
+
+    /// Whether the values of registers have types that fit there. Later statements can determine
+    /// the types.
+    pub(super) fn check_registers(&mut self) -> Res<()> {
+        for (ty, span) in core::mem::take(&mut self.registers) {
+            self.span = span;
+            let ty = self.known(ty)?;
+            self.fits_register(ty)?;
+        }
+        Ok(())
+    }
+
+    fn fits_register(&mut self, ty: Ty) -> Res<()> {
+        let fits = match self.kind(ty) {
+            TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::FnPtr(_)
+            | TyKind::Never
+            | TyKind::Error => true,
+            TyKind::Ptr(_, t) if self.cx.is_unsized(t) => {
+                let ty = self.show(ty);
+                let message = "cannot use value of unsized pointer type";
+                return self.err(format!("{message} `{ty}` for inline assembly"));
+            }
+            TyKind::Ptr(..) => true,
+            TyKind::Adt(id, args) if Some(id) == self.cx.lang.maybe_uninit => {
+                return args[0].ty().map_or(Ok(()), |t| self.fits_register(t));
+            }
+            TyKind::Adt(id, _) => self.sema.adt_decl(id)?.repr.is_simd,
+            _ => false,
+        };
+        if fits {
+            return Ok(());
+        }
+        let ty = self.show(ty);
+        self.err(format!(
+            "cannot use value of type `{ty}` for inline assembly"
+        ))
+    }
+
     /// References and function items are passed as pointers.
     fn asm_input(&mut self, e: &Expr) -> Res<()> {
         let ty = self.expr(e, Expect::None)?;
@@ -1325,9 +1369,10 @@ impl Checker<'_> {
             TyKind::Ref(mutable, t) => Some(self.sema.tys.mk(TyKind::Ptr(mutable, t))),
             _ => self.fn_ptr_of(ty),
         };
-        match to {
-            Some(to) => self.coerce_expr(e, ty, to),
-            None => Ok(()),
+        if let Some(to) = to {
+            self.coerce_expr(e, ty, to)?;
         }
+        self.registers.push((to.unwrap_or(ty), e.span));
+        Ok(())
     }
 }

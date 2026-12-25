@@ -856,16 +856,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                             self.trap_if(bad, Check::overflow(op), &[]);
                         }
                     }
-                    let (qlo, qhi, remlo, remhi) = if signed {
-                        sdivmod128(&mut self.b, alo, ahi, blo, bhi)
-                    } else {
-                        udivmod128(&mut self.b, alo, ahi, blo, bhi)
-                    };
-                    if op == BinOpKind::Div {
-                        (qlo, qhi)
-                    } else {
-                        (remlo, remhi)
-                    }
+                    let (n, d) = ((alo, ahi), (blo, bhi));
+                    let target = self.m.target;
+                    let (q, r) = crate::c5::divmod128(target, &mut self.b, n, d, signed);
+                    if op == BinOpKind::Div { q } else { r }
                 }
                 _ => unreachable!("not an operator on integers"),
             };

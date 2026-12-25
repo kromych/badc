@@ -5,8 +5,6 @@
 mod traits;
 mod unify;
 
-pub(crate) use traits::is_dyn_dispatchable_method;
-
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;

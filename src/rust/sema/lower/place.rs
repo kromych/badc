@@ -103,7 +103,10 @@ impl Lowerer<'_> {
                         let ty = self.ty_of(e)?;
                         Ok(Place::Hir(hir(HirExprKind::Global(id), ty, e.span)))
                     }
-                    _ => Ok(Place::Hir(self.path_value(e)?)),
+                    _ => {
+                        let value = self.path_value(e)?;
+                        Ok(Place::Hir(self.extended_value(e, value)))
+                    }
                 }
             }
             ExprKind::Field { base, field } if !is_await(field) => {
@@ -232,7 +235,6 @@ impl Lowerer<'_> {
     /// `&e` or `&mut e`.
     pub(super) fn addr_of(&mut self, e: HirExpr, mutable: bool) -> HirExpr {
         let ty = self.reference(mutable, e.ty);
-        let span = e.span;
         let e = match e.kind {
             // The address of the target of a reference is the reference.
             HirExprKind::Unary {
@@ -246,13 +248,17 @@ impl Lowerer<'_> {
             }
             kind => HirExpr { kind, ..e },
         };
-        if mutable {
-            return unary(UnaryOp::AddrOfMut, e, ty);
-        }
-        match self.sema.promote_ref(&e, ty, span) {
-            Some(promoted) => promoted,
-            None => unary(UnaryOp::AddrOf, e, ty),
-        }
+        // Nothing can be written through a reference to an empty array.
+        let is_empty = matches!(self.sema.types.get(e.ty), TypeKind::Array { len: 0, .. });
+        let promoted = match !mutable || is_empty {
+            true => self.sema.promoted(&e),
+            false => None,
+        };
+        let op = match mutable {
+            true => UnaryOp::AddrOfMut,
+            false => UnaryOp::AddrOf,
+        };
+        unary(op, promoted.unwrap_or(e), ty)
     }
 
     fn is_reborrow(&self, ty: TypeId, mutable: bool) -> bool {

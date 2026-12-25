@@ -474,7 +474,7 @@ pub mod fmt {
         }
 
         /// Puts the output of `write` between `n` fill characters.
-        fn padded(
+        pub(crate) fn __padded(
             &mut self,
             n: usize,
             default: Alignment,
@@ -511,7 +511,7 @@ pub mod fmt {
             }
             let missing = (self.options.width as usize).saturating_sub(len);
             if missing > 0 && !self.sign_aware_zero_pad() {
-                return self.padded(missing, Alignment::Right, |f| {
+                return self.__padded(missing, Alignment::Right, |f| {
                     f.buf.write_str(sign)?;
                     f.buf.write_str(prefix)?;
                     write_parts(f, parts)
@@ -556,7 +556,7 @@ pub mod fmt {
                 count += 1;
             }
             let missing = (self.options.width as usize).saturating_sub(count);
-            self.padded(missing, Alignment::Left, |f| f.buf.write_str(&s[..end]))
+            self.__padded(missing, Alignment::Left, |f| f.buf.write_str(&s[..end]))
         }
 
         pub fn write_str(&mut self, data: &str) -> Result {

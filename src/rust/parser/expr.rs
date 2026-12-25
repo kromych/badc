@@ -459,31 +459,33 @@ impl<'a> Parser<'a> {
             };
             return self.parse_pratt_rhs(lhs, min_prec, allow_struct);
         }
-        // Prefix range `..end`, `..=end`, or bare `..`.
         if self.at(&TokenKind::DotDot) || self.at(&TokenKind::DotDotEq) {
-            let start = self.cur().span;
-            let inclusive = self.at(&TokenKind::DotDotEq);
-            self.bump();
-            let (end_expr, end_span) =
-                if self.can_start_expr() && (allow_struct || !self.at(&TokenKind::LBrace)) {
-                    let e = self.parse_pratt(3, allow_struct)?;
-                    let sp = e.span;
-                    (Some(Box::new(e)), sp)
-                } else {
-                    (None, start)
-                };
-            return Ok(Expr {
-                kind: ExprKind::Range {
-                    start: None,
-                    end: end_expr,
-                    inclusive,
-                },
-                span: start.merge(end_span),
-            });
+            return self.parse_range_to(allow_struct);
         }
 
         let lhs = self.parse_prefix_expr(allow_struct)?;
         self.parse_pratt_rhs(lhs, min_prec, allow_struct)
+    }
+
+    /// `..`, `..end`, or `..=end`.
+    fn parse_range_to(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
+        let mut span = self.cur().span;
+        let inclusive = self.at(&TokenKind::DotDotEq);
+        self.bump();
+        let has_end = self.can_start_expr() && (allow_struct || !self.at(&TokenKind::LBrace));
+        let end = match has_end {
+            true => Some(Box::new(self.parse_pratt(3, allow_struct)?)),
+            false => None,
+        };
+        if let Some(end) = &end {
+            span = span.merge(end.span);
+        }
+        let kind = ExprKind::Range {
+            start: None,
+            end,
+            inclusive,
+        };
+        Ok(Expr { kind, span })
     }
 
     fn parse_pratt_rhs(
@@ -623,77 +625,52 @@ impl<'a> Parser<'a> {
 
     fn parse_prefix_expr(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
         let start = self.cur().span;
-        match self.cur().kind {
-            TokenKind::Minus => {
-                self.bump();
-                let inner = self.parse_prefix_expr(allow_struct)?;
-                let span = start.merge(inner.span);
-                Ok(Expr {
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::Neg,
-                        expr: Box::new(inner),
-                    },
-                    span,
-                })
-            }
-            TokenKind::Bang => {
-                self.bump();
-                let inner = self.parse_prefix_expr(allow_struct)?;
-                let span = start.merge(inner.span);
-                Ok(Expr {
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::Not,
-                        expr: Box::new(inner),
-                    },
-                    span,
-                })
-            }
-            TokenKind::Star => {
-                self.bump();
-                let inner = self.parse_prefix_expr(allow_struct)?;
-                let span = start.merge(inner.span);
-                Ok(Expr {
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::Deref,
-                        expr: Box::new(inner),
-                    },
-                    span,
-                })
-            }
-            TokenKind::And | TokenKind::AndAnd => {
-                self.eat_first(&TokenKind::And);
-                let op = if self.eat_kw(Kw::Mut) {
-                    UnaryOp::AddrOfMut
-                } else {
-                    // `&raw const expr` / `&raw mut expr` produce `*const T` / `*mut T`.
-                    if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "raw")
-                        && matches!(self.peek(1).kind, TokenKind::Kw(Kw::Const | Kw::Mut))
-                    {
-                        self.bump();
-                        if self.eat_kw(Kw::Mut) {
-                            UnaryOp::RawAddrOfMut
-                        } else {
-                            let _ = self.eat_kw(Kw::Const);
-                            UnaryOp::RawAddrOfConst
-                        }
-                    } else {
-                        UnaryOp::AddrOf
-                    }
-                };
-                let inner = self.parse_prefix_expr(allow_struct)?;
-                let span = start.merge(inner.span);
-                Ok(Expr {
-                    kind: ExprKind::Unary {
-                        op,
-                        expr: Box::new(inner),
-                    },
-                    span,
-                })
-            }
+        let op = match self.cur().kind {
+            TokenKind::Minus => UnaryOp::Neg,
+            TokenKind::Bang => UnaryOp::Not,
+            TokenKind::Star => UnaryOp::Deref,
+            TokenKind::And | TokenKind::AndAnd => UnaryOp::AddrOf,
             _ => {
                 let primary = self.parse_primary_expr(allow_struct)?;
-                self.parse_postfix_from(primary, allow_struct)
+                return self.parse_postfix_from(primary, allow_struct);
             }
+        };
+        let op = match op {
+            UnaryOp::AddrOf => {
+                self.eat_first(&TokenKind::And);
+                self.parse_borrow_op()
+            }
+            _ => {
+                self.bump();
+                op
+            }
+        };
+        let operand = match self.at(&TokenKind::DotDot) || self.at(&TokenKind::DotDotEq) {
+            true => self.parse_range_to(allow_struct)?,
+            false => self.parse_prefix_expr(allow_struct)?,
+        };
+        let span = start.merge(operand.span);
+        let expr = Box::new(operand);
+        let kind = ExprKind::Unary { op, expr };
+        Ok(Expr { kind, span })
+    }
+
+    /// The rest of `&`, `&mut`, `&raw const`, or `&raw mut` after the `&`.
+    fn parse_borrow_op(&mut self) -> UnaryOp {
+        if self.eat_kw(Kw::Mut) {
+            return UnaryOp::AddrOfMut;
+        }
+        let is_raw = matches!(&self.cur().kind, TokenKind::Ident(s) if s == "raw")
+            && matches!(self.peek(1).kind, TokenKind::Kw(Kw::Const | Kw::Mut));
+        if !is_raw {
+            return UnaryOp::AddrOf;
+        }
+        self.bump();
+        let is_mut = self.at_kw(Kw::Mut);
+        self.bump();
+        match is_mut {
+            true => UnaryOp::RawAddrOfMut,
+            false => UnaryOp::RawAddrOfConst,
         }
     }
 

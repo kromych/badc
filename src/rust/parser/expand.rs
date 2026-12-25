@@ -232,9 +232,12 @@ impl<'a> Parser<'a> {
         let host = self.env.host.ok_or_else(|| fail("not available"))?;
         let mut exchange = Exchange::new(self, site);
         let request = exchange.request(&mac.function, args, item);
-        host.expand(mac, &request, &mut |message| exchange.reply(message))
+        let tokens = host
+            .expand(mac, &request, &mut |message| exchange.reply(message))
             .and_then(|()| exchange.finish())
-            .map_err(|why| fail(&why))
+            .map_err(|why| fail(&why))?;
+        self.env.sources.note(&tokens);
+        Ok(tokens)
     }
 
     /// The macro that `attr` invokes.

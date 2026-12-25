@@ -1,4 +1,9 @@
 pub mod ffi {
+    /// Strings that end with a zero byte.
+    pub mod c_str {
+        pub use super::{CStr, CString, FromBytesUntilNulError, FromBytesWithNulError, FromVecWithNulError, IntoStringError, NulError};
+    }
+
     use crate::borrow::{Borrow, Cow, ToOwned};
     use crate::boxed::Box;
     use crate::clone::CloneToUninit;
@@ -776,7 +781,7 @@ pub mod os {
     pub mod fd {
         unsafe extern "C" {
             fn close(fd: i32) -> i32;
-            fn dup(fd: i32) -> i32;
+            fn fcntl(fd: i32, command: i32, ...) -> i32;
         }
 
         pub type RawFd = i32;
@@ -800,7 +805,9 @@ pub mod os {
                 self.fd
             }
             pub fn try_clone_to_owned(&self) -> crate::io::Result<OwnedFd> {
-                let n = unsafe { dup(self.fd) };
+                const F_DUPFD_CLOEXEC: i32 = if cfg!(target_os = "linux") { 1030 } else { 67 };
+                // The first three numbers are for the standard streams.
+                let n = unsafe { fcntl(self.fd, F_DUPFD_CLOEXEC, 3) };
                 if n < 0 {
                     crate::result::Result::Err(crate::io::Error::last_os_error())
                 } else {
@@ -811,7 +818,7 @@ pub mod os {
 
         impl<'fd> crate::fmt::Debug for BorrowedFd<'fd> {
             fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                write!(f, "BorrowedFd({})", self.fd)
+                f.debug_struct("BorrowedFd").field("fd", &self.fd).finish()
             }
         }
 
@@ -829,7 +836,7 @@ pub mod os {
 
         impl crate::fmt::Debug for OwnedFd {
             fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                write!(f, "OwnedFd({})", self.fd)
+                f.debug_struct("OwnedFd").field("fd", &self.fd).finish()
             }
         }
 
@@ -1022,6 +1029,53 @@ pub mod os {
             }
         }
 
+        #[cfg(badc_next)]
+        pub mod process {
+            use crate::ffi::OsStr;
+            use crate::io;
+            use crate::path::Path;
+            use crate::process::Command;
+
+            pub use crate::__process_unix::parent_id;
+
+            pub trait CommandExt {
+                fn uid(&mut self, id: u32) -> &mut Command;
+                fn gid(&mut self, id: u32) -> &mut Command;
+                #[unstable(feature = "setgroups")]
+                fn groups(&mut self, groups: &[u32]) -> &mut Command;
+                unsafe fn pre_exec<F>(&mut self, f: F) -> &mut Command
+                where
+                    F: FnMut() -> io::Result<()> + Send + Sync + 'static;
+                #[deprecated(note = "should be unsafe, use `pre_exec` instead")]
+                fn before_exec<F>(&mut self, f: F) -> &mut Command
+                where
+                    F: FnMut() -> io::Result<()> + Send + Sync + 'static,
+                {
+                    unsafe { self.pre_exec(f) }
+                }
+                fn exec(&mut self) -> io::Error;
+                fn arg0<S: AsRef<OsStr>>(&mut self, arg: S) -> &mut Command;
+                fn process_group(&mut self, pgroup: i32) -> &mut Command;
+                #[unstable(feature = "process_chroot")]
+                fn chroot<P: AsRef<Path>>(&mut self, dir: P) -> &mut Command;
+                #[unstable(feature = "process_setsid")]
+                fn setsid(&mut self, setsid: bool) -> &mut Command;
+            }
+            pub trait ExitStatusExt {
+                fn from_raw(raw: i32) -> Self;
+                fn signal(&self) -> Option<i32>;
+                fn core_dumped(&self) -> bool;
+                fn stopped_signal(&self) -> Option<i32>;
+                fn continued(&self) -> bool;
+                fn into_raw(self) -> i32;
+            }
+            #[unstable(feature = "unix_send_signal")]
+            pub trait ChildExt {
+                #[unstable(feature = "unix_send_signal")]
+                fn send_signal(&self, signal: i32) -> io::Result<()>;
+            }
+        }
+        #[cfg(not(badc_next))]
         pub mod process {
             pub fn parent_id() -> u32 {
                 {
@@ -1119,6 +1173,9 @@ pub mod os {
             }
         }
 
+        #[cfg(badc_next)]
+        pub use crate::__unix_net as net;
+        #[cfg(not(badc_next))]
         pub mod net {
             unsafe extern "C" {
                 fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
@@ -1789,6 +1846,16 @@ pub mod os {
                 ) -> crate::io::Result<crate::os::unix::net::SocketAddr>;
                 fn as_abstract_name(&self) -> crate::option::Option<&[u8]>;
             }
+            #[cfg(badc_next)]
+            pub trait TcpStreamExt {
+                fn set_quickack(&self, quickack: bool) -> crate::io::Result<()>;
+                fn quickack(&self) -> crate::io::Result<bool>;
+                #[unstable(feature = "tcp_deferaccept")]
+                fn set_deferaccept(&self, accept: crate::time::Duration) -> crate::io::Result<()>;
+                #[unstable(feature = "tcp_deferaccept")]
+                fn deferaccept(&self) -> crate::io::Result<crate::time::Duration>;
+            }
+            #[cfg(not(badc_next))]
             impl SocketAddrExt for crate::os::unix::net::SocketAddr {
                 fn from_abstract_name<N: crate::convert::AsRef<[u8]>>(
                     name: N,
@@ -1951,6 +2018,17 @@ pub mod os {
             unsafe extern "system" {
                 #[link_name = "closesocket"]
                 fn __win_closesocket(s: RawSocket) -> i32;
+                #[link_name = "WSADuplicateSocketW"]
+                fn __win_duplicate_socket(s: RawSocket, process: u32, info: *mut u32) -> i32;
+                #[link_name = "WSASocketW"]
+                fn __win_socket(family: i32, kind: i32, protocol: i32, info: *mut u32, group: u32, flags: u32) -> RawSocket;
+                #[link_name = "WSAGetLastError"]
+                fn __win_socket_error() -> i32;
+            }
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                #[link_name = "GetCurrentProcessId"]
+                fn __win_process_id() -> u32;
             }
 
             pub trait AsRawHandle {
@@ -2038,7 +2116,21 @@ pub mod os {
                     }
                 }
                 pub fn try_clone_to_owned(&self) -> crate::io::Result<OwnedSocket> {
-                    crate::result::Result::Ok(OwnedSocket { socket: self.socket })
+                    const OVERLAPPED: u32 = 1;
+                    const NO_HANDLE_INHERIT: u32 = 0x80;
+                    // `WSAPROTOCOL_INFOW`, with the family, the kind, and the protocol.
+                    let mut info = [0u32; 157];
+                    let fail = || crate::io::Error::from_raw_os_error(unsafe { __win_socket_error() });
+                    let process = unsafe { __win_process_id() };
+                    if unsafe { __win_duplicate_socket(self.socket, process, info.as_mut_ptr()) } != 0 {
+                        return crate::result::Result::Err(fail());
+                    }
+                    let [family, kind, protocol] = [info[19] as i32, info[22] as i32, info[23] as i32];
+                    let flags = OVERLAPPED | NO_HANDLE_INHERIT;
+                    match unsafe { __win_socket(family, kind, protocol, info.as_mut_ptr(), 0, flags) } {
+                        RawSocket::MAX => crate::result::Result::Err(fail()),
+                        socket => crate::result::Result::Ok(OwnedSocket { socket }),
+                    }
                 }
             }
 
@@ -2230,93 +2322,111 @@ pub mod os {
                 fn as_raw_socket(&self) -> RawSocket { (**self).as_raw_socket() }
             }
 
+            #[cfg(not(badc_next))]
             impl AsRawSocket for crate::net::TcpStream {
                 fn as_raw_socket(&self) -> RawSocket {
                     self.__as_raw_socket()
                 }
             }
+            #[cfg(not(badc_next))]
             impl IntoRawSocket for crate::net::TcpStream {
                 fn into_raw_socket(self) -> RawSocket {
                     self.__into_raw_socket()
                 }
             }
+            #[cfg(not(badc_next))]
             impl FromRawSocket for crate::net::TcpStream {
                 unsafe fn from_raw_socket(sock: RawSocket) -> crate::net::TcpStream {
                     unsafe { crate::net::TcpStream::__from_raw_socket(sock) }
                 }
             }
+            #[cfg(not(badc_next))]
             impl AsSocket for crate::net::TcpStream {
                 fn as_socket(&self) -> BorrowedSocket<'_> {
                     unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) }
                 }
             }
+            #[cfg(not(badc_next))]
             impl crate::convert::From<OwnedSocket> for crate::net::TcpStream {
                 fn from(s: OwnedSocket) -> crate::net::TcpStream {
                     unsafe { <crate::net::TcpStream as FromRawSocket>::from_raw_socket(s.into_raw_socket()) }
                 }
             }
+            #[cfg(not(badc_next))]
             impl crate::convert::From<crate::net::TcpStream> for OwnedSocket {
                 fn from(s: crate::net::TcpStream) -> OwnedSocket {
                     unsafe { OwnedSocket::from_raw_socket(s.into_raw_socket()) }
                 }
             }
 
+            #[cfg(not(badc_next))]
             impl AsRawSocket for crate::net::TcpListener {
                 fn as_raw_socket(&self) -> RawSocket {
                     self.__as_raw_socket()
                 }
             }
+            #[cfg(not(badc_next))]
             impl IntoRawSocket for crate::net::TcpListener {
                 fn into_raw_socket(self) -> RawSocket {
                     self.__into_raw_socket()
                 }
             }
+            #[cfg(not(badc_next))]
             impl FromRawSocket for crate::net::TcpListener {
                 unsafe fn from_raw_socket(sock: RawSocket) -> crate::net::TcpListener {
                     unsafe { crate::net::TcpListener::__from_raw_socket(sock) }
                 }
             }
+            #[cfg(not(badc_next))]
             impl AsSocket for crate::net::TcpListener {
                 fn as_socket(&self) -> BorrowedSocket<'_> {
                     unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) }
                 }
             }
+            #[cfg(not(badc_next))]
             impl crate::convert::From<OwnedSocket> for crate::net::TcpListener {
                 fn from(s: OwnedSocket) -> crate::net::TcpListener {
                     unsafe { <crate::net::TcpListener as FromRawSocket>::from_raw_socket(s.into_raw_socket()) }
                 }
             }
+            #[cfg(not(badc_next))]
             impl crate::convert::From<crate::net::TcpListener> for OwnedSocket {
                 fn from(s: crate::net::TcpListener) -> OwnedSocket {
                     unsafe { OwnedSocket::from_raw_socket(s.into_raw_socket()) }
                 }
             }
 
+            #[cfg(not(badc_next))]
             impl AsRawSocket for crate::net::UdpSocket {
                 fn as_raw_socket(&self) -> RawSocket {
                     self.__as_raw_socket()
                 }
             }
+            #[cfg(not(badc_next))]
             impl IntoRawSocket for crate::net::UdpSocket {
                 fn into_raw_socket(self) -> RawSocket {
                     self.__into_raw_socket()
                 }
             }
+            #[cfg(not(badc_next))]
             impl FromRawSocket for crate::net::UdpSocket {
                 unsafe fn from_raw_socket(sock: RawSocket) -> crate::net::UdpSocket {
                     unsafe { crate::net::UdpSocket::__from_raw_socket(sock) }
                 }
             }
+            #[cfg(not(badc_next))]
             impl AsSocket for crate::net::UdpSocket {
                 fn as_socket(&self) -> BorrowedSocket<'_> {
                     unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) }
                 }
             }
+            #[cfg(not(badc_next))]
             impl crate::convert::From<OwnedSocket> for crate::net::UdpSocket {
                 fn from(s: OwnedSocket) -> crate::net::UdpSocket {
                     unsafe { <crate::net::UdpSocket as FromRawSocket>::from_raw_socket(s.into_raw_socket()) }
                 }
             }
+            #[cfg(not(badc_next))]
             impl crate::convert::From<crate::net::UdpSocket> for OwnedSocket {
                 fn from(s: crate::net::UdpSocket) -> OwnedSocket {
                     unsafe { OwnedSocket::from_raw_socket(s.into_raw_socket()) }
@@ -2369,6 +2479,36 @@ pub mod os {
             }
         }
 
+        #[cfg(badc_next)]
+        pub mod process {
+            use crate::ffi::OsStr;
+            use crate::os::windows::io::BorrowedHandle;
+            use crate::process::Command;
+
+            pub trait CommandExt {
+                fn creation_flags(&mut self, flags: u32) -> &mut Command;
+                fn show_window(&mut self, cmd_show: u16) -> &mut Command;
+                #[unstable(feature = "windows_process_extensions_force_quotes")]
+                fn force_quotes(&mut self, enabled: bool) -> &mut Command;
+                fn raw_arg<S: AsRef<OsStr>>(&mut self, text_to_append_as_is: S) -> &mut Command;
+                #[unstable(feature = "windows_process_extensions_async_pipes")]
+                fn async_pipes(&mut self, always_async: bool) -> &mut Command;
+                #[unstable(feature = "windows_process_extensions_inherit_handles")]
+                fn inherit_handles(&mut self, inherit_handles: bool) -> &mut Command;
+            }
+            pub trait ChildExt {
+                fn main_thread_handle(&self) -> BorrowedHandle<'_>;
+            }
+            pub trait ExitStatusExt {
+                fn from_raw(raw: u32) -> Self;
+            }
+            pub trait ExitCodeExt {
+                #[unstable(feature = "windows_process_exit_code_from")]
+                fn from_raw(raw: u32) -> Self;
+            }
+        }
+
+        #[cfg(not(badc_next))]
         pub mod process {
             pub trait CommandExt {
                 fn creation_flags(&mut self, flags: u32) -> &mut Self;

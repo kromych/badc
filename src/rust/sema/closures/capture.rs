@@ -681,12 +681,9 @@ impl<'a> BodyChecker<'a> {
                         }
                         AsmOperandKind::Out { expr: None, .. } => {}
                         AsmOperandKind::InOut {
-                            in_expr,
-                            out_expr,
-                            is_split,
-                            ..
+                            in_expr, output, ..
                         } => {
-                            if *is_split {
+                            if !matches!(output, AsmOutput::Same) {
                                 self.scan_value_expr_captures(
                                     in_expr,
                                     bound,
@@ -694,7 +691,7 @@ impl<'a> BodyChecker<'a> {
                                     indices,
                                     field_modes,
                                 );
-                                if let Some(oe) = out_expr {
+                                if let AsmOutput::Place(oe) = output {
                                     self.record_mut_place_capture(
                                         oe,
                                         bound,

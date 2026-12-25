@@ -100,6 +100,7 @@ mod __auto_traits {
     impl<T: ?Sized> !Sync for crate::rc::Weak<T> {}
     unsafe impl<T: ?Sized + Sync + Send> Send for crate::sync::Arc<T> {}
     unsafe impl<T: ?Sized + Sync + Send> Sync for crate::sync::Arc<T> {}
+    impl<T: ?Sized + UnwindSafe> UnwindSafe for crate::boxed::Box<T> {}
     impl<T: ?Sized + RefUnwindSafe> UnwindSafe for crate::sync::Arc<T> {}
     unsafe impl<T: ?Sized + Sync + Send> Send for crate::sync::Weak<T> {}
     unsafe impl<T: ?Sized + Sync + Send> Sync for crate::sync::Weak<T> {}
@@ -122,6 +123,12 @@ mod __auto_traits {
     unsafe impl<T: ?Sized + Send> Sync for crate::sync::Mutex<T> {}
     impl<T: ?Sized> UnwindSafe for crate::sync::Mutex<T> {}
     impl<T: ?Sized> RefUnwindSafe for crate::sync::Mutex<T> {}
+    unsafe impl<T: ?Sized + Send> Send for crate::sync::ReentrantLock<T> {}
+    unsafe impl<T: ?Sized + Send> Sync for crate::sync::ReentrantLock<T> {}
+    impl<T: ?Sized + UnwindSafe> UnwindSafe for crate::sync::ReentrantLock<T> {}
+    impl<T: ?Sized + RefUnwindSafe> RefUnwindSafe for crate::sync::ReentrantLock<T> {}
+    impl<T: ?Sized> !Send for crate::sync::ReentrantLockGuard<'_, T> {}
+    unsafe impl<T: ?Sized + Sync> Sync for crate::sync::ReentrantLockGuard<'_, T> {}
     impl<T: ?Sized> !Send for crate::sync::MutexGuard<'_, T> {}
     unsafe impl<T: ?Sized + Sync> Sync for crate::sync::MutexGuard<'_, T> {}
     impl<T: ?Sized> UnwindSafe for crate::sync::MutexGuard<'_, T> {}
@@ -166,28 +173,24 @@ mod __auto_traits {
     impl<T> !UnwindSafe for crate::thread::ScopedJoinHandle<'_, T> {}
     impl<T> !RefUnwindSafe for crate::thread::ScopedJoinHandle<'_, T> {}
     send_and_sync! {
-        crate::task::Waker, crate::string::Drain<'_>, crate::io::IoSlice<'_>, crate::io::IoSliceMut<'_>,
-        crate::process::Stdio, crate::process::ChildStdin, crate::process::ChildStdout,
-        crate::process::ChildStderr, crate::process::Child, crate::process::Command,
-        crate::thread::Scope<'_, '_>,
+        crate::task::Waker, crate::string::Drain<'_>, crate::thread::Scope<'_, '_>,
+    }
+    #[cfg(windows)]
+    send_and_sync! {
+        crate::os::windows::io::OwnedHandle, crate::os::windows::io::BorrowedHandle<'_>,
+        crate::os::windows::io::HandleOrNull, crate::os::windows::io::HandleOrInvalid,
     }
     never! {
-        Send for crate::env::Args, crate::env::ArgsOs, crate::env::Vars, crate::env::VarsOs,
-            crate::task::Context<'_>, crate::io::StdinLock<'_>, crate::io::StdoutLock<'_>,
-            crate::io::StderrLock<'_>;
-        Sync for crate::env::Args, crate::env::ArgsOs, crate::env::Vars, crate::env::VarsOs,
-            crate::task::Context<'_>, crate::io::StdoutLock<'_>, crate::io::StderrLock<'_>;
-        UnwindSafe for crate::process::Command, crate::sync::Barrier, crate::thread::Scope<'_, '_>;
-        RefUnwindSafe for crate::process::Command;
+        Send for crate::task::Context<'_>;
+        Sync for crate::task::Context<'_>;
+        UnwindSafe for crate::sync::Barrier, crate::thread::Scope<'_, '_>;
     }
 
     impl<F: Unpin> Unpin for crate::future::PollFn<F> {}
     impl<T> Unpin for crate::future::Ready<T> {}
     always! {
         Unpin for crate::task::Waker;
-        UnwindSafe for crate::sync::Condvar, crate::sync::Once, crate::io::Stdout, crate::io::StdoutLock<'_>,
-            crate::io::Stderr, crate::io::StderrLock<'_>;
-        RefUnwindSafe for crate::sync::Condvar, crate::sync::Once, crate::sync::Barrier, crate::io::Stdout,
-            crate::io::StdoutLock<'_>, crate::io::Stderr, crate::io::StderrLock<'_>;
+        UnwindSafe for crate::sync::Condvar, crate::sync::Once;
+        RefUnwindSafe for crate::sync::Condvar, crate::sync::Once, crate::sync::Barrier;
     }
 }

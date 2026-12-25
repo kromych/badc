@@ -62,15 +62,14 @@ impl BodyChecker<'_> {
                     reg,
                     late,
                     in_expr,
-                    out_expr,
-                    is_split,
+                    output,
                 } => {
                     let reg = asm.register(reg, o.span)?;
                     let value = self.check_expr(in_expr, None)?;
-                    let place = match out_expr {
-                        Some(e) => Some(self.check_expr(e, Some(value.ty))?),
-                        None if *is_split => None,
-                        None => Some(value.clone()),
+                    let place = match output {
+                        AsmOutput::Place(e) => Some(self.check_expr(e, Some(value.ty))?),
+                        AsmOutput::Discarded => None,
+                        AsmOutput::Same => Some(value.clone()),
                     };
                     asm.in_out(&o.name, reg, *late, value, place);
                 }

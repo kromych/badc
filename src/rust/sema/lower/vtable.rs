@@ -1,6 +1,6 @@
 //! Trait objects: the order of the functions in their vtables, and the vtables.
 
-use super::super::generics::{MonoArg, is_dyn_dispatchable_method};
+use super::super::generics::MonoArg;
 use super::super::typeck::defs::Def;
 use super::super::typeck::ty::{Arg, DynTy, Pred, Principal, TraitRef, TyKind};
 use super::*;
@@ -48,8 +48,8 @@ impl Sema {
                 continue;
             }
             let decl = Rc::clone(&self.traits[t.trait_id.0 as usize].decl);
-            for (i, item) in decl.items.iter().enumerate() {
-                if matches!(item, TraitItem::Fn(f) if is_dyn_dispatchable_method(f)) {
+            for i in 0..decl.items.len() {
+                if self.is_dispatchable(t.trait_id, i as u32)? {
                     slots.push(Slot::Method(t.clone(), i as u32));
                 }
             }

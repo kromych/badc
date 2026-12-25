@@ -149,16 +149,18 @@ impl Parser<'_> {
                 self.bump();
                 let reg = self.parse_asm_reg()?;
                 let in_expr = Box::new(self.parse_expr()?);
-                let is_split = self.eat(&TokenKind::FatArrow);
+                let output = match self.eat(&TokenKind::FatArrow) {
+                    true => match self.parse_asm_output()? {
+                        Some(e) => AsmOutput::Place(e),
+                        None => AsmOutput::Discarded,
+                    },
+                    false => AsmOutput::Same,
+                };
                 AsmOperandKind::InOut {
                     reg,
                     late: word == "inlateout",
                     in_expr,
-                    out_expr: match is_split {
-                        true => self.parse_asm_output()?,
-                        false => None,
-                    },
-                    is_split,
+                    output,
                 }
             }
             "const" => {

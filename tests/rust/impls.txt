@@ -1,0 +1,401 @@
+== an impl without a method of its trait
+trait Shape {
+    fn area(&self) -> f64;
+    fn name(&self) -> &str;
+    fn sides(&self) -> u32 { 0 }
+}
+struct Square(f64);
+impl Shape for Square {
+    fn area(&self) -> f64 { self.0 * self.0 }
+}
+fn main() {}
+-- error
+7:1 not all trait items implemented, missing: `name`
+== an impl without a type and a constant of its trait
+trait Unit {
+    type Of;
+    const FACTOR: u32;
+    const NAME: &'static str = "unit";
+    fn make() -> Self::Of;
+}
+struct Meter;
+impl Unit for Meter {
+    fn make() -> u32 { 1 }
+}
+fn main() {}
+-- error
+8:1 not all trait items implemented, missing: `Of`, `FACTOR`
+== a method that the trait does not have
+trait Shape {
+    fn area(&self) -> f64;
+}
+mod shapes {
+    pub struct Square;
+}
+impl Shape for shapes::Square {
+    fn area(&self) -> f64 { 1.0 }
+    fn perimeter(&self) -> f64 { 4.0 }
+}
+fn main() {}
+-- error
+9:5 method `perimeter` is not a member of trait `Shape`
+== a type that the trait does not have
+struct S;
+impl std::fmt::Display for S {
+    type Error = ();
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) }
+}
+fn main() {}
+-- error
+3:5 type `Error` is not a member of trait `std::fmt::Display`
+== a constant that the trait does not have
+trait T {}
+impl T for u8 {
+    const N: u8 = 1;
+}
+fn main() {}
+-- error
+3:5 const `N` is not a member of trait `T`
+== a constant where the trait has a method
+trait T {
+    fn n() -> u8;
+}
+impl T for u8 {
+    const n: u8 = 1;
+}
+fn main() {}
+-- error
+5:5 item `n` is an associated const, which doesn't match its trait `T`
+== a method where the trait has a type
+trait T {
+    type N;
+}
+impl T for u8 {
+    fn N() {}
+}
+fn main() {}
+-- error
+5:5 item `N` is an associated method, which doesn't match its trait `T`
+== a receiver that the trait does not declare
+trait T {
+    fn f(x: u8);
+}
+impl T for u8 {
+    fn f(&self, x: u8) {}
+}
+fn main() {}
+-- error
+5:5 method `f` has a `&self` declaration in the impl, but not in the trait
+== a receiver that the impl leaves out
+trait T {
+    fn f(self: Box<Self>);
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has a `self: Box<Self>` declaration in the trait, but not in the impl
+== a mutable receiver that the impl leaves out
+trait T {
+    fn f(&mut self);
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has a `&mut self` declaration in the trait, but not in the impl
+== a method with too many type parameters
+trait T {
+    fn f<A>(a: A);
+}
+impl T for u8 {
+    fn f<A, B>(a: A) {}
+}
+fn main() {}
+-- error
+5:10 associated function `f` has 2 type parameters but its trait declaration has 1 type parameter
+== a method without the type parameter
+trait T {
+    fn f<A>();
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:9 associated function `f` has 0 type parameters but its trait declaration has 1 type parameter
+== a method with too few parameters
+trait T {
+    fn f(&self, x: u8, y: u8);
+}
+impl T for u8 {
+    fn f(&self, x: u8) {}
+}
+fn main() {}
+-- error
+5:10 method `f` has 2 parameters but the declaration in trait `T::f` has 3
+== a method with too many parameters
+trait T {
+    fn f();
+}
+impl T for u8 {
+    fn f(x: u8, y: u16, z: u32) {}
+}
+fn main() {}
+-- error
+5:13 method `f` has 3 parameters but the declaration in trait `T::f` has 0
+== a parameter of another type
+trait T {
+    fn f(&self, x: u8, y: Vec<u8>);
+}
+impl T for u8 {
+    fn f(&self, x: u8, y: Vec<u16>) {}
+}
+fn main() {}
+-- error
+5:27 method `f` has an incompatible type for trait
+== a receiver that the impl changes
+trait T {
+    fn f(&self);
+}
+impl T for u8 {
+    fn f(&mut self) {}
+}
+fn main() {}
+-- error
+5:10 method `f` has an incompatible type for trait
+== a result of another type
+trait T {
+    fn f(&self) -> Option<u8>;
+}
+impl T for u8 {
+    fn f(&self) -> Option<i8> { None }
+}
+fn main() {}
+-- error
+5:20 method `f` has an incompatible type for trait
+== a result by an associated type that differs
+struct Count(u32);
+impl Iterator for Count {
+    type Item = u32;
+    fn next(&mut self) -> Option<u64> { None }
+}
+fn main() {}
+-- error
+4:27 method `next` has an incompatible type for trait
+== an unsafe method for a safe one
+trait T {
+    fn f();
+}
+impl T for u8 {
+    unsafe fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has an incompatible type for trait
+== a method with another calling convention
+trait T {
+    extern "C" fn f();
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has an incompatible type for trait
+== a constant of another type
+trait T {
+    const N: u8;
+}
+impl T for u8 {
+    const N: u16 = 1;
+}
+fn main() {}
+-- error
+5:14 implemented const `N` has an incompatible type for trait
+== two impls for one type
+trait T {}
+struct S;
+impl T for S {}
+impl T for S {}
+fn main() {}
+-- error
+4:1 conflicting implementations of trait `T` for type `S`
+== an impl for all types next to one for a type
+trait T {}
+impl<A> T for A {}
+impl T for i32 {}
+fn main() {}
+-- error
+3:1 conflicting implementations of trait `T` for type `i32`
+== an impl for one type next to one for all types
+trait T {}
+impl T for i32 {}
+impl<A: Clone> T for A {}
+fn main() {}
+-- error
+3:1 conflicting implementations of trait `T` for type `i32`
+== impls of a trait of the library that meet
+struct S;
+impl From<u8> for S { fn from(_: u8) -> S { S } }
+impl From<u16> for S { fn from(_: u16) -> S { S } }
+impl<T> From<T> for S { fn from(_: T) -> S { S } }
+fn main() {}
+-- error
+4:1 conflicting implementations of trait `From<S>` for type `S`
+== an impl next to a derived one
+#[derive(Clone)]
+struct S;
+impl Clone for S {
+    fn clone(&self) -> S { S }
+}
+fn main() {}
+-- error
+* conflicting implementations of trait `Clone` for type `S`
+== impls that differ in an argument of the trait or in a bound
+trait Convert<T> { fn to(&self) -> T; }
+impl Convert<u8> for i32 { fn to(&self) -> u8 { *self as u8 } }
+impl Convert<u16> for i32 { fn to(&self) -> u16 { *self as u16 } }
+trait Marked {}
+struct Plain;
+struct Special;
+impl Marked for Special {}
+trait Describe { fn describe(&self) -> &'static str; }
+impl<T: Marked> Describe for T { fn describe(&self) -> &'static str { "marked" } }
+impl Describe for Plain { fn describe(&self) -> &'static str { "plain" } }
+impl<T> Describe for [T] { fn describe(&self) -> &'static str { "slice" } }
+impl<T, const N: usize> Describe for [T; N] { fn describe(&self) -> &'static str { "array" } }
+fn main() {
+    let (a, b): (u8, u16) = (300.to(), 300.to());
+    println!("{a} {b} {} {}", Special.describe(), Plain.describe());
+    println!("{} {}", [1, 2].describe(), [1, 2][..].describe());
+}
+-- prints
+44 300 marked plain
+array slice
+== an impl can be more general than its trait
+use std::fmt::Debug;
+trait Visitor {
+    type Out: Debug;
+    fn visit<T: Debug + Clone>(&self, value: T) -> Self::Out;
+    fn each<I>(&self, items: I) -> Vec<I::Item> where I: Iterator<Item = u8>;
+    fn show(&self, value: impl Debug) -> String;
+    fn made(&self) -> impl Iterator<Item = u8>;
+}
+struct Show;
+impl Visitor for Show {
+    type Out = String;
+    fn visit<T: Debug>(&self, value: T) -> String { format!("<{value:?}>") }
+    fn each<J>(&self, items: J) -> Vec<u8> where J: Iterator<Item = u8> { items.collect() }
+    fn show(&self, value: impl Debug) -> <Self as Visitor>::Out { format!("[{value:?}]") }
+    fn made(&self) -> std::vec::IntoIter<u8> { vec![1, 2].into_iter() }
+}
+fn main() {
+    let v = Show;
+    println!("{}", v.visit("x"));
+    println!("{:?} {} {}", v.each(0..3), v.show(Some(1)), v.made().sum::<u8>());
+}
+-- prints
+<"x">
+[0, 1, 2] [Some(1)] 3
+== an impl for a type without a size needs no methods for types with one
+trait Measure {
+    fn len(&self) -> usize;
+    fn doubled(self) -> usize where Self: Sized;
+}
+impl Measure for str {
+    fn len(&self) -> usize { self.bytes().count() }
+}
+impl Measure for u8 {
+    fn len(&self) -> usize { 1 }
+    fn doubled(self) -> usize { 2 }
+}
+fn main() {
+    println!("{} {} {}", Measure::len("abc"), Measure::len(&1u8), 1u8.doubled());
+}
+-- prints
+3 1 2
+== a generic impl of a trait with associated types of others
+use std::collections::HashMap;
+use std::hash::Hash;
+trait Store {
+    type Key;
+    type Entry<'a> where Self: 'a;
+    fn put(&mut self, key: Self::Key, n: usize) -> Option<usize>;
+    fn first<'a>(&'a self, key: &Self::Key) -> Option<Self::Entry<'a>>;
+}
+struct Map<K, const N: usize>(HashMap<K, [usize; N]>);
+impl<K: Eq + Hash, const N: usize> Store for Map<K, N> {
+    type Key = K;
+    type Entry<'a> = &'a [usize; N] where K: 'a;
+    fn put(&mut self, key: K, n: usize) -> Option<usize> {
+        self.0.insert(key, [n; N]).map(|old| old.len())
+    }
+    fn first<'a>(&'a self, key: &K) -> Option<&'a [usize; N]> { self.0.get(key) }
+}
+fn main() {
+    let mut m: Map<&str, 2> = Map(HashMap::new());
+    println!("{:?} {:?} {:?}", m.put("a", 5), m.put("a", 6), m.first(&"a"));
+}
+-- prints
+None Some(2) Some([6, 6])
+== a safe method for an unsafe one
+trait T {
+    unsafe fn f();
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has an incompatible type for trait
+== a method whose generic parameter is a constant in the trait
+trait T {
+    fn f<const N: usize>();
+}
+impl T for u8 {
+    fn f<N>() {}
+}
+fn main() {}
+-- error
+5:10 associated function `f` has an incompatible generic parameter for trait `T`
+== a method with a receiver and too many type parameters
+trait T {
+    fn f(&self);
+}
+impl T for u8 {
+    fn f<A>(&self) {}
+}
+fn main() {}
+-- error
+5:10 method `f` has 1 type parameter but its trait declaration has 0 type parameters
+== an item in a negative impl
+#![feature(negative_impls)]
+trait T {
+    fn f();
+}
+impl !T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+6:5 negative impls cannot have any items
+== a call has the bounds of the trait, not those of the impl
+use std::fmt::Debug;
+trait Show {
+    fn show<T: Debug + Clone>(&self, value: T);
+}
+struct S;
+impl Show for S {
+    fn show<T: Debug>(&self, value: T) { println!("{value:?}"); }
+}
+fn main() {
+    #[derive(Debug)]
+    struct Plain;
+    S.show(1);
+    S.show(Plain);
+}
+-- error
+13:12 the trait bound `Plain: Clone` is not satisfied

@@ -144,6 +144,21 @@ impl Sema {
         Some(ty)
     }
 
+    pub(super) fn require_result_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        target_ty: Option<TypeId>,
+    ) -> Option<TypeId> {
+        if target_ty.is_none() {
+            let msg = format!("@{name} must have a known result type");
+            let note = "use @as to provide explicit result type";
+            self.err_with_notes(file, span, &msg, vec![(span, note.into())]);
+        }
+        target_ty
+    }
+
     pub(super) fn check_cast_types(
         &mut self,
         file: FileId,
@@ -931,11 +946,7 @@ impl Sema {
             }
             "intCast" | "truncate" | "floatCast" | "floatFromInt" | "intToFloat"
             | "intFromFloat" => {
-                let dst = target_ty.unwrap_or(match name {
-                    "intCast" | "truncate" => TypeId::COMPTIME_INT,
-                    "intFromFloat" => TypeId::I64,
-                    _ => TypeId::F64,
-                });
+                let dst = self.require_result_type(file, span, name, target_ty)?;
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let at = self.files[file.0 as usize].ast.expr(args[0]).span;
                 if !self.check_cast_types(file, span, name, dst, at, val.ty) {
@@ -998,7 +1009,7 @@ impl Sema {
                 }
             }
             "enumFromInt" => {
-                let dst = target_ty?;
+                let dst = self.require_result_type(file, span, name, target_ty)?;
                 self.ensure_type_laid_out(dst);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let at = self.files[file.0 as usize].ast.expr(args[0]).span;
@@ -1008,16 +1019,14 @@ impl Sema {
                 self.enum_from_int(file, span, dst, val)
             }
             "fromBackingInt" => {
-                if let Some(t) = target_ty {
-                    self.ensure_type_laid_out(t);
-                }
-                let backing = target_ty.and_then(|t| self.types.backing_int_of(t));
+                let dst = self.require_result_type(file, span, name, target_ty)?;
+                self.ensure_type_laid_out(dst);
+                let backing = self.types.backing_int_of(dst);
                 let val = self.arg_val(file, cid, frame, *args.first()?, backing)?;
                 let val = match backing {
                     Some(b) => self.coerce_comptime(file, span, val, b),
                     None => val,
                 };
-                let dst = target_ty.unwrap_or(val.ty);
                 if self.types.is_packed(dst) {
                     return Some(self.comptime_bitcast(val, dst));
                 }
@@ -1137,8 +1146,8 @@ impl Sema {
                 Some(TypedComptime::new(dst, self.ptr_of(dst, out)))
             }
             "ptrFromInt" => {
+                let dst = self.require_result_type(file, span, name, target_ty)?;
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let dst = target_ty.unwrap_or(TypeId::USIZE);
                 self.ensure_pointee_layout(dst);
                 let out = match (self.types.get(dst), val.val) {
                     (TypeKind::Optional(_), ComptimeVal::Int(0)) => ComptimeVal::Optional(None),
@@ -1204,8 +1213,8 @@ impl Sema {
                 self.comptime_overflow_op(name, ty, &a.val, &b)
             }
             "bitCast" => {
+                let dst = self.require_result_type(file, span, name, target_ty)?;
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let dst = self.cast_dest(name, target_ty).unwrap_or(val.ty);
                 let at = self.files[file.0 as usize].ast.expr(args[0]).span;
                 self.check_bitcast(file, span, at, val.ty, dst);
                 Some(self.comptime_bitcast(val, dst))

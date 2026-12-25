@@ -284,29 +284,24 @@ impl<'a> FnAnalyzer<'a> {
                     | BinaryOp::Gt
                     | BinaryOp::Ge
             );
-            let rhs_target = if matches!(self.sema.types.get(lv.ty), TypeKind::Pointer(_))
-                && matches!(op, BinaryOp::Add | BinaryOp::Sub)
-            {
-                Some(TypeId::USIZE)
-            } else if let elem = match self.sema.types.get(lv.ty) {
-                TypeKind::Vector(v) => v.child,
-                _ => lv.ty,
-            } && (self.sema.types.int_info(elem).is_some()
-                || self.sema.types.is_float(elem)
-                || matches!(elem, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT))
-            {
-                // Zig gives the operands no result type: they resolve as peers.
-                None
-            } else if let TypeKind::ErrorUnion { err, .. } = self.sema.types.get(lv.ty)
-                && is_cmp
-            {
-                Some(*err)
-            } else if is_cmp {
-                // Compared operands resolve as peers: `*T` and `?*T` are `?*T`.
-                None
-            } else {
-                Some(lv.ty)
-            };
+            let offset = matches!(self.sema.types.get(lv.ty), TypeKind::Pointer(_))
+                && matches!(op, BinaryOp::Add | BinaryOp::Sub);
+            let elem = self.sema.types.scalar_type(lv.ty);
+            let rhs_target =
+                if offset || self.sema.types.is_int(elem) || self.sema.types.is_float(elem) {
+                    // Numeric operands resolve as peers. A pointer offset coerces
+                    // to usize after its expression is checked.
+                    None
+                } else if let TypeKind::ErrorUnion { err, .. } = self.sema.types.get(lv.ty)
+                    && is_cmp
+                {
+                    Some(*err)
+                } else if is_cmp {
+                    // Compared operands resolve as peers: `*T` and `?*T` are `?*T`.
+                    None
+                } else {
+                    Some(lv.ty)
+                };
             let mut rv = self.check_expr(rhs_expr, rhs_target);
             // A comptime-known right operand of `and` and `or` is a constant
             // operand, whose value decides the result in `binary_hir`.

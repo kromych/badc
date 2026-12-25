@@ -103,6 +103,62 @@ fn branch_captures_select_the_condition_type() {
     .expect("inline while binds the error on failure");
 }
 
+#[test]
+fn a_cast_needs_a_result_type_even_when_its_operand_is_known() {
+    for (name, arg) in [
+        ("truncate", "x"),
+        ("intCast", "x"),
+        ("enumFromInt", "x"),
+        ("intFromFloat", "1.0"),
+        ("floatCast", "1.0"),
+        ("floatFromInt", "x"),
+        ("ptrFromInt", "x"),
+        ("bitCast", "x"),
+        ("fromBackingInt", "x"),
+    ] {
+        let src = format!(
+            "const x: u32 = 300; export fn f() void {{ const a = @{name}({arg}); _ = a; }}"
+        );
+        let errs = analyze_source(&src).expect_err(&src);
+        assert_eq!(
+            errs[0].message,
+            format!("@{name} must have a known result type"),
+            "{src}: {errs:?}"
+        );
+        let src = format!("const x: u32 = 300; comptime {{ _ = @{name}({arg}); }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert_eq!(
+            errs[0].message,
+            format!("@{name} must have a known result type"),
+            "{src}: {errs:?}"
+        );
+    }
+    for (op, name) in [
+        ("~@bitCast(b)", "bitCast"),
+        ("!@bitCast(b)", "bitCast"),
+        ("p + @intCast(b)", "intCast"),
+        ("p - @intCast(b)", "intCast"),
+    ] {
+        let args = if op.starts_with('p') {
+            "p: [*]u8, b: u8"
+        } else {
+            "b: u8"
+        };
+        let src = format!("export fn f({args}) void {{ _ = {op}; }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert_eq!(
+            errs[0].message,
+            format!("@{name} must have a known result type"),
+            "{src}: {errs:?}"
+        );
+    }
+    analyze_source(
+        "export fn f(p: [*]u8, b: u8) u8 { var n = b; n <<= @intCast(b); \
+         return (p + @as(usize, @intCast(n)))[0]; }",
+    )
+    .expect("explicit offsets and shift amount types");
+}
+
 /// A program analyzes into its functions: an exported one under its own
 /// name, an internal one under a name of the unit's own.
 #[test]

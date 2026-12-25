@@ -168,6 +168,10 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(h) = self.check_option_builtin(name, args, span) {
             return h;
         }
+        let cast_target = |s: &mut Self| {
+            let ty = s.sema.cast_dest(name, target_ty);
+            s.sema.require_result_type(s.file, span, name, ty)
+        };
         let env = self.current_comptime_env();
         // Purely comptime builtins:
         match name {
@@ -279,7 +283,10 @@ impl<'a> FnAnalyzer<'a> {
             }
             "unionInit" => self.check_union_init(args, span),
             "intCast" | "truncate" | "floatCast" | "floatFromInt" | "intToFloat"
-            | "intFromFloat" => self.check_numeric_cast(name, args[0], target_ty, span),
+            | "intFromFloat" => match cast_target(self) {
+                Some(dst) => self.check_numeric_cast(name, args[0], dst, span),
+                None => self.void_expr(span),
+            },
             // Error return traces are off (`builtin.have_error_return_tracing`).
             "errorReturnTrace" => {
                 let st = self.sema.std_builtin_type("StackTrace");
@@ -347,7 +354,9 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "enumFromInt" | "fromBackingInt" => {
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::I64);
+                let Some(dst) = cast_target(self) else {
+                    return self.void_expr(span);
+                };
                 self.sema.ensure_type_laid_out(dst);
                 // `@fromBackingInt` coerces its operand to the backing integer.
                 let backing = (name == "fromBackingInt")
@@ -436,10 +445,9 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "ptrFromInt" => {
-                let dst = self
-                    .sema
-                    .cast_dest(name, target_ty)
-                    .unwrap_or(self.sema.types.intern_one_ptr(TypeId::U8, false));
+                let Some(dst) = cast_target(self) else {
+                    return self.void_expr(span);
+                };
                 self.sema.ensure_pointee_layout(dst);
                 let v = self.check_expr(args[0], Some(TypeId::USIZE));
                 HirExpr {
@@ -452,8 +460,10 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "bitCast" => {
+                let Some(dst) = cast_target(self) else {
+                    return self.void_expr(span);
+                };
                 let v = self.check_expr(args[0], None);
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(v.ty);
                 let at = self.sema.files[self.file.0 as usize].ast.expr(args[0]).span;
                 self.sema.check_bitcast(self.file, span, at, v.ty, dst);
                 HirExpr {
@@ -466,6 +476,9 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "fieldParentPtr" => {
+                let Some(dst) = cast_target(self) else {
+                    return self.void_expr(span);
+                };
                 // `@fieldParentPtr("field_name", field_ptr)`
                 let fname = self
                     .sema
@@ -474,7 +487,6 @@ impl<'a> FnAnalyzer<'a> {
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_default();
                 let ptr = self.check_expr(args[1], None);
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(ptr.ty);
                 let parent_ty = match self.sema.types.get(dst) {
                     TypeKind::Pointer(p) => p.child,
                     _ => dst,
@@ -531,21 +543,14 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    fn check_numeric_cast(
-        &mut self,
-        name: &str,
-        arg: ExprId,
-        target_ty: Option<TypeId>,
-        span: Span,
-    ) -> HirExpr {
-        let (kind, default) = match name {
-            "intCast" => (HirCastKind::IntCast, TypeId::I64),
-            "truncate" => (HirCastKind::Truncate, TypeId::U8),
-            "floatCast" => (HirCastKind::FloatToFloat, TypeId::F64),
-            "floatFromInt" | "intToFloat" => (HirCastKind::IntToFloat, TypeId::F64),
-            _ => (HirCastKind::FloatToInt, TypeId::I64),
+    fn check_numeric_cast(&mut self, name: &str, arg: ExprId, dst: TypeId, span: Span) -> HirExpr {
+        let kind = match name {
+            "intCast" => HirCastKind::IntCast,
+            "truncate" => HirCastKind::Truncate,
+            "floatCast" => HirCastKind::FloatToFloat,
+            "floatFromInt" | "intToFloat" => HirCastKind::IntToFloat,
+            _ => HirCastKind::FloatToInt,
         };
-        let dst = self.sema.cast_dest(name, target_ty).unwrap_or(default);
         let v = self.check_expr(arg, None);
         if !self
             .sema

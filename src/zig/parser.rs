@@ -917,7 +917,7 @@ impl Parser {
                 start.merge(self.prev_span()),
             );
         }
-        let init = if self.eat(&TokenKind::Eq) {
+        let init = if self.expect(&TokenKind::Eq, "'='") {
             Some(self.parse_expr(true))
         } else {
             None
@@ -2586,6 +2586,15 @@ mod tests {
 
     fn first_error(src: &str) -> alloc::string::String {
         parse(src).unwrap_err()[0].message.clone()
+    }
+
+    #[test]
+    fn local_declarations_require_an_initializer() {
+        for decl in ["var a: u32", "var a", "const a: u32", "comptime var a: u32"] {
+            let src = alloc::format!("fn f() void {{ {decl}; }}");
+            assert_eq!(first_error(&src), "expected '=', found ';'");
+        }
+        assert!(parse("extern var g: u32; fn f() void { var a: u32 = undefined; }").is_ok());
     }
 
     /// An initializer list holds field initializers or expressions, as the

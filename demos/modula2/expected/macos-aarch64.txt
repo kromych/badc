@@ -459,6 +459,7 @@ gm2-libs-iso@gm2 LongIO.mod
 gm2-libs-iso@gm2 LongMath.mod
 gm2-libs-iso@gm2 LongStr.mod
 gm2-libs-iso@gm2 LongWholeIO.mod
+gm2-libs-iso@gm2 LowReal.mod
 gm2-libs-iso@gm2 M2EXCEPTION.mod
 gm2-libs-iso@gm2 M2RTS.mod
 gm2-libs-iso@gm2 MemStream.mod

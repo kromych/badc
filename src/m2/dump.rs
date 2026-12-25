@@ -715,6 +715,11 @@ impl<'a> Dumper<'a> {
             ExprKind::Real(v) => {
                 self.out.push_str(v);
             }
+            ExprKind::RealProperty { ty, property } => {
+                self.out.push_str("(real-property ");
+                self.dump_qual_ident(ty);
+                let _ = write!(self.out, " {})", property.name);
+            }
             ExprKind::Char(c) => {
                 let _ = write!(self.out, "{c:o}C");
             }

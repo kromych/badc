@@ -784,10 +784,37 @@ impl<'a> Parser<'a> {
         let name = self.expect_ident()?;
         let start = name.span;
         self.expect(TokenKind::Eq)?;
-        let value = self.parse_expr()?;
+        let value = if self.options.dialect.gm2()
+            && self.ident_at(0) == Some("__ATTRIBUTE__")
+            && self.ident_at(1) == Some("__BUILTIN__")
+        {
+            self.parse_real_property()?
+        } else {
+            self.parse_expr()?
+        };
         let end = self.expect(TokenKind::Semicolon)?.span;
         Ok(self.arena.alloc_decl(Decl {
             kind: DeclKind::Const(ConstDecl { name, value }),
+            span: start.merge(end),
+        }))
+    }
+
+    /// The GNU LowLong, LowReal and LowShort definition modules declare
+    /// constants as `__ATTRIBUTE__ __BUILTIN__ (( <type, property> ))`.
+    fn parse_real_property(&mut self) -> Result<ExprId, ()> {
+        let start = self.advance().span;
+        self.advance();
+        self.expect(TokenKind::LParen)?;
+        self.expect(TokenKind::LParen)?;
+        self.expect(TokenKind::Lt)?;
+        let ty = self.parse_qual_ident()?;
+        self.expect(TokenKind::Comma)?;
+        let property = self.expect_ident()?;
+        self.expect(TokenKind::Gt)?;
+        self.expect(TokenKind::RParen)?;
+        let end = self.expect(TokenKind::RParen)?.span;
+        Ok(self.arena.alloc_expr(Expr {
+            kind: ExprKind::RealProperty { ty, property },
             span: start.merge(end),
         }))
     }
@@ -1056,24 +1083,26 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn ident_at(&self, offset: usize) -> Option<&str> {
+        self.tokens
+            .get(self.pos + offset)
+            .filter(|t| t.kind == TokenKind::Ident)
+            .map(|t| t.span.text(self.source))
+    }
+
     /// Skip GNU Modula-2's mark of a procedure the compiler may expand as a
     /// built-in: `__BUILTIN__` or `__INLINE__` in a definition module,
     /// `__ATTRIBUTE__ __BUILTIN__ ((name))` in an implementation. The mark
     /// changes no meaning, and the procedure is called as declared.
     fn skip_builtin_mark(&mut self) {
-        let ident = |p: &Self, k: usize| {
-            (p.tokens.get(p.pos + k))
-                .filter(|t| t.kind == TokenKind::Ident)
-                .map(|t| t.span.text(p.source))
-        };
         let kind = |p: &Self, k: usize| p.tokens.get(p.pos + k).map(|t| t.kind);
-        let skip = match ident(self, 0) {
-            Some("__BUILTIN__" | "__INLINE__") if ident(self, 1).is_some() => 1,
+        let skip = match self.ident_at(0) {
+            Some("__BUILTIN__" | "__INLINE__") if self.ident_at(1).is_some() => 1,
             Some("__ATTRIBUTE__")
-                if ident(self, 1) == Some("__BUILTIN__")
+                if self.ident_at(1) == Some("__BUILTIN__")
                     && kind(self, 2) == Some(TokenKind::LParen)
                     && kind(self, 3) == Some(TokenKind::LParen)
-                    && ident(self, 4).is_some()
+                    && self.ident_at(4).is_some()
                     && kind(self, 5) == Some(TokenKind::RParen)
                     && kind(self, 6) == Some(TokenKind::RParen) =>
             {

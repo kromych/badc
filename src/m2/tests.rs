@@ -1571,6 +1571,75 @@ fn every_bundled_module_analyzes() {
     }
 }
 
+#[test]
+fn gm2_real_properties_follow_the_target_format() {
+    for (target, real, places, min, max, iec559) in [
+        (Target::LinuxX64, "SHORTREAL", 6, -125, 128, "TRUE"),
+        (Target::LinuxX64, "REAL", 15, -1021, 1024, "TRUE"),
+        (Target::LinuxX64, "LONGREAL", 18, -16381, 16384, "FALSE"),
+        (Target::LinuxAarch64, "LONGREAL", 33, -16381, 16384, "FALSE"),
+        (Target::MacOSAarch64, "LONGREAL", 15, -1021, 1024, "TRUE"),
+        (Target::WindowsX64, "LONGREAL", 15, -1021, 1024, "TRUE"),
+        (Target::WindowsAarch64, "LONGREAL", 15, -1021, 1024, "TRUE"),
+    ] {
+        let source = format!(
+            "MODULE Machine;
+             TYPE R = {real};
+             CONST
+               base = __ATTRIBUTE__ __BUILTIN__ (( <R, radix> ));
+               digits = __ATTRIBUTE__ __BUILTIN__ (( <R, places> ));
+               low = __ATTRIBUTE__ __BUILTIN__ (( <R, expoMin> ));
+               high = __ATTRIBUTE__ __BUILTIN__ (( <R, expoMax> ));
+               large = __ATTRIBUTE__ __BUILTIN__ (( <R, large> ));
+               small = __ATTRIBUTE__ __BUILTIN__ (( <R, small> ));
+               ieee = __ATTRIBUTE__ __BUILTIN__ (( <R, IEC559> ));
+               nModes = __ATTRIBUTE__ __BUILTIN__ (( <R, nModes> ));
+               ok = (base = 2) AND (digits = {places}) AND (low = {min})
+                    AND (high = {max}) AND (large = MAX(R)) AND (small * large > 3.0)
+                    AND (small * large < 4.0) AND (ieee = {iec559}) AND (nModes = 1);
+             TYPE Modes = SET OF [0..nModes-1];
+             VAR check: ARRAY [0..ORD(ok)] OF CHAR;
+             END Machine."
+        );
+        for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+            let opts = ParseOptions {
+                dialect,
+                ..ParseOptions::iso()
+            };
+            let unit = parse_with_options(&source, opts).expect("properties");
+            let p = analyze_modules_for_target(&[], &[], Some(&unit), target).expect("fold");
+            assert_eq!(p.types.get(p.globals[0].ty).size, 2, "{target:?} {real}");
+        }
+    }
+}
+
+#[test]
+fn gm2_real_property_requires_a_real_type_and_a_known_property() {
+    let source = |pair: &str| {
+        format!("MODULE M; CONST c = __ATTRIBUTE__ __BUILTIN__ (( <{pair}> )); END M.")
+    };
+    for dialect in [Dialect::Iso, Dialect::Pim] {
+        let opts = ParseOptions {
+            dialect,
+            ..ParseOptions::iso()
+        };
+        assert!(parse_with_options(&source("REAL, radix"), opts).is_err());
+    }
+    let opts = ParseOptions {
+        dialect: Dialect::Gm2Iso,
+        ..ParseOptions::iso()
+    };
+    for (pair, error) in [
+        ("INTEGER, radix", "requires a real type"),
+        ("REAL, missing", "unknown floating-point property"),
+    ] {
+        let unit = parse_with_options(&source(pair), opts.clone()).unwrap();
+        let errs = analyze_unit(&unit).expect_err("bad property");
+        assert!(errs[0].message.contains(error), "{errs:?}");
+    }
+    assert!(parse_with_options(&source("REAL radix"), opts).is_err());
+}
+
 /// ISO/IEC 10514-1 definition modules export all they declare and take no
 /// EXPORT list; GNU Modula-2 also reads PIM's EXPORT QUALIFIED in them.
 #[test]

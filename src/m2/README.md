@@ -502,6 +502,12 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
   `PROCEDURE __ATTRIBUTE__ __BUILTIN__ ((name)) name` in an implementation
   module. The mark is skipped: the procedure is declared and called as
   written.
+- `CONST c = __ATTRIBUTE__ __BUILTIN__ (( <T, property> ));` queries the
+  target's real format as in GNU Modula-2's `LowReal`, `LowLong` and
+  `LowShort`. The properties include decimal precision (`places`), exponent
+  limits (`expoMin`, `expoMax`), the largest finite value (`large`) and
+  the least positive normal value (`small`). The status constants match
+  GCC 14.2, including one mode bit and `IEC559` for 32- and 64-bit formats.
 - Under `gm2-iso`, the relations `<`, `<=`, `>`, `>=` of two `ADDRESS`
   values, unsigned, and their difference `a - b`, an `ADDRESS`; the other
   `ADDRESS` arithmetic stays rejected, as in GNU Modula-2's ISO mode.
@@ -978,7 +984,7 @@ the smoke's files whose first diagnostic is the construct:
   `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
 - An implementation module run as the program: 8.
 - ACK's `D` suffix on whole-number and real literals: 6.
-- `__ATTRIBUTE__ __BUILTIN__ ((<T, name>))` as a constant's value: 3.
+- The conversion functions `FLOATS` and `FLOATL`: 2.
 - A `VAR WORD` parameter given a variable smaller than a word: 2.
 - A set base range of more than 65,536 elements: 2.
 - `CASE T OF`, an untagged variant without `:`, under `gm2-iso`: 2.
@@ -996,7 +1002,7 @@ procedure marks (14), and a PIM module body's `FINALLY` (2).
 
 ## Limitations and Unimplemented Features
 
-- **GNU Modula-2 extensions**: of gm2's own implementation modules, 72 of
+- **GNU Modula-2 extensions**: of gm2's own implementation modules, 73 of
   the 75 in `gm2-libs-iso` compile under `gm2-iso -fextended-opaque`, and
   all 44 in `gm2-libs` under `gm2-pim`. The extensions listed under
   [Other Modula-2 Sources](#other-modula-2-sources) stop the others.

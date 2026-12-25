@@ -98,6 +98,7 @@ impl Sema {
             | ExprKind::Real(_)
             | ExprKind::Char(_)
             | ExprKind::String { .. } => false,
+            ExprKind::RealProperty { ty, .. } => ty.parts.len() == 1 && f(&ty.parts[0].name, true),
             ExprKind::Paren(e) | ExprKind::Unary { operand: e, .. } => {
                 Self::visit_expr_names(unit, *e, f)
             }

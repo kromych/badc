@@ -26,8 +26,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use crate::c5::codegen::Target;
-use crate::c5::program::Program;
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::target::Target;
 
 pub use diag::{Errors, Phase, RustError};
 pub use hir::HirProgram;
@@ -174,6 +174,12 @@ pub fn analyze_graph(graph: CrateGraph, opts: &CompileOptions) -> Result<HirProg
         overflow_checks: opts.debug_assertions,
     };
     let sources = Rc::clone(&graph.sources);
+    if opts.target.is_wasm() {
+        // TODO: the layouts and the library for 32-bit pointers and WASI.
+        let message = "Rust sources do not compile for WebAssembly yet";
+        let list = alloc::vec![RustError::new(Phase::Sema, Span::DUMMY, message)];
+        return Err(Errors { list, sources });
+    }
     analyze(graph, config).map_err(|list| Errors { list, sources })
 }
 

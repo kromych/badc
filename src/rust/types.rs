@@ -1,11 +1,11 @@
 //! Concrete Rust type table and target-aware layout computation.
 
+use crate::hash::HashMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
-use hashbrown::HashMap;
 
 mod layout;
 
@@ -447,14 +447,14 @@ impl TypeTable {
             open: Vec::new(),
             active: Vec::new(),
             endless: Vec::new(),
-            frames: HashMap::new(),
+            frames: HashMap::default(),
             asked_early: Cell::new(None),
             kinds,
             unary_cache,
-            array_cache: HashMap::new(),
-            tuple_cache: HashMap::new(),
-            fn_ptr_cache: HashMap::new(),
-            dyn_trait_cache: HashMap::new(),
+            array_cache: HashMap::default(),
+            tuple_cache: HashMap::default(),
+            fn_ptr_cache: HashMap::default(),
+            dyn_trait_cache: HashMap::default(),
         }
     }
 

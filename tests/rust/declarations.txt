@@ -156,3 +156,48 @@ fn main() {
 }
 -- error
 13:30 field `y` of struct `Point` is private
+== functions and statics in sections of their own
+
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__TEXT,__own_code"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = ".text.own"))]
+#[inline(never)]
+fn own(n: u32) -> u32 {
+    n + 1
+}
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__own_data"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = "own_data"))]
+static OWN: [u32; 3] = [1, 2, 3];
+fn main() {
+    println!("{} {}", own(std::hint::black_box(4)), OWN[std::hint::black_box(2)]);
+}
+-- prints
+5 3
+== functions that statics list to run at the start of the program
+
+extern "C" fn first() { println!("first"); }
+extern "C" fn second() { println!("second"); }
+extern "C" fn third() { println!("third"); }
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static ONE: extern "C" fn() = first;
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func,mod_init_funcs"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static TWO: [extern "C" fn(); 2] = [second, first];
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__own_init,mod_init_funcs"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCV"))]
+static THREE: extern "C" fn() = third;
+fn main() {
+    println!("main {}", TWO.len());
+}
+-- prints
+first
+second
+first
+third
+main 2

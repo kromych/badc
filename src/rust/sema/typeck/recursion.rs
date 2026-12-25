@@ -1,10 +1,10 @@
 //! Types that contain themselves by value, which have no end (E0072).
 
+use crate::hash::HashMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::super::Sema;
 use super::super::generics::{GenericTypeId, GenericTypeKind};
@@ -39,8 +39,8 @@ impl Sema {
         let mut visit = Visit {
             sema: self,
             open: Vec::new(),
-            ends: HashMap::new(),
-            holds: HashMap::new(),
+            ends: HashMap::default(),
+            holds: HashMap::default(),
             errors: Vec::new(),
         };
         for id in own {

@@ -4,7 +4,7 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::body::*;
 use super::defs::*;
@@ -97,7 +97,7 @@ pub(super) fn analyze(
 ) -> Vec<(Key, FnKind)> {
     // From here on the closures are looked up among the finished ones.
     cx.closures.clear();
-    let mut inner: HashMap<u32, u32> = HashMap::new();
+    let mut inner: HashMap<u32, u32> = HashMap::default();
     for region in &flow.regions {
         let info = &out.closures[&region.id];
         let mut uses = Uses {

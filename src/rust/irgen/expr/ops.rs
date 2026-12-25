@@ -1,6 +1,7 @@
 //! Control flow, aggregate initializers, binary/cast ops, and inline asm lowering.
 
 use super::*;
+use crate::rust::irgen::CSig;
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn eval_if(
@@ -858,7 +859,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     let (n, d) = ((alo, ahi), (blo, bhi));
                     let target = self.m.target;
-                    let (q, r) = crate::c5::divmod128(target, &mut self.b, n, d, signed);
+                    let (q, r) = crate::c5::irgen::divmod128(target, &mut self.b, n, d, signed);
                     if op == BinOpKind::Div { q } else { r }
                 }
                 _ => unreachable!("not an operator on integers"),
@@ -878,9 +879,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let is_f32 = lty == TY_F32;
             if op == BinOpKind::Rem {
                 let fmod_name = if is_f32 { "fmodf" } else { "fmod" };
-                let bind = self
-                    .m
-                    .ensure_c_binding_typed(fmod_name, &[lty, rty], lty, false);
+                let sig = CSig {
+                    params: &[lty, rty],
+                    ret: lty,
+                    is_variadic: false,
+                };
+                let bind = self.m.ensure_c_binding_typed(fmod_name, sig);
                 let mut fp = FpMask::EMPTY;
                 fp.set(0);
                 fp.set(1);
@@ -1327,6 +1331,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let mut c5_ops: Vec<AsmOperand> = Vec::with_capacity(operands.len());
         let mut args: Vec<ValueId> = Vec::with_capacity(operands.len());
         let mut post_writes: Vec<(ValueId, &HirExpr, TypeId)> = Vec::new();
+        // The vector registers that operands name, and the first operand of each.
+        let mut named_vectors: Vec<(u8, u8)> = Vec::new();
         let is_a64 = self.m.target.is_aarch64();
         let mut pre_template = String::new();
         let mut post_template = String::new();
@@ -1339,18 +1345,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     (*reg, *ty)
                 }
             };
+            // The mask of `AsmOperand::fp_regs`.
             let (constraint, fp_regs) = match reg {
-                HirAsmReg::Reg => (AsmConstraint::Reg, FpRegs::Any),
+                HirAsmReg::Reg => (AsmConstraint::Reg, 0),
                 // The code around the template uses these two.
-                HirAsmReg::FixedGp(16 | 17) if is_a64 => (AsmConstraint::Reg, FpRegs::Any),
-                HirAsmReg::FixedGp(r) => (AsmConstraint::Fixed(r), FpRegs::Any),
-                HirAsmReg::Fp => (AsmConstraint::Fp, FpRegs::Any),
-                HirAsmReg::FpLimit(count) => (AsmConstraint::Fp, FpRegs::First(count)),
-                HirAsmReg::FixedFp(r) => (AsmConstraint::Fp, FpRegs::Only(r)),
+                HirAsmReg::FixedGp(16 | 17) if is_a64 => (AsmConstraint::Reg, 0),
+                HirAsmReg::FixedGp(r) => (AsmConstraint::Fixed(r), 0),
+                HirAsmReg::Fp => (AsmConstraint::Fp, 0),
+                HirAsmReg::FpLimit(count) => (AsmConstraint::Fp, (1u32 << count) - 1),
+                HirAsmReg::FixedFp(r) => match named_vectors.iter().find(|named| named.0 == r) {
+                    Some(&(_, first)) => (AsmConstraint::Match(first), 0),
+                    None => (AsmConstraint::Fp, 1 << r),
+                },
             };
             match reg {
                 HirAsmReg::FixedGp(r) => clobber_regs |= 1 << r,
-                HirAsmReg::FixedFp(r) => clobber_fp_regs |= 1 << r,
+                // The operand has the register for itself.
+                HirAsmReg::FixedFp(r) => {
+                    clobber_fp_regs &= !(1 << r);
+                    named_vectors.push((r, at as u8));
+                }
                 _ => {}
             }
             if let (HirAsmReg::FixedGp(r), AsmConstraint::Reg) = (reg, constraint) {
@@ -1362,7 +1376,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let _ = writeln!(post_template, "mov %x{at}, x{r}");
                 }
             }
-            let is_vector = constraint == AsmConstraint::Fp;
+            let is_vector = matches!(
+                reg,
+                HirAsmReg::Fp | HirAsmReg::FpLimit(_) | HirAsmReg::FixedFp(_)
+            );
             let (arg, late) = match op {
                 HirAsmOperand::In { expr, .. } => {
                     let is_scalar = !matches!(self.types().get(ty), TypeKind::Float(_))

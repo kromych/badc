@@ -3,7 +3,7 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use crate::rust::hir::{ExternFnId, FnId, GlobalId, HirReloc, VtableId};
 
@@ -321,7 +321,7 @@ mod tests {
         let image = memory.import(&[0; 16], &[reloc(0, 0), reloc(8, 2)]);
         let (first, second) = (image.address_at(0), image.address_at(8));
         assert_eq!((first.base, first.plus(2)), (second.base, second));
-        let (bytes, relocs) = memory.export(&image, &mut HashMap::new());
+        let (bytes, relocs) = memory.export(&image, &mut HashMap::default());
         assert_eq!(bytes, [0; 16]);
         let [
             HirReloc::Bytes { bytes: a, .. },

@@ -4,7 +4,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
+use crate::badc_codegen::target::Target;
 use crate::rust::ast::*;
 
 /// Target and feature configuration used to evaluate `#[cfg(...)]` and `cfg!(...)`.
@@ -20,6 +20,38 @@ pub struct CfgContext {
 impl Default for CfgContext {
     fn default() -> Self {
         Self::for_target(Target::host())
+    }
+}
+
+/// What the predicates of a target compare with.
+struct TargetNames {
+    os: &'static str,
+    arch: &'static str,
+    family: &'static str,
+    env: &'static str,
+    vendor: &'static str,
+}
+
+fn target_names(target: Target) -> TargetNames {
+    let arch = match target {
+        _ if target.is_aarch64() => "aarch64",
+        _ if target.is_wasm64() => "wasm64",
+        _ if target.is_wasm() => "wasm32",
+        _ => "x86_64",
+    };
+    let (os, family, env, vendor) = match target {
+        Target::MacOSAarch64 => ("macos", "unix", "", "apple"),
+        Target::LinuxX64 | Target::LinuxAarch64 => ("linux", "unix", "gnu", "unknown"),
+        Target::WindowsX64 | Target::WindowsAarch64 => ("windows", "windows", "msvc", "pc"),
+        Target::Wasm32 | Target::Wasm64 => ("unknown", "wasm", "", "unknown"),
+        Target::Wasm32Wasi | Target::Wasm64Wasi => ("wasi", "wasm", "p1", "unknown"),
+    };
+    TargetNames {
+        os,
+        arch,
+        family,
+        env,
+        vendor,
     }
 }
 
@@ -47,42 +79,15 @@ impl CfgContext {
                 other => self.flags.contains(other),
             },
             AttrMeta::NameValue { key, val } => match key.as_str() {
-                "target_os" => {
-                    let os = match self.target {
-                        Target::MacOSAarch64 => "macos",
-                        Target::LinuxX64 | Target::LinuxAarch64 => "linux",
-                        Target::WindowsX64 | Target::WindowsAarch64 => "windows",
-                    };
-                    val == os
-                }
-                "target_arch" => {
-                    let arch = if self.target.is_aarch64() {
-                        "aarch64"
-                    } else {
-                        "x86_64"
-                    };
-                    val == arch
-                }
-                "target_family" => {
-                    let fam = if self.target.is_windows() {
-                        "windows"
-                    } else {
-                        "unix"
-                    };
-                    val == fam
-                }
+                "target_os" => val == target_names(self.target).os,
+                "target_arch" => val == target_names(self.target).arch,
+                "target_family" => val == target_names(self.target).family,
+                "target_env" => val == target_names(self.target).env,
+                "target_vendor" => val == target_names(self.target).vendor,
                 "target_endian" => val == "little",
-                "target_pointer_width" => val == "64",
-                "target_env" => match self.target {
-                    Target::LinuxX64 | Target::LinuxAarch64 => val == "gnu",
-                    Target::WindowsX64 | Target::WindowsAarch64 => val == "msvc",
-                    Target::MacOSAarch64 => val.is_empty(),
-                },
-                "target_vendor" => match self.target {
-                    Target::MacOSAarch64 => val == "apple",
-                    Target::WindowsX64 | Target::WindowsAarch64 => val == "pc",
-                    Target::LinuxX64 | Target::LinuxAarch64 => val == "unknown",
-                },
+                "target_pointer_width" => {
+                    val.parse() == Ok(8 * self.target.ptr_width_bytes() as u32)
+                }
                 "target_has_atomic" => matches!(val.as_str(), "8" | "16" | "32" | "64" | "ptr"),
                 "target_feature" => {
                     let builtin = match self.target {

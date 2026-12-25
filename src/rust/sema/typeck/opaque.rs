@@ -5,7 +5,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::super::Sema;
 use super::super::generics::{GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate};
@@ -198,7 +198,7 @@ impl Cx<'_> {
 
     /// The types that the body has given the opaque types of aliases.
     pub(super) fn defined(&mut self) -> Res<HashMap<DefId, Rc<[Ty]>>> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         for d in core::mem::take(&mut self.defining) {
             let types: Vec<Ty> = d.types.iter().map(|&t| self.resolve(t)).collect();
             let is_open = types.iter().any(|&t| self.sema.tys.has(t, HAS_VAR));
@@ -214,7 +214,7 @@ impl Cx<'_> {
             let params = pairs.filter_map(|(given, own)| Some((given.ty()?, own.ty()?)));
             let mut fold = ToAlias {
                 params: params.collect(),
-                memo: HashMap::new(),
+                memo: HashMap::default(),
             };
             let table = &mut self.sema.tys;
             let types = types.iter().map(|&t| table.fold(t, &mut fold)).collect();

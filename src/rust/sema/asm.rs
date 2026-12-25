@@ -5,7 +5,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::{FnId, GlobalId};
-use crate::c5::codegen::{BinaryFormat, Target};
+use crate::badc_codegen::{BinaryFormat, Target};
 use crate::rust::ast::AsmOptions;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
@@ -128,7 +128,7 @@ impl Asm {
             _ => {}
         }
         let format = self.target.binary_format();
-        let text = crate::c5::asm::asm_symbol_spelling(format, link_name).into_owned();
+        let text = crate::badc_codegen::asm::asm_symbol_spelling(format, link_name).into_owned();
         self.arg(name, Arg::Text(text));
     }
 

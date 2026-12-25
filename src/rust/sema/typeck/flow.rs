@@ -983,19 +983,6 @@ impl Builder<'_, '_> {
                 let mut ends = [start, end].into_iter().flatten();
                 ends.try_for_each(|e| self.consume(e))?;
             }
-            ExprKind::FormatPrint(f) => self.borrow_all(&f.args)?,
-            ExprKind::FormatWrite(f) => {
-                match self.out.callees.contains_key(&key) {
-                    true => self.receiver(key, &f.target)?,
-                    false => self.borrow(&f.target, true)?,
-                }
-                self.borrow_all(&f.args)?;
-            }
-            ExprKind::Panic(p) => self.borrow_all(&p.args)?,
-            ExprKind::AssertEq(a) => {
-                self.borrow(&a.lhs, false)?;
-                self.borrow(&a.rhs, false)?;
-            }
             ExprKind::NakedAsm(a) => self.asm(&a.operands)?,
             ExprKind::InlineAsm(a) => self.asm(&a.operands)?,
         }
@@ -1015,10 +1002,6 @@ impl Builder<'_, '_> {
 
     fn all(&mut self, es: &[Expr]) -> Res<()> {
         es.iter().try_for_each(|e| self.consume(e))
-    }
-
-    fn borrow_all(&mut self, es: &[Expr]) -> Res<()> {
-        es.iter().try_for_each(|e| self.borrow(e, false))
     }
 
     /// Whether an operator with these operands takes their values.

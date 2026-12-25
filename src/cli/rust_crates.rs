@@ -128,7 +128,7 @@ impl<'a> Loader<'a> {
         // Two names of one file, such as a renamed dependency has, are one crate.
         let mut loaded: BTreeMap<PathBuf, (usize, &str)> = BTreeMap::new();
         let mut externs = Vec::new();
-        for (name, path) in &front.rust_externs {
+        for (name, path) in &front.rust.externs {
             let file = canonical(Path::new(path));
             if let Some(&(index, key)) = loaded.get(&file) {
                 self.names.borrow_mut().name_crate(name, key);
@@ -136,7 +136,7 @@ impl<'a> Loader<'a> {
                 extern_crates.insert(name.clone(), index);
                 continue;
             }
-            let editions = front.rust_extern_editions.iter().rev();
+            let editions = front.rust.extern_editions.iter().rev();
             let mut editions = editions.filter(|(of, _)| of == name);
             let text = CrateText {
                 origin: Origin::Extern,
@@ -149,16 +149,16 @@ impl<'a> Loader<'a> {
         }
         let text = CrateText {
             origin: Origin::Own,
-            edition: front.rust_edition,
+            edition: front.rust.edition,
         };
         let source = self.root_source(root, text, stdin).map_err(&fail)?;
         let mut crates = vec![self.parse(&source, None).map_err(&fail)?];
         crates.append(&mut externs);
-        if let Some(name) = &front.rust_crate_name {
+        if let Some(name) = &front.rust.crate_name {
             extern_crates.entry(name.clone()).or_insert(0);
         }
-        let owners = front.rust_extern_deps.iter().map(|(owner, ..)| owner);
-        let owners = owners.chain(front.rust_extern_lists.iter().map(|(owner, _)| owner));
+        let owners = front.rust.extern_deps.iter().map(|(owner, ..)| owner);
+        let owners = owners.chain(front.rust.extern_lists.iter().map(|(owner, _)| owner));
         let crate_names = owners.map(|owner| {
             let key = (!owner.is_empty()).then(|| owner.clone());
             (key, crate_names(self.cli, owner))
@@ -204,7 +204,7 @@ impl<'a> Loader<'a> {
     ) -> Result<badc::rust::ast::Crate, Vec<RustError>> {
         let front = &self.cli.front;
         let cfg = self.cfg_of(name);
-        let given = front.rust_extern_envs.iter();
+        let given = front.rust.extern_envs.iter();
         let given = given.filter(|(owner, ..)| Some(owner.as_str()) == name);
         let env: Vec<_> = given.map(|(_, k, v)| (k.as_str(), v.as_str())).collect();
         let host = Host {
@@ -220,7 +220,7 @@ impl<'a> Loader<'a> {
             origin: source.origin,
             edition: source.edition,
         };
-        let own_name = front.rust_crate_name.clone();
+        let own_name = front.rust.crate_name.clone();
         let own_name = own_name.unwrap_or_else(|| crate_name_of(&source.name));
         parse.crate_name = Some(name.unwrap_or(&own_name));
         {
@@ -228,7 +228,7 @@ impl<'a> Loader<'a> {
             match name {
                 Some(name) => parse.root = names.crate_root(name),
                 // A dependency with the same name comes first.
-                None if front.rust_crate_name.is_some() => names.name_crate(&own_name, "crate"),
+                None if front.rust.crate_name.is_some() => names.name_crate(&own_name, "crate"),
                 None => {}
             }
             let known = crate_names(self.cli, name.unwrap_or_default());
@@ -257,7 +257,7 @@ impl<'a> Loader<'a> {
         };
         let mut cfg = CfgContext::for_target(self.cli.target);
         cfg.debug_assertions = rust_debug_assertions_enabled(self.cli);
-        for (owner, key, value) in &self.cli.front.rust_extern_cfgs {
+        for (owner, (key, value)) in &self.cli.front.rust.extern_cfgs {
             if owner != name {
                 continue;
             }
@@ -279,14 +279,14 @@ impl<'a> Loader<'a> {
 pub(super) fn crate_names(cli: &Cli, owner: &str) -> CrateNames {
     let front = &cli.front;
     let mut names = CrateNames::default();
-    for (of, list) in &front.rust_extern_lists {
+    for (of, list) in &front.rust.extern_lists {
         if of == owner {
             names.is_complete = true;
             let list = list.iter().map(|name| (name.clone(), name.clone()));
             names.known.extend(list);
         }
     }
-    for (of, alias, target) in &front.rust_extern_deps {
+    for (of, alias, target) in &front.rust.extern_deps {
         if of == owner {
             names.known.insert(alias.clone(), target.clone());
         }

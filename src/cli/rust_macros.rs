@@ -231,17 +231,17 @@ impl Job {
         if let Some(home) = &cli.badc_home {
             option("--badc-home", home.to_string_lossy().into_owned());
         }
-        for (name, path) in &cli.front.rust_externs {
+        for (name, path) in &cli.front.rust.externs {
             if crates.contains(name) {
                 option("--extern", format!("{name}={path}"));
             }
         }
-        for (name, edition) in &cli.front.rust_extern_editions {
+        for (name, edition) in &cli.front.rust.extern_editions {
             if crates.contains(name) {
                 option("--extern-edition", format!("{name}:{edition}"));
             }
         }
-        for (name, key, value) in &cli.front.rust_extern_cfgs {
+        for (name, (key, value)) in &cli.front.rust.extern_cfgs {
             if crates.contains(name) {
                 let value = value
                     .as_ref()
@@ -250,7 +250,7 @@ impl Job {
             }
         }
         let (mut dirs, mut archives) = (BTreeSet::new(), BTreeSet::new());
-        for (name, key, value) in &cli.front.rust_extern_envs {
+        for (name, key, value) in &cli.front.rust.extern_envs {
             if crates.contains(name) {
                 option("--extern-env", format!("{name}:{key}={value}"));
                 // The libraries that the build script of the crate has made.
@@ -260,12 +260,12 @@ impl Job {
                 }
             }
         }
-        for (owner, alias, target) in &cli.front.rust_extern_deps {
+        for (owner, alias, target) in &cli.front.rust.extern_deps {
             if crates.contains(owner) && crates.contains(target) {
                 option("--extern-dep", format!("{owner}:{alias}={target}"));
             }
         }
-        for (owner, names) in &cli.front.rust_extern_lists {
+        for (owner, names) in &cli.front.rust.extern_lists {
             if crates.contains(owner) {
                 option("--extern-deps", format!("{owner}:{}", names.join(",")));
             }
@@ -341,7 +341,8 @@ impl Job {
         args.push(String::from("-o"));
         args.push(output.to_string_lossy().into_owned());
         std::fs::write(&source, &self.source).map_err(|e| failed("write a file", e))?;
-        std::fs::write(&response, args.join("\n")).map_err(|e| failed("write a file", e))?;
+        let text = super::rsp::quoted(&args);
+        std::fs::write(&response, text).map_err(|e| failed("write a file", e))?;
 
         let compiler = std::env::current_exe().map_err(|e| failed("find the compiler", e))?;
         let mut command = Command::new(compiler);

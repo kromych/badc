@@ -6,11 +6,11 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::compiler::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
-use crate::c5::compiler::{EnumDef, StructDef, StructField};
-use crate::c5::debug_info::{FnShape, ObjectType, Shape, TypeShapes, VOID_TAG, int_tag};
-use crate::c5::program::TypedefLayout;
-use crate::c5::token::Ty;
+use crate::badc_backend::debug_info::{FnShape, ObjectType, Shape, TypeShapes, VOID_TAG, int_tag};
+use crate::badc_codegen::program::TypedefLayout;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
+use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 
 use crate::rust::names;
 use crate::rust::types::{FloatKind, IntKind, TY_U8, TY_UNIT, TypeId, TypeKind, TypeTable};

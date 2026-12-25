@@ -19,19 +19,20 @@ mod requests;
 mod resolve;
 pub(crate) mod scope;
 pub(crate) mod std_prelude;
+mod symbols;
 mod testing;
 mod typeck;
 mod value;
 
+use crate::hash::{HashMap, HashSet};
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use hashbrown::{HashMap, HashSet};
 
-use crate::c5::codegen::Target;
+use crate::badc_codegen::target::Target;
 
 use super::ast::*;
 use super::diag::{Phase, RustError};
@@ -42,7 +43,6 @@ use super::{CfgContext, CrateGraph, MacroNames, ParseEnv};
 
 use derive::PendingDerive;
 use generics::*;
-use resolve::{has_attr, intrinsic_of};
 pub(crate) use resolve::{has_derive, has_derive_const, type_expr_has_impl_trait};
 
 #[derive(Debug, Clone)]
@@ -275,7 +275,7 @@ pub(crate) struct Sema {
 pub fn analyze(graph: CrateGraph, config: SemaConfig) -> Result<HirProgram, Vec<RustError>> {
     let sema = Sema::new(Rc::clone(&graph.sources), config);
     sema.run(graph).map_err(|mut errors| {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         errors.retain(|e| seen.insert(e.clone()));
         errors
     })
@@ -303,46 +303,46 @@ impl Sema {
                 .then(std::time::Instant::now),
             core_mod_id: None,
             prelude_mod_id: None,
-            crates: HashMap::new(),
-            extern_crates: HashMap::new(),
-            extern_names: HashMap::new(),
+            crates: HashMap::default(),
+            extern_crates: HashMap::default(),
+            extern_names: HashMap::default(),
             has_extern_std: false,
             has_extern_alloc: false,
             traits: Vec::new(),
             trait_impls: Vec::new(),
             const_eval_touched_async: false,
             async_layouts_finalized: false,
-            block_mods: HashMap::new(),
+            block_mods: HashMap::default(),
             pending_derives: Vec::new(),
             generic_types: Vec::new(),
             generic_fns: Vec::new(),
             generic_impls: Vec::new(),
-            mono_types: HashMap::new(),
-            mono_type_origin: HashMap::new(),
+            mono_types: HashMap::default(),
+            mono_type_origin: HashMap::default(),
             requests: requests::Requests::default(),
             completed_hir_fns: Completed::default(),
             closures: BTreeMap::new(),
             tys: typeck::ty::TyTable::new(),
             defs: typeck::defs::DefTable::default(),
             bodies: typeck::owner::Bodies::default(),
-            plain_types: HashMap::new(),
-            non_exhaustive: HashSet::new(),
+            plain_types: HashMap::default(),
+            non_exhaustive: HashSet::default(),
             async_futures: BTreeMap::new(),
             vtables: Vec::new(),
             used_vtables: None,
-            vtable_cache: HashMap::new(),
+            vtable_cache: HashMap::default(),
             drop_trait_id: None,
-            needs_drop_cache: HashMap::new(),
-            drop_glue_cache: HashMap::new(),
-            drop_glue_fn_ids: HashSet::new(),
+            needs_drop_cache: HashMap::default(),
+            drop_glue_cache: HashMap::default(),
+            drop_glue_fn_ids: HashSet::default(),
             layouts_resolved: false,
             pending_types: BTreeSet::new(),
             constants: constant::Constants::default(),
-            discriminants: HashMap::new(),
+            discriminants: HashMap::default(),
             extern_decls: Vec::new(),
             roles: Vec::new(),
             pending_impls: Vec::new(),
-            traits_by_item: HashMap::new(),
+            traits_by_item: HashMap::default(),
             traits_item_index_len: 0,
             imports: Vec::new(),
             pending_global_asms: Vec::new(),
@@ -548,7 +548,7 @@ impl Sema {
     /// the crates that a path of the crate can name.
     fn declare_crates(&mut self, crates: &[(usize, Crate)]) {
         let library = self.core_mod_id;
-        let mut named: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut named: HashMap<usize, Vec<usize>> = HashMap::default();
         for (root, krate) in crates {
             let found = match self.extern_names.get(root) {
                 Some(names) if names.is_complete => names.roots.values().copied().collect(),
@@ -664,24 +664,11 @@ impl Sema {
         self.declare_crates(&crates);
         crates.rotate_left(1);
         for (root, krate) in crates {
-            self.collect_module_items(root, &krate.items);
+            self.collect_module_items(root, krate.items);
         }
         self.log_phase("collect");
         self.declare_program();
         self.no_errors()
-    }
-
-    /// Records the attributes of a function that change how its calls or body are compiled.
-    pub(crate) fn record_fn_attrs(&mut self, id: FnId, name: &str, attrs: &[Attr]) {
-        if has_attr(attrs, "track_caller") {
-            self.track_caller_fns.insert(id);
-        }
-        if has_attr(attrs, "rustc_inherit_overflow_checks") {
-            self.inherit_overflow_fns.insert(id);
-        }
-        if let Some(name) = intrinsic_of(attrs, name) {
-            self.intrinsic_fns.insert(id, name);
-        }
     }
 
     pub(crate) fn type_contains_async_future(&self, ty: TypeId) -> bool {
@@ -754,7 +741,7 @@ impl Sema {
             Ok(texts) => {
                 for mut text in texts {
                     strip_informational_attrs(&mut text.items);
-                    self.collect_module_items(core_mod, &text.items);
+                    self.collect_module_items(core_mod, text.items);
                 }
             }
             Err(errors) => self.errors.extend(errors),

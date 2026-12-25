@@ -18,21 +18,20 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use crate::c5::CODE_BASE;
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{CallConv, Target};
-use crate::c5::compiler::types::UNSIGNED_BIT;
-use crate::c5::ir::{AggDesc, ArgWidths, FpMask, FunctionSsa, LoadKind, StoreKind};
-use crate::c5::preprocessor::{Binding, DylibSpec};
-use crate::c5::program::{
-    CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, Program, VariableInfo,
+use crate::badc_codegen::ir::{AggDesc, ArgWidths, FpMask, FunctionSsa, LoadKind, StoreKind};
+use crate::badc_codegen::program::{
+    Binding, CodeReloc, DataReloc, DylibSpec, ExportedFunction, ExternDataReloc, Program,
+    VariableInfo,
 };
-use crate::c5::symbol::{Linkage, Symbol};
-use crate::c5::token::{Token, Ty};
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::symbol::{Linkage, Symbol, SymbolClass};
+use crate::badc_codegen::target::{CallConv, Target};
+use crate::badc_codegen::types::{Ty, UNSIGNED_BIT};
+use crate::badc_codegen::{CExport, CODE_BASE};
 
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
-use crate::rust::span::{Origin, Span};
+use crate::rust::span::{LineCol, Origin, Span};
 use crate::rust::types::*;
 
 use self::abi::{RustReturnAbi, rust_param_agg_desc, rust_return_abi};
@@ -100,6 +99,7 @@ fn set_head(ssa: &mut FunctionSsa, head: &FnHead) {
     ssa.is_always_inline = head.inline == Inline::Always;
     ssa.is_noinline = head.inline == Inline::Never;
     ssa.is_internal = !head.link_name.is_exported();
+    ssa.section = head.link_section.clone();
 }
 
 type ConsumedFnBody = (HirBlock, Vec<HirLocal>, Option<HirAsyncMeta>);
@@ -174,28 +174,29 @@ pub(crate) struct AbiSig {
     pub ret_c5_tag: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CLibrary {
-    C,
-    Math,
-    /// A DLL of Windows by its name.
-    Dll(String),
+/// A symbol that a shared library exports, and the name and the path of the library.
+struct Export {
+    dylib: String,
+    path: String,
+    symbol: String,
 }
 
-impl CLibrary {
-    pub(crate) fn name_and_path(&self, target: Target) -> (String, String) {
-        let (name, path) = match (self, target) {
-            (CLibrary::Dll(name), _) => return (name.clone(), format!("{name}.dll")),
-            (_, Target::MacOSAarch64) => ("libc", "/usr/lib/libSystem.B.dylib"),
-            (CLibrary::C, Target::LinuxX64 | Target::LinuxAarch64) => ("libc", "libc.so.6"),
-            (CLibrary::Math, Target::LinuxX64 | Target::LinuxAarch64) => ("libm", "libm.so.6"),
-            (CLibrary::C, Target::WindowsX64 | Target::WindowsAarch64) => ("libc", "msvcrt.dll"),
-            (CLibrary::Math, Target::WindowsX64 | Target::WindowsAarch64) => {
-                ("ucrtbase", "ucrtbase.dll")
-            }
-        };
-        (String::from(name), String::from(path))
+impl From<CExport> for Export {
+    fn from(export: CExport) -> Self {
+        Self {
+            dylib: String::from(export.dylib),
+            path: String::from(export.path),
+            symbol: String::from(export.symbol),
+        }
     }
+}
+
+/// The signature of a C function.
+#[derive(Clone, Copy)]
+pub(crate) struct CSig<'a> {
+    pub params: &'a [TypeId],
+    pub ret: TypeId,
+    pub is_variadic: bool,
 }
 
 /// The initialized data that a relocation is in.
@@ -239,7 +240,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
     /// The offsets, and the symbols if there are any, of read-only data by alignment, bytes, and
     /// relocations.
-    pub(crate) const_blobs: hashbrown::HashMap<ConstBlob, (i64, Option<u32>)>,
+    pub(crate) const_blobs: crate::hash::HashMap<ConstBlob, (i64, Option<u32>)>,
     /// The offsets of shared buffers by address and alignment, with the buffers.
     pub(crate) const_rc_blob_cache: BTreeMap<(usize, usize, usize), (i64, SharedBytes)>,
     /// The constants of type `Location` by the position that they describe.
@@ -256,11 +257,12 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) extern_function_imports: Vec<(usize, String)>,
     pub(crate) next_ent_pc: usize,
     pub(crate) ssa_funcs: Vec<FunctionSsa>,
-    pub(crate) bindings: Vec<(CLibrary, Binding)>,
+    /// What the program takes from shared libraries, by their names and paths.
+    bindings: Vec<((String, String), Binding)>,
     pub(crate) binding_map: BTreeMap<String, i64>,
     pub(crate) exports: Vec<ExportedFunction>,
     pub(crate) exported_objects: Vec<String>,
-    pub(crate) init_funcs: Vec<crate::c5::program::InitFunc>,
+    pub(crate) init_funcs: Vec<crate::badc_codegen::program::InitFunc>,
     pub(crate) entry_pc: usize,
     pub(crate) variables: Vec<VariableInfo>,
     pub(crate) eq_helper_pcs: BTreeMap<TypeId, usize>,
@@ -300,7 +302,7 @@ impl<'a> ModuleIrGen<'a> {
             no_fp_regs: opts.no_fp_regs,
             debug_info: opts.debug_info,
             dwarf,
-            data: vec![0u8; crate::c5::layout::DATA_GUARD],
+            data: vec![0u8; crate::badc_codegen::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
             data_pad_ranges: Vec::new(),
@@ -320,7 +322,7 @@ impl<'a> ModuleIrGen<'a> {
             global_sym_indices: vec![None; hir.globals.len()],
             vtable_offsets: vec![0; hir.vtables.len()],
             string_cache: BTreeMap::new(),
-            const_blobs: hashbrown::HashMap::new(),
+            const_blobs: crate::hash::HashMap::default(),
             const_rc_blob_cache: BTreeMap::new(),
             locations: BTreeMap::new(),
             root_file: hir
@@ -405,9 +407,24 @@ impl<'a> ModuleIrGen<'a> {
         off
     }
 
+    /// The entry point `name` of the target's C library. The bundled library also declares
+    /// some that no C header does.
+    fn c_library_export(&self, name: &str) -> Export {
+        if let Some(export) = self.target.c_library_binding(name) {
+            return export.into();
+        }
+        let library = self.target.c_library_binding("malloc");
+        let mut export = Export::from(library.expect("the C library has `malloc`"));
+        export.symbol = match self.target {
+            Target::MacOSAarch64 => format!("_{name}"),
+            _ => String::from(name),
+        };
+        export
+    }
+
     pub(crate) fn ensure_c_binding(&mut self, name: &str) -> i64 {
-        let (library, exported) = c_library_binding(self.target, name);
-        self.ensure_binding(library, name, exported, false, 0, Vec::new(), None)
+        let export = self.c_library_export(name);
+        self.ensure_binding(export, name, None)
     }
 
     pub(crate) fn ensure_extern_c_fn_pc(
@@ -420,8 +437,8 @@ impl<'a> ModuleIrGen<'a> {
             return pc;
         }
         let placeholder_pc = self.alloc_ent_pc();
-        let mut sym = make_symbol(String::from(link_name), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from(link_name));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = placeholder_pc as i64;
         sym.defined_here = false;
         sym.linkage = Linkage::External;
@@ -438,109 +455,58 @@ impl<'a> ModuleIrGen<'a> {
         placeholder_pc
     }
 
-    pub(crate) fn ensure_c_binding_typed(
-        &mut self,
-        name: &str,
-        param_tys: &[TypeId],
-        ret_ty: TypeId,
-        is_variadic: bool,
-    ) -> i64 {
-        let (library, exported) = c_library_binding(self.target, name);
-        self.ensure_binding_typed(library, name, exported, param_tys, ret_ty, is_variadic)
+    pub(crate) fn ensure_c_binding_typed(&mut self, name: &str, sig: CSig<'_>) -> i64 {
+        let export = self.c_library_export(name);
+        self.ensure_binding(export, name, Some(sig))
     }
 
-    fn ensure_binding_typed(
-        &mut self,
-        library: CLibrary,
-        name: &str,
-        exported: &str,
-        param_tys: &[TypeId],
-        ret_ty: TypeId,
-        is_variadic: bool,
-    ) -> i64 {
-        let param_tags: Vec<i64> = param_tys
-            .iter()
-            .filter(|&&t| !self.hir.types.is_zero_sized(t))
-            .map(|&t| c5_type_tag(&self.hir.types, t).unwrap_or(Ty::LongLong as i64))
-            .collect();
-        let ret_tag = c5_type_tag(&self.hir.types, ret_ty);
-        let count = param_tags.len();
-        self.ensure_binding(
-            library,
-            name,
-            exported,
-            is_variadic,
-            count,
-            param_tags,
-            ret_tag,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn ensure_binding(
-        &mut self,
-        library: CLibrary,
-        name: &str,
-        exported: &str,
-        is_variadic: bool,
-        fixed_args: usize,
-        param_types: Vec<i64>,
-        return_type_tag: Option<i64>,
-    ) -> i64 {
+    fn ensure_binding(&mut self, export: Export, name: &str, sig: Option<CSig<'_>>) -> i64 {
         if let Some(&idx) = self.binding_map.get(name) {
             return idx;
         }
-        let real_symbol = if self.target == Target::MacOSAarch64 {
-            format!("_{exported}")
-        } else {
-            String::from(exported)
-        };
-        let (is_var, fix) = match name {
-            "printf" => (true, 1),
-            "fprintf" | "sprintf" | "fcntl" | "ioctl" | "open" => (true, 2),
-            "snprintf" | "_snprintf" | "openat" => (true, 3),
-            _ => (is_variadic, fixed_args),
+        let types = &self.hir.types;
+        let params = sig.iter().flat_map(|sig| sig.params);
+        let params = params.filter(|&&t| !types.is_zero_sized(t));
+        let param_types: Vec<i64> = params
+            .map(|&t| c5_type_tag(types, t).unwrap_or(Ty::LongLong as i64))
+            .collect();
+        let binding = Binding {
+            is_variadic: sig.is_some_and(|sig| sig.is_variadic),
+            prototyped: true,
+            fixed_args: param_types.len(),
+            return_type_tag: sig.and_then(|sig| c5_type_tag(types, sig.ret)),
+            param_types,
+            local_name: String::from(name),
+            real_symbol: export.symbol,
+            is_data: false,
         };
         let idx = self.bindings.len() as i64;
-        self.bindings.push((
-            library,
-            Binding {
-                is_variadic: is_var,
-                prototyped: true,
-                fixed_args: fix,
-                return_type_tag,
-                param_types,
-                local_name: String::from(name),
-                real_symbol,
-                is_data: false,
-            },
-        ));
+        self.bindings.push(((export.dylib, export.path), binding));
         self.binding_map.insert(String::from(name), idx);
         idx
     }
 
     /// Binds references to `name` to the object of the C library, if it has one.
     fn bind_c_library_object(&mut self, name: &str) {
-        let Some(real_symbol) = c_library_object(self.target, name) else {
+        let Some(export) = self.target.c_library_binding(name).filter(|e| e.data) else {
             return;
         };
-        self.bindings.push((
-            CLibrary::C,
-            Binding {
-                is_variadic: false,
-                prototyped: false,
-                fixed_args: 0,
-                return_type_tag: None,
-                param_types: Vec::new(),
-                local_name: String::from(name),
-                real_symbol: String::from(real_symbol),
-                is_data: true,
-            },
-        ));
+        let export = Export::from(export);
+        let binding = Binding {
+            is_variadic: false,
+            prototyped: false,
+            fixed_args: 0,
+            return_type_tag: None,
+            param_types: Vec::new(),
+            local_name: String::from(name),
+            real_symbol: export.symbol,
+            is_data: true,
+        };
+        self.bindings.push(((export.dylib, export.path), binding));
     }
 
     /// The number of the file of `span` in the debug information, and the line there.
-    pub(crate) fn place(&self, span: Span) -> Option<(u32, u32)> {
+    pub(crate) fn place(&self, span: Span) -> Option<(u32, LineCol)> {
         let (index, source) = self.hir.sources.find(span.start)?;
         let index = index as u32;
         // The root file of the program is the first one.
@@ -549,7 +515,7 @@ impl<'a> ModuleIrGen<'a> {
             Ordering::Equal => 0,
             Ordering::Greater => index,
         };
-        Some((file, source.line_of(span.start)))
+        Some((file, source.line_col(span.start)))
     }
 
     /// The constant `Location` for the start of `span`.
@@ -793,8 +759,8 @@ impl<'a> ModuleIrGen<'a> {
             let abi = compute_abi_sig(&self.hir.types, self.target, &param_tys, f.ret);
             self.fn_abis.insert(f.id, abi);
 
-            let mut sym = make_symbol(f.symbol(), Token::Id as i64);
-            sym.class = Token::Fun as i64;
+            let mut sym = Symbol::named(f.symbol());
+            sym.class = SymbolClass::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
             sym.type_ = if self.debug_info {
@@ -803,6 +769,7 @@ impl<'a> ModuleIrGen<'a> {
                 0
             };
             let export_fn = f.head.link_name.is_exported() || self.asm_sym_fns.contains(&f.id);
+            sym.section_name = f.head.link_section.clone();
             sym.linkage = if export_fn {
                 Linkage::External
             } else {
@@ -843,20 +810,29 @@ impl<'a> ModuleIrGen<'a> {
                 continue;
             }
             let is_system = ef.is_system && !self.freestanding;
-            let dll = ef.link_lib.as_ref();
-            if let Some(dll) = dll.filter(|_| is_system && self.target.is_windows()) {
-                let (library, name) = (CLibrary::Dll(dll.clone()), &ef.link_name);
-                let (params, is_variadic) = (&ef.params, ef.is_variadic);
-                let binding =
-                    self.ensure_binding_typed(library, name, name, params, ef.ret, is_variadic);
+            let dll = ef.link_lib.as_ref().filter(|_| self.target.is_windows());
+            let export = match dll {
+                Some(dll) if is_system => Some(Export {
+                    dylib: dll.clone(),
+                    path: format!("{dll}.dll"),
+                    symbol: ef.link_name.clone(),
+                }),
+                _ if is_system && !self.target.is_windows() => {
+                    Some(self.c_library_export(&ef.link_name))
+                }
+                _ => {
+                    let known = self.target.c_library_binding(&ef.link_name);
+                    known.filter(|e| !e.data).map(Export::from)
+                }
+            };
+            if let Some(export) = export {
+                let sig = CSig {
+                    params: &ef.params,
+                    ret: ef.ret,
+                    is_variadic: ef.is_variadic,
+                };
+                let binding = self.ensure_binding(export, &ef.link_name, Some(sig));
                 self.extern_fn_bindings.insert(ef.id, binding);
-            } else if is_system && !self.target.is_windows()
-                || is_known_libc_fn(self.target, &ef.link_name)
-                || is_known_libm_fn(&ef.link_name)
-            {
-                let bidx =
-                    self.ensure_c_binding_typed(&ef.link_name, &ef.params, ef.ret, ef.is_variadic);
-                self.extern_fn_bindings.insert(ef.id, bidx);
             } else {
                 let ret_tag = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
                 let placeholder_pc =
@@ -876,7 +852,7 @@ impl<'a> ModuleIrGen<'a> {
         for (idx, g) in self.hir.globals.iter().enumerate() {
             match &g.def {
                 HirGlobalDef::Here {
-                    link_section: Some(section),
+                    placement: Placement::Section(section),
                     ..
                 } if !g.is_thread_local => by_section.entry(section).or_default().push(idx),
                 _ => order.push(idx),
@@ -893,15 +869,15 @@ impl<'a> ModuleIrGen<'a> {
             let al = self.hir.types.align_of(g.ty).max(1) as usize;
             let HirGlobalDef::Here {
                 link_name,
-                link_section,
+                is_used,
+                placement,
                 init,
-                ..
             } = &g.def
             else {
                 let sym_idx = self.symbols.len() as u32;
                 self.bind_c_library_object(&g.symbol());
-                let mut sym = make_symbol(g.symbol(), Token::Id as i64);
-                sym.class = Token::Glo as i64;
+                let mut sym = Symbol::named(g.symbol());
+                sym.class = SymbolClass::Glo as i64;
                 sym.data_byte_size = sz as i64;
                 sym.data_align = al as i64;
                 sym.defined_here = false;
@@ -913,7 +889,10 @@ impl<'a> ModuleIrGen<'a> {
             if !self.reachable_globals[i] {
                 continue;
             }
-            let link_section = link_section.as_deref();
+            let link_section = match placement {
+                Placement::Section(name) => Some(name.as_str()),
+                Placement::Data | Placement::Startup { .. } => None,
+            };
             let is_zst_marker = !g.is_thread_local && link_section.is_some() && raw_sz == 0;
             let (mut bytes, relocs) = match init {
                 HirGlobalInit::Missing => panic!("the static `{}` has no value", g.name),
@@ -934,10 +913,7 @@ impl<'a> ModuleIrGen<'a> {
             } else {
                 !g.is_mut && relocs.is_empty() && !self.hir.types.has_interior_mutability(g.ty)
             };
-            let init_fini_kind = (!g.is_thread_local)
-                .then(|| link_section.and_then(classify_init_fini_section))
-                .flatten();
-            if let Some((is_destructor, priority)) = init_fini_kind {
+            if let &Placement::Startup { at_exit, priority } = placement {
                 let mut fn_relocs: Vec<(usize, FnId)> = relocs
                     .iter()
                     .filter_map(|r| match r {
@@ -950,12 +926,13 @@ impl<'a> ModuleIrGen<'a> {
                     if let Some(&pc) = self.fn_ent_pcs.get(&target_fid)
                         && let Some(hf) = self.hir.fns.get(target_fid.0 as usize)
                     {
-                        self.init_funcs.push(crate::c5::program::InitFunc {
-                            name: hf.symbol(),
-                            ent_pc: pc,
-                            priority,
-                            is_destructor,
-                        });
+                        self.init_funcs
+                            .push(crate::badc_codegen::program::InitFunc {
+                                name: hf.symbol(),
+                                ent_pc: pc,
+                                priority,
+                                is_destructor: at_exit,
+                            });
                     }
                 }
             }
@@ -991,14 +968,14 @@ impl<'a> ModuleIrGen<'a> {
             }
             let off = self.global_offsets[i].unwrap_or(0);
             let sym_idx = self.symbols.len() as u32;
-            let mut sym = make_symbol(g.name.clone(), Token::Id as i64);
+            let mut sym = Symbol::named(g.name.clone());
             sym.asm_name = Some(g.symbol());
             if self.debug_info
-                && let Some((file, line)) = self.place(g.span)
+                && let Some((file, at)) = self.place(g.span)
             {
-                (sym.binding.decl_file, sym.binding.decl_line) = (file, line as usize);
+                (sym.binding.decl_file, sym.binding.decl_line) = (file, at.line as usize);
             }
-            sym.class = Token::Glo as i64;
+            sym.class = SymbolClass::Glo as i64;
             sym.val = off;
             if self.debug_info {
                 self.dwarf
@@ -1008,7 +985,7 @@ impl<'a> ModuleIrGen<'a> {
             if is_zst_marker {
                 sym.data_byte_size = 0;
                 sym.reserved_data_bytes = 1;
-                sym.is_zero_sized_marker = true;
+                sym.is_zero_sized = true;
             } else {
                 sym.data_byte_size = sz as i64;
             }
@@ -1017,11 +994,9 @@ impl<'a> ModuleIrGen<'a> {
             sym.has_initializer = true;
             sym.is_thread_local = g.is_thread_local;
             sym.storage_is_const = is_const;
-            sym.section_name = if init_fini_kind.is_some() {
-                None
-            } else {
-                link_section.map(String::from)
-            };
+            sym.section_name = link_section.map(String::from);
+            // The table of the functions is made from the static.
+            sym.is_used = *is_used && !matches!(placement, Placement::Startup { .. });
             let export_glo = link_name.is_exported() || self.asm_sym_globals.contains(&g.id);
             sym.linkage = if export_glo {
                 Linkage::External
@@ -1045,8 +1020,8 @@ impl<'a> ModuleIrGen<'a> {
         }
         let pc = self.alloc_ent_pc();
         let name = format!("eq.{}", ty.0);
-        let mut sym = make_symbol(name, Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(name);
+        sym.class = SymbolClass::Fun as i64;
         sym.val = pc as i64;
         sym.defined_here = true;
         sym.linkage = Linkage::Internal;
@@ -1108,8 +1083,8 @@ impl<'a> ModuleIrGen<'a> {
 
         let wrapper_pc = self.alloc_ent_pc();
         self.entry_pc = wrapper_pc;
-        let mut sym = make_symbol(String::from("main"), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from("main"));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = wrapper_pc as i64;
         sym.defined_here = true;
         sym.linkage = Linkage::External;
@@ -1158,8 +1133,7 @@ impl<'a> ModuleIrGen<'a> {
     fn finish(mut self) -> Program {
         type DylibGroup = (String, String, Vec<(usize, Binding)>);
         let mut dylib_groups: Vec<DylibGroup> = Vec::new();
-        for (old_idx, (lib, binding)) in self.bindings.into_iter().enumerate() {
-            let (name, path) = lib.name_and_path(self.target);
+        for (old_idx, ((name, path), binding)) in self.bindings.into_iter().enumerate() {
             if let Some(group) = dylib_groups.iter_mut().find(|g| g.1 == path) {
                 group.2.push((old_idx, binding));
             } else {
@@ -1196,15 +1170,17 @@ impl<'a> ModuleIrGen<'a> {
             for f in &mut self.ssa_funcs {
                 for inst in &mut f.insts {
                     match inst {
-                        crate::c5::ir::Inst::CallExt { binding_idx, .. }
-                        | crate::c5::ir::Inst::ImmExtCode(binding_idx) => {
+                        crate::badc_codegen::ir::Inst::CallExt { binding_idx, .. }
+                        | crate::badc_codegen::ir::Inst::ImmExtCode(binding_idx) => {
                             *binding_idx = remap[*binding_idx as usize];
                         }
                         _ => {}
                     }
                 }
                 for blk in &mut f.blocks {
-                    if let crate::c5::ir::Terminator::TailExt(binding_idx) = &mut blk.terminator {
+                    if let crate::badc_codegen::ir::Terminator::TailExt(binding_idx) =
+                        &mut blk.terminator
+                    {
                         *binding_idx = remap[*binding_idx as usize];
                     }
                 }
@@ -1240,15 +1216,17 @@ impl<'a> ModuleIrGen<'a> {
         };
 
         let asm_comments = if self.target.is_aarch64() {
-            crate::c5::asm::AsmComments::A64
+            crate::badc_codegen::asm::AsmComments::A64
         } else {
-            crate::c5::asm::AsmComments::X86
+            crate::badc_codegen::asm::AsmComments::X86
         };
         let file_asm: Vec<String> = self
             .hir
             .file_asm
             .iter()
-            .map(|a| crate::c5::asm::prepare_file_asm_text(&a.template, asm_comments).text)
+            .map(|a| {
+                crate::badc_codegen::asm::prepare_file_asm_text(&a.template, asm_comments).text
+            })
             .collect();
 
         Program {
@@ -1257,6 +1235,7 @@ impl<'a> ModuleIrGen<'a> {
             file_asm,
             asm_weak_names: Vec::new(),
             asm_global_names: Vec::new(),
+            asm_definitions: Default::default(),
             asm_visibility: Vec::new(),
             variant_pcs: Vec::new(),
             asm_unit: false,
@@ -1296,11 +1275,15 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files,
+            dwarf_language: crate::badc_codegen::program::DW_LANG_RUST,
+            debug_names: Default::default(),
             source_path,
             variables: self.variables,
             structs: self.dwarf.structs,
+            quals: Default::default(),
             typedefs: self.dwarf.typedefs,
             prototypes: Vec::new(),
+            zig_translation: String::new(),
             enums: self.dwarf.enums,
             entry_name,
             entry_pragma: None,
@@ -1308,54 +1291,19 @@ impl<'a> ModuleIrGen<'a> {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: self.freestanding,
-            x86_features: crate::c5::X86Features::NONE,
+            x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: self.no_fp_regs,
+            wasm_simd128: false,
             strlen_folds: false,
             subsystem: None,
-            finished_functions: Vec::new(),
+            bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
+                crate::badc_codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
+            ),
             symbols: self.symbols,
-            synthetic_ssa_funcs: Vec::new(),
-            user_ssa_funcs: self.ssa_funcs,
             extern_function_imports: self.extern_function_imports,
             init_funcs: self.init_funcs,
             function_aliases: Vec::new(),
         }
-    }
-}
-
-fn classify_init_fini_section(sec: &str) -> Option<(bool, Option<u32>)> {
-    if sec.contains("__mod_init_func") {
-        return Some((false, None));
-    }
-    if sec.contains("__mod_term_func") {
-        return Some((true, None));
-    }
-    if sec == ".init_array" || sec == ".ctors" {
-        return Some((false, None));
-    }
-    if let Some(rest) = sec.strip_prefix(".init_array.") {
-        return Some((false, rest.parse::<u32>().ok()));
-    }
-    if sec == ".fini_array" || sec == ".dtors" {
-        return Some((true, None));
-    }
-    if let Some(rest) = sec.strip_prefix(".fini_array.") {
-        return Some((true, rest.parse::<u32>().ok()));
-    }
-    if sec.starts_with(".CRT$XC") || sec.starts_with(".CRT$XI") {
-        return Some((false, None));
-    }
-    if sec.starts_with(".CRT$XP") || sec.starts_with(".CRT$XT") {
-        return Some((true, None));
-    }
-    None
-}
-
-fn make_symbol(name: String, token: i64) -> Symbol {
-    Symbol {
-        name,
-        token,
-        ..Symbol::default()
     }
 }
 
@@ -1521,169 +1469,6 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         }
         _ => None,
     }
-}
-
-fn c_library_binding(target: Target, name: &str) -> (CLibrary, &str) {
-    if !is_known_libm_fn(name) {
-        return (CLibrary::C, name);
-    }
-    match target {
-        Target::MacOSAarch64 => (CLibrary::C, name),
-        Target::LinuxX64 | Target::LinuxAarch64 => (CLibrary::Math, name),
-        Target::WindowsX64 | Target::WindowsAarch64 => match name {
-            "acos" | "asin" | "atan" | "atan2" | "ceil" | "cos" | "cosh" | "exp" | "fabs"
-            | "floor" | "fmod" | "ldexp" | "log" | "log10" | "modf" | "sin" | "sinh" | "sqrt"
-            | "tan" | "tanh" => (CLibrary::C, name),
-            _ => (CLibrary::Math, name),
-        },
-    }
-}
-
-/// The name under which the C library exports the object that programs know as `name`.
-// TODO: the objects of all libraries, from the tables that the C headers are made of.
-fn c_library_object(target: Target, name: &str) -> Option<&str> {
-    match (target, name) {
-        // The runtime has an object with this name too.
-        (Target::LinuxX64 | Target::LinuxAarch64, "environ") => Some("__environ"),
-        (
-            Target::LinuxX64 | Target::LinuxAarch64,
-            "stdin" | "stdout" | "stderr" | "tzname" | "timezone" | "daylight" | "optarg"
-            | "optind" | "opterr" | "optopt",
-        ) => Some(name),
-        _ => None,
-    }
-}
-
-fn is_known_libm_fn(name: &str) -> bool {
-    matches!(
-        name,
-        "sin"
-            | "cos"
-            | "tan"
-            | "asin"
-            | "acos"
-            | "atan"
-            | "atan2"
-            | "sinh"
-            | "cosh"
-            | "tanh"
-            | "exp"
-            | "exp2"
-            | "log"
-            | "log2"
-            | "log10"
-            | "pow"
-            | "sqrt"
-            | "fabs"
-            | "floor"
-            | "ceil"
-            | "round"
-            | "trunc"
-            | "fmod"
-            | "hypot"
-            | "fma"
-            | "sinf"
-            | "cosf"
-            | "tanf"
-            | "expf"
-            | "logf"
-            | "powf"
-            | "sqrtf"
-            | "fabsf"
-            | "floorf"
-            | "ceilf"
-            | "roundf"
-            | "truncf"
-            | "fmodf"
-            | "fmaf"
-    )
-}
-
-fn is_known_libc_fn(target: Target, name: &str) -> bool {
-    let is_c_std = matches!(
-        name,
-        "malloc"
-            | "calloc"
-            | "realloc"
-            | "free"
-            | "memcpy"
-            | "memmove"
-            | "memset"
-            | "memcmp"
-            | "memchr"
-            | "strlen"
-            | "strcmp"
-            | "_snprintf"
-            | "puts"
-            | "putchar"
-            | "fflush"
-            | "fopen"
-            | "fclose"
-            | "fread"
-            | "fwrite"
-            | "fseek"
-            | "ftell"
-            | "exit"
-            | "_exit"
-            | "abort"
-            | "getenv"
-            | "time"
-            | "clock"
-            | "rand"
-            | "srand"
-            | "strtod"
-            | "strtof"
-            | "strtol"
-            | "strtoul"
-            | "remove"
-            | "system"
-    );
-    if is_c_std {
-        return true;
-    }
-    if !target.is_windows() {
-        return matches!(
-            name,
-            "printf"
-                | "fprintf"
-                | "snprintf"
-                | "sprintf"
-                | "open"
-                | "close"
-                | "read"
-                | "write"
-                | "lseek"
-                | "isatty"
-                | "unlink"
-                | "setenv"
-                | "unsetenv"
-                | "getcwd"
-                | "access"
-                | "mkdir"
-                | "getpid"
-                | "usleep"
-                | "sched_yield"
-                | "sysconf"
-                | "posix_memalign"
-                | "__error"
-                | "__errno_location"
-                | "pthread_self"
-                | "pthread_key_create"
-                | "pthread_getspecific"
-                | "pthread_setspecific"
-                | "pthread_attr_init"
-                | "pthread_attr_destroy"
-                | "pthread_attr_setstacksize"
-                | "pthread_create"
-                | "pthread_join"
-                | "pthread_detach"
-                | "getrlimit64"
-                | "setrlimit64"
-                | "getifaddrs"
-                | "freeifaddrs"
-        );
-    }
-    false
 }
 
 struct Reachability {

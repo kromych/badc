@@ -1,7 +1,7 @@
 //! Integer, 128-bit integer, and floating-point built-in intrinsic lowering.
 
-use crate::c5::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
-use crate::c5::op::Intrinsic;
+use crate::badc_codegen::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::op::Intrinsic;
 use crate::rust::ast::BinOpKind;
 use crate::rust::hir::*;
 use crate::rust::types::*;

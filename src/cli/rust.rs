@@ -93,7 +93,8 @@ pub(crate) fn run_rust(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 
 pub(crate) fn rust_debug_assertions_enabled(cli: &Cli) -> bool {
     cli.front
-        .rust_debug_assertions
+        .rust
+        .debug_assertions
         .unwrap_or(!cli.front.optimize)
 }
 
@@ -121,12 +122,12 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
     let mut opts = CompileOptions::default()
         .with_library(library_sources(cli))
         .with_target(cli.target)
-        .with_runtime_checks(!cli.front.rust_no_checks)
-        .with_test_mode(cli.front.rust_test)
+        .with_runtime_checks(!cli.front.rust.no_checks)
+        .with_test_mode(cli.front.rust.test)
         .with_debug_assertions(rust_debug_assertions_enabled(cli))
         .with_freestanding(cli.front.freestanding || cli.freestanding)
         .with_no_fp_regs(cli.codegen.no_fp_regs);
-    for (k, v) in &cli.front.rust_cfgs {
+    for (k, v) in &cli.front.rust.cfgs {
         match v {
             Some(val) => {
                 opts = opts.with_cfg_kv(k.clone(), val.clone());

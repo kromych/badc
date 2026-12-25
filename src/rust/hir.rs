@@ -307,6 +307,8 @@ pub enum Inline {
 pub struct FnHead {
     pub name: String,
     pub link_name: LinkName,
+    /// The section of `#[link_section]`.
+    pub link_section: Option<String>,
     pub is_c_abi: bool,
     pub inline: Inline,
     pub is_cold: bool,
@@ -320,6 +322,7 @@ impl FnHead {
         Self {
             name: name.into(),
             link_name: LinkName::Internal(name.into()),
+            link_section: None,
             is_c_abi: false,
             inline: Inline::Auto,
             is_cold: false,
@@ -456,6 +459,19 @@ impl HirGlobalInit {
     }
 }
 
+/// What `#[link_section]` says about a static.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placement {
+    /// With the other data.
+    Data,
+    Section(String),
+    /// The static lists functions that run at the start of the program, or at its end.
+    Startup {
+        at_exit: bool,
+        priority: Option<u32>,
+    },
+}
+
 /// Where the memory of a static is.
 #[derive(Debug, Clone)]
 pub enum HirGlobalDef {
@@ -465,7 +481,7 @@ pub enum HirGlobalDef {
         link_name: LinkName,
         /// Kept although nothing refers to it.
         is_used: bool,
-        link_section: Option<String>,
+        placement: Placement,
         init: HirGlobalInit,
     },
 }
@@ -496,7 +512,7 @@ impl HirGlobal {
             def: HirGlobalDef::Here {
                 link_name: LinkName::Internal(what.into()),
                 is_used: false,
-                link_section: None,
+                placement: Placement::Data,
                 init,
             },
             span,
@@ -535,11 +551,8 @@ impl HirGlobal {
         match &self.def {
             HirGlobalDef::Extern(_) => false,
             HirGlobalDef::Here {
-                link_name,
-                is_used,
-                link_section,
-                ..
-            } => link_name.is_exported() || *is_used || link_section.is_some(),
+                link_name, is_used, ..
+            } => link_name.is_exported() || *is_used,
         }
     }
 }
@@ -912,9 +925,6 @@ impl HirExpr {
             K::BuiltinInt { lhs, rhs, .. } | K::BuiltinFloat { lhs, rhs, .. } => {
                 lhs.may_write() || rhs.as_ref().is_some_and(|e| e.may_write())
             }
-            K::Slice {
-                base, start, end, ..
-            } => base.may_write() || [start, end].into_iter().flatten().any(|e| e.may_write()),
             K::TupleInit(elems) | K::ArrayInit(elems) => elems.iter().any(HirExpr::may_write),
             K::StructInit { fields } => fields.iter().any(|(_, e)| e.may_write()),
             K::EnumInit(init) => init.fields.iter().any(|(_, e)| e.may_write()),
@@ -1057,28 +1067,6 @@ pub struct HirLet {
     pub then: HirBlock,
 }
 
-#[derive(Debug, Clone)]
-pub struct HirFormatPrint {
-    pub stderr: bool,
-    pub newline: bool,
-    pub fmt: String,
-    pub args: Vec<HirExpr>,
-}
-
-#[derive(Debug, Clone)]
-pub struct HirPanic {
-    pub fmt: Option<String>,
-    pub args: Vec<HirExpr>,
-}
-
-#[derive(Debug, Clone)]
-pub struct HirAssertEq {
-    pub is_ne: bool,
-    pub lhs: Box<HirExpr>,
-    pub rhs: Box<HirExpr>,
-    pub msg: Option<String>,
-}
-
 /// The code of a naked function or of the file.
 #[derive(Debug, Clone)]
 pub struct HirNakedAsm {
@@ -1209,12 +1197,6 @@ pub enum HirExprKind {
         base: Box<HirExpr>,
         index: Box<HirExpr>,
     },
-    Slice {
-        base: Box<HirExpr>,
-        start: Option<Box<HirExpr>>,
-        end: Option<Box<HirExpr>>,
-        inclusive: bool,
-    },
     /// Convert `&[T; N]` / `&mut [T; N]` into fat slice `&[T]` / `&mut [T]`.
     ArrayToSlice {
         array_ptr: Box<HirExpr>,
@@ -1259,9 +1241,8 @@ pub enum HirExprKind {
         lhs: Box<HirExpr>,
         rhs: Option<Box<HirExpr>>,
     },
-    FormatPrint(Box<HirFormatPrint>),
-    Panic(Box<HirPanic>),
-    AssertEq(Box<HirAssertEq>),
+    /// Ends with a message.
+    Panic(String),
     NakedAsm(Box<HirNakedAsm>),
     InlineAsm(Box<HirInlineAsm>),
 }
@@ -1334,6 +1315,7 @@ macro_rules! each_part {
                     | K::FnRef(_)
                     | K::ExternFnRef(_)
                     | K::ConstBytes(_)
+                    | K::Panic(_)
                     | K::CallerLocation
                     | K::Continue { .. }
                     | K::NakedAsm(_) => {}
@@ -1395,10 +1377,6 @@ macro_rules! each_part {
                         f($Part::Expr(a));
                         f($Part::Expr(b));
                     }
-                    K::AssertEq(a) => {
-                        f($Part::Expr(& $($mutable)? a.lhs));
-                        f($Part::Expr(& $($mutable)? a.rhs));
-                    }
                     K::CallDirect { args: es, .. }
                     | K::CallExtern { args: es, .. }
                     | K::TupleInit(es)
@@ -1419,16 +1397,6 @@ macro_rules! each_part {
                             f($Part::Expr(e));
                         }
                     }
-                    K::FormatPrint(p) => {
-                        for e in & $($mutable)? p.args {
-                            f($Part::Expr(e));
-                        }
-                    }
-                    K::Panic(p) => {
-                        for e in & $($mutable)? p.args {
-                            f($Part::Expr(e));
-                        }
-                    }
                     K::StructInit { fields } => {
                         for (_, e) in fields {
                             f($Part::Expr(e));
@@ -1436,14 +1404,6 @@ macro_rules! each_part {
                     }
                     K::EnumInit(i) => {
                         for (_, e) in & $($mutable)? i.fields {
-                            f($Part::Expr(e));
-                        }
-                    }
-                    K::Slice {
-                        base, start, end, ..
-                    } => {
-                        f($Part::Expr(base));
-                        for e in [start, end].into_iter().flatten() {
                             f($Part::Expr(e));
                         }
                     }

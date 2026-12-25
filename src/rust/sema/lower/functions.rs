@@ -2,7 +2,7 @@
 
 use super::super::FnSig;
 use super::super::generics::GenericTypeId;
-use super::super::resolve::{fn_head, has_attr};
+use super::super::resolve::{has_attr, intrinsic_of};
 use super::super::typeck::defs::*;
 use super::super::typeck::instance::Resolved;
 use super::super::typeck::ty::*;
@@ -61,10 +61,6 @@ impl Sema {
         for t in args.iter().filter_map(Arg::ty) {
             self.check_nesting(t)?;
         }
-        let Some(decl) = self.fn_decl(declared) else {
-            return Err(self.type_error("the item is not a function", self.tys.error));
-        };
-        let decl = decl.clone();
         let info = self.def_info(def)?;
         let self_ty = match info.scope.self_ty {
             Some(t) => {
@@ -80,13 +76,22 @@ impl Sema {
         while prefix.len() > MAX_PREFIX {
             prefix.pop();
         }
-        let attrs = self.attrs_of(declared).to_vec();
+        let Some(decl) = self.fn_decl(declared) else {
+            return Err(self.type_error("the item is not a function", self.tys.error));
+        };
+        let attrs = self.attrs_of(declared);
+        let head = self.fn_head(&prefix, decl, attrs)?;
+        let is_tracked = has_attr(attrs, "track_caller");
+        let inherits_checks = has_attr(attrs, "rustc_inherit_overflow_checks");
+        let intrinsic = intrinsic_of(attrs, &head.name);
         let id = FnId(self.fn_sigs.len() as u32);
-        let head = fn_head(&prefix, &decl, &attrs);
-        self.record_fn_attrs(id, &head.name, &attrs);
-        if self.is_tracked_by_trait(declared) {
+        if is_tracked || self.is_tracked_by_trait(declared) {
             self.track_caller_fns.insert(id);
         }
+        if inherits_checks {
+            self.inherit_overflow_fns.insert(id);
+        }
+        self.intrinsic_fns.extend(intrinsic.map(|name| (id, name)));
         self.fn_sigs.push(FnSig::new(head, Vec::new(), TY_UNIT));
         // Entered before its types, which can need the function itself.
         self.defs.instances.fns.insert(key.clone(), id);

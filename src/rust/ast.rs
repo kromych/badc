@@ -1404,41 +1404,9 @@ pub struct AsyncExpr {
 }
 
 #[derive(Debug, Clone)]
-pub struct FormatPrintExpr {
-    pub stderr: bool,
-    pub newline: bool,
-    pub fmt: String,
-    pub args: Vec<Expr>,
-}
-
-#[derive(Debug, Clone)]
-pub struct FormatWriteExpr {
-    pub target: Box<Expr>,
-    /// Whether `write_fmt` is looked up as a method, or is the one of `core::fmt::Write`.
-    pub is_method: bool,
-    pub newline: bool,
-    pub fmt: String,
-    pub args: Vec<Expr>,
-}
-
-#[derive(Debug, Clone)]
 pub struct TryBlockExpr {
     pub ty: Option<Box<TypeExpr>>,
     pub body: Block,
-}
-
-#[derive(Debug, Clone)]
-pub struct PanicExpr {
-    pub fmt: Option<String>,
-    pub args: Vec<Expr>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AssertEqExpr {
-    pub is_ne: bool,
-    pub lhs: Box<Expr>,
-    pub rhs: Box<Expr>,
-    pub msg: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1588,16 +1556,6 @@ impl Expr {
                 start.iter().chain(end).for_each(|e| f(E(e)));
             }
             ExprKind::TryBlock(t) => f(B(&t.body)),
-            ExprKind::FormatPrint(p) => p.args.iter().for_each(|e| f(E(e))),
-            ExprKind::FormatWrite(w) => {
-                f(E(&w.target));
-                w.args.iter().for_each(|e| f(E(e)));
-            }
-            ExprKind::Panic(p) => p.args.iter().for_each(|e| f(E(e))),
-            ExprKind::AssertEq(a) => {
-                f(E(&a.lhs));
-                f(E(&a.rhs));
-            }
             ExprKind::NakedAsm(a) => a.operands.iter().for_each(|o| o.parts(f)),
             ExprKind::InlineAsm(a) => a.operands.iter().for_each(|o| o.parts(f)),
         }
@@ -1736,14 +1694,10 @@ pub enum ExprKind {
         end: Option<Box<Expr>>,
         inclusive: bool,
     },
-    FormatPrint(Box<FormatPrintExpr>),
-    FormatWrite(Box<FormatWriteExpr>),
     Try(Box<Expr>),
     /// `do yeet value`: leaves the function or the `try` block with a failure made of the value.
     Yeet(Option<Box<Expr>>),
     TryBlock(Box<TryBlockExpr>),
-    Panic(Box<PanicExpr>),
-    AssertEq(Box<AssertEqExpr>),
     OffsetOf {
         ty: Box<TypeExpr>,
         fields: Vec<(FieldName, Span)>,

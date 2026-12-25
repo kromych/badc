@@ -8,13 +8,14 @@
 use alloc::string::String;
 use alloc::vec;
 
-use crate::c5::codegen::CallConv;
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind};
-use crate::c5::symbol::Linkage;
-use crate::c5::token::{Token, Ty};
+use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind};
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::symbol::SymbolClass;
+use crate::badc_codegen::symbol::{Linkage, Symbol};
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::Ty;
 
-use super::{ModuleIrGen, make_symbol};
+use super::ModuleIrGen;
 
 const SCRATCH_HEAP_SIZE: usize = 65536;
 const ENOMEM: i64 = 12;
@@ -47,8 +48,8 @@ impl<'a> ModuleIrGen<'a> {
         }
         let mut reg = |name: &str| -> usize {
             let pc = self.alloc_ent_pc();
-            let mut sym = make_symbol(String::from(name), Token::Id as i64);
-            sym.class = Token::Fun as i64;
+            let mut sym = Symbol::named(String::from(name));
+            sym.class = SymbolClass::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
             sym.linkage = Linkage::Internal;

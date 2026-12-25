@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use crate::rust::ast::UnaryOp;
 use crate::rust::hir::*;
@@ -175,7 +175,7 @@ pub(super) struct Moves<'a> {
 
 impl<'a> Moves<'a> {
     pub fn of(sema: &'a mut Sema, body: &HirBlock) -> HashMap<LocalId, Moved> {
-        let found = HashMap::new();
+        let found = HashMap::default();
         let mut moves = Self { sema, found };
         moves.block(body);
         moves.found

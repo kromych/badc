@@ -23,7 +23,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hashbrown::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 use super::Sema;
 use super::constant::ValueBody;
@@ -110,7 +110,7 @@ impl Frame {
     pub fn new(ret: TypeId) -> Self {
         Self {
             locals: Locals::default(),
-            vars: HashMap::new(),
+            vars: HashMap::default(),
             outer: Vec::new(),
             ret,
             exits: Vec::new(),
@@ -241,11 +241,11 @@ impl<'a> Lowerer<'a> {
             sema,
             types: Rc::default(),
             args: Rc::default(),
-            ids: HashMap::new(),
+            ids: HashMap::default(),
             mods: alloc::vec![mod_id],
             frames: alloc::vec![Frame::new(ret)],
             waiting: None,
-            extended: HashSet::new(),
+            extended: HashSet::default(),
         }
     }
 }

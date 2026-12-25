@@ -2,7 +2,6 @@
 //! parsing helpers.
 
 use alloc::collections::BTreeSet;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -111,32 +110,6 @@ pub(super) fn attr_str(attrs: &[Attr], name: &str) -> Option<String> {
     None
 }
 
-/// The name of the item `name` of `path` in the object file.
-pub(super) fn link_name(path: &str, name: &str, attrs: &[Attr]) -> LinkName {
-    if let Some(given) = attr_str(attrs, "export_name") {
-        return LinkName::Exported(given);
-    }
-    if has_attr(attrs, "no_mangle") {
-        return LinkName::Exported(names::spelled(name).into_owned());
-    }
-    let segments = path.split("::").chain([name]).filter(|s| !s.is_empty());
-    let segments =
-        segments.map(|s| s.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_"));
-    LinkName::Internal(segments.collect::<Vec<_>>().join("."))
-}
-
-/// The head of the function `decl` of `path`.
-pub(super) fn fn_head(path: &str, decl: &FnDecl, attrs: &[Attr]) -> FnHead {
-    FnHead {
-        name: decl.name.clone(),
-        link_name: link_name(path, &decl.name, attrs),
-        is_c_abi: is_c_abi(decl.abi.as_deref()),
-        inline: inline_of(attrs),
-        is_cold: has_attr(attrs, "cold"),
-        is_promotable: has_attr(attrs, "rustc_promotable"),
-    }
-}
-
 /// What the attributes of a type say about its layout.
 pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> Repr {
     let mut repr = Repr::default();
@@ -238,31 +211,6 @@ pub(super) fn extract_link_attrs(attrs: &[Attr]) -> Vec<(String, Option<String>)
         }
     }
     out
-}
-
-pub(super) fn normalize_link_section(raw: String) -> String {
-    if let Some((seg, rest)) = raw.split_once(',')
-        && let Some(sect) = rest.split(',').next()
-        && seg.starts_with("__")
-        && !sect.is_empty()
-        && seg.len() <= 16
-        && sect.len() <= 16
-        && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && sect.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        return format!("{seg},{sect}");
-    }
-    raw
-}
-
-pub(super) fn normalize_extern_link_name(raw: String) -> String {
-    if let Some(rest) = raw.strip_prefix('\x01') {
-        if let Some(unpref) = rest.strip_prefix('_') {
-            return unpref.to_string();
-        }
-        return rest.to_string();
-    }
-    raw
 }
 
 pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {

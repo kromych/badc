@@ -88,8 +88,7 @@ impl Uses<'_> {
                 }
                 HirExprKind::Field { base, .. }
                 | HirExprKind::UnionField { base, .. }
-                | HirExprKind::Index { base, .. }
-                | HirExprKind::Slice { base, .. } => base,
+                | HirExprKind::Index { base, .. } => base,
                 _ => return,
             };
         }
@@ -141,7 +140,6 @@ impl Uses<'_> {
                     | UnaryOp::RawAddrOfMut,
                 expr,
             } => self.borrowed(expr),
-            HirExprKind::Slice { base, .. } => self.borrowed(base),
             HirExprKind::Let(l) if binds_a_reference(&l.pat) => self.borrowed(&l.scrutinee),
             HirExprKind::Match(m) if m.arms.iter().any(|a| binds_a_reference(&a.pat)) => {
                 self.borrowed(&m.scrutinee);

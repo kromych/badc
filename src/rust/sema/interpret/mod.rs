@@ -12,7 +12,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use crate::hash::HashMap;
 
 use super::typeck::defs::Res;
 use super::value::{ConstVal, Data};
@@ -187,9 +187,9 @@ impl Sema {
             memory: Memory::default(),
             frames: Vec::new(),
             steps: 0,
-            globals: HashMap::new(),
-            literals: HashMap::new(),
-            callees: HashMap::new(),
+            globals: HashMap::default(),
+            literals: HashMap::default(),
+            callees: HashMap::default(),
         };
         let types = locals.iter().map(|l| l.ty).collect();
         let is_library = machine.sema.sources.origin(span) == Origin::Library;
@@ -871,17 +871,11 @@ impl Machine<'_> {
                 self.expr(ptr)?;
                 Image::zero(size)
             }
-            HirExprKind::Panic(p) => {
-                let text = p.fmt.as_deref().unwrap_or("explicit panic");
-                return self.fail(e.span, format!("evaluation panicked: {text}"));
-            }
+            HirExprKind::Panic(message) => return self.fail(e.span, message.clone()),
             HirExprKind::AtomicOp(_) => return self.unsupported("atomic operations", e.span),
             HirExprKind::Await(_) => return self.unsupported("`.await`", e.span),
             HirExprKind::NakedAsm(_) | HirExprKind::InlineAsm(_) => {
                 return self.unsupported("assembly", e.span);
-            }
-            HirExprKind::Slice { .. } | HirExprKind::FormatPrint(_) | HirExprKind::AssertEq(_) => {
-                return self.unsupported("this operation", e.span);
             }
         })
     }
@@ -1277,7 +1271,7 @@ impl Machine<'_> {
     }
 
     fn export(&mut self, value: &Image) -> Data {
-        let (bytes, relocs) = self.memory.export(value, &mut HashMap::new());
+        let (bytes, relocs) = self.memory.export(value, &mut HashMap::default());
         Data { bytes, relocs }
     }
 

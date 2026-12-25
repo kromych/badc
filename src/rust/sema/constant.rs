@@ -2,7 +2,7 @@
 
 use core::hash::Hash;
 
-use hashbrown::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 use super::lower::Closures;
 use super::typeck::body::{Body, BodyDecl, BodyTypes};
@@ -91,13 +91,13 @@ fn in_type(value: &ConstVal, span: Span) -> Res<Const> {
 }
 
 impl Constants {
-    pub fn declare(&mut self, mod_id: usize, decl: &ConstDecl) -> ConstId {
-        self.items.push((mod_id, Rc::new(decl.clone())));
+    pub fn declare(&mut self, mod_id: usize, decl: ConstDecl) -> ConstId {
+        self.items.push((mod_id, Rc::new(decl)));
         ConstId(self.items.len() as u32 - 1)
     }
 
-    pub fn declare_static(&mut self, id: GlobalId, mod_id: usize, decl: &StaticDecl) {
-        self.statics.insert(id, (mod_id, Rc::new(decl.clone())));
+    pub fn declare_static(&mut self, id: GlobalId, mod_id: usize, decl: StaticDecl) {
+        self.statics.insert(id, (mod_id, Rc::new(decl)));
     }
 
     pub fn item(&self, id: ConstId) -> &Declared<ConstDecl> {

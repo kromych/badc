@@ -186,14 +186,10 @@ impl Sema {
             "the function `{}` is not a part of the program",
             sig.head.name
         );
-        let panic = HirPanic {
-            fmt: Some(message),
-            args: Vec::new(),
-        };
         let body = HirBlock {
             stmts: Vec::new(),
             tail: Some(Box::new(HirExpr {
-                kind: HirExprKind::Panic(Box::new(panic)),
+                kind: HirExprKind::Panic(message),
                 ty: TY_NEVER,
                 span,
             })),

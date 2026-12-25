@@ -3,10 +3,10 @@
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::abi_classify::{
+use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate,
 };
-use crate::c5::ir::AggDesc;
+use crate::badc_codegen::ir::AggDesc;
 
 use crate::rust::types::{FloatKind, IntKind, TypeId, TypeKind, TypeTable};
 
@@ -56,7 +56,7 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
                 size: chunk,
                 kind: ScalarKind::Int,
                 align: chunk.min(align).max(1),
-                single_fp_vector: false,
+                no_class: false,
             });
             off += chunk;
         }
@@ -169,14 +169,14 @@ fn flatten_type_fields(
             size: 1,
             kind: ScalarKind::Int,
             align: 1,
-            single_fp_vector: false,
+            no_class: false,
         }),
         TypeKind::Char => out.push(FlatField {
             offset: base_off,
             size: 4,
             kind: ScalarKind::Int,
             align: bound(4),
-            single_fp_vector: false,
+            no_class: false,
         }),
         TypeKind::Int(IntKind::I128 | IntKind::U128) => {
             out.push(FlatField {
@@ -184,14 +184,14 @@ fn flatten_type_fields(
                 size: 8,
                 kind: ScalarKind::Int,
                 align: bound(8),
-                single_fp_vector: false,
+                no_class: false,
             });
             out.push(FlatField {
                 offset: base_off + 8,
                 size: 8,
                 kind: ScalarKind::Int,
                 align: bound(8),
-                single_fp_vector: false,
+                no_class: false,
             });
         }
         TypeKind::Int(k) => {
@@ -201,7 +201,7 @@ fn flatten_type_fields(
                 size: sz,
                 kind: ScalarKind::Int,
                 align: bound(sz),
-                single_fp_vector: false,
+                no_class: false,
             });
         }
         TypeKind::Float(FloatKind::F32) => out.push(FlatField {
@@ -209,14 +209,14 @@ fn flatten_type_fields(
             size: 4,
             kind: ScalarKind::F32,
             align: bound(4),
-            single_fp_vector: false,
+            no_class: false,
         }),
         TypeKind::Float(FloatKind::F64) => out.push(FlatField {
             offset: base_off,
             size: 8,
             kind: ScalarKind::F64,
             align: bound(8),
-            single_fp_vector: false,
+            no_class: false,
         }),
         TypeKind::Ptr { .. } | TypeKind::Ref { .. } => {
             if types.is_fat_ptr(ty) {
@@ -225,14 +225,14 @@ fn flatten_type_fields(
                     size: 8,
                     kind: ScalarKind::Int,
                     align: bound(8),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
                 out.push(FlatField {
                     offset: base_off + 8,
                     size: 8,
                     kind: ScalarKind::Int,
                     align: bound(8),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
             } else {
                 out.push(FlatField {
@@ -240,7 +240,7 @@ fn flatten_type_fields(
                     size: 8,
                     kind: ScalarKind::Int,
                     align: bound(8),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
             }
         }
@@ -249,7 +249,7 @@ fn flatten_type_fields(
             size: 8,
             kind: ScalarKind::Int,
             align: bound(8),
-            single_fp_vector: false,
+            no_class: false,
         }),
         TypeKind::Struct(s) => {
             if s.repr.packed.is_some() {
@@ -350,7 +350,7 @@ fn push_int_chunks(base_off: u32, size: u32, align: u32, out: &mut Vec<FlatField
             size: chunk,
             kind: ScalarKind::Int,
             align: align.min(chunk).max(1),
-            single_fp_vector: false,
+            no_class: false,
         });
         off += chunk;
     }

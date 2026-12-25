@@ -856,6 +856,34 @@ pub(crate) struct TypeClass {
     pub incomplete: core::cell::Cell<bool>,
 }
 
+impl TypeClass {
+    /// An incomplete outer bound is compatible with any complete one.
+    /// All inner bounds are part of the element type in both passes.
+    fn member_dims(
+        &self,
+        f: &StructField,
+        may_be_incomplete: bool,
+        incomplete: bool,
+    ) -> alloc::string::String {
+        let outer = f.array_dims.first().copied().unwrap_or(f.array_size);
+        if may_be_incomplete {
+            self.has_bounds.set(true);
+            if incomplete {
+                self.incomplete.set(true);
+            }
+        }
+        let mut dims = if may_be_incomplete && !self.include_bounds {
+            alloc::string::String::from("[]")
+        } else {
+            alloc::format!("[{}]", outer.max(0))
+        };
+        for d in f.array_dims.iter().skip(1) {
+            dims.push_str(&alloc::format!("[{d}]"));
+        }
+        dims
+    }
+}
+
 /// What the text of a type states: its C spelling, or its compatibility
 /// class (C17 6.2.7p1, 6.7.6.3p15), which every type compatible with it
 /// shares, declared in the same translation unit or another. A class holds
@@ -883,7 +911,7 @@ impl QualifierTable {
     }
 
     /// The class of `ty`: its spelling, but an enumerated type is its integer
-    /// type (6.7.2.2p4), an array has no bound (6.7.6.2p6), and an untagged
+    /// type (6.7.2.2p4), an array may have an open bound (6.7.6.2p6), and an untagged
     /// structure or union, which no tag relates across translation units, is
     /// its members' names, classes and bit-field widths in order, a union's in
     /// any order (6.2.7p1). A tag names a tagged one, whose members may be
@@ -906,7 +934,14 @@ impl QualifierTable {
         if s.is_array {
             let f = &s.fields[0];
             let elem = self.type_class(f.ty, structs, context);
-            let dims = "[]".repeat(f.array_dims.len().max(1));
+            // The pointee of an array pointer member can be incomplete
+            // at any position in the record. Zero is a GNU bound here,
+            // distinct from the negative unspecified-bound sentinel.
+            let dims = if context.open.borrow().is_empty() {
+                "[]".repeat(f.array_dims.len().max(1))
+            } else {
+                context.member_dims(f, true, f.array_size < 0)
+            };
             return alloc::format!("{elem} ({}){dims}", self.ptr_suffix(ty, depth));
         }
         if !(s.is_anonymous || s.name.is_empty()) || s.is_enum || s.is_vector {
@@ -934,24 +969,15 @@ impl QualifierTable {
                     };
                     let mut member = alloc::format!("{}:{ty}", f.name);
                     if f.array_size != 0 {
-                        let outer = f.array_dims.first().copied().unwrap_or(f.array_size);
                         // Only a trailing array with a named predecessor
                         // can be flexible (C17 6.7.2.1p18).
                         let flexible = !s.is_union && i > 0 && i + 1 == s.fields.len();
-                        if flexible {
-                            context.has_bounds.set(true);
-                            if outer <= 0 && !f.zero_len {
-                                context.incomplete.set(true);
-                            }
-                        }
-                        if flexible && !context.include_bounds {
-                            member.push_str("[]");
-                        } else {
-                            member.push_str(&alloc::format!("[{}]", outer.max(0)));
-                        }
-                        for d in f.array_dims.iter().skip(1) {
-                            member.push_str(&alloc::format!("[{d}]"));
-                        }
+                        let outer = f.array_dims.first().copied().unwrap_or(f.array_size);
+                        member.push_str(&context.member_dims(
+                            f,
+                            flexible,
+                            outer <= 0 && !f.zero_len,
+                        ));
                     }
                     member.push_str(&alloc::format!(":{}", f.bit_width));
                     if f.alignas != 0 {

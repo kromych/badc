@@ -281,10 +281,12 @@ pub enum Intrinsic {
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
-/// carries a type hash.
-pub(crate) const FUNCTION_PREFIX_SIGNATURE: u32 = 0xc105_cafe;
+/// carries a type hash. A format change must not compare hashes with a
+/// different meaning. In particular 0.6.0 used 0xc105_cafe and omitted
+/// member bounds and alignment. Bit zero selects the extended format.
+pub(crate) const FUNCTION_PREFIX_SIGNATURE: u32 = 0xbadc_0002;
 /// With this signature the preceding word also hashes complete array bounds.
-pub(crate) const FUNCTION_BOUNDS_SIGNATURE: u32 = 0xc105_caff;
+pub(crate) const FUNCTION_BOUNDS_SIGNATURE: u32 = FUNCTION_PREFIX_SIGNATURE | 1;
 
 /// The first hash compares compatible shapes. A second compares bounds
 /// where both units supplied them (C17 6.7.6.2p6).

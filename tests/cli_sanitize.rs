@@ -789,6 +789,11 @@ fn function_sanitizer_compares_untagged_member_declarations() {
         ("int n, a[][2];", "int n, a[4][3];", false),
         ("int n, a[][2];", "int n, a[4][2];", true),
         ("int a[2], b[];", "int a[4], b[];", false),
+        ("int (*p)[3];", "int (*p)[4];", false),
+        ("int (*p)[];", "int (*p)[4];", true),
+        ("int (*p)[0];", "int (*p)[1];", false),
+        ("int (*p)[][2];", "int (*p)[4][3];", false),
+        ("int (*p)[][2];", "int (*p)[4][2];", true),
     ];
     let (mut declarations, mut definitions) = (String::new(), String::new());
     let mut main = String::from("int main(void) {\n");

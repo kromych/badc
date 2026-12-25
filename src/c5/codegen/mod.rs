@@ -48,6 +48,15 @@ mod asm_writes;
 #[cfg(feature = "c3")]
 pub(crate) use asm_writes::asm_template_writes;
 mod jit;
+#[cfg(all(
+    feature = "std",
+    any(
+        target_os = "linux",
+        all(target_os = "macos", target_arch = "aarch64"),
+        target_os = "windows",
+    ),
+))]
+mod jit_tls;
 pub(crate) mod listing;
 pub(crate) mod magic;
 pub(crate) mod map_syms;

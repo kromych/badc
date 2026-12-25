@@ -379,7 +379,7 @@ pub mod thread {
         let state = unsafe { &mut *(arg as *mut __ThreadState<F, T>) };
         __set_current_thread(state.thread.clone());
         if let Option::Some(f) = state.func.take() {
-            state.result = Option::Some(crate::panic::catch_unwind(f));
+            state.result = Option::Some(crate::panic::catch_unwind(crate::panic::AssertUnwindSafe(f)));
         }
         if state
             .detach_state
@@ -398,7 +398,7 @@ pub mod thread {
         let state = unsafe { &mut *(arg as *mut __ThreadState<F, T>) };
         __set_current_thread(state.thread.clone());
         if let Option::Some(f) = state.func.take() {
-            state.result = Option::Some(crate::panic::catch_unwind(f));
+            state.result = Option::Some(crate::panic::catch_unwind(crate::panic::AssertUnwindSafe(f)));
         }
         if state
             .detach_state
@@ -570,7 +570,7 @@ pub mod thread {
         }
     }
 
-    pub fn spawn<F: FnOnce() -> T, T>(f: F) -> JoinHandle<T> {
+    pub fn spawn<F: FnOnce() -> T + Send, T: Send>(f: F) -> JoinHandle<T> {
         Builder::new().spawn(f).unwrap()
     }
 
@@ -582,7 +582,7 @@ pub mod thread {
         pub fn new() -> Builder { Builder { name: Option::None, stack_size: 0 } }
         pub fn name(mut self, name: String) -> Builder { self.name = Option::Some(name); self }
         pub fn stack_size(mut self, size: usize) -> Builder { self.stack_size = size; self }
-        pub fn spawn<F: FnOnce() -> T, T>(self, f: F) -> crate::io::Result<JoinHandle<T>> {
+        pub fn spawn<F: FnOnce() -> T + Send, T: Send>(self, f: F) -> crate::io::Result<JoinHandle<T>> {
             __mark_multithreaded();
             let req_stack: usize = if self.stack_size == 0 {
                 8usize * 1024usize * 1024usize
@@ -623,7 +623,7 @@ pub mod thread {
                 thread,
             })
         }
-        pub fn spawn_scoped<F: FnOnce() -> T, T>(
+        pub fn spawn_scoped<F: FnOnce() -> T + Send, T: Send>(
             self,
             scope: &Scope,
             f: F,
@@ -700,7 +700,7 @@ pub mod thread {
         tasks: crate::sync::Mutex<crate::vec::Vec<*mut __ScopedTask>>,
     }
     impl Scope {
-        pub fn spawn<F: FnOnce() -> T, T>(&self, f: F) -> ScopedJoinHandle<T> {
+        pub fn spawn<F: FnOnce() -> T + Send, T: Send>(&self, f: F) -> ScopedJoinHandle<T> {
             Builder::new().spawn_scoped(self, f).unwrap()
         }
     }

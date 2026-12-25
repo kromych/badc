@@ -1021,6 +1021,7 @@ fn std_macro(path: &[String], name: &str, kind: MacroKind) -> Option<MacroRef> {
 
 #[cfg(test)]
 mod tests {
+    use crate::rust::lexer::lex_text;
     use alloc::rc::Rc;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -1031,7 +1032,9 @@ mod tests {
     use crate::rust::span::Span;
 
     fn def(name: &str) -> Rc<MacroDef> {
-        Rc::new(parse_macro_rules_body(String::from(name), &[], Span::DUMMY).unwrap())
+        let rules = lex_text("() => {}").unwrap();
+        let rules = &rules[..rules.len() - 1];
+        Rc::new(parse_macro_rules_body(String::from(name), rules, Span::DUMMY).unwrap())
     }
 
     fn segs(path: &str) -> Vec<String> {

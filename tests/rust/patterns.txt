@@ -12,3 +12,18 @@ fn f(k: &Kind<'_, Void>) -> u8 { match k { Kind::One(n) => **n } }
 fn main() { println!("{}", f(&Kind::One(&5))); }
 -- error
 2:40 non-exhaustive patterns: `&Kind::Two(_)` not covered
+== a variable that one alternative lacks
+fn main() { match (1, 2) { (a, 1) | (1, _) => {} _ => {} } }
+-- error
+1:37 variable `a` is not bound in all patterns
+== alternatives inside alternatives share their variables
+enum K { C(u64, u32), F { a: u8, b: u32 }, U } struct I { o: u32, k: K } struct T { x: u64, o: u32, k: K } enum N<'h> { A(&'h I), T(&'h T), B(u8) }
+fn f(n: &N<'_>) -> Option<(u32, u32)> { match n { N::A(I { o, k: K::C(_, b) | K::F { b, .. } }) | N::T(T { o, k: K::C(_, b) | K::F { b, .. }, .. }) => Some((*o, *b)), _ => None } }
+fn g(x: (Option<(u8, u8)>, u8)) -> u8 { let ((Some((a, 1) | (1, a)), b) | (None, a @ b) | (_, a @ b)) = x; a * 10 + b }
+fn main() { for k in [K::C(1, 2), K::F { a: 1, b: 3 }, K::U] { print!("{:?} ", f(&N::A(&I { o: 5, k }))); } for k in [K::C(1, 2), K::F { a: 1, b: 3 }, K::U] { print!("{:?} ", f(&N::T(&T { x: 1, o: 7, k }))); } println!("{} {} {} {}", g((Some((7, 1)), 3)), g((Some((1, 8)), 3)), g((None, 4)), g((Some((2, 2)), 5))); }
+-- prints
+Some((5, 2)) Some((5, 3)) None Some((7, 2)) Some((7, 3)) None 73 83 44 55
+== a variable that only a later alternative has
+fn main() { match (1, 2) { (1, _) | (a, 1) => {} _ => {} } }
+-- error
+1:28 variable `a` is not bound in all patterns

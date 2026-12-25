@@ -21,6 +21,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("core/fmt_new.rs", include_str!("fmt_new.rs")),
     ("core/panicking.rs", include_str!("panicking.rs")),
     ("core/mem_cmp.rs", include_str!("mem_cmp.rs")),
+    ("core/ptr_new.rs", include_str!("ptr_new.rs")),
     ("core/sync.rs", include_str!("sync.rs")),
     ("core/traits.rs", include_str!("traits.rs")),
     ("core/iter.rs", include_str!("iter.rs")),
@@ -38,6 +39,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("core/arch_x86.rs", include_str!("arch_x86.rs")),
     ("core/hashing.rs", include_str!("hashing.rs")),
     ("core/misc.rs", include_str!("misc.rs")),
+    ("core/task_new.rs", include_str!("task_new.rs")),
     ("core/arch_aarch64.rs", include_str!("arch_aarch64.rs")),
     ("core/str_prelude.rs", include_str!("str_prelude.rs")),
 ];

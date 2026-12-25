@@ -26,7 +26,7 @@
     ),
 ))]
 
-use super::fixture_tables::{BADC_FIXTURES, jit_refused};
+use super::fixture_tables::BADC_FIXTURES;
 
 use crate::{Compiler, NativeOptions, jit_run, jit_run_with_options};
 
@@ -39,30 +39,8 @@ const PARITY: &[(&str, i32)] = super::fixture_tables::JIT_FIXTURES;
 const HOST_GAPS: &[(&str, &str)] = &[
     ("winmain_command_line.c", WINMAIN),
     ("wwinmain_command_line.c", WINMAIN),
-    ("constructor_table_entry_names_its_slot.c", TLS),
-    ("block_scope_object_alignment.c", TLS),
-    ("block_scope_thread_local.c", TLS),
-    ("deferred_jit_thread_local.c", TLS),
     ("scanf_reads_the_standard_input.c", STDIN),
     ("inline_asm_section_symbol_minus_label.c", ASM_DATA),
-    ("msvc_decl_decorators.c", TLS),
-    ("thread_local_address_init.c", TLS),
-    ("thread_local_aggregate_initializers.c", TLS),
-    ("thread_local_basic.c", TLS),
-    ("thread_local_block_static_shadow.c", TLS),
-    ("thread_local_fn_pointer_defined_later.c", TLS),
-    ("thread_local_gnu.c", TLS),
-    ("thread_local_image_alignment.c", TLS),
-    ("thread_local_initializer.c", TLS),
-    ("thread_local_library_function_slot.c", TLS),
-    ("thread_local_object_alignment.c", TLS),
-    ("thread_local_reads_a_code_slot.c", TLS),
-    ("thread_local_slot_escapes_a_function.c", TLS),
-    ("thread_local_tentative_array.c", TLS),
-    ("thread_local_tentative_completed_later.c", TLS),
-    ("thread_local_zero_images.c", TLS),
-    ("tls_callbacks_run.c", TLS),
-    ("weak_thread_local_definition_by_symbol.c", TLS),
     ("seh_except_constant_filter.c", SEH),
     ("seh_except_filter.c", SEH),
     ("seh_finally.c", SEH),
@@ -78,8 +56,6 @@ const HOST_GAPS: &[(&str, &str)] = &[
 ];
 #[cfg(windows)]
 const WINMAIN: &str = "the run calls its entry as `main(argc, argv)`";
-#[cfg(windows)]
-const TLS: &str = "the JIT runs no thread-local storage";
 #[cfg(windows)]
 const ASM_DATA: &str = "the JIT does not resolve an asm section's relocation against data";
 #[cfg(windows)]
@@ -2510,39 +2486,6 @@ fn jit_fixture(name: &str) -> i32 {
 #[test]
 fn zero_filled_static_storage_runs() {
     assert_eq!(jit_exit(super::zero_filled_storage_source(), &[]), 0);
-}
-
-/// A construct the JIT declines must fail to load with a diagnostic
-/// naming it, on every JIT host. Left undriven, the combination
-/// regressed to a fault in the generated code instead: nothing in the
-/// suite ran a thread-local through the JIT.
-#[test]
-fn refused_fixtures_are_refused() {
-    let refused: Vec<(&str, &str)> = (jit_refused().into_iter())
-        .map(|name| (name, "thread-local storage"))
-        .collect();
-    let failures = super::parity_failures(&refused, |name, needle| {
-        let src = super::with_prelude(&super::load_fixture(name));
-        let program = match Compiler::new(src).compile() {
-            Ok(p) => p,
-            Err(e) => return Some(format!("{name}: compile failed: {e}")),
-        };
-        match jit_run(&program, &[name.to_string()]) {
-            Ok(exit) => Some(format!("{name}: expected a refusal, ran and exited {exit}")),
-            Err(e) => {
-                let msg = format!("{e}");
-                (!msg.contains(needle))
-                    .then(|| format!("{name}: refusal does not name `{needle}`: {msg}"))
-            }
-        }
-    });
-    assert!(
-        failures.is_empty(),
-        "{} of {} refused JIT fixtures did not refuse as expected:\n  {}",
-        failures.len(),
-        refused.len(),
-        failures.join("\n  ")
-    );
 }
 
 /// The C runtime's `.CRT$X*` tables run under the JIT as in an image: the

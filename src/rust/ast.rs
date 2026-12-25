@@ -260,8 +260,8 @@ impl PathArgs {
 pub struct Crate {
     pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
-    /// The names with which paths in its files and in the output of its macros begin. Those of
-    /// other crates are among them, and so are those of modules and types.
+    /// The names with which its paths begin, also those that macros make. Those of other crates
+    /// are among them, and so are those of modules and types.
     pub path_roots: BTreeSet<String>,
 }
 

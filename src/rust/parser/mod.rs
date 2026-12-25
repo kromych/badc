@@ -144,6 +144,26 @@ impl<'a> ParseEnv<'a> {
         self.streams.get()
     }
 
+    /// Notes the first name of a path.
+    fn note_root(&self, name: &str) {
+        let mut roots = self.path_roots.borrow_mut();
+        if !roots.contains(name) {
+            roots.insert(name.into());
+        }
+    }
+
+    /// Notes the first names of the paths that `tree` imports.
+    fn note_imports(&self, tree: &UseTree) {
+        match tree {
+            UseTree::Path { prefix, rest } if prefix.is_empty() => self.note_imports(rest),
+            UseTree::Path { prefix: name, .. } | UseTree::Name { name, .. } => {
+                self.note_root(name);
+            }
+            UseTree::Group(list) => list.iter().for_each(|t| self.note_imports(t)),
+            UseTree::Glob => {}
+        }
+    }
+
     /// See `Crate::path_roots`.
     pub fn path_roots(&self) -> BTreeSet<String> {
         self.path_roots.borrow().clone()
@@ -458,6 +478,10 @@ impl<'a> Parser<'a> {
             let (seg, sp) = self.expect_path_seg()?;
             segs.push(seg);
             end = sp;
+        }
+        if let [root, _, ..] = &segs[..] {
+            self.env
+                .note_root(if root.is_empty() { &segs[1] } else { root });
         }
         Ok((segs, start.merge(end)))
     }

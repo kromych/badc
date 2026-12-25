@@ -1127,6 +1127,9 @@ mod jit_impl {
             reserve_image(&mut program.data, image_len)?;
             program.data.resize(image_len, 0);
             program.zero_fill_len = 0;
+            let mut funcs = core::mem::take(&mut program.user_ssa_funcs);
+            super::super::jit_tls::route(&mut program, &mut funcs);
+            program.user_ssa_funcs = funcs;
             (program, None, Vec::new())
         } else {
             let imports = ResolvedImports::resolve(&program)?;
@@ -1144,7 +1147,7 @@ mod jit_impl {
                 .map(|((start, end), _)| (end - start).max(0) as u64);
             within_reach(live.fold(0u64, u64::saturating_add))?;
             let identity = shadow::DataMap::identity(&program);
-            let (packed, _, _) = shadow::apply_data_liveness(
+            let (mut packed, _, _) = shadow::apply_data_liveness(
                 program,
                 &found.sets,
                 &found.sets.func_pcs,
@@ -1153,6 +1156,7 @@ mod jit_impl {
                 page_size() as i64,
                 Some((&mut found.ssa.funcs, &identity)),
             );
+            super::super::jit_tls::route(&mut packed, &mut found.ssa.funcs);
             (packed, Some(found.ssa), probe.diagnostics)
         };
         let mut build = lower_for_jit(&program, target, options, prebuilt)?;

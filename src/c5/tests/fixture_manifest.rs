@@ -26,9 +26,6 @@ const MACHO_WEAK: &str = "a Mach-O link refuses a weak reference no input define
 const SIZE_T_LONG: &str = "it takes `size_t` as `unsigned long`, which LLP64 makes 32 bits";
 const LONG_64: &str = "it takes `long` as 64 bits, which LLP64 makes 32";
 const REJECTED: &str = "a C17 constraint rejects it; the VLA tests lock in the diagnostic";
-/// The JIT refuses such a program with a diagnostic naming thread-local
-/// storage; `jit::refused_fixtures_are_refused` drives each row.
-pub(crate) const JIT_TLS: &str = "the JIT runs no thread-local storage";
 /// The CLI sweep builds these at -O, where the call they make from a
 /// statically dead branch is deleted before the link.
 pub(crate) const NEEDS_O: &str = "it links only once -O deletes a call in a dead branch";
@@ -238,8 +235,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("code_slot_read_by_a_later_initializer.c", 0),
     row("function_address_arithmetic_counts_bytes.c", 0),
     row("function_address_offset_outside_the_text.c", 0),
-    row("thread_local_reads_a_code_slot.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_slot_escapes_a_function.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_reads_a_code_slot.c", 0),
+    row("thread_local_slot_escapes_a_function.c", 0),
     row("function_slot_names_a_file_scope_asm_function.c", 0),
     row("weak_definition_references_by_symbol.c", 0),
     row("const_through_a_pointer_typedef.c", 0),
@@ -256,7 +253,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
         0,
     ),
     row("pragma_weak_binds_names_and_aliases.c", 0),
-    row("weak_thread_local_definition_by_symbol.c", 0).skip(JIT, JIT_TLS),
+    row("weak_thread_local_definition_by_symbol.c", 0),
     row("library_function_address_is_one_pointer.c", 0),
     row("attribute_section_placement.c", 0),
     row("named_code_section_bounds.c", 0),
@@ -842,7 +839,6 @@ pub(crate) const FIXTURES: &[Fixture] = &[
         .skip(X64 | CLI_X64, A64_ASM)
         .skip(PE_ARM64, "a COFF object has no relocation for its `:got:` operands; clang refuses them too"),
     row("inline_asm_a64_tls_operators.c", 42)
-        .skip(JIT, JIT_TLS)
         .skip(ELF, "a single-file image applies no relocation operator; the link does"),
     row("inline_asm_a64_ccmp.c", 42),
     row("inline_asm_a64_bitfield.c", 42),
@@ -1524,10 +1520,10 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // _tls_index plumbing as the x64 PE; the lowering pulls
     // tls_array out of `[x18 + 0x58]` (TEB->ThreadLocalStoragePointer)
     // instead of gs:[0x58].
-    row("thread_local_basic.c", 0).skip(JIT, JIT_TLS),
-    row("msvc_decl_decorators.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_basic.c", 0),
+    row("msvc_decl_decorators.c", 0),
     row("msvc_pragma_operator.c", 0),
-    row("thread_local_gnu.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_gnu.c", 0),
     row("wmem_functions.c", 0),
     row("posix_module_headers.c", 0),
     row("library_name_defined_by_program.c", 0),
@@ -1536,10 +1532,10 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("for_init_multiple_declarators.c", 0),
     row("compound_literal_member_operand.c", 0),
     row("signal_nsig.c", 0),
-    row("thread_local_initializer.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_address_init.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_fn_pointer_defined_later.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_library_function_slot.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_initializer.c", 0),
+    row("thread_local_address_init.c", 0),
+    row("thread_local_fn_pointer_defined_later.c", 0),
+    row("thread_local_library_function_slot.c", 0),
     // On Native:
     // Per-thread isolation -- spawns a pthread, has the child
     // mutate a TLS variable, joins, and verifies the main
@@ -1553,27 +1549,25 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // On ElfX64:
     // Per-thread isolation via pthread_create.
     row("thread_local_per_thread.c", 0)
-        .skip(JIT, JIT_TLS)
         .skip(
             WINDOWS,
             "it resolves `pthread_create` with `dlsym`, and no Windows DLL exports it",
         ),
     row("thread_local_address_per_thread.c", 0)
-        .skip(JIT, JIT_TLS)
         .skip(
             WINDOWS,
             "it resolves `pthread_create` with `dlsym`, and no Windows DLL exports it",
         ),
-    row("thread_local_object_alignment.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_image_alignment.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_tentative_array.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_tentative_completed_later.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_block_static_shadow.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_zero_images.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_object_alignment.c", 0),
+    row("thread_local_image_alignment.c", 0),
+    row("thread_local_tentative_array.c", 0),
+    row("thread_local_tentative_completed_later.c", 0),
+    row("thread_local_block_static_shadow.c", 0),
+    row("thread_local_zero_images.c", 0),
     // Every thread-local read folds at compile time; nothing reaches a
     // thread-local block at run time.
     row("thread_local_const_fold.c", 0),
-    row("thread_local_aggregate_initializers.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_aggregate_initializers.c", 0),
     // On Native:
     // Struct-value locals + `.` field access on macOS arm64.
     // On Elf:
@@ -2249,8 +2243,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("bitop_common_type.c", 0),
     row("block_extern_shadows_file_scope_name.c", 0),
     row("block_scope_fn_typedef_extern_decay.c", 0),
-    row("block_scope_object_alignment.c", 0).skip(JIT, JIT_TLS),
-    row("block_scope_thread_local.c", 0).skip(JIT, JIT_TLS),
+    row("block_scope_object_alignment.c", 0),
+    row("block_scope_thread_local.c", 0),
     row("bool_bitfield_zero_extends.c", 0),
     row("brace_elided_struct_array_init.c", 0),
     row("brace_elided_toplevel_struct_array.c", 0),
@@ -2309,7 +2303,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("decl_specifier_order_const_after_type.c", 0),
     row("deferred_array_designator.c", 0),
     row("deferred_array_typedef.c", 0),
-    row("deferred_jit_thread_local.c", 0).skip(JIT, JIT_TLS),
+    row("deferred_jit_thread_local.c", 0),
     row("deferred_libc_vfprintf_va_list.c", 0),
     row("deferred_struct_array_row_designator.c", 0),
     row("deferred_struct_array_string_field.c", 0),

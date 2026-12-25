@@ -251,15 +251,37 @@ impl Lowerer<'_> {
         let (ty, id, def) = self.nested(e)?;
         let captures = self.captures(&def, span)?;
         let f = self.sema.closure_fn(ty)?;
-        let args = Rc::clone(&self.args);
-        let (tys, ret) = self.sema.closure_types(id, &args)?;
         let sig = &mut self.sema.fn_sigs[f.0 as usize];
         Rc::make_mut(&mut sig.head).inline = inline_of(attrs);
         let first = sig.params[0];
         if has_attr(attrs, "rustc_inherit_overflow_checks") {
             self.sema.inherit_overflow_fns.insert(f);
         }
+        if let Some(value) = &self.waiting {
+            let closures = &mut self.sema.constants.closures;
+            closures.insert(f, Rc::clone(value));
+        } else {
+            let env = (first, env_ty, &captures[..]);
+            let hf = self.closure_body(f, (id, &def), env, params, body, span)?;
+            self.sema.completed_hir_fns.push(hf);
+        }
+        let fields = captures.into_iter().enumerate().collect();
+        Ok(hir(HirExprKind::StructInit { fields }, env_ty, span))
+    }
 
+    /// The function `f` of a closure that takes its captures as `first`, which is the type
+    /// `env_ty` or a reference to it.
+    fn closure_body(
+        &mut self,
+        f: FnId,
+        (id, def): (u32, &ClosureDef),
+        (first, env_ty, captures): (TypeId, TypeId, &[HirExpr]),
+        params: &[ClosureParam],
+        body: &Expr,
+        span: Span,
+    ) -> Res<HirFn> {
+        let args = Rc::clone(&self.args);
+        let (tys, ret) = self.sema.closure_types(id, &args)?;
         self.frames.push(Frame::new(ret));
         let env = self
             .frame()
@@ -273,7 +295,7 @@ impl Lowerer<'_> {
         for i in 0..captures.len() {
             fields.push(self.hir_step(place.clone(), Step::Field(i as u32))?);
         }
-        self.capture_into(&def, fields)?;
+        self.capture_into(def, fields)?;
         let pats: Vec<Option<&Pat>> = params.iter().map(|p| Some(&p.pat)).collect();
         let (own, stmts) = self.params(&pats, &tys, span)?;
         let tail = self.expr_to(body, ret)?;
@@ -285,11 +307,7 @@ impl Lowerer<'_> {
         };
         let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
         let ids = core::iter::once(env).chain(own).collect();
-        let hf = self.sema.hir_fn(f, ids, locals.0, body, span);
-        self.sema.completed_hir_fns.push(hf);
-
-        let fields = captures.into_iter().enumerate().collect();
-        Ok(hir(HirExprKind::StructInit { fields }, env_ty, span))
+        Ok(self.sema.hir_fn(f, ids, locals.0, body, span))
     }
 
     pub(super) fn coroutine(&mut self, e: &Expr, a: &AsyncExpr, state: TypeId) -> Res<HirExpr> {

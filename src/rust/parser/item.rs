@@ -497,6 +497,7 @@ impl<'a> Parser<'a> {
         }
         if self.at_kw(Kw::Extern) && self.peek(1).kind == TokenKind::Kw(Kw::Crate) {
             let (decl, end) = self.parse_extern_crate()?;
+            self.env.note_root(&decl.name);
             return Ok((ItemKind::ExternCrate(Box::new(decl)), start.merge(end)));
         }
         if self.at_kw(Kw::Use) {
@@ -667,6 +668,7 @@ impl<'a> Parser<'a> {
                         });
                     } else if let TypeExprKind::Ref { mutable, inner } = &raw_ty.kind
                         && is_self_path(inner)
+                        && !(is_mut && crate::rust::next())
                     {
                         params.push(FnParam::SelfParam {
                             is_ref: true,
@@ -811,7 +813,8 @@ impl<'a> Parser<'a> {
                 let async_expr = Expr {
                     kind: ExprKind::Async(Box::new(AsyncExpr {
                         is_move: true,
-                        ret: Some(Box::new(out_te.clone())),
+                        // The result of the function tells it to the new checker.
+                        ret: (!crate::rust::next()).then(|| Box::new(out_te.clone())),
                         body: blk,
                         capture_all_locals: true,
                     })),
@@ -1451,6 +1454,7 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
         let leading_abs = self.eat(&TokenKind::ColonColon);
         let tree = self.parse_use_tree_inner()?;
+        self.env.note_imports(&tree);
         if leading_abs {
             Ok(UseTree::Path {
                 prefix: String::new(),

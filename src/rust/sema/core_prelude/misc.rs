@@ -243,6 +243,7 @@ macro_rules! ready {
     };
 }
 
+#[cfg(not(badc_next))]
 pub mod task {
     pub use crate::ready;
 
@@ -459,13 +460,13 @@ pub mod task {
         &__ArcWakerVTable::<W>::VTABLE
     }
 
-    impl<W: Wake> crate::convert::From<crate::sync::Arc<W>> for Waker {
+    impl<W: Wake + Send + Sync + 'static> crate::convert::From<crate::sync::Arc<W>> for Waker {
         fn from(waker: crate::sync::Arc<W>) -> Waker {
             let ptr = crate::sync::Arc::into_raw(waker) as *const ();
             unsafe { Waker::from_raw(RawWaker::new(ptr, __arc_waker_vtable::<W>())) }
         }
     }
-    impl<W: Wake> crate::convert::From<crate::sync::Arc<W>> for RawWaker {
+    impl<W: Wake + Send + Sync + 'static> crate::convert::From<crate::sync::Arc<W>> for RawWaker {
         fn from(waker: crate::sync::Arc<W>) -> RawWaker {
             let ptr = crate::sync::Arc::into_raw(waker) as *const ();
             RawWaker::new(ptr, __arc_waker_vtable::<W>())
@@ -487,7 +488,7 @@ pub mod future {
         type Output = F::Output;
         #[inline]
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            unsafe { Pin::new_unchecked(*self.pointer) }.poll(cx)
+            unsafe { Pin::new_unchecked(&mut **self.pointer) }.poll(cx)
         }
     }
 
@@ -560,7 +561,7 @@ pub mod future {
     impl<T, F: FnMut(&mut Context<'_>) -> Poll<T>> Future for PollFn<F> {
         type Output = T;
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
-            (self.as_mut().get_mut().f)(cx)
+            unsafe { (self.as_mut().get_unchecked_mut().f)(cx) }
         }
     }
 
@@ -574,11 +575,13 @@ pub mod future {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub struct LazyFuture<F, T> {
         pub func: crate::option::Option<F>,
         pub __m: crate::marker::PhantomData<T>,
     }
 
+    #[cfg(not(badc_next))]
     pub fn __lazy<T, F: FnOnce() -> T>(f: F) -> LazyFuture<F, T> {
         LazyFuture {
             func: crate::option::Option::Some(f),
@@ -586,6 +589,7 @@ pub mod future {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl<T, F: FnOnce() -> T> Future for LazyFuture<F, T> {
         type Output = T;
         fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<T> {
@@ -596,11 +600,14 @@ pub mod future {
         }
     }
 
+    #[cfg(not(badc_next))]
     fn __noop_clone(p: *const ()) -> crate::task::RawWaker {
         crate::task::RawWaker::new(p, &__NOOP_VTABLE)
     }
+    #[cfg(not(badc_next))]
     fn __noop_wake(_p: *const ()) {}
 
+    #[cfg(not(badc_next))]
     static __NOOP_VTABLE: crate::task::RawWakerVTable = crate::task::RawWakerVTable {
         clone: __noop_clone,
         wake: __noop_wake,
@@ -608,6 +615,7 @@ pub mod future {
         drop: __noop_wake,
     };
 
+    #[cfg(not(badc_next))]
     pub fn __await<F: IntoFuture>(fut: F) -> F::Output {
         let mut f = fut.into_future();
         let waker = unsafe {

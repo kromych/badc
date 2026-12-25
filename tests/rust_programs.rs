@@ -1,13 +1,14 @@
 //! Rust programs with the output or the error that they have to give, by topics in `tests/rust`.
 //!
 //! A case is `== name`, the program, and `-- prints` with the output, or `-- error` with the
-//! line, the column, and the start of the message of the first error. Other crates can come
-//! before the program: `-- crate name` and the text of each, and then `-- program`. With
+//! line, the column, and the start of the message of the first error, or `*` for any place.
+//! Other crates can come before the program: `-- crate name` and the text of each, and then `-- program`. With
 //! `BADC_RUST_REFERENCE=<rustc>` the reference compiler is checked instead of badc.
 
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -147,8 +148,30 @@ fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// Limits how many cases of all topics run at a time.
+struct Turn;
+
+static BUSY: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+impl Turn {
+    fn take() -> Self {
+        let limit = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2));
+        let busy = BUSY.0.lock().unwrap();
+        *BUSY.1.wait_while(busy, |busy| *busy >= limit).unwrap() += 1;
+        Self
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *BUSY.0.lock().unwrap() -= 1;
+        BUSY.1.notify_one();
+    }
+}
+
 /// What is wrong with the case, if anything is.
 fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
+    let _turn = Turn::take();
     let dir = dir.join(format!("case{number}"));
     std::fs::create_dir(&dir).unwrap();
     let source = dir.join("program.rs");
@@ -161,7 +184,12 @@ fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
         match &case.expected {
             Expected::Error(want) => {
                 let found = first_error(&messages, &source);
-                if !found.as_ref().is_some_and(|f| f.starts_with(want)) {
+                let is_it = |found: &String| match (want.strip_prefix("* "), found.split_once(' '))
+                {
+                    (Some(want), Some((_, message))) => message.starts_with(want),
+                    _ => found.starts_with(want),
+                };
+                if !found.as_ref().is_some_and(is_it) {
                     let found = found.unwrap_or(messages);
                     return Err(format!("expected the error\n  {want}\nfound\n  {found}"));
                 }
@@ -222,4 +250,4 @@ macro_rules! topics {
     )*};
 }
 
-topics!(auto_traits bounds constants crates declarations expressions inference macros names opaque_types patterns trait_objects);
+topics!(auto_traits bounds constants crates declarations expressions inference macros moves names opaque_types patterns trait_objects);

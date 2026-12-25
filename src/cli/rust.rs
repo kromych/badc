@@ -92,7 +92,9 @@ pub(crate) fn run_rust(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 }
 
 pub(crate) fn rust_debug_assertions_enabled(cli: &Cli) -> bool {
-    !cli.front.optimize && std::env::var_os("BADC_PM_NO_DEBUG_ASSERTIONS").is_none()
+    cli.front
+        .rust_debug_assertions
+        .unwrap_or(!cli.front.optimize)
 }
 
 /// The bundled library: each file is read from `<badc-home>/lib/rust` if it is there, as the

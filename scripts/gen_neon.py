@@ -777,20 +777,13 @@ def compile_and_run(command, program, output):
     return (f"exit code {done.returncode}" if done.returncode else None), results
 
 
-# TODO: badc's assembler lacks the forms of `fmlal` with `2h` and with an element.
-UNSUPPORTED = re.compile(r"vfml[as]lq?_")
-
-
 def check(library, badc, flags):
     """Compares the calls of all functions with those of the reference."""
     rustc = ["rustc", TOOLCHAIN, "--edition", "2024", "-O", "-A", "warnings"]
     differ, count = [], 0
     with tempfile.TemporaryDirectory() as directory:
         work = pathlib.Path(directory)
-        tested = [
-            f for f in functions(work, library) if not (badc and UNSUPPORTED.match(f.name))
-        ]
-        wrappers = list(enumerate((f, v) for f in tested for v in f.values()))
+        wrappers = list(enumerate((f, v) for f in functions(work, library) for v in f.values()))
 
         def part(k):
             program = work / f"part{k}.rs"

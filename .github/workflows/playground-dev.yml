@@ -15,6 +15,8 @@ on:
       - build.rs
       - Cargo.toml
       - Cargo.lock
+      - rust-toolchain.toml
+      - .github/actions/rust/**
       - .github/workflows/playground-dev.yml
       - .github/actions/aynid/**
 
@@ -33,9 +35,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          targets: wasm32-unknown-unknown
+          target: wasm32-unknown-unknown
       - name: build the playground's module
         run: |
           sudo apt-get install -y --no-install-recommends binaryen

@@ -55,9 +55,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          targets: ${{ matrix.target }}
+          target: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:

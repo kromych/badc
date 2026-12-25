@@ -80,9 +80,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
@@ -171,7 +169,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           key: build-${{ matrix.os }}
@@ -214,7 +212,7 @@ jobs:
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: actions/setup-python@v5
         # Pin Python so `python` resolves consistently on every
         # runner (Linux + macOS use `python3` by default; Windows
@@ -1020,7 +1018,7 @@ jobs:
       BADC_POOL_THREADS: 4
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
@@ -1054,10 +1052,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
+          target: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           key: features
@@ -1121,9 +1118,7 @@ jobs:
       FRONTENDS: full modula2 hare c3 zig fortran
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - uses: ./.github/actions/rust
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
@@ -1312,7 +1307,7 @@ jobs:
       - name: build tcc for the host
         if: runner.os == 'Linux'
         run: bash tests/perf/build_tcc.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         if: runner.os == 'Linux'
       - name: build ccc for the host
         # Claude's C Compiler, from its vendor-deps asset; the cargo build

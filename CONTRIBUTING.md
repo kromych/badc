@@ -59,8 +59,10 @@ was run to verify it. This page lists what that takes.
 
 ## Checks before opening a pull request
 
-Use the current stable Rust (`rustup update stable`). CI uses `stable`, and a
-newer clippy has failed changes that passed with an older one.
+Run these commands from the checkout. Rustup reads the compiler version and
+components from [rust-toolchain.toml](rust-toolchain.toml), which CI and
+release builds also use. Remove any local override that selects another
+compiler. To upgrade, change the pin and validate the new version on each host.
 
 ```sh
 cargo fmt --all -- --check

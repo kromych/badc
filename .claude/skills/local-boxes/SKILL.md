@@ -34,9 +34,8 @@ refs that are not checked out needs no `receive.denyCurrentBranch` change.
 ## A Linux box
 
 - A clone of the repo at `~/src/compilers/badc` (the remote's PATH).
-- git, python3, util-linux `flock`, the Rust toolchain CI uses (`rustup`; CI takes
-  `stable` through `dtolnay/rust-toolchain`, so update every machine when CI's
-  runners move: a newer clippy on CI has failed a push the boxes had passed).
+- git, python3, util-linux `flock`, and rustup with the version and components
+  from the checkout's `rust-toolchain.toml`.
 - A host C compiler (gcc and clang) for the interoperability tests. Note whether it
   defaults to PIE: objects from one that does not need `-fPIE` in PIE links.
 - `llvm-objdump` for the snapshot-drift step; the step fails without it.
@@ -99,5 +98,7 @@ then run the gate on that lane alone (pre-push-validation `scripts/gate.sh --box
 with only its argument, or `validate_local_boxes.py` directly). For a Windows box run
 the git command through `cmd /c` with the `R:` path.
 
-Updating Rust everywhere: `rustup update stable` on each box (Windows under
-`cmd /c`), then compare `rustc --version` with CI's job log.
+After changing the pin, run `rustup toolchain install --no-self-update`
+from the updated checkout on each box (Windows under `cmd /c`), then
+compare `rustc --version` with the pin. Reinstall any cross targets used
+by that host for the new toolchain.

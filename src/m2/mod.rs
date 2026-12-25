@@ -45,7 +45,10 @@ pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
     parse_with_options,
 };
-pub use sema::{analyze_modules, analyze_modules_for_target, analyze_modules_opt, analyze_unit};
+pub use sema::{
+    analyze_modules, analyze_modules_for_target, analyze_modules_opt, analyze_modules_with_options,
+    analyze_unit,
+};
 pub use span::{LineCol, LineMap, Span};
 pub use stdlib::{
     STDLIB_MODULE_NAMES, STDLIB_UNIT, is_stdlib_module, resolve_stdlib_modules,
@@ -61,6 +64,9 @@ pub struct CompileOptions {
     pub target: Target,
     pub parse: ParseOptions,
     pub use_stdlib: bool,
+    /// Resolve opaque types through their implementations, as with gm2's
+    /// `-fextended-opaque`. Disabled in all dialects by default.
+    pub extended_opaque: bool,
     pub runtime_checks: bool,
     /// The image has the C library, through which a failed run-time check
     /// reports before the program exits. A driver, an EFI or a freestanding
@@ -77,6 +83,7 @@ impl Default for CompileOptions {
             target: Target::host(),
             parse: ParseOptions::iso().with_target(Target::host()),
             use_stdlib: true,
+            extended_opaque: false,
             runtime_checks: true,
             hosted: true,
             source_names: Vec::new(),
@@ -90,6 +97,7 @@ impl CompileOptions {
             target,
             parse: ParseOptions::iso().with_target(target),
             use_stdlib: true,
+            extended_opaque: false,
             runtime_checks: true,
             hosted: !matches!(target, Target::Wasm32 | Target::Wasm64),
             source_names: Vec::new(),
@@ -109,6 +117,11 @@ impl CompileOptions {
 
     pub const fn with_stdlib(mut self, enabled: bool) -> Self {
         self.use_stdlib = enabled;
+        self
+    }
+
+    pub const fn with_extended_opaque(mut self, enabled: bool) -> Self {
+        self.extended_opaque = enabled;
         self
     }
 
@@ -185,7 +198,7 @@ pub fn compile_parsed_modules(
     for u in impl_units {
         impl_refs.push(u);
     }
-    let typed = analyze_modules_for_target(&def_refs, &impl_refs, main_unit, options.target)?;
+    let typed = analyze_modules_with_options(&def_refs, &impl_refs, &[], main_unit, &options)?;
     let units: Vec<&CompilationUnit> = (def_refs.iter().chain(&impl_refs).copied())
         .chain(main_unit)
         .collect();

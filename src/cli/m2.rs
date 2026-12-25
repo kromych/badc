@@ -3,9 +3,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use badc::m2::{
-    CompilationUnit, LineMap, ParseError, ParseOptions, STDLIB_UNIT, TypedProgram, UnitKind,
-    analyze_modules_for_target, is_stdlib_module, lower_to_program_named, parse_with_options,
-    resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
+    CompilationUnit, CompileOptions, DeclKind, LineMap, ParseError, ParseOptions, STDLIB_UNIT,
+    TypedProgram, UnitKind, analyze_modules_with_options, is_stdlib_module, lower_to_program_named,
+    parse_with_options, resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
 };
 use badc::{
     Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options, parse_native_elf,
@@ -388,6 +388,7 @@ fn read_or_exit(path: &Path) -> Vec<u8> {
 struct Loaded {
     defs: Vec<LoadedUnit>,
     impls: Vec<LoadedUnit>,
+    imported_types: Vec<LoadedUnit>,
     main: Option<LoadedUnit>,
 }
 
@@ -400,6 +401,7 @@ fn load_units(
     let mut loaded = Loaded {
         defs: Vec::new(),
         impls: Vec::new(),
+        imported_types: Vec::new(),
         main: None,
     };
     let mut mains: Vec<LoadedUnit> = Vec::new();
@@ -483,7 +485,17 @@ fn load_imported(
         if !loaded_impls.contains(&mod_name)
             && let Some(imp_path) = find_module_file(dirs, &mod_name, false)
         {
-            if cli.compile_only {
+            // Even a separately compiled client needs the implementation
+            // of an extended opaque type to know its size and calling ABI.
+            if cli.compile_only
+                && !(cli.front.m2_extended_opaque
+                    && loaded.defs.iter().any(|d| {
+                        matches!(&d.unit.kind, UnitKind::Definition(dm)
+                        if dm.name.name == mod_name && dm.decls.iter().any(|&id| {
+                            matches!(&d.unit.decl(id).kind, DeclKind::Type(td) if td.ty.is_none())
+                        }))
+                    }))
+            {
                 continue;
             }
             let path_str = imp_path.to_string_lossy().into_owned();
@@ -491,7 +503,11 @@ fn load_imported(
             if matches!(unit.unit.kind, UnitKind::Implementation(_)) {
                 collect_unit_imports(&unit.unit, &mut queue);
                 loaded_impls.insert(mod_name.clone());
-                loaded.impls.push(unit);
+                if cli.compile_only {
+                    loaded.imported_types.push(unit);
+                } else {
+                    loaded.impls.push(unit);
+                }
             }
         }
     }
@@ -500,7 +516,12 @@ fn load_imported(
 /// Analyze the loaded units with the library modules they import.
 fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgram {
     let raw_defs: Vec<CompilationUnit> = loaded.defs.iter().map(|u| u.unit.clone()).collect();
-    let raw_impls: Vec<CompilationUnit> = loaded.impls.iter().map(|u| u.unit.clone()).collect();
+    let raw_impls: Vec<CompilationUnit> = loaded
+        .impls
+        .iter()
+        .chain(&loaded.imported_types)
+        .map(|u| u.unit.clone())
+        .collect();
     let main_unit = loaded.main.as_ref().map(|m| &m.unit);
     let (std_defs, std_impls) = if cli.front.m2_no_stdlib {
         (Vec::new(), Vec::new())
@@ -519,9 +540,14 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
     let impl_refs: Vec<&CompilationUnit> = (std_impls.iter())
         .chain(loaded.impls.iter().map(|u| &u.unit))
         .collect();
-    let analyzed = analyze_modules_for_target(&def_refs, &impl_refs, main_unit, cli.target);
+    let options =
+        CompileOptions::for_target(cli.target).with_extended_opaque(cli.front.m2_extended_opaque);
+    let imported: Vec<_> = loaded.imported_types.iter().map(|u| &u.unit).collect();
+    let analyzed =
+        analyze_modules_with_options(&def_refs, &impl_refs, &imported, main_unit, &options);
     let units: Vec<&LoadedUnit> = (loaded.main.iter())
         .chain(loaded.impls.iter())
+        .chain(loaded.imported_types.iter())
         .chain(loaded.defs.iter())
         .collect();
     let diagnostics = analyzed.as_ref().map_or_else(|e| e, |t| &t.warnings);

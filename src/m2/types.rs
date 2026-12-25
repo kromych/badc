@@ -311,6 +311,8 @@ pub struct TypeTable {
     typed_calls: bool,
     /// The module whose opaque types resolve to their implementation; all do when `None`.
     pub opaque_view: Option<String>,
+    /// Use the implementation's type in importing modules too.
+    pub(crate) extended_opaque: bool,
     /// The alignment gm2's `<* bytealignment (n) *>` asks of each alias it made.
     align_requests: BTreeMap<M2TypeId, u64>,
 }
@@ -553,6 +555,7 @@ impl TypeTable {
             pim_addresses: false,
             typed_calls: false,
             opaque_view: None,
+            extended_opaque: false,
             align_requests: BTreeMap::new(),
         }
     }
@@ -635,7 +638,9 @@ impl TypeTable {
                 concrete: Some(inner),
                 module,
                 ..
-            } if self.opaque_view.as_ref().is_none_or(|m| m == module) => *inner,
+            } if self.extended_opaque || self.opaque_view.as_ref().is_none_or(|m| m == module) => {
+                *inner
+            }
             M2TypeKind::Alias(inner) => *inner,
             _ => id,
         }

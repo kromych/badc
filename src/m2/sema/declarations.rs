@@ -36,15 +36,27 @@ impl Sema {
                     let tid = if td.ty.is_none() && is_def {
                         let mod_name = self.prefix_stack.last().cloned().unwrap_or_default();
                         let pw = self.types.ptr_width;
-                        self.types.add(
+                        let (size, align) = if self.types.extended_opaque {
+                            *self
+                                .opaque_layouts
+                                .entry((mod_name.clone(), td.name.name.clone()))
+                                .or_insert((pw, pw))
+                        } else {
+                            (pw, pw)
+                        };
+                        let tid = self.types.add(
                             M2TypeKind::Opaque {
                                 module: mod_name,
                                 name: td.name.name.clone(),
                                 concrete: None,
                             },
-                            pw,
-                            pw,
-                        )
+                            size,
+                            align,
+                        );
+                        if self.types.extended_opaque {
+                            self.opaque_decls.push((tid, td.name.span));
+                        }
+                        tid
                     } else {
                         self.types.add(M2TypeKind::ForwardPlaceholder, 0, 1)
                     };
@@ -232,13 +244,15 @@ impl Sema {
                 .get(self.types.resolve_opaque(resolved))
                 .kind
                 .clone();
-            if !matches!(
-                implemented,
-                M2TypeKind::Pointer { .. }
-                    | M2TypeKind::Address
-                    | M2TypeKind::Opaque { .. }
-                    | M2TypeKind::Error
-            ) {
+            if !self.types.extended_opaque
+                && !matches!(
+                    implemented,
+                    M2TypeKind::Pointer { .. }
+                        | M2TypeKind::Address
+                        | M2TypeKind::Opaque { .. }
+                        | M2TypeKind::Error
+                )
+            {
                 self.error(
                     ErrorKind::Type,
                     td.name.span,

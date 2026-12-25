@@ -291,11 +291,96 @@ pub fn analyze_modules_for_target(
     main: Option<&CompilationUnit>,
     target: Target,
 ) -> Result<TypedProgram, Vec<ParseError>> {
+    analyze_modules_with_options(
+        defs,
+        impls,
+        &[],
+        main,
+        &super::CompileOptions::for_target(target),
+    )
+}
+
+/// Analyze already parsed units using the target and opaque-type policy in
+/// `options`. Each unit already carries its own dialect. For separate
+/// compilation `imported_types` supplies implementations that complete
+/// opaque types without defining their procedures or globals here.
+pub fn analyze_modules_with_options(
+    defs: &[&CompilationUnit],
+    impls: &[&CompilationUnit],
+    imported_types: &[&CompilationUnit],
+    main: Option<&CompilationUnit>,
+    options: &super::CompileOptions,
+) -> Result<TypedProgram, Vec<ParseError>> {
+    let target = options.target;
     let dialect = (main.into_iter().chain(impls.iter().copied()))
         .chain(defs.iter().copied())
         .find(|u| u.span.unit != STDLIB_UNIT)
         .map_or(Dialect::default(), |u| u.dialect);
-    let mut sema = Sema::new(target, dialect);
+    // A definition may use an opaque type by value in a record, array,
+    // or SIZE expression before we have seen its implementation. Recheck
+    // those declarations if a completion changed the assumed layout.
+    let mut layouts = BTreeMap::new();
+    let mut pass = 0;
+    let (mut sema, pending) = loop {
+        let mut sema = Sema::new(target, dialect);
+        sema.types.extended_opaque = options.extended_opaque;
+        sema.opaque_layouts = layouts;
+        let pending = prepare_modules(&mut sema, defs, impls, imported_types, main);
+        if !options.extended_opaque || !sema.opaque_layout_changed(pass) {
+            break (sema, pending);
+        }
+        layouts = sema.opaque_layouts;
+        pass += 1;
+    };
+    for (u, im, scope) in pending {
+        sema.check_implementation_body(u, im, scope);
+    }
+
+    let main_proc = match main {
+        Some(m) => match &m.kind {
+            UnitKind::Program(pm) => Some(sema.check_program_module(m, pm)),
+            _ => {
+                sema.error(
+                    ErrorKind::Semantic,
+                    m.span,
+                    "entry compilation unit must be a program MODULE",
+                );
+                None
+            }
+        },
+        None => None,
+    };
+
+    sema.propagate_static_links();
+    sema.types.opaque_view = None;
+
+    if sema.error_count == 0 {
+        Ok(TypedProgram {
+            types: sema.types,
+            globals: sema.globals,
+            procs: sema.procs,
+            init_procs: sema.init_procs,
+            defined_elsewhere: sema.defined_elsewhere,
+            finally_procs: sema.finally_procs,
+            main_proc,
+            uses_exceptions: sema.uses_exceptions,
+            uses_args: sema.uses_args,
+            uses_protection: sema.uses_protection,
+            uses_termination: sema.uses_termination,
+            warnings: sema.diagnostics,
+        })
+    } else {
+        Err(sema.diagnostics)
+    }
+}
+
+fn prepare_modules<'a>(
+    sema: &mut Sema,
+    defs: &[&CompilationUnit],
+    impls: &[&'a CompilationUnit],
+    imported_types: &[&'a CompilationUnit],
+    main: Option<&CompilationUnit>,
+) -> Vec<(&'a CompilationUnit, &'a ModuleUnit, ImplementationScope)> {
     sema.register_system_module();
     sema.register_runtime_module();
     for u in (main.into_iter().chain(impls.iter().copied())).chain(defs.iter().copied()) {
@@ -321,10 +406,12 @@ pub fn analyze_modules_for_target(
 
     let mut impl_list: Vec<(&CompilationUnit, &ModuleUnit)> = Vec::new();
     let mut impl_names: BTreeSet<&str> = BTreeSet::new();
-    for &u in impls {
+    for (index, &u) in impls.iter().chain(imported_types).enumerate() {
         match &u.kind {
             UnitKind::Implementation(im) => {
-                impl_names.insert(im.name.name.as_str());
+                if index < impls.len() {
+                    impl_names.insert(im.name.name.as_str());
+                }
                 impl_list.push((u, im));
             }
             _ => sema.error(
@@ -372,51 +459,33 @@ pub fn analyze_modules_for_target(
             deps
         },
     );
+    // An implementation may use an opaque type from another module in
+    // the same import cycle. Complete all such types before any body
+    // inspects them, retaining the original initialization order.
+    let mut pending = Vec::new();
     for idx in impl_order {
         let (u, im) = impl_list[idx];
-        sema.check_implementation_module(u, im);
-    }
-
-    let main_proc = match main {
-        Some(m) => match &m.kind {
-            UnitKind::Program(pm) => Some(sema.check_program_module(m, pm)),
-            _ => {
-                sema.error(
-                    ErrorKind::Semantic,
-                    m.span,
-                    "entry compilation unit must be a program MODULE",
-                );
-                None
+        if let Some(scope) = sema.prepare_implementation_module(u, im, idx >= impls.len()) {
+            if sema.types.extended_opaque {
+                pending.push((u, im, scope));
+            } else {
+                sema.check_implementation_body(u, im, scope);
             }
-        },
-        None => None,
-    };
-
-    sema.propagate_static_links();
-    sema.types.opaque_view = None;
-
-    if sema.error_count == 0 {
-        Ok(TypedProgram {
-            types: sema.types,
-            globals: sema.globals,
-            procs: sema.procs,
-            init_procs: sema.init_procs,
-            defined_elsewhere: sema.defined_elsewhere,
-            finally_procs: sema.finally_procs,
-            main_proc,
-            uses_exceptions: sema.uses_exceptions,
-            uses_args: sema.uses_args,
-            uses_protection: sema.uses_protection,
-            uses_termination: sema.uses_termination,
-            warnings: sema.diagnostics,
-        })
-    } else {
-        Err(sema.diagnostics)
+        }
     }
+    pending
+}
+
+struct ImplementationScope {
+    symbols: BTreeMap<String, Sym>,
+    priority: Option<i64>,
+    foreign: bool,
 }
 
 struct Sema {
     types: TypeTable,
+    opaque_layouts: BTreeMap<(String, String), (u64, u64)>,
+    opaque_decls: Vec<(M2TypeId, Span)>,
     /// The names an implementation module sees through its definition
     /// module's imports; its own import of one rebinds it.
     def_import_names: BTreeSet<String>,
@@ -534,6 +603,8 @@ impl Sema {
 
         Self {
             types,
+            opaque_layouts: BTreeMap::new(),
+            opaque_decls: Vec::new(),
             globals: Vec::new(),
             procs: Vec::new(),
             init_procs: Vec::new(),
@@ -1134,7 +1205,46 @@ impl Sema {
         Some(n)
     }
 
-    fn check_implementation_module(&mut self, unit: &CompilationUnit, im: &ModuleUnit) {
+    fn opaque_layout_changed(&mut self, pass: usize) -> bool {
+        let mut changed = false;
+        for (tid, span) in core::mem::take(&mut self.opaque_decls) {
+            let M2TypeKind::Opaque { module, name, .. } = &self.types.get(tid).kind else {
+                continue;
+            };
+            let ty = self.types.get(self.types.resolve_opaque(tid));
+            if matches!(ty.kind, M2TypeKind::Opaque { .. }) {
+                self.error(
+                    ErrorKind::Type,
+                    span,
+                    format!(
+                        "-fextended-opaque requires a concrete implementation of '{module}.{name}'"
+                    ),
+                );
+                continue;
+            }
+            let layout = (ty.size, ty.align);
+            let previous = self
+                .opaque_layouts
+                .insert((module.clone(), name.clone()), layout);
+            if previous != Some(layout) {
+                // Each pass resolves at least one link in an acyclic
+                // chain of by-value references. Stop on recursive layouts.
+                if pass >= self.opaque_layouts.len() {
+                    self.error(ErrorKind::Type, span, "cyclic extended opaque type layout");
+                } else {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn prepare_implementation_module(
+        &mut self,
+        unit: &CompilationUnit,
+        im: &ModuleUnit,
+        types_only: bool,
+    ) -> Option<ImplementationScope> {
         let Some(&def_mid) = self.module_by_name.get(&im.name.name) else {
             self.error(
                 ErrorKind::Name,
@@ -1144,7 +1254,7 @@ impl Sema {
                     im.name.name
                 ),
             );
-            return;
+            return None;
         };
         // A pseudo-module such as SYSTEM has no definition module; its
         // declarations are its exports.
@@ -1177,10 +1287,45 @@ impl Sema {
         });
         self.process_imports(&im.imports, None);
         self.def_import_names.clear();
-        let saved_prio = self.current_module_priority;
-        self.current_module_priority = self.eval_module_priority(unit, im.priority);
-        self.check_module_block(unit, &im.block, Some(&def_items), false);
-        self.current_module_priority = saved_prio;
+        let declarations;
+        let decls = if types_only {
+            declarations = im
+                .block
+                .decls
+                .iter()
+                .copied()
+                .filter(|&id| matches!(unit.decl(id).kind, DeclKind::Type(_) | DeclKind::Const(_)))
+                .collect::<Vec<_>>();
+            &declarations
+        } else {
+            self.current_module_priority = self.eval_module_priority(unit, im.priority);
+            &im.block.decls
+        };
+        self.register_decl_headers(unit, decls, false, &mut Vec::new());
+        self.resolve_decl_types_and_sigs(unit, decls, false, false, Some(&def_items));
+        let scope = ImplementationScope {
+            symbols: self.pop_scope(),
+            priority: self.current_module_priority.take(),
+            foreign: self.impl_of_foreign,
+        };
+        self.impl_of_foreign = false;
+        self.prefix_stack.pop();
+        (!types_only).then_some(scope)
+    }
+
+    fn check_implementation_body(
+        &mut self,
+        unit: &CompilationUnit,
+        im: &ModuleUnit,
+        scope: ImplementationScope,
+    ) {
+        self.prefix_stack.push(im.name.name.clone());
+        self.types.opaque_view = Some(im.name.name.clone());
+        self.impl_of_foreign = scope.foreign;
+        self.current_module_priority = scope.priority;
+        self.scopes.push(scope.symbols);
+        self.check_module_body(unit, &im.block, false);
+        self.current_module_priority = None;
         self.impl_of_foreign = false;
         self.pop_scope();
         self.prefix_stack.pop();
@@ -1193,7 +1338,7 @@ impl Sema {
         self.process_imports(&pm.imports, None);
         let saved_prio = self.current_module_priority;
         self.current_module_priority = self.eval_module_priority(unit, pm.priority);
-        let main_id = self.check_module_block(unit, &pm.block, None, true);
+        let main_id = self.check_module_block(unit, &pm.block, true);
         self.current_module_priority = saved_prio;
         self.pop_scope();
         self.prefix_stack.pop();
@@ -1204,13 +1349,20 @@ impl Sema {
         &mut self,
         unit: &CompilationUnit,
         block: &ModuleBlock,
-        def_items: Option<&BTreeMap<String, Sym>>,
         is_program: bool,
     ) -> Option<ProcId> {
         let mut declared = Vec::new();
         self.register_decl_headers(unit, &block.decls, false, &mut declared);
-        self.resolve_decl_types_and_sigs(unit, &block.decls, false, false, def_items);
+        self.resolve_decl_types_and_sigs(unit, &block.decls, false, false, None);
+        self.check_module_body(unit, block, is_program)
+    }
 
+    fn check_module_body(
+        &mut self,
+        unit: &CompilationUnit,
+        block: &ModuleBlock,
+        is_program: bool,
+    ) -> Option<ProcId> {
         for &did in &block.decls {
             if let DeclKind::Proc(pd) = &unit.decl(did).kind {
                 self.check_proc_body(unit, pd);
@@ -1369,7 +1521,7 @@ impl Sema {
         self.process_imports(&lm.imports, Some(&enclosing_visible));
         let saved_prio = self.current_module_priority;
         self.current_module_priority = self.eval_module_priority(unit, lm.priority);
-        self.check_module_block(unit, &lm.block, None, false);
+        self.check_module_block(unit, &lm.block, false);
         self.current_module_priority = saved_prio;
         let local_scope = self.pop_scope();
         self.prefix_stack.pop();

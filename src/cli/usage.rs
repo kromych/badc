@@ -844,6 +844,7 @@ Modula-2 options (the `modula2` feature):
   --m2-dialect=iso|pim     The dialect: ISO/IEC 10514-1 (the default) or PIM.
   --m2-dialect=gm2-iso|gm2-pim
                            Either dialect with the GNU Modula-2 extensions.
+  -fextended-opaque        Resolve opaque types through their implementations.
   --m2-no-stdlib           Load no bundled library module.
   --m2-checks              The runtime checks (the default).
   --m2-no-checks           No index, range, NIL or division checks.

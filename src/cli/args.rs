@@ -192,6 +192,8 @@ pub(crate) struct FrontEnd {
     #[cfg(feature = "modula2")]
     pub(crate) m2_dialect: badc::m2::Dialect,
     #[cfg(feature = "modula2")]
+    pub(crate) m2_extended_opaque: bool,
+    #[cfg(feature = "modula2")]
     pub(crate) m2_no_stdlib: bool,
     #[cfg(feature = "modula2")]
     pub(crate) m2_no_checks: bool,

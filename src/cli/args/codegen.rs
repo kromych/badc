@@ -27,6 +27,10 @@ impl Parser {
             #[cfg(feature = "modula2")]
             "--m2-dialect=gm2-pim" => self.m2_dialect = Some(badc::m2::Dialect::Gm2Pim),
             #[cfg(feature = "modula2")]
+            "-fextended-opaque" | "-fno-extended-opaque" => {
+                self.front.m2_extended_opaque = arg == "-fextended-opaque";
+            }
+            #[cfg(feature = "modula2")]
             s if s.starts_with("--m2-dialect=") => {
                 return Err(ParseError::diag(format!(
                     "badc: error: unknown Modula-2 dialect `{}` (expected `iso`, `pim`, \

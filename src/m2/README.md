@@ -100,6 +100,11 @@ Modula-2 CLI options:
 - `--m2-dialect=iso|pim`: select ISO/IEC 10514-1 (default) or PIM3/PIM4.
 - `--m2-dialect=gm2-iso|gm2-pim`: either dialect with the GNU Modula-2
   extensions listed under [Dialects](#dialects).
+- `-fextended-opaque` allows any type to complete an opaque declaration and
+  makes that type visible to clients. Use it for GNU Modula-2's ISO library.
+  With `-c`, keep the implementation modules on the search path so the
+  compiler can read their type declarations. The default in all dialects
+  is `-fno-extended-opaque`.
 - `--m2-no-stdlib`: disable automatic loading of the bundled Modula-2 standard
   library modules.
 - `--m2-checks` / `--m2-no-checks`: enable (default) or disable runtime bounds,
@@ -505,7 +510,7 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
   type are assignment compatible and comparable but not passed for each
   other; a procedure is taken for a procedure type whose formals and result
   differ from its own only by `ADDRESS` against a pointer or opaque type.
-  Two distinct opaque types stay incompatible.
+  Two distinct opaque types stay incompatible by default.
 - An enumeration, CHAR, or BOOLEAN increment of `INC` and `DEC`, which adds
   its ordinal number, and an enumeration operand of an arithmetic operator or
   relation whose other operand is an `INTEGER` or a whole-number literal,
@@ -599,11 +604,15 @@ END Add;
   and PIM reject the duplicate declaration.
 - Opaque types declared in a `DEFINITION MODULE` and completed in the matching
   `IMPLEMENTATION MODULE` by a pointer type, `ADDRESS`, or another module's
-  opaque type, as gm2 requires. The completion is
+  opaque type by default. The completion is
   visible in that implementation module only; every other module sees the
   opaque type, whether it is compiled alone or in one run with the
   implementation. `NIL` assignment and equality comparisons are permitted on
-  opaque types.
+  opaque types. With `-fextended-opaque` (or
+  `CompileOptions::with_extended_opaque(true)`), clients use the actual
+  implementation types. For example, when `IOChan` implements `ChanId`
+  as `RTio.ChanId`, a procedure expecting either type accepts both.
+  Two unrelated record types remain distinct.
 - Definition and implementation modules are ordered topologically by imports;
   `BEGIN` initializers run in dependency order before the program body (or via
   init constructors when linked under C `main`), and `FINALLY` finalizers run
@@ -949,6 +958,10 @@ places `b` at byte 2 and gives `R` size 3. To share this record with
 code compiled by gm2, name the inner tag (`CASE inner: BOOLEAN OF`) in
 both builds. Both then place `b` at byte 2 and give `R` size 3.
 
+The smoke run used the default opaque type rules. Seven programs that
+pass one opaque type for another and two that call `DISPOSE` on an imported
+opaque pointer require `-fextended-opaque`.
+
 These GNU Modula-2 and ACK extensions are not implemented; each line counts
 the smoke's files whose first diagnostic is the construct:
 
@@ -956,11 +969,8 @@ the smoke's files whose first diagnostic is the construct:
   `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
 - An implementation module run as the program: 8.
 - Fields packed bit by bit by `<* bytealignment (0) *>`: 3.
-- An opaque type passed where another opaque type is expected, which gm2
-  accepts only under `-fextended-opaque`: 7.
 - ACK's `D` suffix on whole-number and real literals: 6.
 - `__ATTRIBUTE__ __BUILTIN__ ((<T, name>))` as a constant's value: 3.
-- `DISPOSE` of a variable of an imported opaque type: 2.
 - A `VAR WORD` parameter given a variable smaller than a word: 2.
 - A set base range of more than 65,536 elements: 2.
 - `CASE T OF`, an untagged variant without `:`, under `gm2-iso`: 2.
@@ -993,8 +1003,5 @@ procedure marks (14), and a PIM module body's `FINALLY` (2).
   sources works in `--interp`, `--jit`, and native linking, and precompiled
   `.o`, `.a`, `.dylib`/`.so`/`.dll`, `.s`/`.S`, and `-l`/`-L` inputs work in
   both `--jit` and native linking; `--interp` executes pure SSA sources only.
-- **gm2's `-fextended-opaque`**: an opaque type is completed only by a pointer
-  type, `ADDRESS`, or another opaque type, so gm2's `switches/extended-opaque`
-  tests, which complete one by a record under that option, are refused.
 - **ISO Parts 2 and 3**: generic modules (ISO/IEC 10514-2) and object-oriented
   extensions (ISO/IEC 10514-3) are not implemented.

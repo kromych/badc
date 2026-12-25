@@ -10,6 +10,7 @@ mod exhaustive;
 pub(crate) mod expr;
 mod fields;
 mod flow;
+mod impl_items;
 pub(crate) mod infer;
 pub(crate) mod instance;
 pub(crate) mod lower;

@@ -398,7 +398,7 @@ impl Sema {
     }
 
     /// The item that the impl `idx` inherits from an impl that it specializes.
-    fn specialized_item(
+    pub(super) fn specialized_item(
         &mut self,
         tr: &TraitRef,
         idx: usize,

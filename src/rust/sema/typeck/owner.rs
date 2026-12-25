@@ -217,8 +217,10 @@ impl Sema {
         let is_own = |s: &Self, mod_id: usize| s.modules[mod_id].crate_root == 0;
         let mut errors = Vec::new();
         let mut defs = Vec::new();
+        let mut impls = Vec::new();
         for i in 0..self.trait_impls.len() {
             if is_own(self, self.trait_impls[i].mod_id) {
+                impls.push(i);
                 match self.trait_impl(i) {
                     Ok(_) => {
                         let items = 0..self.trait_impls[i].block.items.len() as u32;
@@ -287,6 +289,12 @@ impl Sema {
                 errors.push(e.or_at(self.item_name(def).1));
             }
         }
+        if errors.is_empty() {
+            for &i in &impls {
+                errors.extend(self.check_impl_items(i));
+            }
+            errors.extend(self.check_overlaps(Some(&impls)));
+        }
         errors
     }
 
@@ -296,8 +304,13 @@ impl Sema {
             let id = self.def_id(def);
             let _ = self.body_types(id);
         }
-        for e in self.check_overlaps() {
-            std::eprintln!("typeck: ERR 0 `impl` {}", e.message);
+        let mut errors = self.check_overlaps(None);
+        for i in 0..self.trait_impls.len() {
+            errors.extend(self.check_impl_items(i));
+        }
+        for e in errors {
+            let place = self.sources.place(e.span).unwrap_or_default();
+            std::eprintln!("typeck: ERR 0 `impl` {} ({place})", e.message);
         }
     }
 

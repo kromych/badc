@@ -217,25 +217,24 @@ pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {
     te.any(&mut |part| matches!(part, TypePart::Type(t) if t.is_impl_trait()))
 }
 
-pub(crate) fn has_derive(attrs: &[Attr], trait_name: &str) -> bool {
-    for a in attrs {
-        if matches!(
-            a.path.last().map(String::as_str),
-            Some("derive" | "derive_const")
-        ) && let AttrArgs::List(items) = &a.args
-        {
-            for m in items {
-                if let AttrMeta::Word(w) = m
-                    && (w == trait_name
-                        || w.strip_suffix(trait_name)
-                            .is_some_and(|p| p.ends_with("::")))
-                {
-                    return true;
-                }
-            }
+/// The attribute that derives the trait.
+pub(crate) fn derive_of<'a>(attrs: &'a [Attr], trait_name: &str) -> Option<&'a Attr> {
+    let is_it = |m: &AttrMeta| match m {
+        AttrMeta::Word(w) => {
+            let path = w.strip_suffix(trait_name);
+            path.is_some_and(|path| path.is_empty() || path.ends_with("::"))
         }
-    }
-    false
+        _ => false,
+    };
+    attrs.iter().find(|a| {
+        let name = a.path.last().map(String::as_str);
+        let is_derive = matches!(name, Some("derive" | "derive_const"));
+        is_derive && matches!(&a.args, AttrArgs::List(items) if items.iter().any(is_it))
+    })
+}
+
+pub(crate) fn has_derive(attrs: &[Attr], trait_name: &str) -> bool {
+    derive_of(attrs, trait_name).is_some()
 }
 
 pub(crate) fn has_derive_const(attrs: &[Attr], trait_name: &str) -> bool {

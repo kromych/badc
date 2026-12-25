@@ -10,6 +10,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::generics::{GenericTypeKind, GenericTypeTemplate, TraitImplTemplate};
+use super::resolve::derive_of;
 use super::{Sema, has_derive, has_derive_const};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -1198,7 +1199,7 @@ impl Sema {
                 generics: header.generics,
                 where_clause: header.where_clause,
                 trait_path: Some((own, Vec::new())),
-                trait_span: Span::DUMMY,
+                trait_span: derive_of(&pd.attrs, name).map_or(D, |a| a.span),
                 target: header.target,
                 items: items.into_iter().collect(),
                 span: D,

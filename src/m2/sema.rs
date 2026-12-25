@@ -166,6 +166,8 @@ enum Sym {
     Const {
         val: ConstVal,
         ty: M2TypeId,
+        /// The import named the enumeration type and omitted this member.
+        implicit_variant: bool,
     },
     Global {
         id: GlobalId,
@@ -202,6 +204,26 @@ enum Sym {
         rec_ty: M2TypeId,
         index: usize,
     },
+}
+
+impl Sym {
+    fn constant(val: ConstVal, ty: M2TypeId) -> Self {
+        Self::Const {
+            val,
+            ty,
+            implicit_variant: false,
+        }
+    }
+
+    fn imported(mut self, implicit: bool) -> Self {
+        if let Self::Const {
+            implicit_variant, ..
+        } = &mut self
+        {
+            *implicit_variant = implicit;
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -470,24 +492,15 @@ impl Sema {
         universe.insert(String::from("PROC"), Sym::Type(types.ty_proc));
         universe.insert(
             String::from("TRUE"),
-            Sym::Const {
-                val: ConstVal::Bool(true),
-                ty: types.ty_boolean,
-            },
+            Sym::constant(ConstVal::Bool(true), types.ty_boolean),
         );
         universe.insert(
             String::from("FALSE"),
-            Sym::Const {
-                val: ConstVal::Bool(false),
-                ty: types.ty_boolean,
-            },
+            Sym::constant(ConstVal::Bool(false), types.ty_boolean),
         );
         universe.insert(
             String::from("NIL"),
-            Sym::Const {
-                val: ConstVal::Nil,
-                ty: types.ty_nil,
-            },
+            Sym::constant(ConstVal::Nil, types.ty_nil),
         );
         for (name, b) in [
             ("ABS", Builtin::Abs),
@@ -661,24 +674,18 @@ impl Sema {
         items.insert(String::from("BOOL32"), Sym::Type(self.types.ty_bool32));
         items.insert(
             String::from("BITSPERLOC"),
-            Sym::Const {
-                val: ConstVal::Int(8),
-                ty: self.types.ty_int_lit,
-            },
+            Sym::constant(ConstVal::Int(8), self.types.ty_int_lit),
         );
         items.insert(
             String::from("LOCSPERWORD"),
-            Sym::Const {
-                val: ConstVal::Int(self.types.ptr_width as i128),
-                ty: self.types.ty_int_lit,
-            },
+            Sym::constant(
+                ConstVal::Int(self.types.ptr_width as i128),
+                self.types.ty_int_lit,
+            ),
         );
         items.insert(
             String::from("LOCSPERBYTE"),
-            Sym::Const {
-                val: ConstVal::Int(1),
-                ty: self.types.ty_int_lit,
-            },
+            Sym::constant(ConstVal::Int(1), self.types.ty_int_lit),
         );
         items.insert(String::from("ADR"), Sym::Builtin(Builtin::SysAdr));
         items.insert(String::from("CAST"), Sym::Builtin(Builtin::SysCast));
@@ -979,6 +986,7 @@ impl Sema {
 
     fn process_imports(&mut self, imports: &[Import], enclosing: Option<&BTreeMap<String, Sym>>) {
         for imp in imports {
+            let explicit: BTreeSet<_> = imp.names.iter().map(|n| n.name.as_str()).collect();
             if let Some(from) = &imp.from {
                 let target_mid = self.module_by_name.get(&from.name).copied().or_else(|| {
                     match enclosing.and_then(|e| e.get(&from.name)) {
@@ -987,23 +995,19 @@ impl Sema {
                     }
                 });
                 if let Some(mid) = target_mid {
-                    let mut implicit_variants: BTreeSet<String> = BTreeSet::new();
                     for name in &imp.names {
                         if let Some(sym) = self.modules[mid].items.get(&name.name).cloned() {
-                            if !implicit_variants.contains(&name.name) {
-                                self.define(name.name.clone(), sym.clone(), name.span);
-                            }
+                            self.define(name.name.clone(), sym.clone().imported(false), name.span);
                             if let Sym::Type(tid) = sym
                                 && let M2TypeKind::Enum { variants, .. } =
                                     self.types.get(tid).kind.clone()
                             {
                                 for v in variants {
-                                    if let Some(vsym) = self.modules[mid].items.get(&v).cloned()
+                                    if !explicit.contains(v.as_str())
+                                        && let Some(vsym) = self.modules[mid].items.get(&v).cloned()
                                         && let Some(top) = self.scopes.last_mut()
-                                        && !top.contains_key(&v)
                                     {
-                                        top.insert(v.clone(), vsym);
-                                        implicit_variants.insert(v);
+                                        top.entry(v).or_insert_with(|| vsym.imported(true));
                                     }
                                 }
                             }
@@ -1027,7 +1031,7 @@ impl Sema {
                     if let Some(&mid) = self.module_by_name.get(&name.name) {
                         self.define(name.name.clone(), Sym::Module(mid), name.span);
                     } else if let Some(sym) = enclosing.and_then(|e| e.get(&name.name)).cloned() {
-                        self.define(name.name.clone(), sym.clone(), name.span);
+                        self.define(name.name.clone(), sym.clone().imported(false), name.span);
                         if let Sym::Type(tid) = sym {
                             let resolved = self.types.resolve_opaque(tid);
                             if let M2TypeKind::Enum { variants, .. } =
@@ -1035,14 +1039,14 @@ impl Sema {
                                 && let Some(top) = self.scopes.last_mut()
                             {
                                 for (idx, v) in variants.into_iter().enumerate() {
-                                    let vsym = enclosing
-                                        .and_then(|e| e.get(&v))
-                                        .cloned()
-                                        .unwrap_or(Sym::Const {
-                                            val: ConstVal::Int(idx as i128),
-                                            ty: resolved,
-                                        });
-                                    top.entry(v).or_insert(vsym);
+                                    if explicit.contains(v.as_str()) {
+                                        continue;
+                                    }
+                                    let vsym =
+                                        enclosing.and_then(|e| e.get(&v)).cloned().unwrap_or(
+                                            Sym::constant(ConstVal::Int(idx as i128), resolved),
+                                        );
+                                    top.entry(v).or_insert_with(|| vsym.imported(true));
                                 }
                             }
                         }
@@ -1121,10 +1125,10 @@ impl Sema {
             let resolved = self.types.resolve_opaque(tid);
             if let M2TypeKind::Enum { variants, .. } = &self.types.get(resolved).kind {
                 for (idx, v) in variants.iter().enumerate() {
-                    let vsym = scope.get(v).cloned().unwrap_or(Sym::Const {
-                        val: ConstVal::Int(idx as i128),
-                        ty: resolved,
-                    });
+                    let vsym = scope
+                        .get(v)
+                        .cloned()
+                        .unwrap_or(Sym::constant(ConstVal::Int(idx as i128), resolved));
                     exports.insert(v.clone(), vsym);
                 }
             }
@@ -1398,10 +1402,9 @@ impl Sema {
                                 self.types.get(resolved).kind.clone()
                             {
                                 for (idx, v) in variants.into_iter().enumerate() {
-                                    let vsym = local_scope.get(&v).cloned().unwrap_or(Sym::Const {
-                                        val: ConstVal::Int(idx as i128),
-                                        ty: resolved,
-                                    });
+                                    let vsym = local_scope.get(&v).cloned().unwrap_or(
+                                        Sym::constant(ConstVal::Int(idx as i128), resolved),
+                                    );
                                     if let Some(top) = self.scopes.last_mut() {
                                         top.entry(v).or_insert(vsym);
                                     }

@@ -74,7 +74,7 @@ impl Sema {
                     return None;
                 }
             }
-            if let Sym::Const { ref val, ty } = sym
+            if let Sym::Const { ref val, ty, .. } = sym
                 && let Some(Selector::Deref { span: deref_span }) = d.selectors.get(sel_start)
                 && self.types.is_pointer(ty)
             {

@@ -583,6 +583,10 @@ END Add;
   local module `EXPORT` / `EXPORT QUALIFIED` (interleaved with dependent
   enclosing declarations), and out-of-order `TYPE`, `CONST`, and `VAR`
   declarations (including deferred inline `POINTER TO RECORD ... END` targets).
+- In the gm2 dialects a constant imported implicitly with an enumeration
+  type keeps its name when a local enumeration declares a member of the
+  same name. The local member draws a `-Wshadowed-binding` warning. ISO
+  and PIM reject the duplicate declaration.
 - Opaque types declared in a `DEFINITION MODULE` and completed in the matching
   `IMPLEMENTATION MODULE` by a pointer type, `ADDRESS`, or another module's
   opaque type, as gm2 requires. The completion is

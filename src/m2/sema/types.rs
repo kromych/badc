@@ -42,12 +42,24 @@ impl Sema {
                     width.bytes(),
                 );
                 for (i, n) in names.iter().enumerate() {
+                    if self.dialect.gm2()
+                        && let Some(Sym::Const {
+                            implicit_variant: true,
+                            ty,
+                            ..
+                        }) = self.scopes.last().and_then(|s| s.get(&n.name))
+                    {
+                        let source = self.types.name_of(*ty).unwrap_or("<anonymous>");
+                        self.warn(
+                            ErrorKind::ShadowedBinding,
+                            n.span,
+                            format!("enumeration constant '{}' is unreachable because the name was imported with type '{source}'", n.name),
+                        );
+                        continue;
+                    }
                     self.define(
                         n.name.clone(),
-                        Sym::Const {
-                            val: ConstVal::Int(i as i128),
-                            ty: tid,
-                        },
+                        Sym::constant(ConstVal::Int(i as i128), tid),
                         n.span,
                     );
                 }

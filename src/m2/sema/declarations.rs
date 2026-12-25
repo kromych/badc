@@ -275,10 +275,8 @@ impl Sema {
                 && let Some(top) = self.scopes.last_mut()
             {
                 for (idx, vname) in variants.iter().enumerate() {
-                    top.entry(vname.clone()).or_insert(Sym::Const {
-                        val: ConstVal::Int(idx as i128),
-                        ty: target_enum,
-                    });
+                    top.entry(vname.clone())
+                        .or_insert(Sym::constant(ConstVal::Int(idx as i128), target_enum));
                 }
             }
         } else {
@@ -290,15 +288,12 @@ impl Sema {
             }
             self.types.set_name(tid, td.name.name.clone());
             if let M2TypeKind::Enum { variants, .. } = self.types.get(tid).kind.clone() {
-                for (idx, vname) in variants.iter().enumerate() {
-                    if let Some(top) = self.scopes.last_mut() {
-                        top.insert(
-                            vname.clone(),
-                            Sym::Const {
-                                val: ConstVal::Int(idx as i128),
-                                ty: tid,
-                            },
-                        );
+                for vname in &variants {
+                    if let Some(Sym::Const { ty, .. }) =
+                        self.scopes.last_mut().and_then(|s| s.get_mut(vname))
+                        && *ty == resolved
+                    {
+                        *ty = tid;
                     }
                 }
             }
@@ -529,7 +524,7 @@ impl Sema {
         for (did, done) in const_decls {
             if !done && let DeclKind::Const(cd) = &unit.decl(did).kind {
                 let (val, ty) = self.const_value(unit, cd.value);
-                self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
+                self.define(cd.name.name.clone(), Sym::constant(val, ty), cd.name.span);
             }
         }
     }
@@ -622,7 +617,7 @@ impl Sema {
                 }
                 DeclKind::Const(cd) => {
                     let (val, ty) = self.const_value(unit, cd.value);
-                    self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
+                    self.define(cd.name.name.clone(), Sym::constant(val, ty), cd.name.span);
                     pending_values.remove(&cd.name.name);
                     const_decls[slot].1 = true;
                 }

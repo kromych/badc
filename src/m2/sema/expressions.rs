@@ -241,7 +241,7 @@ impl Sema {
             if let Ok(q) = d.clone().into_qual_ident() {
                 if let Some(sym) = self.lookup_qual_silent(&q) {
                     match sym {
-                        Sym::Const { val, ty } => {
+                        Sym::Const { val, ty, .. } => {
                             return self.const_to_expr(val, ty, d.span, line);
                         }
                         Sym::Proc(pid) => {
@@ -337,7 +337,7 @@ impl Sema {
                         break;
                     }
                 }
-                if let Sym::Const { val, ty } = sym
+                if let Sym::Const { val, ty, .. } = sym
                     && sel_start < d.selectors.len()
                 {
                     let base_lv = match val {

@@ -2340,3 +2340,55 @@ fn constants_bind_variable_and_procedure_names_before_folding() {
             .contains("undeclared identifier")
     );
 }
+
+#[test]
+fn gm2_keeps_an_implicitly_imported_enumerator_visible() {
+    let check = |dialect: Dialect, decl: &str| {
+        let opts = ParseOptions {
+            dialect,
+            ..ParseOptions::iso()
+        };
+        let def = parse_with_options(
+            "DEFINITION MODULE E; TYPE S = (padding, valid, invalid); END E.",
+            opts.clone(),
+        )
+        .expect("definition");
+        let src = format!("MODULE M; {decl} END M.");
+        let main = parse_with_options(&src, opts).expect(decl);
+        analyze_modules(&[&def], &[], &main)
+    };
+    let import = "FROM E IMPORT S; TYPE X = (noException, invalid, outofrange);";
+    let valid =
+        format!("{import} VAR s: S; a: ARRAY [0..ORD(invalid)] OF CHAR; BEGIN s := invalid");
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let program = check(dialect, &valid).expect("the imported binding prevails");
+        assert_eq!(program.warnings.len(), 1);
+        let warning = &program.warnings[0];
+        assert_eq!(warning.kind.diag_code(), Code::SHADOWED_BINDING);
+        assert!(warning.message.contains("'invalid' is unreachable"));
+        assert_eq!(program.types.get(program.globals[1].ty).size, 3);
+        let invalid = format!("{import} VAR x: X; BEGIN x := invalid");
+        assert!(
+            check(dialect, &invalid)
+                .expect_err("wrong type")
+                .iter()
+                .any(|e| e.kind == ErrorKind::Type)
+        );
+        for bad in [
+            "FROM E IMPORT S; VAR invalid: INTEGER;",
+            "FROM E IMPORT invalid; TYPE X = (noException, invalid);",
+            "TYPE S = (padding, valid, invalid); X = (noException, invalid);",
+        ] {
+            let errs = check(dialect, bad).expect_err(bad);
+            assert!(
+                errs.iter()
+                    .any(|e| e.message.contains("duplicate declaration")),
+                "{bad} {errs:?}"
+            );
+        }
+    }
+    for dialect in [Dialect::Iso, Dialect::Pim] {
+        let errs = check(dialect, &valid).expect_err("duplicate enumerator");
+        assert!(errs[0].message.contains("duplicate declaration"));
+    }
+}

@@ -267,9 +267,6 @@ macro_rules! thread_local {
         $crate::thread_local!(@key $(#[$attr])* $vis $name, $t, $init);
     };
     (@constant $(#[$attr:meta])* $vis:vis $name:ident, $t:ty, $init:expr) => {
-        #[cfg(not(badc_next))]
-        $crate::thread_local!(@key $(#[$attr])* $vis $name, $t, $init);
-        #[cfg(badc_next)]
         $(#[$attr])* $vis const $name: $crate::thread::LocalKey<$t> = {
             const __INIT: $t = $init;
             $crate::thread::LocalKey::__new(if $crate::mem::needs_drop::<$t>() {
@@ -289,7 +286,6 @@ macro_rules! thread_local {
         };
     };
     (@key $(#[$attr:meta])* $vis:vis $name:ident, $t:ty, $init:expr) => {
-        #[cfg(badc_next)]
         $(#[$attr])* $vis const $name: $crate::thread::LocalKey<$t> = {
             fn __init() -> $t { $init }
             $crate::thread::LocalKey::__new(|first| {
@@ -297,15 +293,6 @@ macro_rules! thread_local {
                 static __VALUE: $crate::thread::__Lazy<$t> = $crate::thread::__Lazy::new();
                 __VALUE.get(first, __init)
             })
-        };
-        #[cfg(not(badc_next))]
-        $(#[$attr])* $vis static $name: $crate::thread::LocalKey<$t> = {
-            fn __get() -> *const $t {
-                static __CELL: $crate::thread::__TlsCell = $crate::thread::__TlsCell::new();
-                fn __init() -> $t { $init }
-                $crate::thread::__tls_get_or_init::<$t>(&__CELL, __init)
-            }
-            $crate::thread::LocalKey { __get: __get }
         };
     };
 }

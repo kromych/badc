@@ -1,5 +1,4 @@
 // Random bytes from the operating system.
-#[cfg(badc_next)]
 mod __random {
     /// The keys of the first `RandomState` of a thread.
     pub fn keys() -> (u64, u64) {

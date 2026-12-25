@@ -31,10 +31,7 @@ pub const LIBRARY: &str = "$.";
 
 pub fn library(path: &[&str]) -> Vec<String> {
     // The old checker knows the names of the library's crates only.
-    let root: &[&str] = match super::next() {
-        true => &[LIBRARY],
-        false => &["", "core"],
-    };
+    let root: &[&str] = &[LIBRARY];
     root.iter().chain(path).map(|s| String::from(*s)).collect()
 }
 

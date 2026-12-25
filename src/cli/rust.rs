@@ -230,7 +230,7 @@ fn compile_rust_sources_with_links(
     let (mut hir, opts) = analyze_rust_sources(cli, rust_sources, stdin);
     let t_prune = stats.then(std::time::Instant::now);
     let (kept_fns, total_fns) =
-        badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.test_mode, opts.freestanding);
+        badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.freestanding);
     maybe_trim_heap();
     let prune_ms = t_prune.map(|t| t.elapsed().as_secs_f64() * 1000.0);
     let prune_rss = stats.then(cli_rss_mib);
@@ -252,7 +252,6 @@ fn compile_rust_sources_with_links(
     }
     let lower = LowerOptions {
         runtime_checks: opts.runtime_checks,
-        test_mode: opts.test_mode,
         freestanding: opts.freestanding,
         no_fp_regs: opts.no_fp_regs,
         debug_info: cli.codegen.emit_debug_info || cli.assembly,

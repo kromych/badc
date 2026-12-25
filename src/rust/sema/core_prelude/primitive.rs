@@ -1,6 +1,5 @@
 /// The methods of numbers and raw pointers that the compiler expands at the call, and those that
 /// are computed with them.
-#[cfg(badc_next)]
 mod __primitive {
     use crate::num::FpCategory;
     use crate::option::Option::{self, None, Some};

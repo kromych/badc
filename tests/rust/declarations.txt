@@ -73,3 +73,86 @@ true false false true
 -1 true true Less
 32 16
 true
+== offsets of nested fields
+
+use std::mem::offset_of;
+
+#[repr(C)]
+struct Inner {
+    first: u8,
+    pair: (u16, u64),
+}
+#[repr(C)]
+union Either {
+    number: u32,
+    inner: std::mem::ManuallyDrop<Inner2>,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Inner2 {
+    a: u8,
+    b: u32,
+}
+#[repr(C)]
+struct Outer<T> {
+    head: T,
+    inner: Inner,
+    either: Either,
+}
+const AT: usize = offset_of!(Outer<u16>, inner.first);
+fn at<T>() -> [usize; 3] {
+    [
+        offset_of!(Outer<T>, head),
+        offset_of!(Outer<T>, inner.first),
+        offset_of!(Outer<T>, either.number),
+    ]
+}
+fn main() {
+    println!("{AT} {:?} {:?}", at::<u8>(), at::<[u64; 3]>());
+    println!("{}", offset_of!(Inner2, b));
+    println!("{}", offset_of!((u8, u32), 0) < 8);
+}
+-- prints
+8 [0, 8, 32] [0, 24, 48]
+4
+true
+== the offset of a private field
+
+mod m {
+    pub struct Point {
+        pub x: u32,
+        y: u32,
+    }
+}
+fn main() {
+    println!("{}", std::mem::offset_of!(m::Point, x) + std::mem::offset_of!(m::Point, y));
+}
+-- error
+9:87 field `y` of struct `Point` is private
+== the offset of a field that does not exist
+
+struct Point {
+    x: u32,
+}
+fn main() {
+    println!("{}", std::mem::offset_of!(Point, z));
+}
+-- error
+6:48 no field `z` on type `Point`
+== a private field of an outer type
+
+mod m {
+    pub struct Point {
+        pub x: u32,
+        y: u32,
+    }
+    pub fn point() -> Point {
+        Point { x: 1, y: 2 }
+    }
+}
+fn main() {
+    let p = m::point();
+    println!("{} {}", p.x, p.y);
+}
+-- error
+13:30 field `y` of struct `Point` is private

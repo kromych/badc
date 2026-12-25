@@ -1,5 +1,4 @@
 /// Network addresses, their text forms, and what a call can take as an address.
-#[cfg(badc_next)]
 pub mod __net_addr {
     use crate::cmp::Ordering;
     use crate::fmt::{self, Write};

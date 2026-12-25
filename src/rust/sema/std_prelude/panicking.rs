@@ -1,4 +1,3 @@
-#[cfg(badc_next)]
 pub mod panic {
     use crate::any::Any;
     use crate::boxed::Box;
@@ -212,7 +211,7 @@ pub mod panic {
 /// From a panic to its hook and to what catches it. A jump out of the panicking function takes
 /// the place of unwinding.
 // TODO: the values that the functions between them own are not dropped.
-#[cfg(all(badc_next, any(unix, windows)))]
+#[cfg(any(unix, windows))]
 mod __std_panicking {
     use crate::any::Any;
     use crate::boxed::Box;

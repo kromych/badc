@@ -1,5 +1,4 @@
 /// Characters. Their classes and case mappings are in `unicode_tables`.
-#[cfg(badc_next)]
 pub mod char {
     use crate::iter::FusedIterator;
     use crate::unicode_tables as tables;
@@ -369,7 +368,6 @@ pub mod char {
     }
 }
 
-#[cfg(badc_next)]
 impl char {
     pub const MIN: char = '\0';
     pub const MAX: char = '\u{10ffff}';

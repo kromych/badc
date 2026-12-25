@@ -1294,6 +1294,15 @@ pub enum FieldName {
     Index(u32),
 }
 
+impl core::fmt::Display for FieldName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Named(name) => f.write_str(name),
+            Self::Index(i) => write!(f, "{i}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ClosureParam {
     pub pat: Pat,
@@ -1737,7 +1746,7 @@ pub enum ExprKind {
     AssertEq(Box<AssertEqExpr>),
     OffsetOf {
         ty: Box<TypeExpr>,
-        fields: Vec<FieldName>,
+        fields: Vec<(FieldName, Span)>,
     },
     NakedAsm(Box<NakedAsmExpr>),
     InlineAsm(Box<InlineAsmExpr>),

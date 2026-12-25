@@ -1,5 +1,4 @@
 /// What the standard macros and the failed checks of operators call.
-#[cfg(badc_next)]
 pub mod panicking {
     use crate::fmt::{self, Debug, Display};
     use crate::panic::{Location, PanicInfo};

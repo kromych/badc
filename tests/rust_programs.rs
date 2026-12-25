@@ -119,8 +119,7 @@ fn compilers() -> Vec<Command> {
     let badc = |flags: &[&str]| {
         let mut badc = Command::new(env!("CARGO_BIN_EXE_badc"));
         badc.env_remove("BADC_MAX_GPR").env_remove("BADC_MAX_FPR");
-        // TODO: remove the variable when the new type checker is the default.
-        badc.env("BADC_RUST_NEXT", "1").args(flags);
+        badc.args(flags);
         badc
     };
     vec![badc(&[]), badc(&["-O", "--verify-ssa"])]

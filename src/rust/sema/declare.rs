@@ -28,7 +28,6 @@ impl Sema {
     /// functions and statics that the program has in any case.
     pub(super) fn declare_program(&mut self) {
         self.resolve_imports();
-        self.populate_core_ids();
         self.register_trait_impls();
         self.log_phase("names");
         while let Some(id) = self.pending_types.pop_first() {
@@ -50,7 +49,8 @@ impl Sema {
         }
         self.log_phase("roots");
         self.lower_global_asms();
-        self.resolve_global_allocator();
+        let allocator = self.resolve_global_allocator();
+        self.errors.extend(allocator.err());
     }
 
     /// Gives the declared type `id` its fields.
@@ -64,10 +64,13 @@ impl Sema {
     /// which it is asked.
     pub(crate) fn demand_layout(&mut self, ty: TypeId, span: Span) -> Res<()> {
         while !self.types.lay_out(ty) {
-            // The old checker completes the types in rounds.
-            let part = self.types.unknown_part(ty).filter(|_| crate::rust::next());
+            let part = self.types.unknown_part(ty);
             let Some(part) = part.filter(|part| self.pending_types.remove(part)) else {
-                return Err(self.unknown_size(ty, span));
+                let name = self.types.type_name(ty);
+                let message = format!(
+                    "cycle detected when evaluating type-level constant: the size of `{name}` depends on it"
+                );
+                return Err(RustError::new(Phase::Sema, span, message));
             };
             let mut errors = self.complete_type(part);
             if !errors.is_empty() {

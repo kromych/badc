@@ -1,6 +1,5 @@
 // The binary heap and the doubly linked list.
 
-#[cfg(badc_next)]
 pub mod __binary_heap {
     use crate::alloc::TryReserveError;
     use crate::fmt;
@@ -548,7 +547,6 @@ pub mod __binary_heap {
     }
 }
 
-#[cfg(badc_next)]
 pub mod __linked_list {
     use crate::cmp::Ordering;
     use crate::fmt;

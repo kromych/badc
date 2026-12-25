@@ -1,17 +1,16 @@
 //! Automatic destructor (`Drop`) glue synthesis and HIR drop elaboration.
 
-pub(super) mod elaborate;
 mod glue;
 mod moves;
-pub(super) mod places;
 mod scopes;
 
 use alloc::collections::BTreeSet;
-use elaborate::DropElaborator;
 
 use super::Sema;
-use super::generics::{MonoArg, MonoFnKey, TraitId};
-use crate::rust::ast::{ConstGenericParam, GenericParam, TypeGenericParam};
+use super::generics::TraitId;
+use super::scope::ValueName;
+use super::typeck::defs::{Def, Res};
+use super::typeck::ty::AdtId;
 use crate::rust::diag::RustError;
 use crate::rust::hir::*;
 use crate::rust::span::Span;
@@ -19,56 +18,31 @@ use crate::rust::types::{TypeId, TypeKind};
 
 impl Sema {
     pub(crate) fn drop_trait_id(&mut self) -> Option<TraitId> {
-        if let Some(tid) = self.drop_trait_id {
-            return Some(tid);
+        if self.drop_trait_id.is_none() {
+            self.drop_trait_id = self.core_trait_id("ops", "Drop");
         }
-        let cm = self.core_mod_id?;
-        let &ops = self.modules[cm].submodules.get("ops")?;
-        let &tid = self.modules[ops].traits.get("Drop")?;
-        self.drop_trait_id = Some(tid);
-        Some(tid)
+        self.drop_trait_id
     }
 
-    fn is_in_core_mod(&self, mut mod_id: usize) -> bool {
-        let Some(cm) = self.core_mod_id else {
-            return false;
-        };
-        loop {
-            if mod_id == cm {
-                return true;
-            }
-            let Some(p) = self.modules[mod_id].parent else {
-                return false;
-            };
-            mod_id = p;
-        }
-    }
-
+    /// Whether `ty` is a type whose parts are never dropped with it.
     pub(crate) fn is_no_drop_wrapper(&self, ty: TypeId) -> bool {
-        if let Some((gid, _)) = self.mono_type_origin.get(&ty) {
-            let tpl = &self.generic_types[gid.0 as usize];
-            if matches!(
-                tpl.name.as_str(),
-                "ManuallyDrop" | "MaybeUninit" | "PhantomData"
-            ) && self.is_in_core_mod(tpl.mod_id)
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    pub(crate) fn has_explicit_drop_impl(&mut self, ty: TypeId) -> bool {
-        let Some(drop_tid) = self.drop_trait_id() else {
+        let Some(&(id, _)) = self.mono_type_origin.get(&ty) else {
             return false;
         };
-        if self
-            .local_trait_impl_methods
-            .contains_key(&(ty, drop_tid, String::from("drop")))
-        {
-            return true;
-        }
-        !self.declared_impls(drop_tid, ty).is_empty()
+        let wrappers = [
+            ("mem", "ManuallyDrop"),
+            ("mem", "MaybeUninit"),
+            ("marker", "PhantomData"),
+        ];
+        let mut wrappers = wrappers.into_iter();
+        wrappers.any(|(module, name)| self.core_adt(module, name) == Some(AdtId::Generic(id)))
+    }
+    /// Whether the type itself has a destructor, not only its parts.
+    pub(crate) fn has_explicit_drop_impl(&mut self, ty: TypeId) -> bool {
+        let Some(drop) = self.drop_trait_id() else {
+            return false;
+        };
+        self.async_futures.contains_key(&ty) || !self.declared_impls(drop, ty).is_empty()
     }
 
     pub(crate) fn type_needs_drop(&mut self, ty: TypeId) -> bool {
@@ -81,167 +55,6 @@ impl Sema {
         if !hit_cycle {
             self.needs_drop_cache.insert(ty, res);
         }
-        res
-    }
-
-    pub(crate) fn type_is_non_copy_for_capture(&mut self, ty: TypeId) -> bool {
-        let mut visiting = BTreeSet::new();
-        self.type_is_non_copy_for_capture_rec(ty, &mut visiting)
-    }
-
-    fn type_is_non_copy_for_capture_rec(
-        &mut self,
-        ty: TypeId,
-        visiting: &mut BTreeSet<TypeId>,
-    ) -> bool {
-        if self.type_needs_drop(ty) {
-            return true;
-        }
-        if !visiting.insert(ty) {
-            return false;
-        }
-        let res = match self.types.get(ty).clone() {
-            TypeKind::Ref { mutable: true, .. } | TypeKind::DynTrait(_) => true,
-            TypeKind::Unit
-            | TypeKind::Never
-            | TypeKind::Bool
-            | TypeKind::Char
-            | TypeKind::Int(_)
-            | TypeKind::Float(_)
-            | TypeKind::Str
-            | TypeKind::Ref { mutable: false, .. }
-            | TypeKind::Ptr { .. }
-            | TypeKind::FnPtr(_)
-            | TypeKind::Union(_) => false,
-            TypeKind::Slice(elem) => self.type_is_non_copy_for_capture_rec(elem, visiting),
-            TypeKind::Array { elem, len } => {
-                len > 0 && self.type_is_non_copy_for_capture_rec(elem, visiting)
-            }
-            TypeKind::Tuple(tt) => tt
-                .elems
-                .iter()
-                .any(|&e| self.type_is_non_copy_for_capture_rec(e, visiting)),
-            TypeKind::Struct(st) => {
-                self.closures.get(&ty).is_some_and(|ci| ci.consumes_env)
-                    || st
-                        .fields
-                        .iter()
-                        .any(|f| self.type_is_non_copy_for_capture_rec(f.ty, visiting))
-            }
-            TypeKind::Enum(et) => et.variants.iter().any(|v| {
-                v.fields
-                    .iter()
-                    .any(|f| self.type_is_non_copy_for_capture_rec(f.ty, visiting))
-            }),
-        };
-        visiting.remove(&ty);
-        res
-    }
-
-    fn is_core_bitwise_clone_type(&self, ty: TypeId) -> bool {
-        let Some(core_mod) = self.core_mod_id else {
-            return false;
-        };
-        let Some(&(gid, _)) = self.mono_type_origin.get(&ty) else {
-            return false;
-        };
-        let g = &self.generic_types[gid.0 as usize];
-        let gmod = g.mod_id;
-        let opt_mod = self.modules[core_mod].submodules.get("option").copied();
-        let res_mod = self.modules[core_mod].submodules.get("result").copied();
-        let ptr_mod = self.modules[core_mod].submodules.get("ptr").copied();
-        let marker_mod = self.modules[core_mod].submodules.get("marker").copied();
-        (Some(gmod) == opt_mod && g.name == "Option")
-            || (Some(gmod) == res_mod && g.name == "Result")
-            || (Some(gmod) == ptr_mod && g.name == "NonNull")
-            || (Some(gmod) == marker_mod && g.name == "PhantomData")
-    }
-
-    fn has_derived_clone_impl(&mut self, ty: TypeId) -> bool {
-        let Some(clone_tid) = self.core_trait_id("clone", "Clone") else {
-            return false;
-        };
-        if self
-            .local_trait_impl_methods
-            .contains_key(&(ty, clone_tid, String::from("clone")))
-        {
-            return false;
-        }
-        let impls = self.declared_impls(clone_tid, ty);
-        impls.iter().any(|&idx| self.trait_impls[idx].is_derived)
-    }
-
-    pub(crate) fn type_is_bitwise_clone(&mut self, ty: TypeId) -> bool {
-        if let Some(&cached) = self.bitwise_clone_cache.get(&ty) {
-            return cached;
-        }
-        let mut visiting = BTreeSet::new();
-        let mut hit_cycle = false;
-        let res = self.type_is_bitwise_clone_rec(ty, &mut visiting, &mut hit_cycle);
-        if !hit_cycle {
-            self.bitwise_clone_cache.insert(ty, res);
-        }
-        res
-    }
-
-    fn type_is_bitwise_clone_rec(
-        &mut self,
-        ty: TypeId,
-        visiting: &mut BTreeSet<TypeId>,
-        hit_cycle: &mut bool,
-    ) -> bool {
-        if let Some(&cached) = self.bitwise_clone_cache.get(&ty) {
-            return cached;
-        }
-        // The answer is not final as long as not all fields are known.
-        *hit_cycle |= self.types.is_declared(ty);
-        if !visiting.insert(ty) {
-            *hit_cycle = true;
-            return false;
-        }
-        let res = if self.type_needs_drop(ty) {
-            false
-        } else {
-            match self.types.get(ty).clone() {
-                TypeKind::Unit
-                | TypeKind::Never
-                | TypeKind::Bool
-                | TypeKind::Char
-                | TypeKind::Int(_)
-                | TypeKind::Float(_)
-                | TypeKind::Ptr { .. }
-                | TypeKind::Ref { mutable: false, .. }
-                | TypeKind::FnPtr(_) => true,
-                TypeKind::Str
-                | TypeKind::Slice(_)
-                | TypeKind::Ref { mutable: true, .. }
-                | TypeKind::DynTrait(_)
-                | TypeKind::Union(_) => false,
-                TypeKind::Array { elem, len } => {
-                    len == 0 || self.type_is_bitwise_clone_rec(elem, visiting, hit_cycle)
-                }
-                TypeKind::Tuple(tt) => tt
-                    .elems
-                    .iter()
-                    .all(|&e| self.type_is_bitwise_clone_rec(e, visiting, hit_cycle)),
-                TypeKind::Struct(st) => {
-                    (self.is_core_bitwise_clone_type(ty) || self.has_derived_clone_impl(ty))
-                        && st
-                            .fields
-                            .iter()
-                            .all(|f| self.type_is_bitwise_clone_rec(f.ty, visiting, hit_cycle))
-                }
-                TypeKind::Enum(et) => {
-                    (self.is_core_bitwise_clone_type(ty) || self.has_derived_clone_impl(ty))
-                        && et.variants.iter().all(|v| {
-                            v.fields
-                                .iter()
-                                .all(|f| self.type_is_bitwise_clone_rec(f.ty, visiting, hit_cycle))
-                        })
-                }
-            }
-        };
-        visiting.remove(&ty);
         res
     }
 
@@ -310,147 +123,43 @@ impl Sema {
         res
     }
 
-    pub(super) fn resolve_drop_impl_fn(
-        &mut self,
-        ty: TypeId,
-        span: Span,
-    ) -> Result<Option<FnId>, RustError> {
-        let Some(drop_tid) = self.drop_trait_id() else {
-            return Ok(None);
-        };
-        if let Some(&fid) = self
-            .local_trait_impl_methods
-            .get(&(ty, drop_tid, String::from("drop")))
-        {
-            return Ok(Some(fid));
+    /// The destructor that the type itself has.
+    pub(super) fn resolve_drop_impl_fn(&mut self, ty: TypeId) -> Res<Option<FnId>> {
+        if let Some(future) = self.async_futures.get(&ty) {
+            return Ok(Some(future.drop));
         }
-        if crate::rust::next() {
-            if self.declared_impls(drop_tid, ty).is_empty() {
-                return Ok(None);
-            }
-            return self.core_method_of(("ops", "Drop", "drop"), ty).map(Some);
+        match self.has_explicit_drop_impl(ty) {
+            true => self.core_method_of(("ops", "Drop", "drop"), ty).map(Some),
+            false => Ok(None),
         }
-        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) =
-            self.find_trait_impl_method(ty, "drop", Some(drop_tid))
-        else {
-            return Ok(None);
-        };
-        let impl_generics = self.trait_impls[impl_idx].block.generics.clone();
-        let mut mono_args = Vec::with_capacity(impl_generics.len());
-        for gp in &impl_generics {
-            match gp {
-                GenericParam::Type(__tp) => {
-                    let TypeGenericParam { name, .. } = __tp.as_ref();
-                    if let Some(&tid) = impl_subst.types.get(name) {
-                        mono_args.push(MonoArg::Type(tid));
-                    }
-                }
-                GenericParam::Const(__cp) => {
-                    let ConstGenericParam { name, .. } = __cp.as_ref();
-                    if let Some(&(val, _)) = impl_subst.consts.get(name) {
-                        mono_args.push(MonoArg::Const(val));
-                    }
-                }
-            }
-        }
-        let fid = self.instantiate_mono_fn(
-            MonoFnKey::TraitMethod {
-                impl_idx,
-                method_name: String::from("drop"),
-            },
-            mono_args,
-            fn_mod,
-            Some(ty),
-            &fdecl,
-            &fattrs,
-            impl_subst,
-            span,
-        )?;
-        Ok(Some(fid))
     }
-
-    pub(crate) fn resolve_global_allocator(&mut self) {
-        let Some(gid) = self.global_allocator_static else {
-            return;
+    /// Finds the functions of the allocator that the program declares, unless that is the one of
+    /// the system.
+    pub(super) fn resolve_global_allocator(&mut self) -> Res<()> {
+        let Some(global) = self.global_allocator_static else {
+            return Ok(());
         };
-        let Some(cm) = self.core_mod_id else {
-            return;
-        };
-        let Some(&am) = self.modules[cm].submodules.get("alloc") else {
-            return;
-        };
-        let Some(&ga_tid) = self.modules[am].traits.get("GlobalAlloc") else {
-            return;
-        };
-        if let Err(e) = self.use_static(gid) {
-            self.errors.push(e);
-            return;
+        self.use_static(global)?;
+        let ty = self.globals[global.0 as usize].ty;
+        if self.core_adt("alloc", "System") == Some(AdtId::Plain(ty)) {
+            return Ok(());
         }
-        let ty = self.globals[gid.0 as usize].ty;
-        if let Some(&sys_ty) = self.modules[am].types.get("System")
-            && ty == sys_ty
-        {
-            return;
-        }
-        let mut resolve_method = |mname: &str| -> Option<FnId> {
-            if crate::rust::next() {
-                let method = ("alloc", "GlobalAlloc", mname);
-                return self.core_method_of(method, ty).ok();
-            }
-            let (impl_idx, impl_subst, fdecl, fattrs, fn_mod) =
-                self.find_trait_impl_method(ty, mname, Some(ga_tid))?;
-            let impl_generics = self.trait_impls[impl_idx].block.generics.clone();
-            let mut mono_args = Vec::with_capacity(impl_generics.len());
-            for gp in &impl_generics {
-                match gp {
-                    GenericParam::Type(__tp) => {
-                        let TypeGenericParam { name, .. } = __tp.as_ref();
-                        if let Some(&tid) = impl_subst.types.get(name) {
-                            mono_args.push(MonoArg::Type(tid));
-                        }
-                    }
-                    GenericParam::Const(__cp) => {
-                        let ConstGenericParam { name, .. } = __cp.as_ref();
-                        if let Some(&(val, _)) = impl_subst.consts.get(name) {
-                            mono_args.push(MonoArg::Const(val));
-                        }
-                    }
-                }
-            }
-            self.instantiate_mono_fn(
-                MonoFnKey::TraitMethod {
-                    impl_idx,
-                    method_name: String::from(mname),
-                },
-                mono_args,
-                fn_mod,
-                Some(ty),
-                &fdecl,
-                &fattrs,
-                impl_subst,
-                Span::DUMMY,
-            )
-            .ok()
-        };
-        let Some(alloc_fn) = resolve_method("alloc") else {
-            return;
-        };
-        let Some(dealloc_fn) = resolve_method("dealloc") else {
-            return;
-        };
+        let mut method = |name| self.core_method_of(("alloc", "GlobalAlloc", name), ty);
+        let (alloc_fn, dealloc_fn) = (method("alloc")?, method("dealloc")?);
         self.global_allocator = Some(HirGlobalAllocator {
-            global: gid,
+            global,
             alloc_fn,
             dealloc_fn,
         });
+        Ok(())
     }
 
     pub(super) fn resolve_core_alloc_free(&self) -> Option<ExternFnId> {
-        let cm = self.core_mod_id?;
-        let &am = self.modules[cm].submodules.get("alloc")?;
-        self.modules[am].extern_fns.get("free").copied()
+        match self.library_name("alloc", "free")? {
+            ValueName::Fn(Def::Extern(id)) => Some(id),
+            _ => None,
+        }
     }
-
     pub(super) fn adjust_free_ptr_expr(
         &mut self,
         ptr_u8: HirExpr,
@@ -492,265 +201,48 @@ impl Sema {
         }
     }
 
-    /// Checks the bodies on the worklist and those that give the opaque return types of the
-    /// primary crate, until none is left.
-    pub(crate) fn drain_mono_and_rpit(&mut self) {
-        loop {
-            while let Some(pf) = self.mono_worklist.pop_front() {
-                self.check_pending_fn(pf);
-            }
-            self.initialize_statics();
-            if !self.mono_worklist.is_empty() {
-                continue;
-            }
-            let next_rpit = self
-                .pending_rpit_fns
-                .iter()
-                .find(|(_, pf)| self.modules[pf.mod_id].crate_root == 0)
-                .map(|(&fid, _)| fid);
-            if let Some(fid) = next_rpit {
-                if let Err(e) = self.ensure_rpit_fn_checked(fid) {
-                    self.pending_rpit_fns.remove(&fid);
-                    self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
-                    self.errors.push(e);
-                }
-            } else {
-                break;
-            }
-        }
-    }
-
+    /// Adds the destructors to all functions, and those of the values in the vtables.
     pub(crate) fn elaborate_all_drops(&mut self) -> Result<(), RustError> {
-        let mut vt_done = 0usize;
-        let mut fn_done = 0usize;
+        let (mut vtables, mut fns) = (0, 0);
         loop {
-            let vt_count = self.vtables.len();
-            for i in vt_done..vt_count {
-                if self
-                    .pruned_vtables_keep
-                    .as_ref()
-                    .is_some_and(|keep| keep.get(i).copied() == Some(false))
-                {
+            for i in core::mem::replace(&mut vtables, self.vtables.len())..self.vtables.len() {
+                let used = self.used_vtables.as_ref();
+                // Those that were made later are not among the known ones.
+                if used.is_some_and(|(count, used)| i < *count && !used.has(i as u32)) {
                     continue;
                 }
-                let cty = self.vtable_concrete_tys[i];
-                if let Some(df) = self.get_or_create_drop_glue(cty, Span::DUMMY)? {
-                    self.vtables[i].drop_fn = Some(df);
+                let ty = self.vtables[i].ty;
+                if let Some(f) = self.get_or_create_drop_glue(ty, Span::DUMMY)? {
+                    self.vtables[i].drop_fn = Some(f);
                 }
             }
-            vt_done = vt_count;
-            let pre = fn_done;
-            self.elaborate_pending_drops_from(pre)?;
-            fn_done = self.completed_hir_fns.len();
-            if self.vtables.len() == vt_done
-                && self.mono_worklist.is_empty()
-                && !self.resurrect_all_reachable_discarded_fns()
+            self.elaborate_pending_drops_from(fns)?;
+            fns = self.completed_hir_fns.len();
+            if self.vtables.len() == vtables && self.requests.is_empty() && !self.request_reached()
             {
-                break;
+                return Ok(());
             }
+        }
+    }
+
+    /// Adds the destructors to the lowered functions from the one with the index `start` on, and
+    /// to those that this needs.
+    pub(crate) fn elaborate_pending_drops_from(&mut self, start: usize) -> Result<(), RustError> {
+        self.lower_requested();
+        let mut at = start;
+        while at < self.completed_hir_fns.len() {
+            if !self
+                .drop_glue_fn_ids
+                .contains(&self.completed_hir_fns[at].id)
+            {
+                let mut f = self.completed_hir_fns[at].take();
+                let added = self.add_drops(&mut f);
+                self.completed_hir_fns[at] = f;
+                added?;
+                self.lower_requested();
+            }
+            at += 1;
         }
         Ok(())
-    }
-
-    pub(crate) fn elaborate_pending_drops_from(
-        &mut self,
-        start_idx: usize,
-    ) -> Result<(), RustError> {
-        self.drain_mono_and_rpit();
-
-        let mut idx = start_idx;
-        while idx < self.completed_hir_fns.len() {
-            let hfn_ref = &self.completed_hir_fns[idx];
-            let fid = hfn_ref.id;
-            let is_pruned_empty = hfn_ref.locals.is_empty()
-                && hfn_ref.body.stmts.is_empty()
-                && hfn_ref.body.tail.is_none();
-            let skip = is_pruned_empty || self.drop_glue_fn_ids.contains(&fid);
-            if !skip {
-                let mut hfn = self.completed_hir_fns[idx].take();
-                let res = if crate::rust::next() {
-                    self.add_drops(&mut hfn)
-                } else {
-                    Self::flatten_one_async_fn(&self.types, &mut hfn);
-                    self.elaborate_fn_drops(&mut hfn)
-                };
-                self.completed_hir_fns[idx] = hfn;
-                res?;
-                self.drain_mono_and_rpit();
-            }
-            idx += 1;
-        }
-        Ok(())
-    }
-
-    fn elaborate_fn_drops(&mut self, hfn: &mut HirFn) -> Result<(), RustError> {
-        // Fast path: skip functions that never touch any type needing drop.
-        if !self.fn_touches_drop(hfn) {
-            return Ok(());
-        }
-        let is_async = hfn.async_meta.is_some();
-        let fid = hfn.id;
-        let mut elab = DropElaborator::new(self, hfn)?;
-        elab.run()?;
-        if is_async {
-            let info = core::mem::take(&mut elab.drop_info);
-            drop(elab);
-            self.async_cancel_drops.insert(fid, info);
-        }
-        Ok(())
-    }
-
-    fn fn_touches_drop(&mut self, hfn: &HirFn) -> bool {
-        for l in &hfn.locals {
-            if self.type_needs_drop(l.ty) {
-                return true;
-            }
-        }
-        self.block_touches_drop(&hfn.body)
-    }
-
-    fn block_touches_drop(&mut self, blk: &HirBlock) -> bool {
-        if self.type_needs_drop(blk.ty) {
-            return true;
-        }
-        for st in &blk.stmts {
-            match st {
-                HirStmt::Let { pat, init, .. } => {
-                    if self.type_needs_drop(pat.ty) {
-                        return true;
-                    }
-                    if let Some(ie) = init
-                        && self.expr_touches_drop(ie)
-                    {
-                        return true;
-                    }
-                }
-                HirStmt::Expr { expr, .. } => {
-                    if self.expr_touches_drop(expr) {
-                        return true;
-                    }
-                }
-                HirStmt::StorageDead { .. } | HirStmt::LetElse(_) => {}
-            }
-        }
-        blk.tail
-            .as_deref()
-            .is_some_and(|t| self.expr_touches_drop(t))
-    }
-
-    fn expr_touches_drop(&mut self, expr: &HirExpr) -> bool {
-        if self.type_needs_drop(expr.ty) {
-            return true;
-        }
-        match &expr.kind {
-            HirExprKind::Block { block, .. } => self.block_touches_drop(block),
-            HirExprKind::If {
-                cond,
-                then_blk,
-                else_expr,
-            } => {
-                self.expr_touches_drop(cond)
-                    || self.block_touches_drop(then_blk)
-                    || else_expr
-                        .as_deref()
-                        .is_some_and(|e| self.expr_touches_drop(e))
-            }
-            HirExprKind::Match(m) => {
-                self.expr_touches_drop(&m.scrutinee)
-                    || m.arms.iter().any(|a| {
-                        a.guard.as_ref().is_some_and(|g| self.expr_touches_drop(g))
-                            || self.expr_touches_drop(&a.body)
-                    })
-            }
-            HirExprKind::Loop { body, .. } => self.block_touches_drop(body),
-            HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
-                value.as_deref().is_some_and(|v| self.expr_touches_drop(v))
-            }
-            HirExprKind::Unary { expr: e, .. }
-            | HirExprKind::Cast { expr: e }
-            | HirExprKind::UnsizeToDyn { expr: e, .. }
-            | HirExprKind::DynUpcast { expr: e, .. }
-            | HirExprKind::Transmute(e)
-            | HirExprKind::UnionInit { value: e, .. }
-            | HirExprKind::ArrayRepeat { value: e, .. }
-            | HirExprKind::Field { base: e, .. }
-            | HirExprKind::UnionField { base: e, .. }
-            | HirExprKind::ArrayToSlice { array_ptr: e, .. }
-            | HirExprKind::DropBoxDyn { ptr: e, .. }
-            | HirExprKind::SliceLen(e)
-            | HirExprKind::SlicePtr(e) => self.expr_touches_drop(e),
-            HirExprKind::Await(aw) => self.expr_touches_drop(&aw.into_fut),
-            HirExprKind::MakeSlice { ptr, len } => {
-                self.expr_touches_drop(ptr) || self.expr_touches_drop(len)
-            }
-            HirExprKind::PtrWrite { dst, val, .. } => {
-                self.expr_touches_drop(dst) || self.expr_touches_drop(val)
-            }
-            HirExprKind::InlineAsm(asm) => {
-                asm.operands.iter().any(|op| match op {
-                    HirAsmOperand::In { expr, .. } => self.expr_touches_drop(expr),
-                    HirAsmOperand::Out { place, .. } => {
-                        place.as_ref().is_some_and(|p| self.expr_touches_drop(p))
-                    }
-                    HirAsmOperand::InOut {
-                        in_expr, out_place, ..
-                    } => {
-                        self.expr_touches_drop(in_expr)
-                            || out_place
-                                .as_ref()
-                                .is_some_and(|p| self.expr_touches_drop(p))
-                    }
-                }) || asm.labels.iter().any(|b| self.block_touches_drop(b))
-            }
-            HirExprKind::AtomicOp(ao) => {
-                ao.ptr.as_deref().is_some_and(|e| self.expr_touches_drop(e))
-                    || ao.val.as_deref().is_some_and(|e| self.expr_touches_drop(e))
-                    || ao
-                        .val2
-                        .as_deref()
-                        .is_some_and(|e| self.expr_touches_drop(e))
-            }
-            HirExprKind::Binary { lhs, rhs, .. }
-            | HirExprKind::Assign { lhs, rhs }
-            | HirExprKind::CompoundAssign { lhs, rhs, .. }
-            | HirExprKind::Index {
-                base: lhs,
-                index: rhs,
-            } => self.expr_touches_drop(lhs) || self.expr_touches_drop(rhs),
-            HirExprKind::AssertEq(ae) => {
-                self.expr_touches_drop(&ae.lhs) || self.expr_touches_drop(&ae.rhs)
-            }
-            HirExprKind::CallDirect { args, .. }
-            | HirExprKind::CallExtern { args, .. }
-            | HirExprKind::TupleInit(args)
-            | HirExprKind::ArrayInit(args) => args.iter().any(|a| self.expr_touches_drop(a)),
-            HirExprKind::FormatPrint(fp) => fp.args.iter().any(|a| self.expr_touches_drop(a)),
-            HirExprKind::Panic(p) => p.args.iter().any(|a| self.expr_touches_drop(a)),
-            HirExprKind::CallIndirect(ci) => {
-                self.expr_touches_drop(&ci.callee)
-                    || ci.args.iter().any(|a| self.expr_touches_drop(a))
-            }
-            HirExprKind::DynMethodCall(dmc) => {
-                self.expr_touches_drop(&dmc.receiver)
-                    || dmc.args.iter().any(|a| self.expr_touches_drop(a))
-            }
-            HirExprKind::StructInit { fields } => {
-                fields.iter().any(|(_, e)| self.expr_touches_drop(e))
-            }
-            HirExprKind::EnumInit(ei) => ei.fields.iter().any(|(_, e)| self.expr_touches_drop(e)),
-            HirExprKind::Slice {
-                base, start, end, ..
-            } => {
-                self.expr_touches_drop(base)
-                    || start.as_deref().is_some_and(|e| self.expr_touches_drop(e))
-                    || end.as_deref().is_some_and(|e| self.expr_touches_drop(e))
-            }
-            HirExprKind::BuiltinInt { lhs, rhs, .. }
-            | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
-                self.expr_touches_drop(lhs)
-                    || rhs.as_deref().is_some_and(|e| self.expr_touches_drop(e))
-            }
-            _ => false,
-        }
     }
 }

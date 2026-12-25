@@ -1,0 +1,270 @@
+//! What the parts of a program refer to.
+
+use super::*;
+
+/// A set of numbers.
+#[derive(Default)]
+pub(crate) struct Bits(Vec<u64>);
+
+impl Bits {
+    pub fn has(&self, i: u32) -> bool {
+        let word = self.0.get(i as usize / 64);
+        word.is_some_and(|w| w >> (i % 64) & 1 != 0)
+    }
+
+    /// False if the number is in the set.
+    pub fn insert(&mut self, i: u32) -> bool {
+        let at = i as usize / 64;
+        if at >= self.0.len() {
+            self.0.resize(at + 1, 0);
+        }
+        let bit = 1 << (i % 64);
+        let is_new = self.0[at] & bit == 0;
+        self.0[at] |= bit;
+        is_new
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u32> {
+        let words = self.0.iter().enumerate();
+        words.flat_map(|(i, &w)| {
+            let bits = (0..64).filter(move |b| w >> b & 1 != 0);
+            bits.map(move |b| i as u32 * 64 + b)
+        })
+    }
+}
+
+/// Where to start.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Roots {
+    /// All functions that are lowered.
+    Lowered,
+    /// What the program exports, its entry, and the lowered functions of the library.
+    Program,
+}
+
+/// What was found, by the numbers.
+#[derive(Default)]
+pub(super) struct Reached {
+    pub fns: Bits,
+    pub types: Bits,
+    pub vtables: Bits,
+    pub globals: Bits,
+    /// The functions among `fns` that are not lowered.
+    pub waiting: Vec<FnId>,
+}
+
+struct Walk<'a> {
+    sema: &'a Sema,
+    found: Reached,
+    queue: Vec<FnId>,
+}
+
+impl Walk<'_> {
+    fn function(&mut self, id: FnId) {
+        if self.found.fns.insert(id.0) {
+            self.queue.push(id);
+        }
+    }
+
+    fn types(&mut self, types: impl IntoIterator<Item = TypeId>) {
+        types.into_iter().for_each(|ty| self.visit_type(ty));
+    }
+
+    fn visit_type(&mut self, ty: TypeId) {
+        if !self.found.types.insert(ty.0) {
+            return;
+        }
+        let sema = self.sema;
+        if let Some(closure) = sema.closures.get(&ty) {
+            self.function(closure.call_fn);
+            closure.plain_fn.into_iter().for_each(|f| self.function(f));
+        }
+        if let Some(future) = sema.async_futures.get(&ty) {
+            self.function(future.poll);
+            self.function(future.drop);
+        }
+        match sema.types.get(ty) {
+            TypeKind::Ref { inner, .. }
+            | TypeKind::Ptr { inner, .. }
+            | TypeKind::Slice(inner)
+            | TypeKind::Array { elem: inner, .. } => self.visit_type(*inner),
+            TypeKind::Tuple(t) => self.types(t.elems.iter().copied()),
+            TypeKind::Struct(s) => self.types(s.fields.iter().map(|f| f.ty)),
+            TypeKind::Union(u) => self.types(u.fields.iter().map(|f| f.ty)),
+            TypeKind::Enum(e) => {
+                let fields = e.variants.iter().flat_map(|v| &v.fields);
+                self.types(fields.map(|f| f.ty));
+            }
+            TypeKind::FnPtr(f) => self.types(f.params.iter().copied().chain([f.ret])),
+            _ => {}
+        }
+    }
+
+    fn visit_vtable(&mut self, id: VtableId) {
+        if !self.found.vtables.insert(id.0) {
+            return;
+        }
+        let sema = self.sema;
+        let vtable = &sema.vtables[id.0 as usize];
+        self.visit_type(vtable.ty);
+        let methods = vtable.methods.iter().flatten().copied();
+        for f in methods.chain(vtable.drop_fn) {
+            self.function(f);
+        }
+        for &v in vtable.super_vtables.iter().flatten() {
+            self.visit_vtable(v);
+        }
+    }
+
+    fn visit_relocs(&mut self, relocs: &[HirReloc]) {
+        for r in relocs {
+            match r {
+                HirReloc::Fn { target, .. } => self.function(*target),
+                HirReloc::Vtable { target, .. } => self.visit_vtable(*target),
+                HirReloc::Global { target, .. } => self.visit_global(*target),
+                HirReloc::Bytes { sub_relocs, .. } => self.visit_relocs(sub_relocs),
+                HirReloc::ExternFn { .. } => {}
+            }
+        }
+    }
+
+    fn visit_global(&mut self, id: GlobalId) {
+        if !self.found.globals.insert(id.0) {
+            return;
+        }
+        let sema = self.sema;
+        if let Some(global) = sema.globals.get(id.0 as usize) {
+            self.visit_type(global.ty);
+            if let Some(HirGlobalInit::Bytes { relocs, .. }) = global.init() {
+                self.visit_relocs(relocs);
+            }
+        }
+    }
+
+    fn visit_pat(&mut self, pat: &HirPat) {
+        pat.walk(&mut |p| {
+            self.visit_type(p.ty);
+            if let HirPatKind::Overloaded { deref, .. } = p.kind {
+                self.function(deref);
+            }
+        });
+    }
+
+    fn visit_part(&mut self, part: HirPart<'_>) {
+        match part {
+            HirPart::Expr(e) => self.visit_expr(e),
+            HirPart::Block(b) => self.visit_block(b),
+            HirPart::Pat(p) => self.visit_pat(p),
+        }
+    }
+
+    fn visit_block(&mut self, block: &HirBlock) {
+        self.visit_type(block.ty);
+        block.each_part(&mut |part| self.visit_part(part));
+    }
+
+    fn visit_expr(&mut self, expr: &HirExpr) {
+        self.visit_type(expr.ty);
+        match &expr.kind {
+            HirExprKind::SizeOf(t) | HirExprKind::AlignOf(t) => self.visit_type(*t),
+            HirExprKind::Global(gid) => self.visit_global(*gid),
+            HirExprKind::FnRef(fid) => self.function(*fid),
+            HirExprKind::ConstBytes(cb) => self.visit_relocs(&cb.relocs),
+            HirExprKind::CallDirect { callee, .. } => self.function(*callee),
+            HirExprKind::UnsizeToDyn { vtable, .. } => self.visit_vtable(*vtable),
+            HirExprKind::DynMethodCall(dmc) => {
+                self.visit_type(dmc.self_param_ty);
+                dmc.param_tys.iter().for_each(|&t| self.visit_type(t));
+                self.visit_type(dmc.ret_ty);
+            }
+            HirExprKind::AtomicOp(ao) => self.visit_type(ao.elem_ty),
+            HirExprKind::Await(aw) => {
+                self.visit_type(aw.fut_ty);
+                self.visit_type(aw.poll_ret_ty);
+                aw.poll_fn.into_iter().for_each(|f| self.function(f));
+            }
+            HirExprKind::NakedAsm(na) => {
+                na.sym_fns.iter().for_each(|&f| self.function(f));
+                na.sym_globals.iter().for_each(|&g| self.visit_global(g));
+            }
+            HirExprKind::InlineAsm(asm) => {
+                for op in &asm.operands {
+                    if let HirAsmOperand::Out { ty, .. } | HirAsmOperand::InOut { ty, .. } = op {
+                        self.visit_type(*ty);
+                    }
+                }
+                asm.sym_fns.iter().for_each(|&f| self.function(f));
+                asm.sym_globals.iter().for_each(|&g| self.visit_global(g));
+            }
+            _ => {}
+        }
+        expr.each_part(&mut |part| self.visit_part(part));
+    }
+
+    fn visit_fn(&mut self, f: &HirFn) {
+        self.types(f.params.iter().map(|p| p.1).chain([f.ret]));
+        self.types(f.locals.iter().map(|l| l.ty));
+        if let Some(meta) = &f.async_meta {
+            self.function(meta.drop_fn);
+            self.types([meta.state_ty, meta.poll_enum_ty, meta.output_ty]);
+            for point in &meta.await_points {
+                self.visit_type(point.fut_ty);
+                point.drop_fn.into_iter().for_each(|f| self.function(f));
+            }
+        }
+        self.visit_block(&f.body);
+    }
+}
+
+impl Sema {
+    /// What the program refers to, starting at `roots` and the functions `more`.
+    pub(super) fn reached(&mut self, roots: Roots, more: &[FnId]) -> Reached {
+        let sema = &*self;
+        let mut walk = Walk {
+            sema,
+            found: Reached::default(),
+            queue: Vec::new(),
+        };
+        let origin = |span: Span| sema.sources.origin(span);
+        let mut lowered = HashMap::with_capacity(sema.completed_hir_fns.len());
+        for f in sema.completed_hir_fns.iter() {
+            lowered.insert(f.id, f);
+            let is_root = roots == Roots::Lowered
+                || f.head.link_name.is_exported()
+                || origin(f.span) == Origin::Library;
+            if is_root {
+                walk.function(f.id);
+            }
+        }
+        let allocator = sema.global_allocator;
+        let fns = more.iter().copied();
+        let fns = fns.chain(sema.entry_fn).chain(sema.panic_handler);
+        let fns = fns.chain(allocator.iter().flat_map(|a| [a.alloc_fn, a.dealloc_fn]));
+        let asm = sema.file_asm.iter();
+        let fns = fns.chain(asm.clone().flat_map(|a| a.sym_fns.iter().copied()));
+        fns.for_each(|f| walk.function(f));
+        let globals = allocator.iter().map(|a| a.global);
+        let globals = globals.chain(asm.flat_map(|a| a.sym_globals.iter().copied()));
+        globals.for_each(|g| walk.visit_global(g));
+        for global in &sema.globals {
+            let is_own = || roots == Roots::Lowered && origin(global.span) == Origin::Own;
+            if global.is_root() || is_own() {
+                walk.visit_global(global.id);
+            }
+        }
+        while let Some(id) = walk.queue.pop() {
+            if let Some(f) = lowered.get(&id) {
+                walk.visit_fn(f);
+            } else if sema.requests.is_unused(id) || sema.constants.closures.contains_key(&id) {
+                walk.found.waiting.push(id);
+            }
+        }
+        // In the order of their numbers, which does not depend on the walk.
+        walk.found.waiting.sort();
+        walk.found
+    }
+}

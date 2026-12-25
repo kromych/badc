@@ -1,5 +1,4 @@
 /// The operators and methods of `num::Wrapping` and `num::Saturating`.
-#[cfg(badc_next)]
 mod __num_wrap {
     use crate::fmt;
     use crate::num::{Saturating, Wrapping};

@@ -99,13 +99,11 @@ impl Sema {
         let id = VtableId(self.vtables.len() as u32);
         self.vtables.push(HirVtable {
             id,
+            ty: concrete,
             drop_fn: None,
-            size: self.types.size_of(concrete),
-            align: self.types.align_of(concrete).max(1),
             methods,
             super_vtables,
         });
-        self.vtable_concrete_tys.push(concrete);
         self.vtable_cache.insert((concrete, object), id);
         Ok(id)
     }

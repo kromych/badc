@@ -671,7 +671,7 @@ impl<'a> Parser<'a> {
                         });
                     } else if let TypeExprKind::Ref { mutable, inner } = &raw_ty.kind
                         && is_self_path(inner)
-                        && !(is_mut && crate::rust::next())
+                        && !is_mut
                     {
                         params.push(FnParam::SelfParam {
                             is_ref: true,
@@ -806,22 +806,15 @@ impl<'a> Parser<'a> {
                 }],
                 span,
             });
-            let kind = match crate::rust::next() {
-                true => TypeExprKind::Impl(vec![bound]),
-                false => old_checker::impl_type(&[bound], span),
-            };
+            let kind = TypeExprKind::Impl(vec![bound]);
             let fut_ret = Some(TypeExpr { kind, span });
-            let moved = match crate::rust::next() {
-                true => moved_params(&mut params),
-                false => Vec::new(),
-            };
+            let moved = moved_params(&mut params);
             let wrapped_body = body.map(|blk| {
                 let bsp = blk.span;
                 let async_expr = Expr {
                     kind: ExprKind::Async(Box::new(AsyncExpr {
                         is_move: true,
-                        // The result of the function tells it to the new checker.
-                        ret: (!crate::rust::next()).then(|| Box::new(out_te.clone())),
+                        ret: None,
                         body: async_body(moved, blk),
                         capture_all_locals: true,
                     })),
@@ -1268,10 +1261,6 @@ impl<'a> Parser<'a> {
         generics: &mut Vec<GenericParam>,
         counter: &mut usize,
     ) -> TypeExpr {
-        if !crate::rust::next() {
-            let implied = &mut self.implied_bounds;
-            return old_checker::desugar_arg_impl_trait(ty, generics, counter, implied);
-        }
         ty.for_each_type(&mut |t| {
             let TypeExprKind::Impl(bounds) = &mut t.kind else {
                 return;

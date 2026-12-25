@@ -241,6 +241,17 @@ impl Names {
 }
 
 impl Sema {
+    /// The crate that the options of the command call `name` for the crate of the module `from`.
+    pub(super) fn resolve_extern_crate(&self, from: usize, name: &str) -> Option<usize> {
+        let root = self.modules[from].crate_root;
+        let names = self.extern_names.get(&root);
+        let known = names.and_then(|names| names.roots.get(name));
+        // The library has this one.
+        let is_complete = names.is_some_and(|names| names.is_complete) && name != "proc_macro";
+        let any = || self.extern_crates.get(name).filter(|_| !is_complete);
+        known.or_else(any).copied()
+    }
+
     /// The crate `name` as the crate of the module `from` knows it.
     fn crate_named(&self, name: &str, from: usize) -> Option<usize> {
         let found = self.resolve_extern_crate(from, name);
@@ -412,9 +423,7 @@ impl Sema {
             }
         }
         // The old checker, which needs the names of impl headers, has traits in scope of its own.
-        if !crate::rust::next() {
-            return;
-        }
+        {}
         for m in 0..self.modules.len() {
             let names = &self.modules[m].names;
             let mut found: Vec<TraitId> = names.unnamed.iter().map(|b| b.to).collect();
@@ -755,6 +764,18 @@ impl Sema {
             String::from(name),
         ];
         self.lookup(&path, core, &mut Seen::default())?.ok()
+    }
+
+    /// The module `name` that the module `m` itself declares.
+    pub(super) fn own_module(&self, m: usize, name: &str) -> Option<usize> {
+        let symbol = self.tys.find_symbol(name)?;
+        match self.modules[m].names.types.get(&symbol)? {
+            Entry::Own(Binding {
+                to: TypeName::Module(m),
+                ..
+            }) => Some(*m),
+            _ => None,
+        }
     }
 
     /// Whether `name` has a meaning in the module or the block `m` itself.

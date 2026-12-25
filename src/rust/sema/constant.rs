@@ -4,12 +4,12 @@ use core::hash::Hash;
 
 use hashbrown::{HashMap, HashSet};
 
-use super::const_eval::ConstVal;
 use super::lower::Closures;
 use super::typeck::body::{Body, BodyDecl, BodyTypes};
 use super::typeck::defs::{Def, DefId, Res, Scope, Sig};
 use super::typeck::instance::Resolved;
 use super::typeck::ty::{Args, Const, Pred, TraitRef, Ty, TyKind};
+use super::value::ConstVal;
 use super::*;
 use crate::rust::hir::HirFn;
 
@@ -69,13 +69,19 @@ pub(crate) struct Constants {
     /// The closures in values whose bodies are not lowered. A body can need the constant itself,
     /// so it waits until something calls the closure.
     pub closures: HashMap<FnId, Rc<ValueBody>>,
-    /// What has the values of constants that need the layouts of `async` blocks, and the
-    /// constants, which are evaluated again when the layouts are known.
-    late: Vec<(GlobalId, (DefId, Args))>,
+    /// What has values that need the layouts of `async` blocks.
+    late: BTreeMap<GlobalId, Late>,
     /// The statics of values to which references are constants, by size, alignment, and value.
     pub promoted: HashMap<(u64, u64, HirGlobalInit), GlobalId>,
     /// The number of constants that are being evaluated.
     depth: usize,
+}
+
+/// What has a value that is computed again when the layouts of the `async` blocks are known.
+enum Late {
+    Constant(DefId, Args),
+    /// A promoted value.
+    Value(HirExpr),
 }
 
 /// A value as an argument or a length in a type.
@@ -111,6 +117,11 @@ impl Constants {
             .iter()
             .filter(|(_, item)| item.1.init.is_some());
         items.chain(statics.map(|(&id, item)| (Def::Static(id), item.0)))
+    }
+
+    /// Whether the value of the static `id` is not final.
+    pub fn is_late(&self, id: GlobalId) -> bool {
+        self.late.contains_key(&id)
     }
 
     /// Whether the functions that are asked for are for a constant and not for the program.
@@ -404,21 +415,54 @@ impl Sema {
         if has_value {
             return Ok(());
         }
-        let key = (self.def_id(Def::Static(id)), Args::default());
-        self.initialize_with(id, &key)?;
+        let late = Late::Constant(self.def_id(Def::Static(id)), Args::default());
+        self.initialize_with(id, &late)?;
         if self.const_eval_touched_async && !self.async_layouts_finalized {
-            self.constants.late.push((id, key));
+            self.constants.late.insert(id, late);
         }
         Ok(())
     }
 
-    fn initialize_with(&mut self, id: GlobalId, key: &(DefId, Args)) -> Res<()> {
-        let (value, ty) = self.const_value(key.0, &key.1)?;
-        let init = self.initializer(&value, ty);
+    fn initialize_with(&mut self, id: GlobalId, late: &Late) -> Res<()> {
+        let init = match late {
+            Late::Constant(def, args) => {
+                let (value, ty) = self.const_value(*def, args)?;
+                self.initializer(&value, ty)
+            }
+            Late::Value(e) => match self.interpret_shareable(e)? {
+                Some(data) => data.into(),
+                None => return Ok(()),
+            },
+        };
         if let Some(own) = self.globals[id.0 as usize].init_mut() {
             *own = init;
         }
         Ok(())
+    }
+
+    /// The static with the value of the constant expression `e`, to which references are
+    /// constants, unless the value can be changed or dropped. An expression that fails has none:
+    /// it does so when the program evaluates it.
+    pub(super) fn promoted_static(&mut self, e: &HirExpr) -> Option<GlobalId> {
+        let outer = core::mem::take(&mut self.const_eval_touched_async);
+        let value = self.interpret_shareable(e);
+        let is_late = self.const_eval_touched_async && !self.async_layouts_finalized;
+        self.const_eval_touched_async |= outer;
+        let init: HirGlobalInit = value.ok()??.into();
+        let (size, align) = (self.types.size_of(e.ty), self.types.align_of(e.ty));
+        let key = (size, align, init.clone());
+        if !is_late && let Some(&id) = self.constants.promoted.get(&key) {
+            return Some(id);
+        }
+        let id = GlobalId(self.globals.len() as u32);
+        let global = HirGlobal::constant(id, "promoted", e.ty, init, e.span);
+        self.globals.push(global);
+        if is_late {
+            self.constants.late.insert(id, Late::Value(e.clone()));
+        } else {
+            self.constants.promoted.insert(key, id);
+        }
+        Some(id)
     }
 
     /// A static for the value of a constant that is not final. `value` is the one so far.
@@ -433,7 +477,7 @@ impl Sema {
         let id = GlobalId(self.globals.len() as u32);
         let global = HirGlobal::constant(id, "async_const", ty, init, span);
         self.globals.push(global);
-        self.constants.late.push((id, key));
+        self.constants.late.insert(id, Late::Constant(key.0, key.1));
         id
     }
 
@@ -441,18 +485,16 @@ impl Sema {
         !self.constants.late.is_empty()
     }
 
-    /// Evaluates the constants again that needed the layouts of `async` blocks.
+    /// Computes the values again that needed the layouts of `async` blocks. One that uses
+    /// another was made after it.
     pub(crate) fn evaluate_late_constants(&mut self) -> Res<()> {
         let late = core::mem::take(&mut self.constants.late);
         late.iter()
-            .try_for_each(|(id, key)| self.initialize_with(*id, key))
+            .try_for_each(|(id, late)| self.initialize_with(*id, late))
     }
 
     pub(super) fn initializer(&self, value: &ConstVal, ty: TypeId) -> HirGlobalInit {
-        let mut bytes = vec![0; self.types.size_of(ty) as usize];
-        let mut relocs = Vec::new();
-        value.encode(&self.types, ty, 0, &mut bytes, &mut relocs);
-        HirGlobalInit::of(bytes, relocs)
+        value.data(&self.types, ty).into()
     }
 
     /// What an error calls the function `id` if a constant may not call it. The compiler makes

@@ -1,4 +1,4 @@
-#[cfg(all(badc_next, windows))]
+#[cfg(windows)]
 pub mod __process_windows {
     use crate::cmp;
     use crate::env::{self, __filled, __wide};

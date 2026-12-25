@@ -44,6 +44,23 @@ pub(super) fn as_value(e: HirExpr) -> HirExpr {
 }
 
 impl Sema {
+    /// The offset of the place to which the indices `path` of fields lead.
+    pub(super) fn offset_of(&mut self, mut ty: TypeId, path: &[u32], span: Span) -> Res<u64> {
+        let mut offset = 0;
+        for &i in path {
+            self.demand_layout(ty, span)?;
+            let i = i as usize;
+            let (at, inner) = match self.types.get(ty) {
+                TypeKind::Struct(s) => (s.fields[i].offset, s.fields[i].ty),
+                TypeKind::Union(u) => (0, u.fields[i].ty),
+                TypeKind::Tuple(t) => (t.offsets[i], t.elems[i]),
+                _ => unreachable!("only structs, unions, and tuples have such fields"),
+            };
+            (offset, ty) = (offset + at, inner);
+        }
+        Ok(offset)
+    }
+
     /// The target of the pointer `base`, or its field.
     pub(crate) fn part_of(&mut self, base: HirExpr, step: Step) -> Res<HirExpr> {
         let span = base.span;
@@ -54,7 +71,7 @@ impl Sema {
                 }
                 if let Some(inner) = self.box_inner_ty(base.ty) {
                     let ty = self.types.intern_ptr(true, inner);
-                    let ptr = field(base, 0, 0, false, ty);
+                    let ptr = field(base, 0, ty);
                     return Ok(unary(UnaryOp::Deref, ptr, inner));
                 }
                 let ty = self.types.type_name(base.ty);
@@ -69,11 +86,9 @@ impl Sema {
         } {
             TypeKind::Struct(s) if index < s.fields.len() => {
                 let f = &s.fields[index];
-                Ok(field(base, index, f.offset, s.repr.packed.is_some(), f.ty))
+                Ok(field(base, index, f.ty))
             }
-            TypeKind::Tuple(t) if index < t.elems.len() => {
-                Ok(field(base, index, t.offsets[index], false, t.elems[index]))
-            }
+            TypeKind::Tuple(t) if index < t.elems.len() => Ok(field(base, index, t.elems[index])),
             TypeKind::Union(u) if index < u.fields.len() => {
                 let kind = HirExprKind::UnionField {
                     base: Box::new(base),
@@ -396,19 +411,8 @@ impl Lowerer<'_> {
     }
 }
 
-pub(super) fn field(
-    base: HirExpr,
-    field_idx: usize,
-    offset: u64,
-    is_packed: bool,
-    ty: TypeId,
-) -> HirExpr {
+pub(super) fn field(base: HirExpr, field_idx: usize, ty: TypeId) -> HirExpr {
     let span = base.span;
-    let kind = HirExprKind::Field {
-        base: Box::new(base),
-        field_idx,
-        offset,
-        is_packed,
-    };
-    hir(kind, ty, span)
+    let base = Box::new(base);
+    hir(HirExprKind::Field { base, field_idx }, ty, span)
 }

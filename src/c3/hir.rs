@@ -265,7 +265,7 @@ pub enum TypedStmtKind {
     },
     Assert {
         cond: TypedExpr,
-        msg: String,
+        msg: Vec<u8>,
     },
     InlineAsm {
         template: Vec<u8>,

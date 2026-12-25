@@ -637,6 +637,9 @@ pub(crate) struct PendingGenericDocContract {
     pub cenv: BTreeMap<String, ConstVal>,
     pub ctenv: BTreeMap<String, TypeId>,
     pub docs: super::ast::DocContractSpec,
+    /// A module contract must fold in its defining file. Item contracts
+    /// can also depend on runtime parameters checked at the call.
+    pub module_unit_idx: Option<usize>,
     pub call_span: Span,
     pub call_unit_idx: usize,
 }

@@ -284,9 +284,16 @@ impl Analyzer {
         let sty = self
             .lookup_type_in_scope("String")
             .unwrap_or(TypeId::STRING);
-        let checked_msg = msg.map(|m| {
-            let me = self.check_expr(m, Some(sty));
-            self.coerce_expr(me, sty)
+        // Both panic paths require a compile-time string. C3 strings are
+        // byte sequences, including when an escape is not valid UTF-8.
+        let message = msg.and_then(|m| {
+            match self.ct_value(m, None, "Expected a compile time expression")? {
+                (_, ConstVal::String(bytes)) => Some(bytes),
+                _ => {
+                    self.err(m.span, "Expected a constant string as the error message.");
+                    None
+                }
+            }
         });
         let mut targs = Vec::with_capacity(args.len());
         for a in args {
@@ -320,23 +327,21 @@ impl Analyzer {
             targs.push(ta);
         }
         if !self.safe_mode_panic_enabled() {
-            let text = msg
-                .and_then(|e| self.eval_const_expr(e))
-                .and_then(|cv| match cv {
-                    ConstVal::String(b) => String::from_utf8(b).ok(),
-                    _ => None,
-                })
-                .unwrap_or_else(|| String::from("assertion failed"));
             return TypedStmt {
                 kind: TypedStmtKind::Assert {
                     cond: ce,
-                    msg: text,
+                    msg: message.unwrap_or_else(|| b"assertion failed".to_vec()),
                 },
                 span,
             };
         }
         let is_const_false = matches!(ce.kind, TypedExprKind::Const(ConstVal::Bool(false)));
-        let panic_stmt = if let Some(m_expr) = checked_msg {
+        let panic_stmt = if let Some(bytes) = message {
+            let m_expr = TypedExpr {
+                kind: TypedExprKind::StringLit(bytes),
+                ty: sty,
+                span,
+            };
             if args.is_empty() {
                 let empty_fmt = TypedExpr {
                     kind: TypedExprKind::StringLit(Vec::new()),
@@ -404,7 +409,10 @@ impl Analyzer {
                 })
             });
             return TypedStmt {
-                kind: TypedStmtKind::Assert { cond: ce, msg },
+                kind: TypedStmtKind::Assert {
+                    cond: ce,
+                    msg: msg.into_bytes(),
+                },
                 span: clause.span,
             };
         }

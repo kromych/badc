@@ -264,7 +264,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.branch_nonzero(c, ok_bb, fail_bb);
                     self.b.switch_to(fail_bb);
                     if !matches!(self.m.target, crate::Target::Wasm32 | crate::Target::Wasm64) {
-                        let msg_off = self.m.intern_bytes(msg.as_bytes(), true);
+                        let msg_off = self.m.intern_bytes(msg, true);
                         let ptr = self.b.imm_data(msg_off);
                         let _ = self.m.emit_named_c_call(
                             &mut self.b,

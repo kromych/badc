@@ -959,15 +959,27 @@ impl Analyzer {
                     then_ty,
                     else_ty,
                 } => {
-                    let chosen = if self
-                        .eval_const_expr(cond)
-                        .is_some_and(|cv| const_is_truthy(&cv))
-                    {
-                        then_ty
+                    // Probing may defer a forward reference. On the final
+                    // pass an unresolved condition selects neither branch.
+                    let mark = self.errors.len();
+                    if let Some(value) = self.eval_const_expr(cond) {
+                        self.resolve_type(if const_is_truthy(&value) {
+                            then_ty
+                        } else {
+                            else_ty
+                        })
                     } else {
-                        else_ty
-                    };
-                    self.resolve_type(chosen)
+                        if self.errors.len() == mark {
+                            let msg = match Self::expr_display_name(cond) {
+                                Some(name) => format!(
+                                    "'{name}' is not a constant condition for a type alias."
+                                ),
+                                None => String::from("A type alias requires a constant condition."),
+                            };
+                            self.err(cond.span, msg);
+                        }
+                        TypeId::INT
+                    }
                 }
                 crate::c3::ast::AliasTarget::ConstType(expr) => match self.eval_const_expr(expr) {
                     Some(ConstVal::Typeid(raw)) => {

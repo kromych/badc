@@ -182,12 +182,23 @@ impl Analyzer {
                 if clause.is_ensure {
                     continue;
                 }
-                let err_mark = self.errors.len();
-                let val = self.eval_const_expr(&clause.cond);
-                if self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                }
-                if let Some(cv) = val
+                let value = if let Some(unit) = item.module_unit_idx {
+                    self.cur_unit_idx = unit;
+                    let value = self.ct_value(
+                        &clause.cond,
+                        None,
+                        "A module @require needs a constant condition",
+                    );
+                    self.cur_unit_idx = item.call_unit_idx;
+                    value.map(|(_, cv)| cv)
+                } else {
+                    // An item contract may refer to a runtime argument.
+                    let mark = self.errors.len();
+                    let value = self.eval_const_expr(&clause.cond);
+                    self.errors.truncate(mark);
+                    value
+                };
+                if let Some(cv) = value
                     && !super::const_is_truthy(&cv)
                 {
                     let msg = match &clause.msg {

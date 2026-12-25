@@ -2810,6 +2810,80 @@ fn analysis_accepts_typed_programs_and_refuses_ill_typed_ones() {
     assert_eq!(at.line, 2);
 }
 
+#[test]
+fn conditional_aliases_and_layout_constants_cannot_default_on_failure() {
+    let errs = analyze("alias Pick = MISSING ? int : Never; Pick x;").unwrap_err();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].message.contains("MISSING"), "{errs:?}");
+    let errs = analyze("bool flag; alias Pick = flag ? int : long; Pick x;").unwrap_err();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].message.contains("constant condition"), "{errs:?}");
+    analyze("alias Pick = LATER ? int : Never; const LATER = true; Pick x;")
+        .expect("a forward reference selects only its resolved branch");
+    analyze("alias Pick = false ? Never : long; Pick x;")
+        .expect("a constant false condition selects the second branch");
+    let errs = analyze("const N = Rec::size / (Rec::size - 4); struct Rec { int i; }")
+        .expect_err("a failed check after layout must not retain a provisional value");
+    assert!(
+        errs.iter().any(|e| e.message.contains("division by zero")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn generic_module_requires_distinguish_invalid_and_false_conditions() {
+    let unit = |file: &str, src: &str| SourceUnit {
+        default_module: String::from("main"),
+        file_name: String::from(file),
+        external_only: false,
+        is_stdlib: false,
+        is_interface: false,
+        file: parse(src).unwrap(),
+    };
+    let check = |cond: &str| {
+        let decl =
+            format!("<* @require {cond} *>\nmodule gm <N>; bool flag; struct Box {{ int x; }}");
+        let units = [
+            unit("gm.c3", &decl),
+            unit("app.c3", "module app; import gm; gm::Box{2} b;"),
+        ];
+        analyze_units(&units, crate::badc_codegen::target::Target::LinuxX64)
+    };
+    check("N > 0").expect("a satisfied requirement");
+    for (cond, file, message) in [
+        ("N + MISSING > 0", "gm.c3", "MISSING"),
+        ("flag", "gm.c3", "constant condition"),
+        ("1 / 0 == 1", "gm.c3", "division by zero"),
+        ("N < 0", "app.c3", "Parameter(s) failed validation"),
+    ] {
+        let errs = check(cond).expect_err(cond);
+        assert_eq!(errs.len(), 1, "{cond}: {errs:?}");
+        assert_eq!(errs[0].file.as_deref(), Some(file), "{cond}: {errs:?}");
+        assert!(errs[0].message.contains(message), "{cond}: {errs:?}");
+    }
+}
+
+#[test]
+fn assert_messages_are_constant_strings_and_preserve_bytes() {
+    for msg in ["s", "s, 1", "123", "x\"41\""] {
+        let src = format!("fn void f(bool c, String s) {{ assert(c, {msg}); }}");
+        let errs = analyze(&src).expect_err(msg);
+        assert_eq!(errs.len(), 1, "{msg}: {errs:?}");
+        assert_eq!(
+            errs[0].span.start as usize,
+            src.find("assert(c, ").unwrap() + "assert(c, ".len()
+        );
+    }
+    let p = analyze(
+        r#"const String MSG = "v=%d";
+        fn void f(bool c, int v) { assert(c, "\xff"); assert(c, MSG, v); assert(c); }"#,
+    )
+    .expect("constant messages and runtime formatting arguments");
+    assert!(p.fns[0].body.iter().any(
+        |stmt| matches!(&stmt.kind, hir::TypedStmtKind::Assert { msg, .. } if msg == &[0xff])
+    ));
+}
+
 /// A contract is lexed again from its doc comment; its expressions keep
 /// their places in the file, so an error in one names its line and column,
 /// after an `@ensure`'s `return` as before it.

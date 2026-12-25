@@ -66,6 +66,9 @@ pub(crate) struct CompileCfg<'a> {
     pub(crate) target: Target,
     pub(crate) reloc_opts: NativeOptions,
     pub(crate) front: &'a FrontEnd,
+    /// The translated header is compiled into a Zig module for the link.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_dependency: bool,
     /// `--export-all` applies to an image, so a `-c` / `--ar` object
     /// emit clears it.
     pub(crate) export_all: bool,
@@ -95,6 +98,8 @@ impl<'a> CompileCfg<'a> {
             target: cli.target,
             reloc_opts,
             front: &cli.front,
+            #[cfg(feature = "zig")]
+            zig_dependency: false,
             export_all: cli.link.export_all,
             multi_tu: sources.len() > 1,
             quiet: cli.quiet,
@@ -366,6 +371,8 @@ pub(crate) fn translate_tu(
     let src_bytes = read_tu_source(src_path, cfg, log)?;
     let copts = tu_compile_options(src_path, recompile, cfg);
     let compiler = badc::Compiler::with_options(src_bytes, cfg.target, copts);
+    #[cfg(feature = "zig")]
+    let compiler = compiler.with_zig_dependency(cfg.zig_dependency);
     if cfg.front.show_includes && recompile.is_none() {
         for line in compiler.include_trace() {
             log.raw(line);

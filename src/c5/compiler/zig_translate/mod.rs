@@ -384,6 +384,15 @@ fn member_alias<'f>(container: &str, f: &'f str) -> Option<&'f str> {
 }
 
 impl Compiler {
+    /// Preserve weak definitions for a Zig dependency. Standalone translation
+    /// keeps the text and warning produced by `zig translate-c`.
+    pub fn with_zig_dependency(mut self, dependency: bool) -> Self {
+        if let Some(z) = self.zig.as_mut() {
+            z.dependency = dependency;
+        }
+        self
+    }
+
     /// `translation` importing the build's modules `c_builtins` and `helpers`.
     pub fn zig_module_imports(translation: &str) -> String {
         match translation.strip_prefix(STD_IMPORTS) {

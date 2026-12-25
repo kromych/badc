@@ -1806,6 +1806,59 @@ fn zig_module_rooted_at_a_c_header_is_its_translation() {
     assert!(text.contains("pub const BAD = @compileError("), "{text}");
 }
 
+/// C callers can use weak definitions from a translated header. A strong
+/// definition in a separate unit replaces the function and the object.
+#[test]
+fn zig_header_dependencies_keep_weak_definitions_replaceable() {
+    let dir = TempDir::new("badc-cli-zig-weak-header");
+    let header = dir.join("w.h");
+    let root = dir.join("root.zig");
+    let caller = dir.join("caller.c");
+    std::fs::write(
+        &header,
+        "__attribute__((weak)) int wfn(void) { return 3; }\n\
+         __attribute__((weak)) int wdata = 5;\n\
+         int sfn(void) { return 4; }\n\
+         int from_c(void);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &root,
+        "const c = @import(\"c\");\n\
+         pub fn main() u8 { return @intCast(c.sfn() + c.from_c()); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &caller,
+        "extern int wfn(void); extern int wdata;\n\
+         int from_c(void) { return wfn() + wdata; }\n",
+    )
+    .unwrap();
+    let strong = dir.join("strong.c");
+    std::fs::write(&strong, "int wfn(void) { return 20; } int wdata = 11;\n").unwrap();
+    for (name, expected) in [("weak", 12), ("strong", 35)] {
+        let exe = exe_path(&dir, name);
+        let mut cmd = badc();
+        cmd.arg(format!("--zig-dep=c={}", header.display()))
+            .arg(&root)
+            .arg(&caller);
+        if name == "strong" {
+            cmd.arg(&strong);
+        }
+        let out = cmd.arg("-o").arg(&exe).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            Command::new(exe).status().unwrap().code(),
+            Some(expected),
+            "{name}"
+        );
+    }
+}
+
 /// A C function defined in a translated header is a Zig function: a
 /// container-level constant calls it at comptime through a macro, and
 /// its body calls the C functions linked beside.

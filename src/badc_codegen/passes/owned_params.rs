@@ -1,27 +1,29 @@
 //! An aggregate the caller passes as the address of a copy the callee owns
 //! (AAPCS64 B.4, the Microsoft x64 convention) is copied again on entry
 //! into the parameter's slot group, which the body addresses. When the
-//! body never writes the group, or lets its address escape -- where the
-//! copy could not be promoted to registers anyway -- the body uses the
-//! caller's copy: each access to the group goes through the address the
-//! argument cell holds, and the entry copy goes. A group written only
-//! through its own accesses keeps the copy, which scalar replacement
-//! promotes.
+//! body never writes the group, or where the copy could not be promoted to
+//! registers anyway -- its address escapes, or it takes more registers than
+//! there are -- the body uses the caller's copy: each access to the group
+//! goes through the address the argument holds, and the entry copy goes. A
+//! smaller group written only through its own accesses keeps the copy,
+//! which scalar replacement promotes.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, OwnedParam, ValueId};
 
-/// Use the caller's copy for each qualifying parameter of `func`; the
-/// frame slots left unused.
-pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
+/// Use the caller's copy for each qualifying parameter of `func`, where
+/// `usable` counts the integer registers a value can have; the frame slots
+/// left unused.
+pub(crate) fn run(func: &mut FunctionSsa, usable: usize) -> Vec<i64> {
     let params = core::mem::take(&mut func.owned_params);
     let mut freed = Vec::new();
     for p in params {
         match entry_copy(func, &p) {
-            Some((copy, addr)) if in_place(func, &p, copy) => {
-                rewrite(func, &p, copy, addr);
+            Some((copy, addr)) if in_place(func, &p, copy, usable) => {
+                func.blank(copy as usize);
+                relocate(func, (p.base, p.cells), p.align, addr);
                 freed.extend(p.base..p.base + p.cells);
             }
             _ => func.owned_params.push(p),
@@ -34,8 +36,8 @@ fn in_group(p: &OwnedParam, slot: i64) -> bool {
     (p.base..p.base + p.cells).contains(&slot)
 }
 
-/// The entry block's copy of `p` and the address it reads, which the
-/// argument cell holds.
+/// The entry block's copy of `p` and the address it reads, which is the
+/// argument or what its cell holds.
 fn entry_copy(func: &FunctionSsa, p: &OwnedParam) -> Option<(ValueId, ValueId)> {
     let entry = func.blocks.first()?.inst_range.clone();
     entry
@@ -43,8 +45,13 @@ fn entry_copy(func: &FunctionSsa, p: &OwnedParam) -> Option<(ValueId, ValueId)> 
         .find_map(|v| match func.insts[v as usize] {
             Inst::Mcpy { dst, src, .. }
                 if matches!(func.insts[dst as usize], Inst::LocalAddr(b) if b == p.base)
-                    && matches!(func.insts[src as usize],
-                    Inst::LoadLocal { off, disp: 0, kind: LoadKind::I64, .. } if off == p.cell) =>
+                    && match func.insts[src as usize] {
+                        Inst::LoadLocal {
+                            off, disp, kind, ..
+                        } => (off, disp, kind) == (p.cell, 0, LoadKind::I64),
+                        Inst::ParamRef { idx, .. } => 2 + i64::from(idx) == p.cell,
+                        _ => false,
+                    } =>
             {
                 Some((v, src))
             }
@@ -53,9 +60,9 @@ fn entry_copy(func: &FunctionSsa, p: &OwnedParam) -> Option<(ValueId, ValueId)> 
 }
 
 /// Whether the body may use the caller's copy: every access to the group
-/// follows the entry copy, and the group is never written or its address
-/// escapes.
-fn in_place(func: &FunctionSsa, p: &OwnedParam, copy: ValueId) -> bool {
+/// follows the entry copy, and the group is never written or stays in
+/// memory.
+fn in_place(func: &FunctionSsa, p: &OwnedParam, copy: ValueId, usable: usize) -> bool {
     let dst = copy_dst(func, copy);
     let slot_of = |inst: &Inst| match *inst {
         Inst::LocalAddr(s) | Inst::LoadLocal { off: s, .. } | Inst::StoreLocal { off: s, .. } => {
@@ -67,6 +74,9 @@ fn in_place(func: &FunctionSsa, p: &OwnedParam, copy: ValueId) -> bool {
         .any(|v| v != dst && slot_of(&func.insts[v as usize]).is_some_and(|s| in_group(p, s)));
     if early {
         return false;
+    }
+    if p.cells > usable as i64 {
+        return true;
     }
     // Addresses into the group: its slots' and offsets from them, each
     // listed on the tape ahead of its readers. A phi of one escapes.
@@ -125,39 +135,41 @@ fn copy_dst(func: &FunctionSsa, copy: ValueId) -> ValueId {
     }
 }
 
-/// Point every access to the group at the caller's copy at `addr` and
-/// drop the entry copy. The object's own address is `addr` itself: its
-/// readers read `addr`, and it is left a dead constant.
-fn rewrite(func: &mut FunctionSsa, p: &OwnedParam, copy: ValueId, addr: ValueId) {
-    let dst = copy_dst(func, copy);
-    let disp_of = |s: i64, d: i64| ((s - p.base) * 8 + d) as i32;
-    let mut same: Vec<ValueId> = Vec::new();
-    for v in 0..func.insts.len() {
+/// Point every access to the `cells` slots from `base` at the memory at
+/// `addr`, as accesses with the [`Inst::Load`] alignment `align`. The
+/// object's own address is `addr` itself, and its slots have no lifetime
+/// any more.
+pub(super) fn relocate(
+    func: &mut FunctionSsa,
+    (base, cells): (i64, i64),
+    align: u8,
+    addr: ValueId,
+) {
+    let holds = |s: i64| (base..base + cells).contains(&s);
+    let disp_of = |s: i64, d: i32| ((s - base) * 8) as i32 + d;
+    let mut is_base = vec![false; func.insts.len()];
+    for (v, is_base) in is_base.iter_mut().enumerate() {
         let new = match func.insts[v] {
-            Inst::LocalAddr(s) if in_group(p, s) && v as ValueId != dst => {
-                let d = (s - p.base) * 8;
-                if d == 0 {
-                    same.push(v as ValueId);
-                    Inst::Imm(0)
-                } else {
-                    Inst::BinopI {
-                        op: BinOp::Add,
-                        lhs: addr,
-                        rhs_imm: d,
-                    }
-                }
+            Inst::LocalAddr(s) if s == base => {
+                *is_base = true;
+                Inst::Imm(0)
             }
+            Inst::LocalAddr(s) if holds(s) => Inst::BinopI {
+                op: BinOp::Add,
+                lhs: addr,
+                rhs_imm: (s - base) * 8,
+            },
             Inst::LoadLocal {
                 off,
                 disp,
                 kind,
                 volatile,
-            } if in_group(p, off) => Inst::Load {
+            } if holds(off) => Inst::Load {
                 addr,
-                disp: disp_of(off, disp as i64),
+                disp: disp_of(off, disp),
                 kind,
                 volatile,
-                align: p.align,
+                align,
                 pc_rel: false,
             },
             Inst::StoreLocal {
@@ -167,29 +179,20 @@ fn rewrite(func: &mut FunctionSsa, p: &OwnedParam, copy: ValueId, addr: ValueId)
                 kind,
                 volatile,
                 ..
-            } if in_group(p, off) => Inst::Store {
+            } if holds(off) => Inst::Store {
                 addr,
-                disp: disp_of(off, disp as i64),
+                disp: disp_of(off, disp),
                 value,
                 kind,
                 volatile,
-                align: p.align,
+                align,
                 pc_rel: false,
             },
+            Inst::LifetimeEnd(s) if holds(s) => Inst::Imm(0),
             _ => continue,
         };
         func.insts[v] = new;
     }
-    func.blank(copy as usize);
-    let to_addr = |o: &mut ValueId| {
-        if same.contains(o) {
-            *o = addr;
-        }
-    };
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(to_addr);
-    }
-    for block in func.blocks.iter_mut() {
-        block.terminator.for_each_operand_mut(to_addr);
-    }
+    let is_base = |v: ValueId| is_base.get(v as usize).copied().unwrap_or(false);
+    func.map_operands(|v| if is_base(v) { addr } else { v });
 }

@@ -405,3 +405,195 @@ impl Pair<{ 2 + 1 }, u8> { const ONE: Self = Self(1); fn two() -> Self { Self(2)
 fn main() { println!("{:?} {:?} {:?} {:?}", Format::DEFAULT, Format::make(), Pair::ONE, Pair::two()); }
 -- prints
 Format Format Pair(1) Pair(2)
+== large values move into functions and out of them
+use std::hint::black_box;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Five {
+    n: [i64; 5],
+}
+
+struct Owner {
+    f: Five,
+    text: String,
+}
+
+struct Plain {
+    n: [i64; 6],
+}
+
+#[inline(never)]
+fn change(mut f: Five, i: usize) -> i64 {
+    let old = f.n[i];
+    black_box(&mut f);
+    f.n[i] = 100;
+    f.n[0] = 200;
+    black_box(&f);
+    old + f.n[0]
+}
+
+#[inline(never)]
+fn consume(mut o: Owner) -> usize {
+    o.f.n[1] += 1;
+    o.text.push('!');
+    black_box(&o);
+    o.text.len() + o.f.n[1] as usize
+}
+
+#[inline(never)]
+fn plain(mut p: Plain, by: i64) -> i64 {
+    p.n.iter_mut().for_each(|n| *n += by);
+    black_box(&p);
+    p.n.iter().sum()
+}
+
+#[inline(never)]
+fn two(mut x: Five, y: Five) -> i64 {
+    x.n[0] = y.n[0] + 1;
+    black_box(&mut x);
+    x.n[0] * 10 + y.n[0]
+}
+
+#[inline(never)]
+fn reverse(f: &Five) -> Five {
+    let mut r = Five { n: [0; 5] };
+    for i in 0..5 {
+        r.n[i] = f.n[4 - i];
+    }
+    r
+}
+
+/// Different results go to the same memory, from which the function still reads.
+#[inline(never)]
+fn choose(which: u32, mut f: Five) -> Result<Five, (Five, String)> {
+    black_box(&mut f);
+    if which == 0 {
+        let text = format!("{:?}", f.n);
+        return Err((reverse(&f), text));
+    }
+    if which == 1 {
+        f = reverse(&f);
+        f = reverse(&f);
+        f.n[1] = -f.n[1];
+        return Ok(f);
+    }
+    let g = choose(which - 1, reverse(&f))?;
+    Ok(Five { n: [g.n[1], g.n[0], f.n[0], f.n[1], g.n[4]] })
+}
+
+fn main() {
+    let f = Five { n: [1, 2, 3, 4, 5] };
+    println!("{} {} {f:?}", change(f, 2), change(f, 2));
+    println!("{} {f:?}", two(f, f));
+    let mut o = Owner { f, text: String::from("abc") };
+    println!("{}", consume(o));
+    o = Owner { f, text: String::from("abcdef") };
+    println!("{} {}", o.text, o.f.n[1]);
+    println!("{} {f:?}", consume(o));
+    let mut p = Plain { n: [1; 6] };
+    let mut sum = 0;
+    for i in 0..3 {
+        sum += plain(p, i);
+        p = Plain { n: [i; 6] };
+    }
+    println!("{sum} {:?}", p.n);
+    // The second argument changes the variable that the first one reads.
+    let mut c = f;
+    let r = two(c, {
+        c.n[0] = 50;
+        c
+    });
+    println!("{r} {c:?}");
+    println!("{}", plain(*Box::new(Plain { n: [3; 6] }), 1));
+    let captured = Plain { n: [2; 6] };
+    let call: Box<dyn FnOnce(i64) -> i64> = Box::new(move |by| plain(captured, by) + by);
+    println!("{}", call(5));
+    let mut g = f;
+    g = reverse(&g);
+    println!("{g:?}");
+    for which in 0..4 {
+        println!("{:?}", choose(which, f));
+    }
+}
+-- prints
+203 203 Five { n: [1, 2, 3, 4, 5] }
+21 Five { n: [1, 2, 3, 4, 5] }
+7
+abcdef 2
+10 Five { n: [1, 2, 3, 4, 5] }
+30 [2, 2, 2, 2, 2, 2]
+560 Five { n: [50, 2, 3, 4, 5] }
+24
+47
+Five { n: [5, 4, 3, 2, 1] }
+Err((Five { n: [5, 4, 3, 2, 1] }, "[1, 2, 3, 4, 5]"))
+Ok(Five { n: [1, -2, 3, 4, 5] })
+Ok(Five { n: [-4, 5, 1, 2, 1] })
+Ok(Five { n: [1, -2, 1, 2, 5] })
+== values of a statement share their stack
+use std::hint::black_box;
+
+#[derive(Clone)]
+struct Large {
+    words: [u64; 4096],
+}
+
+#[inline(never)]
+fn make(n: u64) -> Large {
+    let mut l = Large { words: [n; 4096] };
+    l.words[1] = n + 1;
+    l
+}
+
+#[inline(never)]
+fn made(n: u64) -> Result<Large, String> {
+    if n > 1000 {
+        return Err(format!("{n} is too much"));
+    }
+    let l = make(n);
+    black_box(&l);
+    Ok(l)
+}
+
+#[inline(never)]
+fn take(l: Large) -> u64 {
+    black_box(&l);
+    l.words[0] + l.words[1]
+}
+
+fn total(n: u64) -> Result<u64, String> {
+    let mut sum = 0;
+    sum += take(make(n));
+    sum += take(make(n + 1));
+    sum += take(made(n + 2)?);
+    sum += take(made(n + 3)?);
+    for i in 0..3 {
+        let l = made(i)?;
+        sum += black_box(&l).words[7];
+        let copy = l.clone();
+        sum += take(copy);
+    }
+    let last = {
+        let l = make(n + 4);
+        let m = made(n + 5)?;
+        black_box(&l).words[3] + black_box(&m).words[4]
+    };
+    match made(n + 6) {
+        Ok(l) => sum += take(l),
+        Err(e) => return Err(e),
+    }
+    if let Ok(l) = made(n + 7) {
+        sum += take(l);
+    }
+    Ok(sum + last)
+}
+
+fn main() {
+    let run = || (total(1), total(1000));
+    // Optimized code has room for a few of the 22 values of 32 KB, but not for all.
+    let size = if cfg!(debug_assertions) { 8 << 20 } else { 512 << 10 };
+    let thread = std::thread::Builder::new().stack_size(size).spawn(run);
+    println!("{:?}", thread.unwrap().join().unwrap());
+}
+-- prints
+(Ok(79), Err("1002 is too much"))

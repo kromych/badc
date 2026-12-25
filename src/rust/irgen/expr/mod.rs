@@ -5,9 +5,11 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::hash::HashSet;
+
 use crate::badc_codegen::ir::{
     ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, AtomicRmwOp, BinOp, BlockId,
-    FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, MemOrder, StoreKind, ValueId,
+    FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, MemOrder, OwnedParam, StoreKind, ValueId,
 };
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::ssa::build::SsaBuilder;
@@ -61,14 +63,18 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) async_self_ptr: Option<ValueId>,
     pub(super) async_poll_bbs: Vec<BlockId>,
     pub(super) ret_out_slot: Option<i64>,
+    /// That of `result_memory`.
+    result_slot: Option<i64>,
     pub(super) ret_abi: RustReturnAbi,
     pub(super) ret_ty: TypeId,
     pub(super) targets: BTreeMap<u32, ControlTarget>,
     pub(super) terminated: bool,
     pub(super) overflow_checks: bool,
     pub(super) scopes: Vec<Vec<i64>>,
-    pub(super) let_extend_scope: Option<usize>,
-    pub(super) addr_slot_origin: crate::hash::HashMap<ValueId, i64>,
+    /// The slots in the open scopes.
+    open: HashSet<i64>,
+    /// Those whose storage ends nowhere yet.
+    endless: Vec<i64>,
     /// The place of the current expression.
     pub(super) span: Span,
 }
@@ -123,6 +129,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     }
 
     let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+    b.set_locals(0);
     b.set_name(f.symbol());
     b.set_param_widths(abi.widths);
     for (i, ap) in abi.params.iter().enumerate() {
@@ -163,6 +170,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let shift = usize::from(abi.ret_abi.is_out_ptr());
     let ret_out_slot = if abi.ret_abi.is_out_ptr() {
+        b.set_result_param();
         Some(b.alloc_synthetic_local())
     } else {
         None
@@ -242,9 +250,14 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             } else {
                 let sz = m.hir.types.size_of(pty) as i64;
                 let al = m.hir.types.align_of(pty).max(1) as u32;
-                if sz > 0 {
-                    b.mcpy(dst, val, sz, al);
-                }
+                // The caller gives its memory away, which `owned_params` uses in place.
+                b.add_owned_param(OwnedParam {
+                    base: slot,
+                    cells: (sz + 7) / 8,
+                    cell: 2 + aidx as i64,
+                    align: if al < 8 { al as u8 } else { 0 },
+                });
+                b.mcpy(dst, val, sz, al);
             }
         } else {
             b.store_local(slot, val, abi.params[aidx].store);
@@ -316,14 +329,15 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         async_self_ptr,
         async_poll_bbs,
         ret_out_slot,
+        result_slot: None,
         ret_abi: abi.ret_abi,
         ret_ty: f.ret,
         targets: BTreeMap::new(),
         terminated: false,
         overflow_checks,
         scopes: vec![Vec::new()],
-        let_extend_scope: None,
-        addr_slot_origin: crate::hash::HashMap::default(),
+        open: HashSet::default(),
+        endless: Vec::new(),
         span: f.span,
     };
 
@@ -337,14 +351,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             ir.emit_cancel(None, &meta.unresumed);
         }
     }
-    let body_val = ir.eval_block(&f.body);
-    if !ir.terminated {
-        if f.async_meta.is_some() {
-            ir.emit_async_ready_return(body_val);
-        } else {
-            ir.emit_return(body_val, f.ret);
-        }
-    }
+    ir.return_block(&f.body);
     ir.b.close_dead_blocks();
     ir.b.place_region_members();
     ir.b.set_end_pc(ent_pc + 1);
@@ -374,23 +381,77 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    pub(super) fn push_scope(&mut self) -> usize {
-        let idx = self.scopes.len();
+    /// Opens a scope: a block for its variables, or a statement for the values that its
+    /// expressions pass on.
+    pub(super) fn open_scope(&mut self) {
         self.scopes.push(Vec::new());
-        idx
     }
 
-    pub(super) fn record_scope_slot(&mut self, slot: i64) {
-        if slot >= 0 || self.f.async_meta.is_some() {
-            return;
+    /// Closes the innermost scope, which ends the storage of its slots.
+    pub(super) fn close_scope(&mut self) {
+        let slots = self.take_scope();
+        self.end_slots(&slots);
+    }
+
+    /// Closes the innermost scope, whose slots end at several places.
+    pub(super) fn take_scope(&mut self) -> Vec<i64> {
+        let slots = self.scopes.pop().unwrap_or_default();
+        slots.iter().for_each(|slot| {
+            self.open.remove(slot);
+        });
+        slots
+    }
+
+    pub(super) fn end_slots(&mut self, slots: &[i64]) {
+        slots.iter().for_each(|&slot| self.end_storage(slot));
+    }
+
+    /// Notes that what is in `slot` is not used any more. Slots share memory where this is
+    /// known.
+    pub(super) fn end_storage(&mut self, slot: i64) {
+        if !self.terminated {
+            let _ = self.b.lifetime_end(slot);
         }
-        let idx = self
-            .let_extend_scope
-            .unwrap_or_else(|| self.scopes.len().saturating_sub(1));
-        if let Some(scope) = self.scopes.get_mut(idx)
-            && scope.last() != Some(&slot)
+    }
+
+    /// Ends the storage of the scopes that a jump to one with `depth` open scopes leaves.
+    fn leave_scopes(&mut self, depth: usize) {
+        for at in (depth..self.scopes.len()).rev() {
+            for i in 0..self.scopes[at].len() {
+                self.end_storage(self.scopes[at][i]);
+            }
+        }
+    }
+
+    /// Ends the storage where the function returns or does not go on. Nothing follows, so this
+    /// only matters for slots that would end nowhere else.
+    fn leave_function(&mut self) {
+        for slot in core::mem::take(&mut self.endless) {
+            self.end_storage(slot);
+        }
+    }
+
+    /// Ends code behind which nothing runs.
+    pub(super) fn end_code(&mut self) {
+        self.leave_function();
+        self.b.unreachable();
+        self.terminated = true;
+    }
+
+    /// Ends code that is not reached.
+    pub(super) fn trap(&mut self) {
+        let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+        self.end_code();
+    }
+
+    /// Makes the innermost scope that of `slot`, unless an open one is already.
+    pub(super) fn record_scope_slot(&mut self, slot: i64) {
+        if slot < 0
+            && self.open.insert(slot)
+            && let Some(scope) = self.scopes.last_mut()
         {
             scope.push(slot);
+            self.endless.push(slot);
         }
     }
 
@@ -405,6 +466,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.async_local_offset(lid).is_some() || self.local_slots[lid.0 as usize] != 0
     }
 
+    /// The slot of a variable, or 0 without storage.
+    fn slot_of(&self, id: LocalId) -> i64 {
+        let slot = self.local_slots[id.0 as usize];
+        let lives = || self.f.locals[id.0 as usize].is_param || self.open.contains(&slot);
+        debug_assert!(slot == 0 || lives(), "a variable is used after its scope");
+        slot
+    }
+
+    /// The slot of the variable whose value `e` moves out of it.
+    pub(super) fn moved_slot(&self, e: &HirExpr) -> Option<i64> {
+        let HirExprKind::Move(place) = &e.kind else {
+            return None;
+        };
+        let HirExprKind::Local(id) = place.kind else {
+            return None;
+        };
+        let is_in_frame = self.async_local_offset(id).is_none();
+        is_in_frame.then(|| self.slot_of(id)).filter(|&s| s < 0)
+    }
+
     pub(super) fn local_addr_of(&mut self, lid: LocalId) -> ValueId {
         if let Some(off) = self.async_local_offset(lid)
             && let Some(sp) = self.async_self_ptr
@@ -415,7 +496,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.binop_imm(BinOp::Add, sp, off as i64)
             };
         }
-        let slot = self.local_slots[lid.0 as usize];
+        let slot = self.slot_of(lid);
         if slot == 0 {
             let al = self
                 .types()
@@ -423,7 +504,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 .max(1) as i64;
             self.b.imm(al)
         } else {
-            self.local_addr_tracked(slot)
+            self.b.local_addr(slot)
         }
     }
 
@@ -435,8 +516,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let addr = self.local_addr_of(lid);
             self.load_irval_from_addr(addr, ty, false)
         } else {
-            let slot = self.local_slots[lid.0 as usize];
-            self.load_irval_from_slot(slot, ty)
+            self.load_irval_from_slot(self.slot_of(lid), ty)
         }
     }
 
@@ -448,27 +528,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let addr = self.local_addr_of(lid);
             self.store_irval_to_addr(addr, val, ty, false);
         } else {
-            let slot = self.local_slots[lid.0 as usize];
-            self.store_irval_to_slot(slot, val, ty);
+            self.store_irval_to_slot(self.local_slots[lid.0 as usize], val, ty);
         }
-    }
-
-    pub(super) fn emit_async_ready_return(&mut self, val: IrVal) {
-        if self.terminated {
-            return;
-        }
-        let Some(meta) = self.f.async_meta.as_ref() else {
-            return;
-        };
-        let poll_ty = meta.poll_enum_ty;
-        let ready_idx = meta.ready_variant_idx as usize;
-        if let Some(sp) = self.async_self_ptr {
-            let done_st = self.b.imm(u32::MAX as i64);
-            self.b.store(sp, done_st, StoreKind::I32);
-        }
-        let output = [(0, FieldValue::Is(val))];
-        let poll_val = self.make_variant(poll_ty, ready_idx, &output, None);
-        self.emit_return(poll_val, poll_ty);
     }
 
     pub(super) fn emit_async_pending_return(&mut self) {
@@ -478,10 +539,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let Some(meta) = self.f.async_meta.as_ref() else {
             return;
         };
-        let poll_ty = meta.poll_enum_ty;
-        let pending_idx = meta.pending_variant_idx as usize;
-        let poll_val = self.make_variant(poll_ty, pending_idx, &[], None);
-        self.emit_return(poll_val, poll_ty);
+        let pending = meta.pending_variant_idx as usize;
+        let dst = self.result_memory();
+        let value = self.make_variant(meta.poll_enum_ty, pending, &[], dst);
+        self.emit_return(value);
     }
 
     /// Without a context, the coroutine is being dropped: that drops the future that it waits
@@ -529,93 +590,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         );
     }
 
-    pub(super) fn record_local_binding(&mut self, local: LocalId) {
-        let i = local.0 as usize;
-        if i < self.f.locals.len() && !self.f.locals[i].is_param {
-            let slot = self.local_slots[i];
-            // The scope that declares a variable ends it, not one that gives it a value.
-            if slot < 0
-                && !self.scopes.iter().any(|s| s.contains(&slot))
-                && let Some(scope) = self.scopes.last_mut()
-            {
-                scope.push(slot);
-            }
-        }
-    }
-
-    pub(super) fn end_scope(&mut self, scope_idx: usize, keep_val: Option<IrVal>) {
-        debug_assert_eq!(self.scopes.len(), scope_idx + 1);
-        let slots = self.scopes.pop().unwrap_or_default();
-        if self.terminated || slots.is_empty() {
-            return;
-        }
-        let keep_slot = keep_val.and_then(|v| match v {
-            IrVal::Addr(a) | IrVal::Scalar(a) => self.addr_slot_origin.get(&a).copied(),
-            IrVal::Void => None,
-        });
-        for slot in slots {
-            if Some(slot) == keep_slot {
-                if let Some(parent) = self.scopes.last_mut()
-                    && !parent.contains(&slot)
-                {
-                    parent.push(slot);
-                }
-            } else {
-                let _ = self.b.lifetime_end(slot);
-            }
-        }
-    }
-
-    pub(super) fn end_scopes_down_to_except(
-        &mut self,
-        target_depth: usize,
-        except_slot: Option<i64>,
-    ) {
-        if self.terminated {
-            return;
-        }
-        for idx in (target_depth..self.scopes.len()).rev() {
-            let len = self.scopes[idx].len();
-            for j in (0..len).rev() {
-                let slot = self.scopes[idx][j];
-                if Some(slot) != except_slot {
-                    let _ = self.b.lifetime_end(slot);
-                }
-            }
-        }
-    }
-
-    pub(super) fn end_scopes_down_to(&mut self, target_depth: usize) {
-        self.end_scopes_down_to_except(target_depth, None);
-    }
-
-    pub(super) fn local_addr_tracked(&mut self, slot: i64) -> ValueId {
-        let addr = self.b.local_addr(slot);
-        if slot < 0 {
-            self.addr_slot_origin.insert(addr, slot);
-        }
-        addr
-    }
-
-    /// The address of a field of the value at `base`.
-    fn field_addr(&mut self, base: ValueId, offset: u64) -> ValueId {
-        if offset == 0 {
-            return base;
-        }
-        let addr = self.b.binop_imm(BinOp::Add, base, offset as i64);
-        self.propagate_slot_origin(addr, base);
-        addr
-    }
-
-    pub(super) fn propagate_slot_origin(&mut self, derived: ValueId, base: ValueId) {
-        if let Some(&slot) = self.addr_slot_origin.get(&base) {
-            self.addr_slot_origin.insert(derived, slot);
+    /// Makes the innermost scope that of the variables of `pat`, unless they are declared.
+    pub(super) fn record_names(&mut self, pat: &HirPat) {
+        let mut locals = Vec::new();
+        collect_pat_local_ids(pat, &mut locals);
+        for id in locals {
+            self.record_scope_slot(self.local_slots[id.0 as usize]);
         }
     }
 
     pub(super) fn agg_dst_addr(&mut self, dst: AggDst) -> ValueId {
         match dst {
-            AggDst::FreshSlot(s) => self.local_addr_tracked(s),
+            AggDst::FreshSlot(s) => self.b.local_addr(s),
             AggDst::FreshAddr(a) => a,
             AggDst::AsyncStateOffset(off) => {
                 let sp = self.async_self_ptr.expect("async self ptr");
@@ -628,19 +614,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    pub(super) fn alloc_temp_slot(&mut self, ty: TypeId) -> i64 {
+    /// A slot for a value of the type, or 0 if that has no size.
+    pub(super) fn alloc_slot(&mut self, ty: TypeId) -> i64 {
         if self.types().is_zero_sized(ty) {
             return 0;
         }
-        let sz = self.types().size_of(ty).max(1) as i64;
-        let al = self.types().align_of(ty).max(1) as i64;
-        let slot = if self.types().is_aggregate(ty) {
-            self.b.alloc_synthetic_struct(sz, al)
-        } else {
-            self.b.alloc_synthetic_local()
-        };
-        self.record_scope_slot(slot);
+        if !self.types().is_aggregate(ty) {
+            return self.b.alloc_synthetic_local();
+        }
+        let size = self.types().size_of(ty) as i64;
+        let align = self.types().align_of(ty).max(1) as i64;
+        self.b.alloc_synthetic_struct(size, align)
+    }
+
+    /// A slot for a value that the statement or the block of the innermost scope passes on.
+    pub(super) fn alloc_temp_slot(&mut self, ty: TypeId) -> i64 {
+        let slot = self.alloc_slot(ty);
+        if self.types().is_aggregate(ty) {
+            self.record_scope_slot(slot);
+        }
         slot
+    }
+
+    /// Memory for a value of the type, if such values are in memory.
+    fn memory_for(&mut self, ty: TypeId) -> Option<AggDst> {
+        let in_memory = self.types().is_aggregate(ty) && !self.types().is_zero_sized(ty);
+        in_memory.then(|| AggDst::FreshSlot(self.alloc_temp_slot(ty)))
     }
 
     pub(super) fn alloc_temp_addr(&mut self, ty: TypeId) -> ValueId {
@@ -648,15 +647,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if slot == 0 {
             self.b.imm(self.types().align_of(ty).max(1) as i64)
         } else {
-            self.local_addr_tracked(slot)
+            self.b.local_addr(slot)
         }
     }
 
-    /// Evaluates an operand. With `keep` its value does not refer to the place it was read
-    /// from, which an operand evaluated later may change.
+    /// Evaluates an operand. With `keep` its value is in memory of its own: an operand that is
+    /// evaluated later may change a place, and a function what it gets by address.
     pub(super) fn eval_operand(&mut self, e: &HirExpr, keep: bool) -> IrVal {
         let val = self.eval_expr(e);
-        if keep && !self.terminated && matches!(val, IrVal::Addr(_)) && e.reads_place() {
+        let is_shared = matches!(val, IrVal::Addr(_)) && e.source(self.types()) != Source::Own;
+        if keep && !self.terminated && is_shared {
             IrVal::Addr(self.materialize_fresh_temp_addr(val, e.ty))
         } else {
             val
@@ -670,7 +670,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let slot = self.alloc_temp_slot(ty);
                 let sk = store_kind_for(self.types(), ty);
                 self.b.store_local(slot, v, sk);
-                self.local_addr_tracked(slot)
+                self.b.local_addr(slot)
             }
             IrVal::Void => self.b.imm(self.types().align_of(ty).max(1) as i64),
         }
@@ -682,7 +682,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         let slot = self.alloc_temp_slot(ty);
         self.store_irval_to_slot(slot, val, ty);
-        self.local_addr_tracked(slot)
+        self.b.local_addr(slot)
     }
 
     pub(super) fn as_scalar(&mut self, val: IrVal, ty: TypeId) -> ValueId {
@@ -749,7 +749,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         if self.types().is_aggregate(ty) {
-            IrVal::Addr(self.local_addr_tracked(slot))
+            IrVal::Addr(self.b.local_addr(slot))
         } else {
             let lk = load_kind_for(self.types(), ty);
             let v = self.b.load_local(slot, lk);
@@ -791,12 +791,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    pub(super) fn emit_return(&mut self, val: IrVal, ty: TypeId) {
+    fn emit_return(&mut self, val: IrVal) {
         if self.terminated {
             return;
         }
         if self.types().is_zero_sized(self.ret_ty) {
-            self.end_scopes_down_to(0);
+            self.leave_function();
             self.b.return_none();
             self.terminated = true;
             return;
@@ -804,10 +804,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         match &self.ret_abi {
             RustReturnAbi::Scalar => {
                 let abi_ret = self.types().unwrap_transparent_abi(self.ret_ty);
-                let _ = ty;
                 let s = self.as_scalar(val, abi_ret);
-                let keep = self.addr_slot_origin.get(&s).copied();
-                self.end_scopes_down_to_except(0, keep);
+                self.leave_function();
                 self.b.return_(s);
             }
             RustReturnAbi::OutPtr => {
@@ -817,13 +815,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let sz = self.types().size_of(self.ret_ty) as i64;
                 let al = self.types().align_of(self.ret_ty).max(1) as u32;
                 self.b.mcpy(dst, src, sz, al);
-                self.end_scopes_down_to(0);
+                self.leave_function();
                 self.b.return_(dst);
             }
             RustReturnAbi::Regs(_) | RustReturnAbi::Indirect(_) => {
                 let addr = self.materialize_addr(val, self.ret_ty);
-                let keep = self.addr_slot_origin.get(&addr).copied();
-                self.end_scopes_down_to_except(0, keep);
+                self.leave_function();
                 self.b.return_(addr);
             }
         }
@@ -835,7 +832,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             && let Some(&ph_pc) = self.m.fn_ent_pcs.get(&ph_fid)
         {
             let info_slot = self.b.alloc_synthetic_struct(16, 8);
-            let info_addr = self.local_addr_tracked(info_slot);
+            let info_addr = self.b.local_addr(info_slot);
             let msg_off = self.m.intern_bytes(msg.as_bytes(), false);
             let msg_ptr = self.b.imm_data(msg_off);
             let msg_len = self.b.imm(msg.len() as i64);
@@ -851,9 +848,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 CallConv::Target,
             );
         }
-        let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-        self.b.unreachable();
-        self.terminated = true;
+        self.trap();
     }
 
     /// Reports the failure `check`, which `args` describe, if `bad` is nonzero.
@@ -882,8 +877,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let n = args.len();
         let conv = CallConv::Target;
         self.b.call(pc, args, n, false, FpMask::EMPTY, conv);
-        self.b.unreachable();
-        self.terminated = true;
+        self.end_code();
     }
 
     /// The value of `HirExprKind::CallerLocation` at the current expression.
@@ -919,9 +913,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let _ = self
             .b
             .call_ext(abort_bind, Vec::new(), FpMask::EMPTY, false);
-        let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-        self.b.unreachable();
-        self.terminated = true;
+        self.trap();
     }
 
     pub(super) fn emit_write_stderr_bytes(&mut self, bytes: &[u8]) {
@@ -952,97 +944,69 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         match st {
             HirStmt::Let { pat, init, span } => {
                 self.set_src(*span);
-                if let Some(ie) = init {
-                    let prev_ext = self.let_extend_scope;
-                    self.let_extend_scope = self.scopes.len().checked_sub(1);
-                    if let HirPatKind::Binding {
-                        local,
-                        by_ref: false,
-                        subpat: None,
-                    } = &pat.kind
-                        && self.types().is_aggregate(ie.ty)
-                        && !ie.is_place()
-                    {
-                        if let Some(off) = self.async_local_offset(*local) {
-                            let _ =
-                                self.eval_expr_into(ie, Some(AggDst::AsyncStateOffset(off as i64)));
-                            self.let_extend_scope = prev_ext;
-                            if !self.terminated {
-                                self.record_local_binding(*local);
-                            }
-                            return;
-                        }
-                        if self.local_slots[local.0 as usize] < 0 {
-                            let slot = self.local_slots[local.0 as usize];
-                            let _ = self.eval_expr_into(ie, Some(AggDst::FreshSlot(slot)));
-                            self.let_extend_scope = prev_ext;
-                            if !self.terminated {
-                                self.record_local_binding(*local);
-                            }
-                            return;
-                        }
+                self.record_names(pat);
+                let Some(init) = init else {
+                    return;
+                };
+                self.open_scope();
+                match self.memory_of(pat).filter(|_| !init.is_place()) {
+                    Some(dst) => {
+                        self.eval_expr_into(init, Some(dst));
                     }
-                    self.match_pat(ie, pat, None, prev_ext);
+                    None => self.match_pat(init, pat, None),
                 }
-                if !self.terminated {
-                    let mut locals = Vec::new();
-                    collect_pat_local_ids(pat, &mut locals);
-                    for lid in locals {
-                        self.record_local_binding(lid);
-                    }
-                }
+                self.close_scope();
             }
             HirStmt::LetElse(l) => {
                 self.set_src(l.span);
                 let (bb_else, bb_next) = (self.b.new_block(), self.b.new_block());
-                let prev_ext = self.let_extend_scope;
-                self.let_extend_scope = self.scopes.len().checked_sub(1);
-                self.match_pat(&l.init, &l.pat, Some(bb_else), prev_ext);
+                self.record_names(&l.pat);
+                self.open_scope();
+                self.match_pat(&l.init, &l.pat, Some(bb_else));
                 if self.terminated {
-                    return;
+                    return self.close_scope();
                 }
-                let mut locals = Vec::new();
-                collect_pat_local_ids(&l.pat, &mut locals);
-                for lid in locals {
-                    self.record_local_binding(lid);
-                }
+                self.leave_scopes(self.scopes.len() - 1);
                 self.b.jmp(bb_next);
                 self.b.switch_to(bb_else);
+                self.close_scope();
                 let _ = self.eval_block(&l.otherwise);
                 if !self.terminated {
-                    let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-                    self.b.unreachable();
+                    self.trap();
                 }
                 self.terminated = false;
                 self.b.switch_to(bb_next);
             }
             HirStmt::Expr { expr, span } => {
                 self.set_src(*span);
-                let prev_ext = self.let_extend_scope.take();
-                let use_stmt_scope = !expr_assigns_addr_of(expr);
-                let stmt_scope = if use_stmt_scope {
-                    Some(self.push_scope())
-                } else {
-                    None
-                };
+                self.open_scope();
                 let _ = self.eval_expr(expr);
-                if let Some(sc) = stmt_scope {
-                    self.end_scope(sc, None);
-                }
-                self.let_extend_scope = prev_ext;
+                self.close_scope();
             }
         }
     }
 
+    /// The memory of the variable that takes a whole value as `pat`.
+    fn memory_of(&self, pat: &HirPat) -> Option<AggDst> {
+        let HirPatKind::Binding {
+            local,
+            by_ref: false,
+            subpat: None,
+        } = &pat.kind
+        else {
+            return None;
+        };
+        if !self.types().is_aggregate(pat.ty) || self.types().is_zero_sized(pat.ty) {
+            return None;
+        }
+        Some(match self.async_local_offset(*local) {
+            Some(offset) => AggDst::AsyncStateOffset(offset as i64),
+            None => AggDst::FreshSlot(self.slot_of(*local)),
+        })
+    }
+
     /// Evaluates `init` and matches it with `pat`; `fail` is for values that do not match.
-    /// `ext` is the scope for the temporaries of what comes after.
-    pub(super) fn match_pat(
-        &mut self,
-        init: &HirExpr,
-        pat: &HirPat,
-        fail: Option<BlockId>,
-        ext: Option<usize>,
-    ) {
+    pub(super) fn match_pat(&mut self, init: &HirExpr, pat: &HirPat, fail: Option<BlockId>) {
         if self.types().is_unsized(init.ty)
             && let HirExprKind::Unary {
                 op: UnaryOp::Deref,
@@ -1051,7 +1015,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             && self.types().is_fat_ptr(ptr.ty)
         {
             let fv = self.eval_expr(ptr);
-            self.let_extend_scope = ext;
             if self.terminated {
                 return;
             }
@@ -1059,23 +1022,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.emit_pat_with_addr(IrVal::Addr(faddr), Some(faddr), init.ty, pat, fail);
         } else if init.is_place() {
             let (paddr, packed) = self.eval_lvalue_addr(init);
-            self.let_extend_scope = ext;
             if self.terminated {
                 return;
             }
             let v = self.load_irval_from_addr(paddr, init.ty, packed);
             self.emit_pat_with_addr(v, Some(paddr), init.ty, pat, fail);
         } else {
-            let mut v = self.eval_expr(init);
-            self.let_extend_scope = ext;
+            let v = self.eval_expr(init);
             if self.terminated {
                 return;
-            }
-            let by_ref = |p: &HirPat| matches!(p.kind, HirPatKind::Binding { by_ref: true, .. });
-            if init.reads_place() && pat.any(&mut |p| by_ref(p)) {
-                let slot = self.alloc_temp_slot(init.ty);
-                self.store_irval_to_slot(slot, v, init.ty);
-                v = self.load_irval_from_slot(slot, init.ty);
             }
             self.emit_pat(v, init.ty, pat, fail);
         }
@@ -1103,25 +1058,104 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     pub(super) fn eval_block_into(&mut self, blk: &HirBlock, dst: Option<AggDst>) -> IrVal {
-        let scope_idx = self.push_scope();
-        for st in &blk.stmts {
-            if self.terminated {
-                self.scopes.pop();
-                return IrVal::Void;
-            }
-            self.eval_stmt(st);
+        // The value leaves the storage of the block.
+        let dst = dst.or_else(|| {
+            let is_own = blk.source(self.types()) == Source::Own;
+            let tail = blk.tail.as_ref().filter(|_| is_own)?;
+            self.memory_for(tail.ty)
+        });
+        self.open_scope();
+        blk.stmts.iter().for_each(|s| self.eval_stmt(s));
+        let value = match &blk.tail {
+            Some(e) => self.eval_expr_into(e, dst),
+            None => IrVal::Void,
+        };
+        self.close_scope();
+        value
+    }
+
+    /// Evaluates a value, into `dst` if it needs memory, and then the statements after it.
+    fn eval_then(&mut self, t: &HirThen, dst: Option<AggDst>) -> IrVal {
+        let value = self.eval_expr_into(&t.value, dst);
+        let _ = self.eval_block(&t.last);
+        match self.terminated {
+            true => IrVal::Void,
+            false => value,
         }
+    }
+
+    /// Evaluates the block and returns its value from the function.
+    fn return_block(&mut self, blk: &HirBlock) {
+        self.open_scope();
+        blk.stmts.iter().for_each(|s| self.eval_stmt(s));
+        self.return_value(blk.tail.as_deref());
+        self.close_scope();
+    }
+
+    /// Evaluates `e` and returns its value from the function.
+    fn return_value(&mut self, e: Option<&HirExpr>) {
+        if let Some(HirExpr {
+            kind:
+                HirExprKind::Block {
+                    label_id: None,
+                    block,
+                },
+            ..
+        }) = e
+        {
+            return self.return_block(block);
+        }
+        let value = match (&self.f.async_meta, e) {
+            (Some(meta), _) => self.eval_ready(meta, e),
+            (None, Some(e)) => {
+                let dst = self.result_memory();
+                self.eval_expr_into(e, dst)
+            }
+            (None, None) => IrVal::Void,
+        };
+        self.emit_return(value);
+    }
+
+    /// The memory in which the function builds its result, if it returns that in memory. All
+    /// returns use the same, which `result_in_place` puts where the caller wants it.
+    fn result_memory(&mut self) -> Option<AggDst> {
+        if !matches!(
+            self.ret_abi,
+            RustReturnAbi::OutPtr | RustReturnAbi::Indirect(_)
+        ) {
+            return None;
+        }
+        let slot = self.result_slot.unwrap_or_else(|| {
+            let slot = self.alloc_slot(self.ret_ty);
+            self.endless.push(slot);
+            slot
+        });
+        self.result_slot = Some(slot);
+        Some(AggDst::FreshSlot(slot))
+    }
+
+    /// The value `Poll::Ready(e)`, which ends the coroutine.
+    fn eval_ready(&mut self, meta: &HirAsyncMeta, e: Option<&HirExpr>) -> IrVal {
+        let ready = meta.ready_variant_idx as usize;
+        // An address is of no use after waiting.
+        let waits = |e: &HirExpr| e.any(&mut |e| matches!(e.kind, HirExprKind::Await(_)));
+        let output = match e {
+            Some(e) if !waits(e) => FieldValue::Of(e),
+            Some(e) => FieldValue::Is(self.eval_expr(e)),
+            None => FieldValue::Is(IrVal::Void),
+        };
         if self.terminated {
-            self.scopes.pop();
             return IrVal::Void;
         }
-        let res = if let Some(tail) = &blk.tail {
-            self.eval_expr_into(tail, dst)
-        } else {
-            IrVal::Void
-        };
-        self.end_scope(scope_idx, if dst.is_some() { None } else { Some(res) });
-        res
+        let dst = self.result_memory();
+        let value = self.make_variant(meta.poll_enum_ty, ready, &[(0, output)], dst);
+        if !self.terminated
+            && let Some(state) = self.async_self_ptr
+        {
+            let done = self.b.imm(u32::MAX as i64);
+            self.b.store(state, done, StoreKind::I32);
+        }
+        value
     }
 
     pub(super) fn eval_lvalue_addr(&mut self, expr: &HirExpr) -> (ValueId, bool /*packed*/) {
@@ -1200,7 +1234,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return (data, base_pack.is_some());
                 }
                 let (baddr, bpacked) = self.eval_lvalue_addr_impl(base, mutable);
-                let addr = self.field_addr(baddr, offset);
+                let addr = self.after(baddr, offset);
                 (addr, base_pack.is_some() || bpacked)
             }
             HirExprKind::UnionField { base, .. } => self.eval_lvalue_addr_impl(base, mutable),
@@ -1307,6 +1341,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 HirExprKind::UnionInit(value) => {
                     return self.eval_union_init(value, ty, Some(d));
                 }
+                HirExprKind::Then(t) => return self.eval_then(t, Some(d)),
                 HirExprKind::EnumInit(ei) => {
                     return self.eval_enum_init(ei, ty, Some(d));
                 }
@@ -1433,6 +1468,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             let dst_addr = self.agg_dst_addr(d);
             self.store_irval_to_addr(dst_addr, val, expr.ty, false);
+            if let Some(slot) = self.moved_slot(expr) {
+                self.end_storage(slot);
+            }
             return IrVal::Addr(dst_addr);
         }
         self.eval_expr_default(expr)
@@ -1648,7 +1686,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         }
                     }
                     if !self.terminated {
-                        self.end_scopes_down_to(scope_depth);
+                        self.leave_scopes(scope_depth);
                         self.b.jmp(break_bb);
                         self.terminated = true;
                     }
@@ -1661,25 +1699,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     .get(label_id)
                     .and_then(|t| t.continue_bb.map(|bb| (bb, t.scope_depth)));
                 if let Some((cont_bb, scope_depth)) = cont_info {
-                    self.end_scopes_down_to(scope_depth);
+                    self.leave_scopes(scope_depth);
                     self.b.jmp(cont_bb);
                     self.terminated = true;
                 }
                 IrVal::Void
             }
             HirExprKind::Return { value } => {
-                let v = match value {
-                    Some(ve) => self.eval_expr(ve),
-                    None => IrVal::Void,
-                };
-                if !self.terminated {
-                    if self.f.async_meta.is_some() {
-                        self.emit_async_ready_return(v);
-                    } else {
-                        let rty = self.ret_ty;
-                        self.emit_return(v, rty);
-                    }
-                }
+                self.return_value(value.as_deref());
                 IrVal::Void
             }
             HirExprKind::Unary { op, expr: inner } => match op {
@@ -1853,8 +1880,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let _ = self
                             .b
                             .intrinsic(Intrinsic::LongjmpAArch64 as i64, vec![env, val]);
-                        self.b.unreachable();
-                        self.terminated = true;
+                        self.end_code();
                         return IrVal::Void;
                     }
                 }
@@ -2008,7 +2034,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::Field { base, field_idx } => {
                 let (baddr, bpacked) = self.eval_lvalue_addr(base);
-                let addr = self.field_addr(baddr, self.types().field_offset(base.ty, *field_idx));
+                let addr = self.after(baddr, self.types().field_offset(base.ty, *field_idx));
                 let is_packed = self.types().packed_align(base.ty).is_some();
                 self.load_irval_from_addr(addr, ty, is_packed || bpacked)
             }
@@ -2326,7 +2352,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirExprKind::Let(_) => self.eval_condition(expr),
-            HirExprKind::Scope(e) | HirExprKind::Extended(e) => self.eval_expr(e),
+            HirExprKind::Scope(e) | HirExprKind::Extended(e) | HirExprKind::Move(e) => {
+                self.eval_expr(e)
+            }
+            HirExprKind::Then(t) => {
+                let dst = self.memory_for(ty);
+                self.eval_then(t, dst)
+            }
             HirExprKind::Await(aw) => {
                 let HirAwait {
                     into_fut,

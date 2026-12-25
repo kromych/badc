@@ -138,6 +138,7 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         array_slots: Vec::new(),
         vector_objects: Vec::new(),
         owned_params: Vec::new(),
+        result_param: false,
         over_aligned: Default::default(),
         frame_align: 0,
         realign_region_bytes: 0,

@@ -31,12 +31,10 @@
     unreachable
   )
   (func $make_pair (;1;) (type 1) (param i32 i32 i32)
-    (local i32)
     local.get 0
-    local.tee 3
     local.get 1
     i32.store align=4
-    local.get 3
+    local.get 0
     local.get 2
     i32.store offset=4 align=4
     return
@@ -49,7 +47,7 @@
     unreachable
   )
   (func $sum_pair_pair (;3;) (type 1) (param i32 i32 i32)
-    (local i32 i32 i32)
+    (local i32 i32)
     local.get 2
     i32.load align=4
     local.set 3
@@ -62,13 +60,12 @@
     i32.add
     local.set 4
     local.get 0
-    local.tee 5
     local.get 1
     i32.load align=4
     local.get 3
     i32.add
     i32.store align=4
-    local.get 5
+    local.get 0
     local.get 4
     i32.store offset=4 align=4
     return

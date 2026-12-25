@@ -29,15 +29,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let has_val = !self.types().is_zero_sized(ty);
         if else_expr.is_none() && !has_val {
             let bb_merge = self.b.new_block();
+            self.open_scope();
             self.emit_branch_cond(cond, bb_then, bb_merge);
+            let of_cond = self.take_scope();
             self.b.switch_to(bb_then);
             self.terminated = false;
+            self.end_slots(&of_cond);
             let _ = self.eval_block(then_blk);
             if !self.terminated {
                 self.b.jmp(bb_merge);
             }
             self.terminated = false;
             self.b.switch_to(bb_merge);
+            self.end_slots(&of_cond);
             return IrVal::Void;
         }
         let bb_else = self.b.new_block();
@@ -55,10 +59,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             (0, None)
         };
 
+        self.open_scope();
         self.emit_branch_cond(cond, bb_then, bb_else);
+        let of_cond = self.take_scope();
 
         self.b.switch_to(bb_then);
         self.terminated = false;
+        self.end_slots(&of_cond);
         let tv = self.eval_block_into(then_blk, branch_dst);
         let then_term = self.terminated;
         if !then_term {
@@ -70,17 +77,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
         self.b.switch_to(bb_else);
         self.terminated = false;
+        self.end_slots(&of_cond);
         if let Some(ee) = else_expr {
-            let else_scope = self.push_scope();
+            self.open_scope();
             let ev = self.eval_expr_into(ee, branch_dst);
+            if !self.terminated && has_val && branch_dst.is_none() {
+                self.store_irval_to_slot(rslot, ev, ty);
+            }
+            self.close_scope();
             if !self.terminated {
-                if has_val && branch_dst.is_none() {
-                    self.store_irval_to_slot(rslot, ev, ty);
-                }
-                self.end_scope(else_scope, None);
                 self.b.jmp(bb_merge);
-            } else {
-                self.scopes.pop();
             }
         } else {
             self.b.jmp(bb_merge);
@@ -271,9 +277,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.store_local(idx_slot, next, StoreKind::I64);
             self.b.jmp(bb_h);
             self.b.switch_to(bb_d);
-            if val_slot < 0 {
-                let _ = self.b.lifetime_end(val_slot);
-            }
         }
         IrVal::Addr(addr)
     }
@@ -316,8 +319,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.emit_branch_cond(rhs, bb_true, bb_false);
             }
             HirExprKind::Let(l) => {
-                let ext = self.let_extend_scope.take();
-                self.match_pat(&l.scrutinee, &l.pat, Some(bb_false), ext);
+                self.match_pat(&l.scrutinee, &l.pat, Some(bb_false));
                 for s in &l.then.stmts {
                     self.eval_stmt(s);
                 }
@@ -1024,7 +1026,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             false => self.b.alloc_synthetic_local(),
         };
         self.record_scope_slot(slot);
-        let addr = self.local_addr_tracked(slot);
+        let addr = self.b.local_addr(slot);
         if let Some((value, ty)) = value {
             let zero = self.b.imm(0);
             self.b.store(addr, zero, StoreKind::I64);
@@ -1179,9 +1181,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if labels.is_empty() {
             let _ = self.b.inline_asm(alloc::boxed::Box::new(block), args);
             if noreturn {
-                let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-                self.b.unreachable();
-                self.terminated = true;
+                self.trap();
                 return IrVal::Void;
             }
             for (slot_addr, place, oty) in post_writes {
@@ -1210,9 +1210,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.switch_to(fall_bb);
             self.terminated = false;
             if noreturn {
-                let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-                self.b.unreachable();
-                self.terminated = true;
+                self.trap();
             } else {
                 for (slot_addr, place, oty) in post_writes {
                     let (dst, packed) = self.eval_lvalue_addr_impl(place, true);
@@ -1241,8 +1239,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             if any_reaches_merge {
                 self.terminated = false;
             } else {
-                self.b.unreachable();
-                self.terminated = true;
+                self.end_code();
             }
             IrVal::Void
         }
@@ -1304,45 +1301,6 @@ pub(crate) fn collect_pat_local_ids(pat: &HirPat, out: &mut Vec<LocalId>) {
         // The alternatives of a pattern bind the same variables.
         out.extend(local.filter(|l| !out.contains(l)));
     });
-}
-
-pub(super) fn expr_assigns_addr_of(expr: &HirExpr) -> bool {
-    match &expr.kind {
-        HirExprKind::Assign { rhs, .. } | HirExprKind::CompoundAssign { rhs, .. } => {
-            expr_contains_addr_of(rhs)
-        }
-        HirExprKind::PtrWrite { val, .. } => expr_contains_addr_of(val),
-        _ => false,
-    }
-}
-
-pub(super) fn expr_contains_addr_of(expr: &HirExpr) -> bool {
-    match &expr.kind {
-        HirExprKind::Unary {
-            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
-            ..
-        } => true,
-        HirExprKind::Cast { expr: inner } | HirExprKind::Transmute(inner) => {
-            expr_contains_addr_of(inner)
-        }
-        HirExprKind::StructInit { fields } => fields.iter().any(|(_, e)| expr_contains_addr_of(e)),
-        HirExprKind::EnumInit(ei) => ei.fields.iter().any(|(_, e)| expr_contains_addr_of(e)),
-        HirExprKind::TupleInit(es) | HirExprKind::ArrayInit(es) => {
-            es.iter().any(expr_contains_addr_of)
-        }
-        HirExprKind::If {
-            then_blk,
-            else_expr,
-            ..
-        } => {
-            then_blk.tail.as_deref().is_some_and(expr_contains_addr_of)
-                || else_expr.as_deref().is_some_and(expr_contains_addr_of)
-        }
-        HirExprKind::Block { block, .. } => {
-            block.tail.as_deref().is_some_and(expr_contains_addr_of)
-        }
-        _ => false,
-    }
 }
 
 pub(super) fn is_all_zero_expr(expr: &HirExpr, types: &TypeTable) -> bool {

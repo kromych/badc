@@ -6,15 +6,25 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{BinOp, BlockId, FpCastKind, LoadKind, StoreKind, ValueId};
-use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::target::CallConv;
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
 use super::call::CallTarget;
-use super::expr::{AggDst, FnIrGen, IrVal, Test, collect_pat_local_ids, switch_key};
+use super::expr::{AggDst, FnIrGen, IrVal, Test, switch_key};
 use super::int128::*;
+
+/// The slot for what a match takes apart.
+#[derive(Clone, Copy)]
+enum Staged {
+    /// With the pointer to a value without a size.
+    Unsized(i64),
+    /// With the address of a place, which can be packed. Names can refer to its parts.
+    Place(i64, bool),
+    /// With the value.
+    Value(i64),
+}
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn eval_match_into(
@@ -40,90 +50,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             (0, None)
         };
 
-        let match_scope = self.push_scope();
-        // Stage either a live place address (for place scrutinees / unsized fat-pointer derefs so
-        // `ref` / `ref mut` bindings alias the original place) or a temporary value slot.
-        enum ScrutStorage {
-            UnsizedFat(i64),
-            PlaceAddr(i64, bool /*packed*/),
-            TempVal(i64),
-        }
-        let storage = if self.types().is_unsized(sty)
-            && let HirExprKind::Unary {
-                op: UnaryOp::Deref,
-                expr: ptr_inner,
-            } = &scrutinee.kind
-            && self.types().is_fat_ptr(ptr_inner.ty)
-        {
-            let fv = self.eval_expr(ptr_inner);
-            if self.terminated {
-                self.scopes.pop();
-                return IrVal::Void;
-            }
-            let fslot = self.alloc_temp_slot(ptr_inner.ty);
-            self.store_irval_to_slot(fslot, fv, ptr_inner.ty);
-            ScrutStorage::UnsizedFat(fslot)
-        } else if scrutinee.is_place() && !self.types().is_zero_sized(sty) {
-            let (paddr, packed) = self.eval_lvalue_addr(scrutinee);
-            if self.terminated {
-                self.scopes.pop();
-                return IrVal::Void;
-            }
-            let aslot = self.b.alloc_synthetic_local();
-            self.b.store_local(aslot, paddr, StoreKind::I64);
-            ScrutStorage::PlaceAddr(aslot, packed)
-        } else {
-            let sv = self.eval_expr(scrutinee);
-            if self.terminated {
-                self.scopes.pop();
-                return IrVal::Void;
-            }
-            let scrut_slot = self.alloc_temp_slot(sty);
-            self.store_irval_to_slot(scrut_slot, sv, sty);
-            ScrutStorage::TempVal(scrut_slot)
+        // The names of an arm can get values before its body, and also if its guard fails then.
+        self.open_scope();
+        arms.iter().for_each(|a| self.record_names(&a.pat));
+        self.open_scope();
+        let staged = self.stage(scrutinee);
+        let of_scrutinee = self.take_scope();
+        let Some(staged) = staged else {
+            self.close_scope();
+            return IrVal::Void;
         };
-
         let mut any_reached_merge = false;
-
-        let load_scrut = |this: &mut Self| match storage {
-            ScrutStorage::UnsizedFat(fslot) => {
-                let fa = this.local_addr_tracked(fslot);
-                (IrVal::Addr(fa), Some(fa))
-            }
-            ScrutStorage::PlaceAddr(aslot, packed) => {
-                let pa = this.b.load_local(aslot, LoadKind::I64);
-                (this.load_irval_from_addr(pa, sty, packed), Some(pa))
-            }
-            ScrutStorage::TempVal(slot) => {
-                let v = this.load_irval_from_slot(slot, sty);
-                let a = (slot != 0).then(|| this.local_addr_tracked(slot));
-                (v, a)
-            }
-        };
 
         let mut start_arm = 0usize;
         let mut emit_trailing_trap = true;
-        if let Some((next_arm, reached, need_trap)) = self.try_eval_match_switch(
-            sty,
-            arms,
-            ty,
-            has_val,
-            rslot,
-            arm_dst,
-            bb_merge,
-            &load_scrut,
-        ) {
-            if reached {
-                any_reached_merge = true;
-            }
+        let result = (rslot, arm_dst);
+        let staged = (staged, of_scrutinee.as_slice());
+        if let Some((next_arm, reached, need_trap)) =
+            self.try_eval_match_switch(staged, sty, arms, ty, result, bb_merge)
+        {
+            any_reached_merge = reached;
             start_arm = next_arm;
             emit_trailing_trap = need_trap;
         }
 
         for arm in &arms[start_arm..] {
             let bb_next_arm = self.b.new_block();
-            let mut pat_locals = Vec::new();
-            collect_pat_local_ids(&arm.pat, &mut pat_locals);
             if let Some(guard) = &arm.guard
                 && pat_has_or(&arm.pat)
             {
@@ -138,7 +90,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         self.b.new_block()
                     };
-                    let (scrut_val, scrut_addr) = load_scrut(self);
+                    let (scrut_val, scrut_addr) = self.load_staged(staged.0, sty);
                     self.emit_pat_with_addr(scrut_val, scrut_addr, sty, ep, Some(fail_target));
                     if !self.terminated {
                         self.emit_branch_cond(guard, bb_body, fail_target);
@@ -152,28 +104,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if any_hit_body {
                     self.terminated = false;
                     self.b.switch_to(bb_body);
-                    let arm_scope = self.push_scope();
-                    for &lid in &pat_locals {
-                        self.record_local_binding(lid);
-                    }
-                    let bv = self.eval_expr_into(&arm.body, arm_dst);
-                    if !self.terminated {
-                        if has_val && arm_dst.is_none() {
-                            self.store_irval_to_slot(rslot, bv, ty);
-                        }
-                        self.end_scope(arm_scope, None);
-                        self.b.jmp(bb_merge);
-                        any_reached_merge = true;
-                    } else {
-                        self.scopes.pop();
-                    }
+                    self.end_slots(staged.1);
+                    any_reached_merge |= self.eval_arm(&arm.body, ty, result, bb_merge);
                 }
                 self.terminated = false;
                 self.b.switch_to(bb_next_arm);
                 continue;
             }
 
-            let (scrut_val, scrut_addr) = load_scrut(self);
+            let (scrut_val, scrut_addr) = self.load_staged(staged.0, sty);
             self.emit_pat_with_addr(scrut_val, scrut_addr, sty, &arm.pat, Some(bb_next_arm));
             if !self.terminated
                 && let Some(guard) = &arm.guard
@@ -183,41 +122,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.terminated = false;
                 self.b.switch_to(bb_body);
             }
-            if !self.terminated {
-                let arm_scope = self.push_scope();
-                for &lid in &pat_locals {
-                    self.record_local_binding(lid);
-                }
-                let bv = self.eval_expr_into(&arm.body, arm_dst);
-                if !self.terminated {
-                    if has_val && arm_dst.is_none() {
-                        self.store_irval_to_slot(rslot, bv, ty);
-                    }
-                    self.end_scope(arm_scope, None);
-                    self.b.jmp(bb_merge);
-                    any_reached_merge = true;
-                } else {
-                    self.scopes.pop();
-                }
-            }
+            self.end_slots(staged.1);
+            any_reached_merge |= self.eval_arm(&arm.body, ty, result, bb_merge);
             self.terminated = false;
             self.b.switch_to(bb_next_arm);
         }
 
         // Exhaustive match: fallback block is unreachable.
         if emit_trailing_trap {
-            let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-            self.b.unreachable();
+            self.trap();
         }
 
         if !any_reached_merge {
-            self.scopes.pop();
             self.terminated = true;
+            self.close_scope();
             IrVal::Void
         } else {
             self.terminated = false;
             self.b.switch_to(bb_merge);
-            self.end_scope(match_scope, None);
+            self.close_scope();
             if let Some(d) = dst {
                 IrVal::Addr(self.agg_dst_addr(d))
             } else if has_val {
@@ -226,6 +149,76 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
         }
+    }
+
+    /// Evaluates what a match takes apart, or returns `None` if that does not end.
+    fn stage(&mut self, e: &HirExpr) -> Option<Staged> {
+        let of_unsized = match &e.kind {
+            HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr,
+            } if self.types().is_unsized(e.ty) && self.types().is_fat_ptr(expr.ty) => Some(expr),
+            _ => None,
+        };
+        if of_unsized.is_none() && e.is_place() && !self.types().is_zero_sized(e.ty) {
+            let (at, is_packed) = self.eval_lvalue_addr(e);
+            if self.terminated {
+                return None;
+            }
+            let slot = self.b.alloc_synthetic_local();
+            self.b.store_local(slot, at, StoreKind::I64);
+            return Some(Staged::Place(slot, is_packed));
+        }
+        let e = of_unsized.map_or(e, |e| &**e);
+        let value = self.eval_expr(e);
+        if self.terminated {
+            return None;
+        }
+        let slot = self.alloc_temp_slot(e.ty);
+        self.store_irval_to_slot(slot, value, e.ty);
+        Some(match of_unsized {
+            Some(_) => Staged::Unsized(slot),
+            None => Staged::Value(slot),
+        })
+    }
+
+    /// What a match takes apart, and its address.
+    fn load_staged(&mut self, staged: Staged, ty: TypeId) -> (IrVal, Option<ValueId>) {
+        match staged {
+            Staged::Unsized(slot) => {
+                let at = self.b.local_addr(slot);
+                (IrVal::Addr(at), Some(at))
+            }
+            Staged::Place(slot, is_packed) => {
+                let at = self.b.load_local(slot, LoadKind::I64);
+                (self.load_irval_from_addr(at, ty, is_packed), Some(at))
+            }
+            Staged::Value(slot) => {
+                let value = self.load_irval_from_slot(slot, ty);
+                (value, (slot != 0).then(|| self.b.local_addr(slot)))
+            }
+        }
+    }
+
+    /// Evaluates the body of an arm into the slot or the memory for the value of the match.
+    /// Returns whether the code goes on at `bb_merge`.
+    fn eval_arm(
+        &mut self,
+        body: &HirExpr,
+        ty: TypeId,
+        (slot, dst): (i64, Option<AggDst>),
+        bb_merge: BlockId,
+    ) -> bool {
+        self.open_scope();
+        let value = self.eval_expr_into(body, dst);
+        if !self.terminated && dst.is_none() {
+            self.store_irval_to_slot(slot, value, ty);
+        }
+        self.close_scope();
+        if !self.terminated {
+            self.b.jmp(bb_merge);
+        }
+        !self.terminated
     }
 
     pub(super) fn emit_pat(
@@ -757,21 +750,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn try_eval_match_switch<F>(
+    fn try_eval_match_switch(
         &mut self,
+        (staged, of_scrutinee): (Staged, &[i64]),
         sty: TypeId,
         arms: &[HirMatchArm],
         res_ty: TypeId,
-        has_val: bool,
-        rslot: i64,
-        arm_dst: Option<AggDst>,
+        result: (i64, Option<AggDst>),
         bb_merge: BlockId,
-        load_scrut: &F,
-    ) -> Option<(usize, bool, bool)>
-    where
-        F: Fn(&mut Self) -> (IrVal, Option<ValueId>),
-    {
+    ) -> Option<(usize, bool, bool)> {
         if arms.is_empty() {
             return None;
         }
@@ -842,7 +829,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return None;
         }
 
-        let (scrut_val, scrut_addr) = load_scrut(self);
+        let (scrut_val, scrut_addr) = self.load_staged(staged, sty);
         let (inner_val, inner_addr) = if deref_depth == 0 {
             (scrut_val, scrut_addr)
         } else {
@@ -949,7 +936,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                 }
                 if !self.terminated && !entry.outer_bindings.is_empty() {
-                    let (sv, sa) = load_scrut(self);
+                    let (sv, sa) = self.load_staged(staged, sty);
                     for &(local, by_ref, at_inner) in entry.outer_bindings.iter().rev() {
                         let (bval, baddr, bty) = if at_inner {
                             (inner_val, inner_addr, cur_ty)
@@ -981,7 +968,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if let Some((bind_bb, ci, body_bb)) = catch_all_bind_bb {
             self.terminated = false;
             self.b.switch_to(bind_bb);
-            let (sv, sa) = load_scrut(self);
+            let (sv, sa) = self.load_staged(staged, sty);
             self.emit_pat_with_addr(sv, sa, sty, &arms[ci].pat, None);
             if !self.terminated {
                 self.b.jmp(body_bb);
@@ -995,30 +982,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             };
             self.terminated = false;
             self.b.switch_to(body_bb);
-            let arm_scope = self.push_scope();
-            let mut pat_locals = Vec::new();
-            collect_pat_local_ids(&arms[arm_idx].pat, &mut pat_locals);
-            for &lid in &pat_locals {
-                self.record_local_binding(lid);
-            }
-            let bv = self.eval_expr_into(&arms[arm_idx].body, arm_dst);
-            if !self.terminated {
-                if has_val && arm_dst.is_none() {
-                    self.store_irval_to_slot(rslot, bv, res_ty);
-                }
-                self.end_scope(arm_scope, None);
-                self.b.jmp(bb_merge);
-                any_reached_merge = true;
-            } else {
-                self.scopes.pop();
-            }
+            self.end_slots(of_scrutinee);
+            let body = &arms[arm_idx].body;
+            any_reached_merge |= self.eval_arm(body, res_ty, result, bb_merge);
         }
 
         if let Some(tb) = trap_bb {
             self.terminated = false;
             self.b.switch_to(tb);
-            let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-            self.b.unreachable();
+            self.trap();
             return Some((arms.len(), any_reached_merge, false));
         }
         if let Some(fb) = fallback_bb {

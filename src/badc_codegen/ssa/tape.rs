@@ -90,6 +90,7 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         array_slots: _,
         vector_objects: _,
         owned_params: _,
+        result_param: _,
         over_aligned: _,
         frame_align: _,
         realign_region_bytes: _,

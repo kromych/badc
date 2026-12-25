@@ -170,6 +170,9 @@ impl ReturnAbi {
             let slot = b.alloc_synthetic_local();
             b.set_indirect_result_slot(slot);
         }
+        if outptr {
+            b.set_result_param();
+        }
         Self {
             outptr,
             in_regs: matches!(abi, StructReturnAbi::Regs(_)),

@@ -1003,7 +1003,8 @@ pub(super) fn emit_call(
     Ok(())
 }
 
-/// Point x8 at the caller's result temp before a call returning an
+/// Point x8 at the caller's result temp, or at what the slot of the
+/// caller's own x8 holds, before a call returning an
 /// aggregate larger than 16 bytes (AAPCS64 6.9), after `marshal_args`
 /// has set the argument registers; sp stands where the call lowered it
 /// ([`Frame::sp_lowering`]), which an sp-relative slot compensates.
@@ -1024,7 +1025,12 @@ fn setup_indirect_result(
         // not through x8.
         let slot =
             local_slot(ret_slot_off, func, frame).sp_lowered(frame.sp_lowering(plan.scratch_bytes));
-        let _ = emit_frame_addr(code, Place::IntReg(8), slot, frame);
+        // A result of the function itself goes where its caller wants it.
+        if ret_slot_off == func.indirect_result_slot {
+            emit_frame_mem(code, super::encode::LDR_X, 8, slot, Reg(8));
+        } else {
+            let _ = emit_frame_addr(code, Place::IntReg(8), slot, frame);
+        }
     }
 }
 

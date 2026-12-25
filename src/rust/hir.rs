@@ -764,6 +764,20 @@ impl HirPat {
         p
     }
 
+    /// Whether names of the pattern refer to the value itself or to a part of it.
+    pub fn borrows(&self) -> bool {
+        let mut found = match &self.kind {
+            HirPatKind::Binding { by_ref, .. } => *by_ref,
+            HirPatKind::Slice(s) => s.rest_binding.is_some(),
+            HirPatKind::Overloaded { .. } => true,
+            // The target is a value of its own.
+            HirPatKind::Deref(_) => return false,
+            _ => false,
+        };
+        self.each_part(&mut |p| found = found || p.borrows());
+        found
+    }
+
     /// Whether `f` holds for the pattern or for one inside it.
     pub fn any(&self, f: &mut dyn FnMut(&HirPat) -> bool) -> bool {
         let mut found = false;
@@ -907,7 +921,8 @@ impl HirExpr {
             | K::SlicePtr(expr)
             | K::Discriminant(expr)
             | K::Scope(expr)
-            | K::Extended(expr) => expr.may_write(),
+            | K::Extended(expr)
+            | K::Move(expr) => expr.may_write(),
             K::Binary { lhs, rhs, .. }
             | K::Index {
                 base: lhs,
@@ -941,20 +956,62 @@ impl HirExpr {
         )
     }
 
-    /// Whether the value may be read from a place instead of being a new temporary.
-    pub fn reads_place(&self) -> bool {
+    /// Where the value of the expression is after its evaluation.
+    pub fn source(&self, types: &TypeTable) -> Source {
         match &self.kind {
-            _ if self.is_place() => true,
-            HirExprKind::Cast { expr }
+            HirExprKind::Local(_)
+            | HirExprKind::Global(_)
+            | HirExprKind::Unary {
+                op: UnaryOp::Deref, ..
+            } => Source::Place,
+            HirExprKind::Index { base, .. }
+                if matches!(
+                    types.get(base.ty),
+                    TypeKind::Ref { .. } | TypeKind::Ptr { .. }
+                ) =>
+            {
+                Source::Place
+            }
+            HirExprKind::Move(_) => Source::Moved,
+            HirExprKind::ConstBytes(_) => Source::Constant,
+            HirExprKind::Field { base: expr, .. }
+            | HirExprKind::UnionField { base: expr, .. }
+            | HirExprKind::Index { base: expr, .. }
+            | HirExprKind::Cast { expr }
             | HirExprKind::Transmute(expr)
             | HirExprKind::Scope(expr)
-            | HirExprKind::Extended(expr) => expr.reads_place(),
-            HirExprKind::Block { block, .. } => {
-                block.tail.as_ref().is_some_and(|e| e.reads_place())
-            }
-            _ => false,
+            | HirExprKind::Extended(expr) => expr.source(types),
+            HirExprKind::Block {
+                label_id: None,
+                block,
+            } => block.source(types),
+            _ => Source::Own,
         }
     }
+}
+
+impl HirBlock {
+    /// Where the value of the block is. Its own variables end with it.
+    pub fn source(&self, types: &TypeTable) -> Source {
+        let declares = |s: &HirStmt| !matches!(s, HirStmt::Expr { .. });
+        match &self.tail {
+            Some(e) if !self.stmts.iter().any(declares) => e.source(types),
+            _ => Source::Own,
+        }
+    }
+}
+
+/// The memory with the value of an evaluated expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Memory for this value alone.
+    Own,
+    /// A place that nothing reads before it is assigned again.
+    Moved,
+    /// A place that keeps its value.
+    Place,
+    /// Data that nobody may write.
+    Constant,
 }
 
 #[derive(Debug, Clone)]
@@ -1051,6 +1108,13 @@ pub struct HirAwait {
     pub await_idx: u32,
 }
 
+/// A value that is kept while the block `last` runs.
+#[derive(Debug, Clone)]
+pub struct HirThen {
+    pub value: HirExpr,
+    pub last: HirBlock,
+}
+
 #[derive(Debug, Clone)]
 pub struct HirLet {
     pub pat: HirPat,
@@ -1094,6 +1158,9 @@ pub enum HirExprKind {
     ByteStrLit(Vec<u8>),
     Local(LocalId),
     Global(GlobalId),
+    /// The value of a place that nothing reads before it is assigned again, which the
+    /// elaboration of drops finds.
+    Move(Box<HirExpr>),
     FnRef(FnId),
     ExternFnRef(ExternFnId),
     ConstBytes(Box<HirConstBytes>),
@@ -1210,6 +1277,7 @@ pub enum HirExprKind {
     /// Whether the value matches the pattern, whose names are variables from there on. It is a
     /// condition of an `if` or of a guard, or one of several that `&&` joins.
     Let(Box<HirLet>),
+    Then(Box<HirThen>),
     /// The temporaries of the expression end with it.
     Scope(Box<HirExpr>),
     /// A value whose place is a temporary that lives like the variables of the `let` around it.
@@ -1351,7 +1419,8 @@ macro_rules! each_part {
                     | K::SlicePtr(e)
                     | K::Discriminant(e)
                     | K::Scope(e)
-                    | K::Extended(e) => f($Part::Expr(e)),
+                    | K::Extended(e)
+                    | K::Move(e) => f($Part::Expr(e)),
                     K::Let(l) => {
                         let HirLet { pat, scrutinee, then } = & $($mutable)? **l;
                         f($Part::Expr(scrutinee));
@@ -1410,6 +1479,10 @@ macro_rules! each_part {
                         for e in [ptr, val, val2].into_iter().flatten() {
                             f($Part::Expr(e));
                         }
+                    }
+                    K::Then(t) => {
+                        f($Part::Expr(& $($mutable)? t.value));
+                        f($Part::Block(& $($mutable)? t.last));
                     }
                     K::Await(a) => {
                         f($Part::Expr(& $($mutable)? a.into_fut));

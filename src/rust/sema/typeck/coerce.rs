@@ -286,7 +286,7 @@ impl Cx<'_> {
                 m >= n && self.unify(a, b)
             }
             (TyKind::Ref(m, a), TyKind::Ref(n, b)) => {
-                if m < n {
+                if n && !m {
                     return false;
                 }
                 if self.unify(a, b) {

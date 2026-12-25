@@ -1816,16 +1816,16 @@ impl<'a> Parser<'a> {
 }
 
 fn is_block_like_expr(e: &Expr) -> bool {
-    match &e.kind {
+    matches!(
+        e.kind,
         ExprKind::Block { .. }
-        | ExprKind::ConstBlock(_)
-        | ExprKind::If { .. }
-        | ExprKind::IfLet(_)
-        | ExprKind::Match { .. }
-        | ExprKind::Loop { .. }
-        | ExprKind::While(_)
-        | ExprKind::WhileLet(_)
-        | ExprKind::For(_) => true,
-        _ => false,
-    }
+            | ExprKind::ConstBlock(_)
+            | ExprKind::If { .. }
+            | ExprKind::IfLet(_)
+            | ExprKind::Match { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::While(_)
+            | ExprKind::WhileLet(_)
+            | ExprKind::For(_)
+    )
 }

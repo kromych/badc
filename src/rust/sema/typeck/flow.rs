@@ -851,7 +851,10 @@ impl Builder<'_, '_> {
                 let (yes, no) = self.condition(e)?;
                 self.join(&[yes, no]);
             }
-            ExprKind::Binary { op, .. } if matches!(op, BinOpKind::LogAnd | BinOpKind::LogOr) => {
+            ExprKind::Binary {
+                op: BinOpKind::LogAnd | BinOpKind::LogOr,
+                ..
+            } => {
                 let (yes, no) = self.condition(e)?;
                 self.join(&[yes, no]);
             }

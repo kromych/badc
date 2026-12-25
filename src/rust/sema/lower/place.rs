@@ -80,10 +80,8 @@ impl Sema {
             }
             Step::Field(i) => i as usize,
         };
-        match {
-            self.demand_layout(base.ty, span)?;
-            self.types.get(base.ty).clone()
-        } {
+        self.demand_layout(base.ty, span)?;
+        match self.types.get(base.ty).clone() {
             TypeKind::Struct(s) if index < s.fields.len() => {
                 let f = &s.fields[index];
                 Ok(field(base, index, f.ty))

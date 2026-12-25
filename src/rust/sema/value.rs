@@ -265,7 +265,7 @@ impl Sema {
             let own = data.bytes.get(start..start + size)?;
             let is_address = data.has_address(start, size);
             let number = int_of(self.types.int_kind(ty)?, own);
-            Some(number).filter(|_| !is_address)
+            (!is_address).then_some(number)
         };
         if let Some(niche) = e.niche {
             let is_none = number(niche.niche_offset, niche.niche_ty) == Some(niche.niche_val);

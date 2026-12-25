@@ -1502,7 +1502,7 @@ impl Drops<'_> {
                 group.push(arm);
                 continue;
             }
-            let mut tests: Vec<HirMatchArm> = group.drain(..).collect();
+            let mut tests: Vec<HirMatchArm> = core::mem::take(&mut group);
             for a in &mut tests {
                 let body = core::mem::replace(&mut a.body, unit(span));
                 a.body = done(body);

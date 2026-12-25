@@ -191,7 +191,7 @@ impl<'a> ParseEnv<'a> {
         let parsed = parser.parse_file();
         let mut errors = self.errors.take();
         match parsed {
-            Ok((attrs, items)) if errors.is_empty() => {
+            Ok(item::Contents { attrs, items }) if errors.is_empty() => {
                 return Ok(Crate {
                     attrs,
                     items,

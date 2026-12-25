@@ -19,6 +19,10 @@ badc --rust-test util/src/lib.rs -o util-tests && ./util-tests
 `--extern-cfg`, and `--extern-env`. `--extern-deps` says which crates a
 dependency can name; without it, a crate can name all of them.
 
+Procedural macros are built without optimization, as Cargo builds them. In a
+program with thousands of macro calls `--rust-optimize-macros` saves about 40% of
+the time to parse; each crate of macros takes about twice as long to build, once.
+
 | Variable | Effect |
 | --- | --- |
 | `BADC_RUST_STATS` | Prints the time and the memory of each stage |

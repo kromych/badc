@@ -39,7 +39,7 @@ pub(crate) enum Invoked<'a> {
     /// arguments.
     Std(&'static str),
     /// The parser over the expansion.
-    Expansion(Parser<'a>),
+    Expansion(Box<Parser<'a>>),
 }
 
 /// The attributes of the language, which no macro can shadow, except those that take part in
@@ -76,6 +76,13 @@ const BUILTIN_ATTRIBUTES: &[&str] = &[
     "used",
     "warn",
 ];
+
+/// What `#[derive(..)]` names.
+struct Derives {
+    macros: Vec<(MacroRef, CallSite)>,
+    /// An attribute with the traits that the compiler derives.
+    rest: Vec<Token>,
+}
 
 impl ParseEnv<'_> {
     /// The macro that `call` invokes in `place`, or at the definition of the `macro` item whose
@@ -141,7 +148,7 @@ impl<'a> Parser<'a> {
             MacroRef::Std(name, _) => return Ok(Invoked::Std(name)),
             mac => self.expand_macro(&mac, Input::Bang(&call.args), call.site)?,
         };
-        Ok(Invoked::Expansion(self.expansion(expansion)))
+        Ok(Invoked::Expansion(Box::new(self.expansion(expansion))))
     }
 
     /// The items that an invocation of `mac` stands for, unless the parse makes them itself.
@@ -193,7 +200,7 @@ impl<'a> Parser<'a> {
         if self.at_eof() {
             return Ok(parsed);
         }
-        let (name, rest) = (names::path(&segs), self.cur().kind.to_source_string());
+        let (name, rest) = (names::path(segs), self.cur().kind.to_source_string());
         let message = format!("the expansion of `{name}!` does not end before `{rest}`");
         Err(RustError::new(Phase::Macro, self.cur().span, message))
     }
@@ -316,7 +323,7 @@ impl<'a> Parser<'a> {
         for i in 0..at {
             if self.is_derive(&active[i].0) {
                 derives += 1;
-                let (macros, rest) = self.split_derive(&active[i].1)?;
+                let Derives { macros, rest } = self.split_derive(&active[i].1)?;
                 let input = self.derive_input(&item(&active), derives)?;
                 for (mac, site) in macros {
                     derived.append(&mut self.expand_macro(&mac, Input::Derive(&input), site)?);
@@ -390,7 +397,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             derives += 1;
-            for (mac, site) in self.split_derive(tokens)?.0 {
+            for (mac, site) in self.split_derive(tokens)?.macros {
                 let input = self.derive_input(&self.cursor.since(first), derives)?;
                 derived.append(&mut self.expand_macro(&mac, Input::Derive(&input), site)?);
             }
@@ -407,12 +414,8 @@ impl<'a> Parser<'a> {
         sub
     }
 
-    /// Splits `#[derive(..)]` into the macros that it names and an attribute with those of the
-    /// standard library.
-    fn split_derive(
-        &self,
-        attr: &[Token],
-    ) -> Result<(Vec<(MacroRef, CallSite)>, Vec<Token>), RustError> {
+    /// Splits `#[derive(..)]`.
+    fn split_derive(&self, attr: &[Token]) -> Result<Derives, RustError> {
         let open = attr.iter().position(|t| t.kind == TokenKind::LParen);
         let open = open.unwrap_or(attr.len() - 2);
         let (head, tail) = (&attr[..=open], &attr[attr.len() - 2..]);
@@ -432,7 +435,7 @@ impl<'a> Parser<'a> {
             }
         }
         rest.extend_from_slice(tail);
-        Ok((macros, rest))
+        Ok(Derives { macros, rest })
     }
 
     /// The tokens of an item as the macros of its attribute `derive` number `derives` see it:

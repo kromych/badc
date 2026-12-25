@@ -48,7 +48,7 @@ impl ParseHost for Host<'_> {
                 let seen = format!("{input} | {item}");
                 program::done(&format!("{item} const NOTE: &str = {seen:?};"))
             }
-            ("same_item", MacroKind::Attr) => program::done(&format!("{item}")),
+            ("same_item", MacroKind::Attr) => program::done(&item.to_string()),
             ("derive_note" | "derive_note2", MacroKind::Derive) => {
                 program::done(&format!("const DERIVED: &str = {input:?};"))
             }
@@ -105,12 +105,12 @@ fn parse_bytes(files: BTreeMap<&str, &[u8]>) -> Result<Crate, Vec<String>> {
         env.parse(&source)
     };
     let text = |path: &str| core::str::from_utf8(host.files[path]).unwrap();
-    parse_crate("pm", "pm/lib.rs", MACROS, Origin::Extern).map_err(&show)?;
+    parse_crate("pm", "pm/lib.rs", MACROS, Origin::Extern).map_err(show)?;
     for path in host.files.keys().filter(|path| path.ends_with("/lib.rs")) {
         let name = path.trim_end_matches("/lib.rs");
-        parse_crate(name, path, text(path), Origin::Extern).map_err(&show)?;
+        parse_crate(name, path, text(path), Origin::Extern).map_err(show)?;
     }
-    parse_crate("main", "main.rs", text("main.rs"), Origin::Own).map_err(&show)
+    parse_crate("main", "main.rs", text("main.rs"), Origin::Own).map_err(show)
 }
 
 /// The string and integer constants of a crate, with the names of their modules.

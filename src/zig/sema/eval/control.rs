@@ -8,6 +8,7 @@ use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -296,6 +297,38 @@ impl Sema {
         }
     }
 
+    /// The captures select the condition form before the value can choose
+    /// a branch, including when the condition is known at comptime.
+    pub(in crate::zig::sema) fn check_condition(
+        &mut self,
+        file: FileId,
+        cond: ExprId,
+        ty: TypeId,
+        capture: Option<&Capture>,
+        else_capture: Option<&Capture>,
+    ) -> bool {
+        let at = self.files[file.0 as usize].ast.expr(cond).span;
+        let want = match (capture, else_capture, self.types.get(ty)) {
+            (_, _, TypeKind::NoReturn) => return true,
+            (None, Some(_), TypeKind::ErrorUnion { payload, .. })
+                if !matches!(*payload, TypeId::VOID | TypeId::NORETURN) =>
+            {
+                self.err(file, at, "error union payload is ignored");
+                return false;
+            }
+            (_, Some(_), TypeKind::ErrorUnion { .. }) => return true,
+            (_, Some(_), _) => "error union type",
+            (Some(_), None, TypeKind::Optional(_) | TypeKind::Null) => return true,
+            (Some(_), None, _) if self.types.is_c_ptr(ty) => return true,
+            (Some(_), None, _) => "optional type",
+            (None, None, TypeKind::Bool) => return true,
+            (None, None, _) => "type `bool`",
+        };
+        let found = self.types.type_name(ty);
+        self.err(file, at, format!("expected {want}, found `{found}`"));
+        false
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn eval_comptime_if(
         &mut self,
@@ -321,6 +354,9 @@ impl Sema {
             EvalFlow::Value(v) => self.null_tested(v),
             other => return other,
         };
+        if !self.check_condition(file, cond, cv.ty, capture, else_capture) {
+            return EvalFlow::Err;
+        }
         let cv = self.capture_condition(cv, capture);
         if self.typeof_operand && matches!(cv.val, ComptimeVal::RuntimeValue) {
             let branches = [(Some(then_expr), capture), (else_expr, else_capture)];
@@ -482,6 +518,9 @@ impl Sema {
                 EvalFlow::Value(v) => self.null_tested(v),
                 other => return other,
             };
+            if !self.check_condition(file, cond, cv.ty, capture, else_capture) {
+                return EvalFlow::Err;
+            }
             let cv = self.capture_condition(cv, capture);
             if self.runtime_cond(file, cond, &cv) {
                 return EvalFlow::Err;

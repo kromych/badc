@@ -52,6 +52,57 @@ fn slicing_a_non_array_names_the_operand_type() {
     }
 }
 
+#[test]
+fn branch_captures_select_the_condition_type() {
+    let optional = "expected optional type, found `error{Bad}!u8`";
+    let union = "expected error union type, found `?u8`";
+    for (ty, body, msg) in [
+        ("E!u8", "if (v) |x| { _ = x; }", optional),
+        ("E!u8", "return if (v) |x| x else 0;", optional),
+        ("?u8", "return if (v) |x| x else |_| 0;", union),
+        (
+            "E!u8",
+            "return if (v) 1 else |_| 0;",
+            "error union payload is ignored",
+        ),
+        (
+            "E!u8",
+            "return if (v) 1 else 0;",
+            "expected type `bool`, found `error{Bad}!u8`",
+        ),
+        ("E!u8", "while (v) |x| { return x; }", optional),
+        ("?u8", "while (v) |x| { return x; } else |_| {}", union),
+        (
+            "?u8",
+            "while (v) { return 1; }",
+            "expected type `bool`, found `?u8`",
+        ),
+    ] {
+        let end = if body.starts_with("return") {
+            ""
+        } else {
+            "return 0;"
+        };
+        let src = format!(
+            "const E = error{{Bad}}; fn g(v: {ty}) u8 {{ {body} {end} }} \
+             export fn f(x: u8) u8 {{ return g(x); }}"
+        );
+        let errs = analyze_source(&src).expect_err(&src);
+        assert_eq!(errs[0].message, msg, "{src}: {errs:?}");
+    }
+    for body in ["if (v) |x| { _ = x; }", "while (v) |x| { _ = x; break; }"] {
+        let src = format!("comptime {{ const v: error{{Bad}}!u8 = 1; {body} }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert_eq!(errs[0].message, optional, "{src}: {errs:?}");
+    }
+    analyze_source(
+        "export fn f() void { const v: error{Bad}!u8 = error.Bad; \
+         inline while (v) |_| { @compileError(\"unexpected payload\"); } \
+         else |e| { if (e != error.Bad) @compileError(\"unexpected error\"); } }",
+    )
+    .expect("inline while binds the error on failure");
+}
+
 /// A program analyzes into its functions: an exported one under its own
 /// name, an internal one under a name of the unit's own.
 #[test]

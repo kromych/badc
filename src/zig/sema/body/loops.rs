@@ -61,6 +61,7 @@ impl<'a> FnAnalyzer<'a> {
             self.scopes.push(sc);
             let mut stmts = Vec::new();
             let mut exited = false;
+            let mut err_value = None;
             let cspan = self.sema.files[self.file.0 as usize]
                 .ast
                 .expr(cond_expr)
@@ -80,12 +81,29 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(cv) = self.eval_comptime_checked(cond_expr, None, cspan) else {
                     break;
                 };
+                if !self
+                    .sema
+                    .check_condition(self.file, cond_expr, cv.ty, capture, else_capture)
+                {
+                    break;
+                }
+                let cv = self.sema.capture_condition(cv, capture);
                 if self.sema.null_unknown(&cv.val) {
                     let msg = "unable to resolve comptime value";
                     self.sema.err(self.file, cspan, msg);
                     break;
                 }
                 let (keep, cap_val) = match self.sema.types.get(cv.ty).clone() {
+                    TypeKind::ErrorUnion { payload, err } => match cv.val {
+                        ComptimeVal::ErrorUnion(Ok(v)) => {
+                            (true, Some(TypedComptime::new(payload, *v)))
+                        }
+                        ComptimeVal::ErrorUnion(Err(c)) | ComptimeVal::Error(c) => {
+                            err_value = Some(TypedComptime::new(err, ComptimeVal::Error(c)));
+                            (false, None)
+                        }
+                        _ => (false, None),
+                    },
                     TypeKind::Optional(inner_ty) => match cv.val {
                         ComptimeVal::Optional(Some(v)) => {
                             (true, Some(TypedComptime::new(inner_ty, *v)))
@@ -151,7 +169,16 @@ impl<'a> FnAnalyzer<'a> {
             let popped = self.scopes.pop().unwrap();
             let mut else_brk = None;
             let else_hir = else_expr.filter(|_| !exited).map(|ee| {
+                let bind = else_capture.zip(err_value).filter(|(ec, _)| ec.name != "_");
+                let scoped = bind.is_some();
+                if let Some((ec, val)) = bind {
+                    self.scopes.push(Scope::new());
+                    self.bind_local(ec.name.clone(), LocalEntry::Comptime(val));
+                }
                 let (h, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
+                if scoped {
+                    self.scopes.pop();
+                }
                 else_brk = brk;
                 h
             });
@@ -199,6 +226,12 @@ impl<'a> FnAnalyzer<'a> {
         // As AstGen's `whileExpr`, the condition is outside the loop's own
         // `break` and `continue` targets.
         let cond_raw = self.check_expr(cond_expr, None);
+        if !self
+            .sema
+            .check_condition(self.file, cond_expr, cond_raw.ty, capture, else_capture)
+        {
+            return self.void_expr(span);
+        }
         self.scopes.push(sc);
         // A comptime-known false condition leaves the body and the continue
         // expression unanalyzed, as `if` does its branch not taken.
@@ -456,10 +489,6 @@ impl<'a> FnAnalyzer<'a> {
                 )
             }
             _ => {
-                if self.check_payload_cond(cond_raw.ty, capture, else_capture, cond_expr) {
-                    self.scopes.pop();
-                    return self.void_expr(span);
-                }
                 let body = self.check_unused(body_expr);
                 (cond_raw, body)
             }

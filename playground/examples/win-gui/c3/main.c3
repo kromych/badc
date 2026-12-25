@@ -5,7 +5,7 @@ module gui;
 const uint MB_ICONINFORMATION = 0x40;
 
 extern fn int message_box(void* hwnd, char* text, char* caption, uint kind)
-    @extern("MessageBoxA") @link("user32");
+    @cname("MessageBoxA") @link("user32");
 
 fn int win_main(void* instance, void* prev, char* cmdline, int show) @export("WinMain")
 {

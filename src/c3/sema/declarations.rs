@@ -1207,7 +1207,6 @@ impl Analyzer {
                         || (ext_only && (is_exported || is_tu_public));
                     let link_name = self
                         .eval_attr_string(&gv_attrs, "cname")
-                        .or_else(|| self.eval_attr_string(&gv_attrs, "extern"))
                         .or_else(|| self.eval_attr_string(&gv_attrs, "export"))
                         .unwrap_or_else(|| {
                             if gv.is_extern {
@@ -1463,7 +1462,6 @@ impl Analyzer {
 
         let link_name = self
             .eval_attr_string(&f_attrs, "cname")
-            .or_else(|| self.eval_attr_string(&f_attrs, "extern"))
             .or_else(|| self.eval_attr_string(&f_attrs, "export"))
             .unwrap_or_else(|| {
                 if f.is_extern || (f.body.is_none() && !self.in_interface()) {

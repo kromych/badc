@@ -26,7 +26,7 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    (including `inline` sub-structs, anonymous members, and interface lists),
    `enum` (backing types and scalar/aggregate associated values), `bitstruct`,
    `faultdef`, `alias`, distinct `typedef`, `interface` (with `@optional`
-   methods), `const`, `tlocal`, attributes (`@cname`, `@extern`, `@export`,
+   methods), `const`, `tlocal`, attributes (`@cname`, `@export`,
    `@packed`, `@align`, `@init`, `@finalizer`, `@noreturn`, `@noinit`,
    `@private`, `@local`, `@test`, `@operator`/`@operator_s`/`@operator_r`,
    `@link`, whose libraries an emitted declaration requests as `-l` does),

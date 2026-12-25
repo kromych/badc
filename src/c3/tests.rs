@@ -1391,6 +1391,32 @@ fn attribute_macro_constants_use_the_defining_module() {
 }
 
 #[test]
+fn built_in_attribute_names_must_be_known() {
+    for src in [
+        "fn int f() @nosuchattr => 1;",
+        r#"extern fn int f() @extern("abs");"#,
+        r#"int global @extern("x") = 1;"#,
+        "struct Rec { int member @typo; }",
+        "fn void f(int p @inlne) {}",
+        "fn void f() { int x @noused; }",
+    ] {
+        let errors = parse(src).expect_err(src);
+        assert_eq!(
+            errors[0].message,
+            "This is not a known valid attribute name."
+        );
+        assert_eq!(errors[0].span.start as usize, src.find('@').unwrap());
+    }
+    let p = analyze(
+        r#"extern fn int f() @cname("external_fn");
+                       int global @cname("external_var") = 1;"#,
+    )
+    .unwrap();
+    assert!(p.extern_fns.iter().any(|f| f.link_name == "external_fn"));
+    assert!(p.globals.iter().any(|g| g.link_name == "external_var"));
+}
+
+#[test]
 fn attribute_operands_must_be_constant_at_the_declaration() {
     for declaration in [
         "alias Arr @if(g > 0) = int;",
@@ -1402,8 +1428,8 @@ fn attribute_operands_must_be_constant_at_the_declaration() {
         "struct St @if(g > 0) { int x; }",
         "fn void f(int n) { int x @align(n); }",
         "struct St @align(g) { int x; }",
-        "extern int x @extern(s);",
-        "extern fn int f() @extern(s);",
+        "extern int x @cname(s);",
+        "extern fn int f() @cname(s);",
         "fn void f(String fmt, ...) @format(g) { }",
         "fn void f(int x @tag(s, 1)) { }",
         "fn void f(int x @tag(\"k\", g)) { }",
@@ -1424,7 +1450,7 @@ fn attribute_operands_must_be_constant_at_the_declaration() {
         const ALIGN = 4;
         struct St @align(ALIGN) { int x @tag("name", ALIGN); }
         fn int f() @if(false) => 0;
-        extern fn int f() @extern("external_symbol");
+        extern fn int f() @cname("external_symbol");
     "#,
     )
     .expect("constant attribute arguments");

@@ -594,7 +594,7 @@ impl Analyzer {
         let mut ext_name_count = 0usize;
         for a in attrs {
             match a.name.as_str() {
-                "cname" | "asmname" | "extern" => {
+                "cname" | "asmname" => {
                     ext_name_count += 1;
                     let s = self.eval_attr_string(core::slice::from_ref(a), &a.name);
                     if s.as_deref().is_none_or(str::is_empty) {

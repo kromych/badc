@@ -382,6 +382,7 @@ pub struct ConstDecl {
 
 #[derive(Debug, Clone)]
 pub struct VarDecl {
+    pub name_span: Span,
     pub ty: Option<TypeExpr>, // None for `var x = ...`
     pub name: String,
     pub is_static: bool,

@@ -564,7 +564,7 @@ impl Parser {
                             | TokenKind::CtConstIdent(_)
                             | TokenKind::CtTypeIdent(_)
                     );
-                    let (raw, _) = self.expect_any_ident("variable name");
+                    let (raw, nsp) = self.expect_any_ident("variable name");
                     let name = if is_ct { format!("${raw}") } else { raw };
                     let attrs = self.parse_attributes();
                     let no_init = attrs.iter().any(|a| a.name == "noinit");
@@ -576,6 +576,7 @@ impl Parser {
                     let vend = self.prev_span();
                     init_stmts.push(Stmt {
                         kind: StmtKind::VarDecl(VarDecl {
+                            name_span: nsp,
                             ty,
                             name,
                             is_static: false,
@@ -627,6 +628,7 @@ impl Parser {
             self.expect(&TokenKind::Semi, "`;`");
             let vdecl = Stmt {
                 kind: StmtKind::VarDecl(VarDecl {
+                    name_span: nsp,
                     ty,
                     name: name.clone(),
                     is_static: false,
@@ -771,6 +773,7 @@ impl Parser {
                 let vend = init.span;
                 prefix_decl = Some(Stmt {
                     kind: StmtKind::VarDecl(VarDecl {
+                        name_span: nsp,
                         ty,
                         name: name.clone(),
                         is_static: false,
@@ -1557,6 +1560,7 @@ impl Parser {
             let end = self.expect(&TokenKind::Semi, "`;`");
             return Stmt {
                 kind: StmtKind::VarDecl(VarDecl {
+                    name_span: nsp,
                     ty: None,
                     name,
                     is_static,
@@ -1601,6 +1605,7 @@ impl Parser {
             }
             let dend = self.prev_span();
             decls.push(VarDecl {
+                name_span: nsp,
                 ty: Some(cur_ty.clone()),
                 name,
                 is_static,

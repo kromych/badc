@@ -1,10 +1,11 @@
 //! Diagnostics for the C3 frontend.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 
 use super::span::{LineMap, Span};
-use crate::badc_codegen::diag::{Code, Diagnostic, Level, Loc};
+use crate::badc_codegen::diag::{Code, Diagnostic, Level, Loc, Note};
 
 /// Frontend phase that reported an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub struct C3Error {
     pub span: Span,
     pub file: Option<String>,
     pub message: String,
+    pub note: Option<Box<Note>>,
 }
 
 impl C3Error {
@@ -42,6 +44,7 @@ impl C3Error {
             span,
             file: None,
             message: message.into(),
+            note: None,
         }
     }
 
@@ -56,8 +59,12 @@ impl C3Error {
         let name = self.file.as_deref().unwrap_or(file);
         let (loc, line) = locate(self.span, name, source, map);
         let text = self.message.clone();
-        Diagnostic::new(self.phase.diag_code(), Level::Error, Some(loc), text)
-            .with_source_line(line)
+        let mut diagnostic = Diagnostic::new(self.phase.diag_code(), Level::Error, Some(loc), text)
+            .with_source_line(line);
+        if let Some(note) = self.note.as_deref() {
+            diagnostic.notes.push(note.clone());
+        }
+        diagnostic
     }
 }
 

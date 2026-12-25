@@ -23,6 +23,39 @@ fn exe_path(dir: &std::path::Path, stem: &str) -> PathBuf {
 }
 
 #[test]
+fn c3_duplicate_globals_report_both_declarations_in_each_object_mode() {
+    let dir = TempDir::new("badc-c3-duplicate-global");
+    std::fs::write(dir.join("a.c3"), "module t::one;\nfn int f() => 1;\n").unwrap();
+    std::fs::write(dir.join("b.c3"), "module t::game;\n\nextern int shared;\n").unwrap();
+    std::fs::write(
+        dir.join("c.c3"),
+        "module t::game;\n\n\nextern int shared;\n",
+    )
+    .unwrap();
+    for combined in [true, false] {
+        let mut cmd = badc();
+        cmd.current_dir(&dir).args(["-c", "a.c3", "b.c3", "c.c3"]);
+        if combined {
+            cmd.args(["-o", "all.o"]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("c.c3:4:12: error: 'shared' would shadow a previous declaration"),
+            "{err}"
+        );
+        assert!(
+            err.contains("b.c3:3:12: note: Previous declaration here."),
+            "{err}"
+        );
+        assert_eq!(err.matches("error:").count(), 1, "{err}");
+        assert!(!err.contains("fn int f()"), "{err}");
+        assert!(!dir.join("a.o").exists() && !dir.join("all.o").exists());
+    }
+}
+
+#[test]
 fn c3_interface_diagnostics_belong_to_the_declaring_file() {
     let dir = TempDir::new("badc-c3-interface-context");
     let src = dir.join("claims.c3");

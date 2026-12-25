@@ -1194,6 +1194,7 @@ impl Parser {
                         exprs.push(Expr {
                             kind: ExprKind::StmtExpr(alloc::vec![crate::c3::ast::Stmt {
                                 kind: crate::c3::ast::StmtKind::VarDecl(crate::c3::ast::VarDecl {
+                                    name_span: vsp,
                                     ty: Some(ty),
                                     name: vname,
                                     init,

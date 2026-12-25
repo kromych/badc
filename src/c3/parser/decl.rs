@@ -1670,6 +1670,7 @@ impl Parser {
             }
             let dend = self.prev_span();
             decls.push(VarDecl {
+                name_span: nsp,
                 ty: Some(ty.clone()),
                 name,
                 is_static,

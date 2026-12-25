@@ -623,6 +623,11 @@ fn compile_c3_sources_with_siblings(
         loaded.push(lu);
     }
 
+    let object_sources = if sibling_sources.is_empty() {
+        0
+    } else {
+        loaded.len()
+    };
     let stdlib_dir = cli
         .front
         .c3_stdlib
@@ -739,6 +744,7 @@ fn compile_c3_sources_with_siblings(
         .with_debug_texts(debug_texts)
         .with_diag(cli.front.diag.clone())
         .with_defines_reach_c(cli.front.c3_defines_reach_c);
+    opts.object_sources = object_sources;
     if let Some((_, ref files)) = stdlib_index {
         opts = opts.with_library_feature_defs(library_feature_defs(files, &loaded_paths));
     }

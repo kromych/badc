@@ -46,6 +46,9 @@ pub struct CompileOptions {
     pub runtime_checks: bool,
     pub include_stdlib: bool,
     pub test_mode: bool,
+    /// For separate object emission, the number of explicit source inputs
+    /// before auto-discovered imports. Zero for a combined build.
+    pub object_sources: usize,
     pub default_module: String,
     pub debug_sources: Vec<(String, LineMap)>,
     pub debug_texts: Vec<String>,
@@ -68,6 +71,7 @@ impl Default for CompileOptions {
             runtime_checks: true,
             include_stdlib: true,
             test_mode: false,
+            object_sources: 0,
             default_module: String::from("main"),
             debug_sources: Vec::new(),
             debug_texts: Vec::new(),
@@ -231,6 +235,7 @@ pub fn compile_units_with_warnings(
         embedded_files: opts.embedded_files.clone(),
         unit_line_maps: debug_sources.iter().map(|(_, m)| m.clone()).collect(),
         unit_sources,
+        object_units: primary_idx..primary_idx + opts.object_sources.min(units.len()),
         runtime_checks: opts.runtime_checks,
         compiler_rt_module: opts.compiler_rt_module.clone(),
         diag: opts.diag.clone(),

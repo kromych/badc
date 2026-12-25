@@ -7806,3 +7806,21 @@ fn inferred_lambdas_need_a_function_pointer_context() {
             .contains("doesn't match the required type")
     );
 }
+
+#[test]
+fn an_interface_method_needs_a_receiver_to_supply_a_value() {
+    let decl = "interface Ifc { fn int f(); }";
+    for (expr, msg) in [
+        ("Ifc.f", "A function name cannot be used as a value"),
+        (
+            "&Ifc.f",
+            "You may not take the address of an interface method.",
+        ),
+    ] {
+        let src = format!("{decl} fn bool test() => {expr} == null;");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(errs[0].message.starts_with(msg), "{errs:?}");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+    }
+    analyze(&format!("{decl} alias Op = $Typeof(Ifc.f); fn int test(Ifc x) {{ $assert $defined(Ifc.f); return x.f(); }}")).expect("type query and call through a receiver");
+}

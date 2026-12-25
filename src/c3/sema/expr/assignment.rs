@@ -1535,7 +1535,11 @@ impl Analyzer {
                 };
             }
         }
+        let mark = self.errors.len();
         let e = self.check_expr(sub, None);
+        if self.errors.len() > mark {
+            return e;
+        }
         // In C3, `&func` produces a function pointer value of type `fn Ret(Params...)`,
         // not a pointer-to-function-pointer.
         if matches!(

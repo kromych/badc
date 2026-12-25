@@ -1,5 +1,5 @@
 //! Descriptors (POSIX `<fcntl.h>`, `<unistd.h>`, `<stdlib.h>`): `open`
-//! with the target's flags, `unlink`, `mkstemp`, `mkostemp`, and
+//! with the target's flags, path operations, `mkstemp`, `mkostemp`, and
 //! `ftruncate` with msvcrt's `_chsize_s`. The interpreter starts no process,
 //! so `O_CLOEXEC` changes nothing here.
 //!
@@ -20,6 +20,10 @@ use super::Memory;
 pub(super) const NAMES: &[&str] = &[
     "open",
     "unlink",
+    "mkdir",
+    "rmdir",
+    "remove",
+    "rename",
     "mkstemp",
     "mkostemp",
     "ftruncate",
@@ -239,7 +243,31 @@ pub(super) fn call<H: Host>(
                     None => -i64::from(EINVAL),
                 }
             }
-            "unlink" => host.remove(&path(mem, arg(name, args, 0)?)?),
+            "mkdir" => {
+                let mode = if mem.target.is_windows() {
+                    0o777
+                } else {
+                    arg(name, args, 1)? as u32
+                };
+                host.mkdir(&path(mem, arg(name, args, 0)?)?, mode)
+            }
+            "rmdir" => host.rmdir(&path(mem, arg(name, args, 0)?)?),
+            "rename" => {
+                let from = path(mem, arg(name, args, 0)?)?;
+                let to = path(mem, arg(name, args, 1)?)?;
+                host.rename(&from, &to)
+            }
+            "unlink" | "remove" => {
+                let file = path(mem, arg(name, args, 0)?)?;
+                let rc = host.remove(&file);
+                // POSIX remove also accepts an empty directory. unlink
+                // and the Microsoft CRT's remove only remove files.
+                if rc == -21 && name == "remove" && !mem.target.is_windows() {
+                    host.rmdir(&file)
+                } else {
+                    rc
+                }
+            }
             "mkstemp" | "mkostemp" => {
                 let flags = if name == "mkostemp" {
                     arg(name, args, 1)?
@@ -278,7 +306,16 @@ pub(super) fn call<H: Host>(
             _ => unreachable!("{name}"),
         };
         if rc < 0 {
-            mem.set_errno(-rc as i32);
+            let errno = if rc == -crate::badc_backend::host::ENOTEMPTY {
+                match super::Libc::of(mem.target) {
+                    super::Libc::Apple => 66,
+                    super::Libc::Ucrt => 41,
+                    super::Libc::Glibc => 39,
+                }
+            } else {
+                -rc as i32
+            };
+            mem.set_errno(errno);
             // `_chsize_s` returns the `errno` value.
             return Ok(if name == "_chsize_s" { -rc } else { -1 });
         }

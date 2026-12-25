@@ -177,6 +177,11 @@ returns -1 and neither seeks. Output to a stream not opened for it fails at
 once with `EBADF`. `fflush` delivers the host's line-buffered standard
 output.
 
+`mkdir`, `rename`, `remove`, `unlink`, and `rmdir` use the interpreter's
+`Host`. The command-line host works on real files and directories. A host
+without filesystem support returns a read-only filesystem error to the
+program. On POSIX targets `remove` can also delete an empty directory.
+
 On Windows a descriptor and its streams are in the Microsoft C runtime's
 text mode, as the standard streams start: a write puts a carriage return
 before each new-line, and a read takes a carriage return and new-line pair
@@ -203,10 +208,10 @@ library's messages.
 Any other library call stops the program when it is reached:
 
 ```console
-error: runtime: vm_ssa: library call `remove` is not implemented under --interp
+error: runtime: vm_ssa: library call `system` is not implemented under --interp
 ```
 
-Among the calls not implemented are `remove`, `rename`, `mktime`,
+Among the calls not implemented are `system`, `mktime`,
 `localtime`, `strftime`, `setjmp`, `signal`, and `pthread_create`.
 
 ### Other limits

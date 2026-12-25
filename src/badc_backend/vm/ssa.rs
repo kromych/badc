@@ -2776,6 +2776,36 @@ mod tests {
         assert_eq!(crate::Vm::new(program).run().expect("run"), 121);
     }
 
+    #[cfg(feature = "headers")]
+    #[test]
+    fn a_read_only_host_reports_filesystem_errors_without_stopping_the_vm() {
+        let src = r#"
+            #include <errno.h>
+            #include <stdio.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            int main(void) {
+                if (mkdir("dir", 0700) != -1 || errno != EROFS) return 1;
+                errno = 0;
+                if (rename("dir", "new") != -1 || errno != EROFS) return 2;
+                errno = 0;
+                if (remove("file") != -1 || errno != EROFS) return 3;
+                errno = 0;
+                if (rmdir("dir") != -1 || errno != EROFS) return 4;
+                return 0;
+            }"#;
+        let program = Compiler::with_target(
+            src.to_string(),
+            crate::badc_codegen::target::Target::LinuxX64,
+        )
+        .compile()
+        .expect("compile");
+        assert_eq!(
+            crate::Vm::with_host(program, NullHost).run().expect("run"),
+            0
+        );
+    }
+
     #[test]
     fn every_function_the_interpreter_supplies_has_a_definition() {
         let mut mem = Memory::with_stdio(&[0u8; 64], crate::badc_codegen::target::Target::LinuxX64);

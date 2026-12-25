@@ -20,7 +20,7 @@ impl<'a> AwaitFlattener<'a> {
             ty,
             is_mut: false,
             is_param: false,
-            is_super: false,
+            lives: Lives::Block,
             span,
         });
         id
@@ -91,7 +91,7 @@ impl<'a> AwaitFlattener<'a> {
             HirStmt::Let { pat, init, span } => {
                 let is_super = pat.any(&mut |p| {
                     matches!(p.kind, HirPatKind::Binding { local, .. }
-                        if self.locals[local.0 as usize].is_super)
+                        if self.locals[local.0 as usize].lives != Lives::Block)
                 });
                 let first = out.len();
                 let new_init = init.map(|ie| {
@@ -120,6 +120,7 @@ impl<'a> AwaitFlattener<'a> {
                         });
                         HirExpr {
                             kind: HirExprKind::Await(Box::new(HirAwait {
+                                cancel: HirBlock::empty(Span::DUMMY),
                                 into_fut: Box::new(flat_fut),
                                 fut_ty,
                                 poll_fn,
@@ -158,7 +159,7 @@ impl<'a> AwaitFlattener<'a> {
                     if let HirStmt::Let { pat, .. } = s
                         && let HirPatKind::Binding { local, .. } = pat.kind
                     {
-                        self.locals[local.0 as usize].is_super = true;
+                        self.locals[local.0 as usize].lives = Lives::Statement;
                     }
                 }
                 out.push(HirStmt::Let {
@@ -187,6 +188,7 @@ impl<'a> AwaitFlattener<'a> {
                     let await_stmt = HirStmt::Expr {
                         expr: HirExpr {
                             kind: HirExprKind::Await(Box::new(HirAwait {
+                                cancel: HirBlock::empty(Span::DUMMY),
                                 into_fut: Box::new(flat_fut),
                                 fut_ty,
                                 poll_fn,
@@ -460,6 +462,7 @@ impl<'a> AwaitFlattener<'a> {
                 });
                 let aw = HirExpr {
                     kind: HirExprKind::Await(Box::new(HirAwait {
+                        cancel: HirBlock::empty(Span::DUMMY),
                         into_fut: Box::new(flat_fut),
                         fut_ty,
                         poll_fn,
@@ -1282,7 +1285,7 @@ impl<'a> AwaitFlattener<'a> {
             ty,
             is_mut: true,
             is_param: false,
-            is_super: false,
+            lives: Lives::Block,
             span,
         });
         out.push(HirStmt::Let {
@@ -1399,302 +1402,38 @@ pub(super) fn is_hir_place(types: &TypeTable, e: &HirExpr) -> bool {
 }
 
 pub(super) fn block_has_await(b: &HirBlock) -> bool {
-    b.stmts.iter().any(|s| match s {
-        HirStmt::Let { init, .. } => init.as_deref().is_some_and(expr_has_await),
-        HirStmt::Expr { expr: e, .. } => expr_has_await(e),
-        HirStmt::StorageDead { .. } => false,
-    }) || b.tail.as_deref().is_some_and(expr_has_await)
+    b.any(&mut |e| matches!(e.kind, HirExprKind::Await(_)))
 }
 
 pub(crate) fn expr_has_await(e: &HirExpr) -> bool {
-    match &e.kind {
-        HirExprKind::Await(_) => true,
-        HirExprKind::Block { block: b, .. } | HirExprKind::Loop { body: b, .. } => {
-            block_has_await(b)
-        }
-        HirExprKind::If {
-            cond,
-            then_blk,
-            else_expr,
-        } => {
-            expr_has_await(cond)
-                || block_has_await(then_blk)
-                || else_expr.as_deref().is_some_and(expr_has_await)
-        }
-        HirExprKind::Match(m) => {
-            expr_has_await(&m.scrutinee)
-                || m.arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_has_await) || expr_has_await(&a.body)
-                })
-        }
-        HirExprKind::InlineAsm(asm) => {
-            asm.operands.iter().any(|op| match op {
-                HirAsmOperand::In { expr, .. } => expr_has_await(expr),
-                HirAsmOperand::Out { place, .. } => place.as_ref().is_some_and(expr_has_await),
-                HirAsmOperand::InOut {
-                    in_expr, out_place, ..
-                } => expr_has_await(in_expr) || out_place.as_ref().is_some_and(expr_has_await),
-            }) || asm.labels.iter().any(block_has_await)
-        }
-        HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
-            value.as_deref().is_some_and(expr_has_await)
-        }
-        HirExprKind::Unary { expr, .. }
-        | HirExprKind::Cast { expr }
-        | HirExprKind::UnionInit { value: expr, .. }
-        | HirExprKind::Field { base: expr, .. }
-        | HirExprKind::UnionField { base: expr, .. }
-        | HirExprKind::ArrayRepeat { value: expr, .. }
-        | HirExprKind::ArrayToSlice {
-            array_ptr: expr, ..
-        }
-        | HirExprKind::UnsizeToDyn { expr, .. }
-        | HirExprKind::DynUpcast { expr, .. }
-        | HirExprKind::Transmute(expr)
-        | HirExprKind::DropBoxDyn { ptr: expr, .. }
-        | HirExprKind::SliceLen(expr)
-        | HirExprKind::SlicePtr(expr) => expr_has_await(expr),
-        HirExprKind::Binary { lhs, rhs, .. }
-        | HirExprKind::Assign { lhs, rhs }
-        | HirExprKind::CompoundAssign { lhs, rhs, .. }
-        | HirExprKind::Index {
-            base: lhs,
-            index: rhs,
-        }
-        | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
-        | HirExprKind::PtrWrite {
-            dst: lhs, val: rhs, ..
-        } => expr_has_await(lhs) || expr_has_await(rhs),
-        HirExprKind::AssertEq(ae) => expr_has_await(&ae.lhs) || expr_has_await(&ae.rhs),
-        HirExprKind::BuiltinInt { lhs, rhs, .. } | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
-            expr_has_await(lhs) || rhs.as_deref().is_some_and(expr_has_await)
-        }
-        HirExprKind::Slice {
-            base, start, end, ..
-        } => {
-            expr_has_await(base)
-                || start.as_deref().is_some_and(expr_has_await)
-                || end.as_deref().is_some_and(expr_has_await)
-        }
-        HirExprKind::CallDirect { args, .. }
-        | HirExprKind::CallExtern { args, .. }
-        | HirExprKind::TupleInit(args)
-        | HirExprKind::ArrayInit(args) => args.iter().any(expr_has_await),
-        HirExprKind::FormatPrint(fp) => fp.args.iter().any(expr_has_await),
-        HirExprKind::Panic(p) => p.args.iter().any(expr_has_await),
-        HirExprKind::CallIndirect(ci) => {
-            expr_has_await(&ci.callee) || ci.args.iter().any(expr_has_await)
-        }
-        HirExprKind::DynMethodCall(dmc) => {
-            expr_has_await(&dmc.receiver) || dmc.args.iter().any(expr_has_await)
-        }
-        HirExprKind::StructInit { fields } => fields.iter().any(|(_, e)| expr_has_await(e)),
-        HirExprKind::EnumInit(ei) => ei.fields.iter().any(|(_, e)| expr_has_await(e)),
-        HirExprKind::AtomicOp(ao) => {
-            ao.ptr.as_deref().is_some_and(expr_has_await)
-                || ao.val.as_deref().is_some_and(expr_has_await)
-                || ao.val2.as_deref().is_some_and(expr_has_await)
-        }
-        _ => false,
-    }
+    e.any(&mut |e| matches!(e.kind, HirExprKind::Await(_)))
 }
 
 pub(super) fn refresh_block_field_offsets(b: &mut HirBlock, types: &TypeTable) {
-    for st in &mut b.stmts {
-        match st {
-            HirStmt::Let { init, .. } => {
-                if let Some(e) = init {
-                    refresh_expr_field_offsets(e, types);
-                }
-            }
-            HirStmt::Expr { expr, .. } => refresh_expr_field_offsets(expr, types),
-            HirStmt::StorageDead { .. } => {}
-        }
-    }
-    if let Some(t) = &mut b.tail {
-        refresh_expr_field_offsets(t, types);
-    }
+    b.each_part_mut(&mut |part| refresh_part(part, types));
 }
 
-pub(super) fn refresh_expr_field_offsets(e: &mut HirExpr, types: &TypeTable) {
-    match &mut e.kind {
-        HirExprKind::Field {
-            base,
-            field_idx,
-            offset,
-            ..
-        } => {
-            refresh_expr_field_offsets(base, types);
-            match types.get(base.ty) {
-                TypeKind::Struct(st) => {
-                    if let Some(fi) = st.fields.get(*field_idx) {
-                        *offset = fi.offset;
-                    }
-                }
-                TypeKind::Tuple(tt) => {
-                    if let Some(&off) = tt.offsets.get(*field_idx) {
-                        *offset = off;
-                    }
-                }
-                _ => {}
+fn refresh_part(part: HirPartMut<'_>, types: &TypeTable) {
+    match part {
+        HirPartMut::Expr(e) => {
+            if let HirExprKind::Field {
+                base,
+                field_idx,
+                offset,
+                ..
+            } = &mut e.kind
+            {
+                let found = match types.get(base.ty) {
+                    TypeKind::Struct(s) => s.fields.get(*field_idx).map(|f| f.offset),
+                    TypeKind::Tuple(t) => t.offsets.get(*field_idx).copied(),
+                    _ => None,
+                };
+                *offset = found.unwrap_or(*offset);
             }
+            e.each_part_mut(&mut |part| refresh_part(part, types));
         }
-        HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
-            refresh_block_field_offsets(block, types);
-        }
-        HirExprKind::If {
-            cond,
-            then_blk,
-            else_expr,
-        } => {
-            refresh_expr_field_offsets(cond, types);
-            refresh_block_field_offsets(then_blk, types);
-            if let Some(ee) = else_expr {
-                refresh_expr_field_offsets(ee, types);
-            }
-        }
-        HirExprKind::Match(m) => {
-            refresh_expr_field_offsets(&mut m.scrutinee, types);
-            for a in &mut m.arms {
-                if let Some(g) = &mut a.guard {
-                    refresh_expr_field_offsets(g, types);
-                }
-                refresh_expr_field_offsets(&mut a.body, types);
-            }
-        }
-        HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
-            if let Some(v) = value {
-                refresh_expr_field_offsets(v, types);
-            }
-        }
-        HirExprKind::Unary { expr, .. }
-        | HirExprKind::Cast { expr }
-        | HirExprKind::UnionInit { value: expr, .. }
-        | HirExprKind::UnionField { base: expr, .. }
-        | HirExprKind::ArrayRepeat { value: expr, .. }
-        | HirExprKind::ArrayToSlice {
-            array_ptr: expr, ..
-        }
-        | HirExprKind::UnsizeToDyn { expr, .. }
-        | HirExprKind::DynUpcast { expr, .. }
-        | HirExprKind::Transmute(expr)
-        | HirExprKind::DropBoxDyn { ptr: expr, .. }
-        | HirExprKind::SliceLen(expr)
-        | HirExprKind::SlicePtr(expr) => {
-            refresh_expr_field_offsets(expr, types);
-        }
-        HirExprKind::Await(aw) => {
-            refresh_expr_field_offsets(&mut aw.into_fut, types);
-        }
-        HirExprKind::Binary { lhs, rhs, .. }
-        | HirExprKind::Assign { lhs, rhs }
-        | HirExprKind::CompoundAssign { lhs, rhs, .. }
-        | HirExprKind::Index {
-            base: lhs,
-            index: rhs,
-        }
-        | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
-        | HirExprKind::PtrWrite {
-            dst: lhs, val: rhs, ..
-        } => {
-            refresh_expr_field_offsets(lhs, types);
-            refresh_expr_field_offsets(rhs, types);
-        }
-        HirExprKind::AssertEq(ae) => {
-            refresh_expr_field_offsets(&mut ae.lhs, types);
-            refresh_expr_field_offsets(&mut ae.rhs, types);
-        }
-        HirExprKind::BuiltinInt { lhs, rhs, .. } | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
-            refresh_expr_field_offsets(lhs, types);
-            if let Some(r) = rhs {
-                refresh_expr_field_offsets(r, types);
-            }
-        }
-        HirExprKind::InlineAsm(asm) => {
-            for op in &mut asm.operands {
-                match op {
-                    HirAsmOperand::In { expr, .. } => refresh_expr_field_offsets(expr, types),
-                    HirAsmOperand::Out { place: Some(p), .. } => {
-                        refresh_expr_field_offsets(p, types);
-                    }
-                    HirAsmOperand::Out { place: None, .. } => {}
-                    HirAsmOperand::InOut {
-                        in_expr, out_place, ..
-                    } => {
-                        refresh_expr_field_offsets(in_expr, types);
-                        if let Some(p) = out_place {
-                            refresh_expr_field_offsets(p, types);
-                        }
-                    }
-                }
-            }
-            for blk in &mut asm.labels {
-                refresh_block_field_offsets(blk, types);
-            }
-        }
-        HirExprKind::Slice {
-            base, start, end, ..
-        } => {
-            refresh_expr_field_offsets(base, types);
-            if let Some(s) = start {
-                refresh_expr_field_offsets(s, types);
-            }
-            if let Some(en) = end {
-                refresh_expr_field_offsets(en, types);
-            }
-        }
-        HirExprKind::CallDirect { args, .. }
-        | HirExprKind::CallExtern { args, .. }
-        | HirExprKind::TupleInit(args)
-        | HirExprKind::ArrayInit(args) => {
-            for a in args {
-                refresh_expr_field_offsets(a, types);
-            }
-        }
-        HirExprKind::FormatPrint(fp) => {
-            for a in &mut fp.args {
-                refresh_expr_field_offsets(a, types);
-            }
-        }
-        HirExprKind::Panic(p) => {
-            for a in &mut p.args {
-                refresh_expr_field_offsets(a, types);
-            }
-        }
-        HirExprKind::CallIndirect(ci) => {
-            refresh_expr_field_offsets(&mut ci.callee, types);
-            for a in &mut ci.args {
-                refresh_expr_field_offsets(a, types);
-            }
-        }
-        HirExprKind::DynMethodCall(dmc) => {
-            refresh_expr_field_offsets(&mut dmc.receiver, types);
-            for a in &mut dmc.args {
-                refresh_expr_field_offsets(a, types);
-            }
-        }
-        HirExprKind::StructInit { fields } => {
-            for (_, f) in fields {
-                refresh_expr_field_offsets(f, types);
-            }
-        }
-        HirExprKind::EnumInit(ei) => {
-            for (_, f) in &mut ei.fields {
-                refresh_expr_field_offsets(f, types);
-            }
-        }
-        HirExprKind::AtomicOp(ao) => {
-            if let Some(p) = &mut ao.ptr {
-                refresh_expr_field_offsets(p, types);
-            }
-            if let Some(v) = &mut ao.val {
-                refresh_expr_field_offsets(v, types);
-            }
-            if let Some(v2) = &mut ao.val2 {
-                refresh_expr_field_offsets(v2, types);
-            }
-        }
-        _ => {}
+        HirPartMut::Block(b) => refresh_block_field_offsets(b, types),
+        HirPartMut::Pat(_) => {}
     }
 }
 
@@ -1708,436 +1447,13 @@ pub(super) fn refresh_expr_field_offsets(e: &mut HirExpr, types: &TypeTable) {
 ///   that has at least one `.await`, or
 /// - a drop-flag local belonging to another local kept in `State`.
 pub(super) fn compute_async_state_locals(
+    sema: &Sema,
     hfn: &HirFn,
     meta: &HirAsyncMeta,
     cancel_drops: Option<&BTreeMap<LocalId, LocalDropInfo>>,
 ) -> Vec<bool> {
     let n = hfn.locals.len();
-    let mut in_state = vec![false; n];
-    for &(lid, _) in &meta.capture_locals {
-        if let Some(slot) = in_state.get_mut(lid.0 as usize) {
-            *slot = true;
-        }
-    }
-    if !meta.await_points.is_empty() {
-        struct StateScan {
-            epoch: u32,
-            /// `None` = unseen, `Some(Some(e))` = single epoch `e`, `Some(None)` = multiple epochs.
-            seen: Vec<Option<Option<u32>>>,
-            addr_taken: Vec<bool>,
-        }
-        impl StateScan {
-            fn touch(&mut self, lid: LocalId) {
-                let idx = lid.0 as usize;
-                if idx >= self.seen.len() {
-                    return;
-                }
-                match self.seen[idx] {
-                    None => self.seen[idx] = Some(Some(self.epoch)),
-                    Some(Some(e)) if e == self.epoch => {}
-                    _ => self.seen[idx] = Some(None),
-                }
-            }
-
-            fn mark_root_addr_taken(&mut self, expr: &HirExpr) {
-                let mut cur = expr;
-                loop {
-                    match &cur.kind {
-                        HirExprKind::Local(lid) => {
-                            if let Some(slot) = self.addr_taken.get_mut(lid.0 as usize) {
-                                *slot = true;
-                            }
-                            return;
-                        }
-                        HirExprKind::Field { base, .. }
-                        | HirExprKind::UnionField { base, .. }
-                        | HirExprKind::Index { base, .. }
-                        | HirExprKind::Slice { base, .. } => {
-                            cur = base;
-                        }
-                        _ => return,
-                    }
-                }
-            }
-
-            fn visit_pat(&mut self, pat: &HirPat) {
-                pat.walk(&mut |p| match &p.kind {
-                    HirPatKind::Binding { local, .. } => self.touch(*local),
-                    HirPatKind::Slice(s) => {
-                        if let Some(rest) = s.rest_binding {
-                            self.touch(rest);
-                        }
-                    }
-                    _ => {}
-                });
-            }
-
-            fn block_has_await(blk: &HirBlock) -> bool {
-                blk.stmts.iter().any(Self::stmt_has_await)
-                    || blk.tail.as_deref().is_some_and(Self::expr_has_await)
-            }
-
-            fn stmt_has_await(st: &HirStmt) -> bool {
-                match st {
-                    HirStmt::Let { init, .. } => init.as_deref().is_some_and(Self::expr_has_await),
-                    HirStmt::Expr { expr, .. } => Self::expr_has_await(expr),
-                    HirStmt::StorageDead { .. } => false,
-                }
-            }
-
-            fn expr_has_await(e: &HirExpr) -> bool {
-                match &e.kind {
-                    HirExprKind::Await(_) => true,
-                    HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
-                        Self::block_has_await(block)
-                    }
-                    HirExprKind::If {
-                        cond,
-                        then_blk,
-                        else_expr,
-                    } => {
-                        Self::expr_has_await(cond)
-                            || Self::block_has_await(then_blk)
-                            || else_expr.as_deref().is_some_and(Self::expr_has_await)
-                    }
-                    HirExprKind::Match(m) => {
-                        Self::expr_has_await(&m.scrutinee)
-                            || m.arms.iter().any(|a| {
-                                a.guard.as_ref().is_some_and(Self::expr_has_await)
-                                    || Self::expr_has_await(&a.body)
-                            })
-                    }
-                    HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
-                        value.as_deref().is_some_and(Self::expr_has_await)
-                    }
-                    HirExprKind::Unary { expr, .. }
-                    | HirExprKind::Cast { expr }
-                    | HirExprKind::UnsizeToDyn { expr, .. }
-                    | HirExprKind::DynUpcast { expr, .. }
-                    | HirExprKind::Transmute(expr)
-                    | HirExprKind::UnionInit { value: expr, .. }
-                    | HirExprKind::ArrayRepeat { value: expr, .. }
-                    | HirExprKind::Field { base: expr, .. }
-                    | HirExprKind::UnionField { base: expr, .. }
-                    | HirExprKind::ArrayToSlice {
-                        array_ptr: expr, ..
-                    }
-                    | HirExprKind::DropBoxDyn { ptr: expr, .. }
-                    | HirExprKind::SliceLen(expr)
-                    | HirExprKind::SlicePtr(expr) => Self::expr_has_await(expr),
-                    HirExprKind::Binary { lhs, rhs, .. }
-                    | HirExprKind::Assign { lhs, rhs }
-                    | HirExprKind::CompoundAssign { lhs, rhs, .. }
-                    | HirExprKind::Index {
-                        base: lhs,
-                        index: rhs,
-                    }
-                    | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
-                    | HirExprKind::PtrWrite {
-                        dst: lhs, val: rhs, ..
-                    } => Self::expr_has_await(lhs) || Self::expr_has_await(rhs),
-                    HirExprKind::AssertEq(ae) => {
-                        Self::expr_has_await(&ae.lhs) || Self::expr_has_await(&ae.rhs)
-                    }
-                    HirExprKind::CallDirect { args, .. }
-                    | HirExprKind::CallExtern { args, .. }
-                    | HirExprKind::TupleInit(args)
-                    | HirExprKind::ArrayInit(args) => args.iter().any(Self::expr_has_await),
-                    HirExprKind::FormatPrint(fp) => fp.args.iter().any(Self::expr_has_await),
-                    HirExprKind::Panic(p) => p.args.iter().any(Self::expr_has_await),
-                    HirExprKind::CallIndirect(ci) => {
-                        Self::expr_has_await(&ci.callee) || ci.args.iter().any(Self::expr_has_await)
-                    }
-                    HirExprKind::DynMethodCall(dmc) => {
-                        Self::expr_has_await(&dmc.receiver)
-                            || dmc.args.iter().any(Self::expr_has_await)
-                    }
-                    HirExprKind::StructInit { fields } => {
-                        fields.iter().any(|(_, f)| Self::expr_has_await(f))
-                    }
-                    HirExprKind::EnumInit(ei) => {
-                        ei.fields.iter().any(|(_, f)| Self::expr_has_await(f))
-                    }
-                    HirExprKind::Slice {
-                        base, start, end, ..
-                    } => {
-                        Self::expr_has_await(base)
-                            || start.as_deref().is_some_and(Self::expr_has_await)
-                            || end.as_deref().is_some_and(Self::expr_has_await)
-                    }
-                    HirExprKind::AtomicOp(ao) => {
-                        ao.ptr.as_deref().is_some_and(Self::expr_has_await)
-                            || ao.val.as_deref().is_some_and(Self::expr_has_await)
-                            || ao.val2.as_deref().is_some_and(Self::expr_has_await)
-                    }
-                    HirExprKind::BuiltinInt { lhs, rhs, .. }
-                    | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
-                        Self::expr_has_await(lhs)
-                            || rhs.as_deref().is_some_and(Self::expr_has_await)
-                    }
-                    HirExprKind::InlineAsm(asm) => {
-                        asm.operands.iter().any(|op| match op {
-                            HirAsmOperand::In { expr, .. } => Self::expr_has_await(expr),
-                            HirAsmOperand::Out { place, .. } => {
-                                place.as_ref().is_some_and(Self::expr_has_await)
-                            }
-                            HirAsmOperand::InOut {
-                                in_expr, out_place, ..
-                            } => {
-                                Self::expr_has_await(in_expr)
-                                    || out_place.as_ref().is_some_and(Self::expr_has_await)
-                            }
-                        }) || asm.labels.iter().any(Self::block_has_await)
-                    }
-                    HirExprKind::Unit
-                    | HirExprKind::IntLit(_)
-                    | HirExprKind::FloatLit(_)
-                    | HirExprKind::BoolLit(_)
-                    | HirExprKind::CharLit(_)
-                    | HirExprKind::CallerLocation
-                    | HirExprKind::SizeOf(_)
-                    | HirExprKind::AlignOf(_)
-                    | HirExprKind::StrLit(_)
-                    | HirExprKind::ByteStrLit(_)
-                    | HirExprKind::Local(_)
-                    | HirExprKind::Global(_)
-                    | HirExprKind::FnRef(_)
-                    | HirExprKind::ExternFnRef(_)
-                    | HirExprKind::ConstBytes(_)
-                    | HirExprKind::Continue { .. }
-                    | HirExprKind::NakedAsm(_) => false,
-                }
-            }
-
-            fn visit_block(&mut self, blk: &HirBlock) {
-                for st in &blk.stmts {
-                    match st {
-                        HirStmt::Let { pat, init, .. } => {
-                            if let Some(ie) = init {
-                                if pat_has_by_ref_binding(pat) {
-                                    self.mark_root_addr_taken(ie);
-                                }
-                                self.visit_expr(ie);
-                            }
-                            self.visit_pat(pat);
-                        }
-                        HirStmt::Expr { expr, .. } => self.visit_expr(expr),
-                        HirStmt::StorageDead { .. } => {}
-                    }
-                }
-                if let Some(t) = blk.tail.as_deref() {
-                    self.visit_expr(t);
-                }
-            }
-
-            fn visit_expr(&mut self, e: &HirExpr) {
-                match &e.kind {
-                    HirExprKind::Local(lid) => self.touch(*lid),
-                    HirExprKind::Await(aw) => {
-                        self.visit_expr(&aw.into_fut);
-                        self.epoch = self.epoch.wrapping_add(1);
-                    }
-                    HirExprKind::Block { block, .. } => self.visit_block(block),
-                    HirExprKind::Loop { body, .. } => {
-                        let has_aw = Self::block_has_await(body);
-                        self.visit_block(body);
-                        if has_aw {
-                            self.visit_block(body);
-                        }
-                    }
-                    HirExprKind::If {
-                        cond,
-                        then_blk,
-                        else_expr,
-                    } => {
-                        self.visit_expr(cond);
-                        self.visit_block(then_blk);
-                        if let Some(ee) = else_expr {
-                            self.visit_expr(ee);
-                        }
-                    }
-                    HirExprKind::Match(m) => {
-                        if m.arms.iter().any(|a| pat_has_by_ref_binding(&a.pat)) {
-                            self.mark_root_addr_taken(&m.scrutinee);
-                        }
-                        self.visit_expr(&m.scrutinee);
-                        for arm in &m.arms {
-                            self.visit_pat(&arm.pat);
-                            if let Some(g) = &arm.guard {
-                                self.visit_expr(g);
-                            }
-                            self.visit_expr(&arm.body);
-                        }
-                    }
-                    HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
-                        if let Some(v) = value {
-                            self.visit_expr(v);
-                        }
-                    }
-                    HirExprKind::Unary { op, expr } => {
-                        if matches!(op, UnaryOp::AddrOf | UnaryOp::AddrOfMut) {
-                            self.mark_root_addr_taken(expr);
-                        }
-                        self.visit_expr(expr);
-                    }
-                    HirExprKind::Cast { expr }
-                    | HirExprKind::UnsizeToDyn { expr, .. }
-                    | HirExprKind::DynUpcast { expr, .. }
-                    | HirExprKind::Transmute(expr)
-                    | HirExprKind::UnionInit { value: expr, .. }
-                    | HirExprKind::ArrayRepeat { value: expr, .. }
-                    | HirExprKind::Field { base: expr, .. }
-                    | HirExprKind::UnionField { base: expr, .. }
-                    | HirExprKind::DropBoxDyn { ptr: expr, .. }
-                    | HirExprKind::SliceLen(expr)
-                    | HirExprKind::SlicePtr(expr) => self.visit_expr(expr),
-                    HirExprKind::ArrayToSlice { array_ptr, .. } => {
-                        self.mark_root_addr_taken(array_ptr);
-                        self.visit_expr(array_ptr);
-                    }
-                    HirExprKind::Binary { lhs, rhs, .. }
-                    | HirExprKind::Assign { lhs, rhs }
-                    | HirExprKind::CompoundAssign { lhs, rhs, .. }
-                    | HirExprKind::Index {
-                        base: lhs,
-                        index: rhs,
-                    }
-                    | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
-                    | HirExprKind::PtrWrite {
-                        dst: lhs, val: rhs, ..
-                    } => {
-                        self.visit_expr(lhs);
-                        self.visit_expr(rhs);
-                    }
-                    HirExprKind::AssertEq(ae) => {
-                        self.visit_expr(&ae.lhs);
-                        self.visit_expr(&ae.rhs);
-                    }
-                    HirExprKind::CallDirect { args, .. }
-                    | HirExprKind::CallExtern { args, .. }
-                    | HirExprKind::TupleInit(args)
-                    | HirExprKind::ArrayInit(args) => {
-                        for a in args {
-                            self.visit_expr(a);
-                        }
-                    }
-                    HirExprKind::FormatPrint(fp) => {
-                        for a in &fp.args {
-                            self.visit_expr(a);
-                        }
-                    }
-                    HirExprKind::Panic(p) => {
-                        for a in &p.args {
-                            self.visit_expr(a);
-                        }
-                    }
-                    HirExprKind::CallIndirect(ci) => {
-                        self.visit_expr(&ci.callee);
-                        for a in &ci.args {
-                            self.visit_expr(a);
-                        }
-                    }
-                    HirExprKind::DynMethodCall(dmc) => {
-                        self.visit_expr(&dmc.receiver);
-                        for a in &dmc.args {
-                            self.visit_expr(a);
-                        }
-                    }
-                    HirExprKind::StructInit { fields } => {
-                        for (_, f) in fields {
-                            self.visit_expr(f);
-                        }
-                    }
-                    HirExprKind::EnumInit(ei) => {
-                        for (_, f) in &ei.fields {
-                            self.visit_expr(f);
-                        }
-                    }
-                    HirExprKind::Slice {
-                        base, start, end, ..
-                    } => {
-                        self.mark_root_addr_taken(base);
-                        self.visit_expr(base);
-                        if let Some(s) = start {
-                            self.visit_expr(s);
-                        }
-                        if let Some(en) = end {
-                            self.visit_expr(en);
-                        }
-                    }
-                    HirExprKind::AtomicOp(ao) => {
-                        if let Some(p) = &ao.ptr {
-                            self.visit_expr(p);
-                        }
-                        if let Some(v) = &ao.val {
-                            self.visit_expr(v);
-                        }
-                        if let Some(v2) = &ao.val2 {
-                            self.visit_expr(v2);
-                        }
-                    }
-                    HirExprKind::BuiltinInt { lhs, rhs, .. }
-                    | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
-                        self.visit_expr(lhs);
-                        if let Some(r) = rhs {
-                            self.visit_expr(r);
-                        }
-                    }
-                    HirExprKind::InlineAsm(asm) => {
-                        for op in &asm.operands {
-                            match op {
-                                HirAsmOperand::In { expr, .. } => self.visit_expr(expr),
-                                HirAsmOperand::Out { place, .. } => {
-                                    if let Some(p) = place {
-                                        self.visit_expr(p);
-                                    }
-                                }
-                                HirAsmOperand::InOut {
-                                    in_expr, out_place, ..
-                                } => {
-                                    self.visit_expr(in_expr);
-                                    if let Some(p) = out_place {
-                                        self.visit_expr(p);
-                                    }
-                                }
-                            }
-                        }
-                        for blk in &asm.labels {
-                            self.visit_block(blk);
-                        }
-                    }
-                    HirExprKind::Unit
-                    | HirExprKind::IntLit(_)
-                    | HirExprKind::FloatLit(_)
-                    | HirExprKind::BoolLit(_)
-                    | HirExprKind::CharLit(_)
-                    | HirExprKind::CallerLocation
-                    | HirExprKind::SizeOf(_)
-                    | HirExprKind::AlignOf(_)
-                    | HirExprKind::StrLit(_)
-                    | HirExprKind::ByteStrLit(_)
-                    | HirExprKind::Global(_)
-                    | HirExprKind::FnRef(_)
-                    | HirExprKind::ExternFnRef(_)
-                    | HirExprKind::ConstBytes(_)
-                    | HirExprKind::Continue { .. }
-                    | HirExprKind::NakedAsm(_) => {}
-                }
-            }
-        }
-
-        let mut scan = StateScan {
-            epoch: 0,
-            seen: vec![None; n],
-            addr_taken: vec![false; n],
-        };
-        scan.visit_block(&hfn.body);
-        for i in 0..n {
-            if matches!(scan.seen[i], Some(None)) || scan.addr_taken[i] {
-                in_state[i] = true;
-            }
-        }
-    }
+    let mut in_state = kept_locals(sema, hfn, meta);
 
     if let Some(cd) = cancel_drops {
         for i in 0..n {

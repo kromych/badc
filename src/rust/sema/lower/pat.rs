@@ -62,7 +62,8 @@ impl Lowerer<'_> {
         let to = to.unwrap_or(from);
         let is_reborrow = self.types.reborrows.contains_key(&expr_key(e));
         if from != to || is_reborrow || !self.is_place(e) {
-            let place = as_value(self.expr_to(e, to)?);
+            let value = as_value(self.expr_to(e, to)?);
+            let place = self.extended_value(e, value);
             return Ok(Scrutinee { place, parts: None });
         }
         let (mut ty, mut through) = (from, None);
@@ -118,12 +119,12 @@ impl Lowerer<'_> {
     }
 
     /// The pattern `p` for a scrutinee, and the statements that bind the parts that the pattern
-    /// does not bind itself, unless it is to bind them all.
+    /// does not bind itself. It has to bind them all for a guard.
     pub(super) fn arm(
         &mut self,
         s: &Scrutinee,
         p: &Pat,
-        binds_all: bool,
+        has_guard: bool,
     ) -> Res<(HirPat, Vec<HirStmt>)> {
         let Some(parts) = &s.parts else {
             return Ok((self.pattern(p, s.place.ty)?, Vec::new()));
@@ -143,12 +144,12 @@ impl Lowerer<'_> {
             for (i, p) in row.into_iter().enumerate() {
                 let Some(mut p) = p else { continue };
                 if self.moves(&p) {
-                    if binds_all || !is_single {
+                    if has_guard || !is_single {
                         let msg = "moving a part of a captured variable here is not supported";
                         return self.err(span, msg);
                     }
                     let init = Some(Box::new(parts.places[i].1.clone()));
-                    let tested = without_bindings(&p);
+                    let tested = p.without_names();
                     let pat = Box::new(core::mem::replace(&mut p, tested));
                     lets.push(HirStmt::Let { pat, init, span });
                 }
@@ -578,21 +579,4 @@ fn literal(l: &LitPat, ty: TypeId) -> HirPatKind {
         LitPat::Str(s) => HirPatKind::StrLit(s.clone()),
         LitPat::ByteStr(b) => HirPatKind::ByteStrLit(b.clone()),
     }
-}
-
-/// `p` as a test that binds nothing.
-fn without_bindings(p: &HirPat) -> HirPat {
-    let mut p = p.clone();
-    p.walk_mut(&mut |p| {
-        while let HirPatKind::Binding { subpat, .. } = &mut p.kind {
-            match subpat.take() {
-                Some(s) => *p = *s,
-                None => p.kind = HirPatKind::Wildcard,
-            }
-        }
-        if let HirPatKind::Slice(s) = &mut p.kind {
-            s.rest_binding = None;
-        }
-    });
-    p
 }

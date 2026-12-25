@@ -2,7 +2,8 @@
 //!
 //! A case is `== name`, the program, and `-- prints` with the output, or `-- error` with the
 //! line, the column, and the start of the message of the first error, or `*` for any place.
-//! Other crates can come before the program: `-- crate name` and the text of each, and then `-- program`. With
+//! Other crates can come before the program: `-- crate name` and the text of each, and then
+//! `-- program`. The edition is that of 2024 unless the name ends with `, edition <year>`. With
 //! `BADC_RUST_REFERENCE=<rustc>` the reference compiler is checked instead of badc.
 
 use std::io::Read;
@@ -86,10 +87,16 @@ fn run(command: &mut Command) -> (bool, String, String) {
     (status.success(), out.join().unwrap(), err.join().unwrap())
 }
 
+impl Case {
+    fn edition(&self) -> &str {
+        self.name.rsplit_once(", edition ").map_or("2024", |n| n.1)
+    }
+}
+
 /// The reference compiler, if it is the one to check, with the features that are not stable.
 fn reference() -> Option<Command> {
     let mut rustc = Command::new(std::env::var_os("BADC_RUST_REFERENCE")?);
-    rustc.args(["--edition", "2024", "-A", "warnings"]);
+    rustc.args(["-A", "warnings"]);
     rustc.env("RUSTC_BOOTSTRAP", "1");
     Some(rustc)
 }
@@ -136,6 +143,7 @@ fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
         let mut file = source.clone();
         if let Some(mut rustc) = reference() {
             file = dir.join(format!("lib{name}.rlib"));
+            rustc.args(["--edition", case.edition()]);
             rustc.args(["--crate-type", "rlib", "--crate-name", name, "-o"]);
             let (ok, _, messages) = run(rustc.arg(&file).arg(&source).args(&args));
             if !ok {
@@ -144,6 +152,10 @@ fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
         }
         args.push("--extern".to_string());
         args.push(format!("{name}={}", file.display()));
+        if reference().is_none() {
+            args.push("--extern-edition".to_string());
+            args.push(format!("{name}:{}", case.edition()));
+        }
     }
     Ok(args)
 }
@@ -179,7 +191,8 @@ fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
     std::fs::write(&source, &case.program).unwrap();
     let crates = other_crates(case, &dir)?;
     for mut compiler in compilers() {
-        compiler.args(&crates).arg("-o").arg(&program).arg(&source);
+        compiler.args(&crates).args(["--edition", case.edition()]);
+        compiler.arg("-o").arg(&program).arg(&source);
         let (ok, _, messages) = run(&mut compiler);
         match &case.expected {
             Expected::Error(want) => {
@@ -250,4 +263,5 @@ macro_rules! topics {
     )*};
 }
 
-topics!(auto_traits bounds constants crates declarations expressions inference macros moves names opaque_types patterns trait_objects);
+topics!(auto_traits bounds constants crates declarations drops expressions inference library
+    macros moves names opaque_types patterns trait_objects);

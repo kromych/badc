@@ -76,12 +76,60 @@ pub enum Origin {
     Own,
 }
 
+/// The edition of the language that a crate is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Edition {
+    E2015,
+    E2018,
+    E2021,
+    #[default]
+    E2024,
+}
+
+impl Edition {
+    pub fn named(year: &str) -> Option<Self> {
+        Some(match year {
+            "2015" => Self::E2015,
+            "2018" => Self::E2018,
+            "2021" => Self::E2021,
+            "2024" => Self::E2024,
+            _ => return None,
+        })
+    }
+}
+
+impl core::fmt::Display for Edition {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::E2015 => "2015",
+            Self::E2018 => "2018",
+            Self::E2021 => "2021",
+            Self::E2024 => "2024",
+        })
+    }
+}
+
+/// What is known about a text from the crate that it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrateText {
+    pub origin: Origin,
+    pub edition: Edition,
+}
+
+impl From<Origin> for CrateText {
+    fn from(origin: Origin) -> Self {
+        let edition = Edition::default();
+        Self { origin, edition }
+    }
+}
+
 /// A text and its place in the position space.
 #[derive(Debug)]
 pub struct Source {
     pub name: String,
     pub text: Rc<str>,
     pub origin: Origin,
+    pub edition: Edition,
     /// The position of the first byte.
     pub start: u32,
     /// The offsets at which lines start.
@@ -208,9 +256,10 @@ impl SourceMap {
         &self,
         name: impl Into<String>,
         text: impl Into<Rc<str>>,
-        origin: Origin,
+        of: impl Into<CrateText>,
     ) -> Result<Rc<Source>, RustError> {
         let (name, text) = (name.into(), text.into());
+        let CrateText { origin, edition } = of.into();
         let mut sources = self.sources.borrow_mut();
         let start = sources.last().map_or(1, |s| s.end() as usize + 1);
         if u32::try_from(start + text.len() + 1).is_err() {
@@ -225,6 +274,7 @@ impl SourceMap {
             name,
             text,
             origin,
+            edition,
             start: start as u32,
         });
         sources.push(Rc::clone(&source));
@@ -255,6 +305,12 @@ impl SourceMap {
     /// compiled crate.
     pub fn origin(&self, span: Span) -> Origin {
         self.find(span.start).map_or(Origin::Own, |(_, s)| s.origin)
+    }
+
+    /// The edition of the text that has `span`.
+    pub fn edition(&self, span: Span) -> Edition {
+        let found = self.find(span.start);
+        found.map_or(Edition::default(), |(_, s)| s.edition)
     }
 
     /// The place of `part`, which starts at the byte `offset` of the value of the string literal

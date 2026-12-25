@@ -98,7 +98,7 @@ fn parse_bytes(files: BTreeMap<&str, &[u8]>) -> Result<Crate, Vec<String>> {
         let mut env = ParseEnv::new(&sources, &names, &cfg);
         env.host = Some(&host);
         env.crate_name = Some(name);
-        env.origin = origin;
+        env.part = origin.into();
         if origin != Origin::Own {
             env.root = names.borrow_mut().crate_root(name);
         }

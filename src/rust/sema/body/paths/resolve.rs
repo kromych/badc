@@ -1150,7 +1150,7 @@ impl crate::rust::sema::Sema {
                     ty: pt,
                     is_mut: false,
                     is_param: true,
-                    is_super: false,
+                    lives: Lives::Block,
                     span,
                 });
                 params.push(lid);

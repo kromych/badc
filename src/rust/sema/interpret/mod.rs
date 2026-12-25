@@ -440,6 +440,13 @@ impl Machine<'_> {
                 HirStmt::Expr { expr, .. } => {
                     self.expr(expr)?;
                 }
+                HirStmt::LetElse(l) => {
+                    let place = self.place_of(&l.init, false)?;
+                    if !self.matches(&l.pat, &place)? {
+                        self.block(&l.otherwise)?;
+                        return self.fail(l.span, "the block after `else` does not leave");
+                    }
+                }
                 HirStmt::StorageDead { .. } => {}
             }
         }
@@ -649,6 +656,15 @@ impl Machine<'_> {
                 (false, None) => Image::zero(size),
             },
             HirExprKind::Match(m) => self.match_expr(m, e.span)?,
+            HirExprKind::Let(l) => {
+                let place = self.place_of(&l.scrutinee, false)?;
+                let matches = self.matches(&l.pat, &place)?;
+                if matches {
+                    self.block(&l.then)?;
+                }
+                Image::number(u128::from(matches), size)
+            }
+            HirExprKind::Scope(e) | HirExprKind::Extended(e) => self.expr(e)?,
             HirExprKind::Loop { label_id, body } => loop {
                 self.step(e.span)?;
                 match self.block(body) {

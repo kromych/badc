@@ -764,7 +764,7 @@ impl Sema {
                 ty: pty,
                 is_mut: false,
                 is_param: true,
-                is_super: false,
+                lives: Lives::Block,
                 span,
             });
             fn_params.push(lid);
@@ -844,7 +844,7 @@ impl Sema {
                 ty: pty,
                 is_mut: false,
                 is_param: true,
-                is_super: false,
+                lives: Lives::Block,
                 span,
             });
             fn_params.push(lid);
@@ -971,7 +971,7 @@ impl Sema {
                 ty: pty,
                 is_mut: false,
                 is_param: true,
-                is_super: false,
+                lives: Lives::Block,
                 span,
             });
             fn_params.push(lid);

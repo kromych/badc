@@ -10,7 +10,7 @@ use super::infer::VarKind;
 use super::select::{Answer, Cx, Holds};
 use super::ty::*;
 use crate::rust::ast::Expr;
-use crate::rust::types::IntKind;
+use crate::rust::types::{FloatKind, IntKind};
 
 const MAX_DEREFS: usize = 64;
 
@@ -469,8 +469,19 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// A type that is cast like `f64`, as which the library defines it.
+    fn float_of_library(&mut self, ty: Ty) -> Option<Ty> {
+        let TyKind::Adt(id, _) = self.kind(ty) else {
+            return None;
+        };
+        let found = self.sema.core_adt("primitive", "f16");
+        (found == Some(id)).then(|| self.sema.tys.mk(TyKind::Float(FloatKind::F64)))
+    }
+
     fn cast_by_kind(&mut self, from: Ty, to: Ty) -> bool {
         use TyKind::*;
+        let from = self.float_of_library(from).unwrap_or(from);
+        let to = self.float_of_library(to).unwrap_or(to);
         let int_like = |k: &TyKind| matches!(k, Int(_) | Var(_));
         match (self.kind(from), self.kind(to)) {
             (Int(_) | Float(_) | Var(_), Int(_) | Float(_) | Var(_)) => true,

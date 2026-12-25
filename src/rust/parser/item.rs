@@ -808,8 +808,22 @@ impl<'a> Parser<'a> {
                 false => old_checker::impl_type(&[bound], span),
             };
             let fut_ret = Some(TypeExpr { kind, span });
+            let moved = match crate::rust::next() {
+                true => moved_params(&mut params),
+                false => Vec::new(),
+            };
             let wrapped_body = body.map(|blk| {
                 let bsp = blk.span;
+                // The temporaries of the body end before the parameters.
+                let blk = match moved.is_empty() {
+                    true => blk,
+                    false => Block {
+                        items: None,
+                        stmts: moved,
+                        tail: Some(Box::new(block_expr(blk))),
+                        span: Span::DUMMY,
+                    },
+                };
                 let async_expr = Expr {
                     kind: ExprKind::Async(Box::new(AsyncExpr {
                         is_move: true,
@@ -1518,6 +1532,79 @@ impl<'a> Parser<'a> {
                 alias: None,
             })
         }
+    }
+}
+
+/// The statements that move the parameters of an `async` function into variables of its body.
+/// They are dropped like the parameters of another function, and also if nothing uses them.
+fn moved_params(params: &mut [FnParam]) -> Vec<Stmt> {
+    let mut stmts = Vec::with_capacity(params.len());
+    for (i, param) in params.iter_mut().enumerate() {
+        let (mut pat, span) = match param {
+            FnParam::SelfParam {
+                is_ref,
+                is_mut,
+                span,
+            } => {
+                let is_mut = !*is_ref && core::mem::replace(is_mut, false);
+                (variable("self", is_mut, *span), *span)
+            }
+            FnParam::Typed { pat, span, .. } => (pat.clone(), *span),
+        };
+        let mut declare = |pat: Pat, name: &str| {
+            let segs = vec![String::from(name)];
+            let args = PathArgs::EMPTY;
+            let init = ExprKind::Path { segs, args };
+            stmts.push(Stmt {
+                kind: StmtKind::Let(Box::new(LetStmt {
+                    pat,
+                    ty: None,
+                    init: Some(Expr { kind: init, span }),
+                    else_blk: None,
+                    is_super: false,
+                })),
+                span,
+            });
+        };
+        let name = match &mut pat.kind {
+            PatKind::Ident {
+                by_ref: false,
+                subpat: None,
+                name,
+                ..
+            } => name.clone(),
+            _ => {
+                let name = names::unique("", i as u32);
+                declare(variable(&name, false, span), &name);
+                name
+            }
+        };
+        if let FnParam::Typed { pat, .. } = param {
+            *pat = variable(&name, false, span);
+        }
+        declare(pat, &name);
+    }
+    stmts
+}
+
+fn variable(name: &str, is_mut: bool, span: Span) -> Pat {
+    let kind = PatKind::Ident {
+        is_mut,
+        by_ref: false,
+        name: String::from(name),
+        subpat: None,
+    };
+    Pat { kind, span }
+}
+
+fn block_expr(b: Block) -> Expr {
+    Expr {
+        span: b.span,
+        kind: ExprKind::Block {
+            label: None,
+            is_unsafe: false,
+            block: Box::new(b),
+        },
     }
 }
 

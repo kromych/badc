@@ -569,7 +569,10 @@ fn main() {
     let _x = Src.into();
 }
 "#,
-        "no method named `into`",
+        match crate::rust::next() {
+            true => "type annotations needed",
+            false => "no method named `into`",
+        },
     );
 
     // 4. `Try` (?) without a matching `From<InnerErr> for OuterErr` must fail to compile.

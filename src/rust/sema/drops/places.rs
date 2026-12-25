@@ -1146,7 +1146,7 @@ fn scan_block_partial_moves(
                 }
             }
             HirStmt::Expr { expr, .. } => scan_expr_partial_moves(sema, expr, false, out),
-            HirStmt::StorageDead { .. } => {}
+            HirStmt::StorageDead { .. } | HirStmt::LetElse(_) => {}
         }
     }
     if let Some(t) = &blk.tail {

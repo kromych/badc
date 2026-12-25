@@ -2,7 +2,9 @@
 
 pub(super) mod elaborate;
 mod glue;
+mod moves;
 pub(super) mod places;
+mod scopes;
 
 use alloc::collections::BTreeSet;
 use elaborate::DropElaborator;
@@ -566,8 +568,12 @@ impl Sema {
             let skip = is_pruned_empty || self.drop_glue_fn_ids.contains(&fid);
             if !skip {
                 let mut hfn = self.completed_hir_fns[idx].take();
-                Self::flatten_one_async_fn(&self.types, &mut hfn);
-                let res = self.elaborate_fn_drops(&mut hfn);
+                let res = if crate::rust::next() {
+                    self.add_drops(&mut hfn)
+                } else {
+                    Self::flatten_one_async_fn(&self.types, &mut hfn);
+                    self.elaborate_fn_drops(&mut hfn)
+                };
                 self.completed_hir_fns[idx] = hfn;
                 res?;
                 self.drain_mono_and_rpit();
@@ -624,7 +630,7 @@ impl Sema {
                         return true;
                     }
                 }
-                HirStmt::StorageDead { .. } => {}
+                HirStmt::StorageDead { .. } | HirStmt::LetElse(_) => {}
             }
         }
         blk.tail

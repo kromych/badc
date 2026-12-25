@@ -234,7 +234,7 @@ fn bad(o: Option<i32>) -> i32 {
 fn main() -> std::process::ExitCode { (status() as u8).into() }
 fn status() -> i32 { bad(Option::Some(1)) }
 "#,
-        "Option<i32>::None",
+        "::None` not covered",
     );
 }
 

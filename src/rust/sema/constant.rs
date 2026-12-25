@@ -72,6 +72,8 @@ pub(crate) struct Constants {
     /// What has the values of constants that need the layouts of `async` blocks, and the
     /// constants, which are evaluated again when the layouts are known.
     late: Vec<(GlobalId, (DefId, Args))>,
+    /// The statics of values to which references are constants, by size, alignment, and value.
+    pub promoted: HashMap<(u64, u64, HirGlobalInit), GlobalId>,
     /// The number of constants that are being evaluated.
     depth: usize,
 }

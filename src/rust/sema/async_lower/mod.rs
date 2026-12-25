@@ -29,6 +29,8 @@ use super::{FnSig, Sema};
 
 mod flatten;
 use flatten::*;
+mod state;
+use state::kept_locals;
 
 #[derive(Clone, Debug)]
 pub(crate) struct AsyncFutureInfo {
@@ -205,6 +207,71 @@ impl Sema {
         Ok(())
     }
 
+    /// Gives the destructor of the coroutine with the index `f` its body: it resumes the
+    /// coroutine without a context, unless that is finished.
+    fn resume_to_drop(&mut self, f: usize, by_id: &BTreeMap<FnId, usize>) -> bool {
+        let poll = &self.completed_hir_fns[f];
+        let Some(meta) = poll.async_meta.as_ref().filter(|m| m.unresumed.is_some()) else {
+            return false;
+        };
+        let (callee, span) = (poll.id, poll.span);
+        let (state, points) = (meta.state_ty, meta.await_points.len());
+        let ret = poll.ret;
+        let (pinned, context) = (poll.params[0].1, poll.params[1].1);
+        let Some(&at) = by_id.get(&meta.drop_fn) else {
+            return true;
+        };
+        let expr = |kind, ty| HirExpr { kind, ty, span };
+        let this = self.types.intern_ref(true, state);
+        let own = || expr(HirExprKind::Local(LocalId(0)), this);
+        let target = HirExprKind::Unary {
+            op: UnaryOp::Deref,
+            expr: Box::new(own()),
+        };
+        let number = HirExprKind::Field {
+            base: Box::new(expr(target, state)),
+            field_idx: 0,
+            offset: 0,
+            is_packed: false,
+        };
+        let cond = HirExprKind::Binary {
+            op: BinOpKind::Le,
+            lhs: Box::new(expr(number, TY_U32)),
+            rhs: Box::new(HirExpr::int(points as i128, TY_U32, span)),
+        };
+        let none = HirExpr::int(0, TY_USIZE, span);
+        let args = vec![
+            expr(
+                HirExprKind::StructInit {
+                    fields: vec![(0, own())],
+                },
+                pinned,
+            ),
+            expr(HirExprKind::Transmute(Box::new(none)), context),
+        ];
+        let resumed = expr(HirExprKind::CallDirect { callee, args }, ret);
+        let test = HirExprKind::If {
+            cond: Box::new(expr(cond, TY_BOOL)),
+            then_blk: Box::new(HirBlock {
+                stmts: vec![HirStmt::Expr {
+                    expr: resumed,
+                    span,
+                }],
+                ..HirBlock::empty(span)
+            }),
+            else_expr: None,
+        };
+        let f = &mut self.completed_hir_fns[at];
+        f.body = HirBlock {
+            stmts: vec![HirStmt::Expr {
+                expr: expr(test, TY_UNIT),
+                span,
+            }],
+            ..HirBlock::empty(span)
+        };
+        true
+    }
+
     /// Finalize every async `State` struct's full layout, refresh vtables, and synthesize
     /// cancellation/unpolled `Drop` bodies.
     pub(crate) fn finalize_all_async_fns(&mut self) -> Result<(), RustError> {
@@ -249,7 +316,7 @@ impl Sema {
                 let hfn = &self.completed_hir_fns[fi];
                 let meta = hfn.async_meta.as_ref().unwrap();
                 let cancel_drops = self.async_cancel_drops.get(&hfn.id);
-                compute_async_state_locals(hfn, meta, cancel_drops)
+                compute_async_state_locals(self, hfn, meta, cancel_drops)
             })
             .collect();
 
@@ -304,6 +371,9 @@ impl Sema {
         }
 
         for &fi in &async_fn_indices {
+            if self.resume_to_drop(fi, &fn_idx_by_id) {
+                continue;
+            }
             let (
                 poll_fn_id,
                 drop_fn_id,
@@ -345,7 +415,7 @@ impl Sema {
                     ty: self_ref_ty,
                     is_mut: false,
                     is_param: true,
-                    is_super: false,
+                    lives: Lives::Block,
                     span,
                 },
                 HirLocal {
@@ -354,7 +424,7 @@ impl Sema {
                     ty: TY_U32,
                     is_mut: false,
                     is_param: false,
-                    is_super: false,
+                    lives: Lives::Block,
                     span,
                 },
                 HirLocal {
@@ -363,7 +433,7 @@ impl Sema {
                     ty: u8_mut_ptr,
                     is_mut: false,
                     is_param: false,
-                    is_super: false,
+                    lives: Lives::Block,
                     span,
                 },
             ];
@@ -1301,7 +1371,7 @@ impl<'a> BodyChecker<'a> {
                 ty: pin_self_ty,
                 is_mut: false,
                 is_param: true,
-                is_super: false,
+                lives: Lives::Block,
                 span,
             },
             HirLocal {
@@ -1310,7 +1380,7 @@ impl<'a> BodyChecker<'a> {
                 ty: cx_mut_ref,
                 is_mut: false,
                 is_param: true,
-                is_super: false,
+                lives: Lives::Block,
                 span,
             },
         ];
@@ -1335,7 +1405,7 @@ impl<'a> BodyChecker<'a> {
                 ty: cap.field_ty,
                 is_mut: cap.is_mut_binding,
                 is_param: false,
-                is_super: false,
+                lives: Lives::Block,
                 span,
             });
             capture_locals.push((lid, cap.field_ty));
@@ -1657,6 +1727,7 @@ impl<'a> BodyChecker<'a> {
             output_ty: out_ty,
             capture_drop_flags: Vec::new(),
             body_drop_flags: Vec::new(),
+            unresumed: None,
         };
 
         let poll = HirFn {
@@ -1680,7 +1751,7 @@ impl<'a> BodyChecker<'a> {
                 ty: state_mut_ref,
                 is_mut: false,
                 is_param: true,
-                is_super: false,
+                lives: Lives::Block,
                 span,
             }],
             HirBlock {
@@ -1848,6 +1919,7 @@ impl<'a> BodyChecker<'a> {
             )?;
             return Ok(HirExpr {
                 kind: HirExprKind::Await(Box::new(HirAwait {
+                    cancel: HirBlock::empty(Span::DUMMY),
                     into_fut: Box::new(fut_expr),
                     fut_ty,
                     poll_fn: None,
@@ -1924,6 +1996,7 @@ impl<'a> BodyChecker<'a> {
 
         Ok(HirExpr {
             kind: HirExprKind::Await(Box::new(HirAwait {
+                cancel: HirBlock::empty(Span::DUMMY),
                 into_fut: Box::new(fut_expr),
                 fut_ty,
                 poll_fn: Some(poll_fn),

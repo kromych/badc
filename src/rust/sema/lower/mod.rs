@@ -6,6 +6,7 @@ mod closure;
 mod coerce;
 mod consts;
 mod expr;
+mod extend;
 mod functions;
 mod intrinsics;
 mod pat;
@@ -21,7 +22,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 
 use super::Sema;
 use super::constant::ValueBody;
@@ -70,6 +71,9 @@ pub(crate) struct Lowerer<'a> {
     frames: Vec<Frame>,
     /// The value that is being lowered without the bodies of its closures.
     waiting: Option<Rc<ValueBody>>,
+    /// The expressions whose temporaries, and the patterns of `super let` whose variables, live
+    /// like the variables of the `let` around them.
+    extended: HashSet<Key>,
 }
 
 /// When the bodies of the closures in a value are lowered.
@@ -88,7 +92,7 @@ impl Locals {
             ty,
             is_mut,
             is_param: false,
-            is_super: false,
+            lives: Lives::Block,
             span,
         });
         id
@@ -114,31 +118,31 @@ impl Frame {
     }
 }
 
-pub(super) fn hir(kind: HirExprKind, ty: TypeId, span: Span) -> HirExpr {
+pub(crate) fn hir(kind: HirExprKind, ty: TypeId, span: Span) -> HirExpr {
     HirExpr { kind, ty, span }
 }
 
-pub(super) fn unit(span: Span) -> HirExpr {
+pub(crate) fn unit(span: Span) -> HirExpr {
     hir(HirExprKind::Unit, TY_UNIT, span)
 }
 
-pub(super) fn local(id: LocalId, ty: TypeId, span: Span) -> HirExpr {
+pub(crate) fn local(id: LocalId, ty: TypeId, span: Span) -> HirExpr {
     hir(HirExprKind::Local(id), ty, span)
 }
 
-pub(super) fn unary(op: UnaryOp, e: HirExpr, ty: TypeId) -> HirExpr {
+pub(crate) fn unary(op: UnaryOp, e: HirExpr, ty: TypeId) -> HirExpr {
     let span = e.span;
     let expr = Box::new(e);
     hir(HirExprKind::Unary { op, expr }, ty, span)
 }
 
-pub(super) fn cast(e: HirExpr, ty: TypeId) -> HirExpr {
+pub(crate) fn cast(e: HirExpr, ty: TypeId) -> HirExpr {
     let span = e.span;
     hir(HirExprKind::Cast { expr: Box::new(e) }, ty, span)
 }
 
 /// The block `{ stmts; tail }`.
-pub(super) fn block(stmts: Vec<HirStmt>, tail: HirExpr) -> HirExpr {
+pub(crate) fn block(stmts: Vec<HirStmt>, tail: HirExpr) -> HirExpr {
     let (ty, span) = (tail.ty, tail.span);
     let block = Box::new(HirBlock {
         stmts,
@@ -150,12 +154,12 @@ pub(super) fn block(stmts: Vec<HirStmt>, tail: HirExpr) -> HirExpr {
     hir(HirExprKind::Block { label_id, block }, ty, span)
 }
 
-pub(super) fn stmt(expr: HirExpr) -> HirStmt {
+pub(crate) fn stmt(expr: HirExpr) -> HirStmt {
     let span = expr.span;
     HirStmt::Expr { expr, span }
 }
 
-pub(super) fn let_local(id: LocalId, init: HirExpr) -> HirStmt {
+pub(crate) fn let_local(id: LocalId, init: HirExpr) -> HirStmt {
     let span = init.span;
     HirStmt::Let {
         pat: Box::new(binding(id, false, init.ty, span)),
@@ -164,11 +168,11 @@ pub(super) fn let_local(id: LocalId, init: HirExpr) -> HirStmt {
     }
 }
 
-pub(super) fn pat(kind: HirPatKind, ty: TypeId, span: Span) -> HirPat {
+pub(crate) fn pat(kind: HirPatKind, ty: TypeId, span: Span) -> HirPat {
     HirPat { kind, ty, span }
 }
 
-pub(super) fn binding(local: LocalId, by_ref: bool, ty: TypeId, span: Span) -> HirPat {
+pub(crate) fn binding(local: LocalId, by_ref: bool, ty: TypeId, span: Span) -> HirPat {
     let subpat = None;
     pat(
         HirPatKind::Binding {
@@ -240,6 +244,7 @@ impl<'a> Lowerer<'a> {
             mods: alloc::vec![mod_id],
             frames: alloc::vec![Frame::new(ret)],
             waiting: None,
+            extended: HashSet::new(),
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Coercions and casts between concrete types.
 
 use super::super::generics::MonoArg;
-use super::super::typeck::ty::{Principal, TyKind};
+use super::super::typeck::ty::{AdtId, Principal, TyKind};
 use super::*;
 
 /// How a pointer to a sized value becomes a pointer to an unsized one.
@@ -149,11 +149,27 @@ impl Lowerer<'_> {
         Ok(hir(HirExprKind::CallDirect { callee: f, args }, to, span))
     }
 
+    fn is_cast_as_f64(&mut self, ty: TypeId) -> bool {
+        let Some(AdtId::Plain(id)) = self.sema.core_adt("primitive", "f16") else {
+            return false;
+        };
+        id == ty
+    }
+
     /// `v as to`.
     pub(super) fn cast_to(&mut self, v: HirExpr, to: TypeId) -> Res<HirExpr> {
         let from = v.ty;
         if from == to || from == TY_NEVER {
             return Ok(v);
+        }
+        if self.is_cast_as_f64(from) {
+            let method = ("$float", "CastFloat", "to_f64");
+            let v = self.call_trait(method, &[from], alloc::vec![v])?;
+            return self.cast_to(v, to);
+        }
+        if self.is_cast_as_f64(to) {
+            let v = self.cast_to(v, TY_F64)?;
+            return self.call_trait(("$float", "CastFloat", "from_f64"), &[to], alloc::vec![v]);
         }
         let v = match self.kind(from) {
             // A function item or a closure is cast through its pointer.

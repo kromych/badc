@@ -273,7 +273,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     }
 
     let mut async_self_ptr = None;
-    let mut async_poll_bbs = Vec::new();
+    let mut async_poll_bbs: Vec<BlockId> = Vec::new();
     let mut async_start_and_poison = None;
     if let Some(meta) = &f.async_meta {
         let self_slot = local_slots[meta.self_local.0 as usize];
@@ -335,6 +335,9 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         ir.fail(Check::AsyncResumed, &[]);
         ir.terminated = false;
         ir.b.switch_to(bb_start);
+        if let Some(drops) = f.async_meta.as_ref().and_then(|m| m.unresumed.as_ref()) {
+            ir.emit_cancel(None, drops);
+        }
     }
     let body_val = ir.eval_block(&f.body);
     if !ir.terminated {
@@ -617,13 +620,59 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.emit_return(poll_val, poll_ty);
     }
 
+    /// Without a context, the coroutine is being dropped: that drops the future that it waits
+    /// for, runs `drops`, and is the end of the coroutine.
+    fn emit_cancel(&mut self, awaited: Option<(ValueId, FnId)>, drops: &HirBlock) {
+        let (Some(meta), Some(state)) = (self.f.async_meta.as_ref(), self.async_self_ptr) else {
+            return;
+        };
+        let context = meta.cx_local;
+        let ty = self.f.locals[context.0 as usize].ty;
+        let context = self.load_local_val(context, ty);
+        let context = self.as_scalar(context, ty);
+        let (bb_drop, bb_resume) = (self.b.new_block(), self.b.new_block());
+        self.b.branch_zero(context, bb_drop, bb_resume);
+        self.b.switch_to(bb_drop);
+        if let Some((future, drop_fn)) = awaited {
+            self.emit_drop_at(future, drop_fn);
+        }
+        let _ = self.eval_block(drops);
+        if !self.terminated {
+            let done = self.b.imm(u32::MAX as i64);
+            self.b.store(state, done, StoreKind::I32);
+            self.emit_async_pending_return();
+        }
+        self.terminated = false;
+        self.b.switch_to(bb_resume);
+    }
+
+    /// Calls the function `drop_fn` for the value at `address`.
+    fn emit_drop_at(&mut self, address: ValueId, drop_fn: FnId) {
+        let pc = self.m.fn_ent_pcs[&drop_fn];
+        let abi = self.m.fn_abis[&drop_fn].clone();
+        let params = &self.m.hir.fns[drop_fn.0 as usize].params;
+        let params: Vec<TypeId> = params.iter().map(|&(_, t)| t).collect();
+        let _ = self.emit_call_with_first_ptr(
+            CallTarget::Direct(pc),
+            &abi,
+            &params,
+            Some(address),
+            &[],
+            TY_UNIT,
+            false,
+            CallConv::Target,
+            None,
+        );
+    }
+
     pub(super) fn record_local_binding(&mut self, local: LocalId) {
         let i = local.0 as usize;
         if i < self.f.locals.len() && !self.f.locals[i].is_param {
             let slot = self.local_slots[i];
+            // The scope that declares a variable ends it, not one that gives it a value.
             if slot < 0
+                && !self.scopes.iter().any(|s| s.contains(&slot))
                 && let Some(scope) = self.scopes.last_mut()
-                && !scope.contains(&slot)
             {
                 scope.push(slot);
             }
@@ -1076,43 +1125,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                             return;
                         }
                     }
-                    if self.types().is_unsized(ie.ty)
-                        && let HirExprKind::Unary {
-                            op: UnaryOp::Deref,
-                            expr: ptr_inner,
-                        } = &ie.kind
-                        && self.types().is_fat_ptr(ptr_inner.ty)
-                    {
-                        let fv = self.eval_expr(ptr_inner);
-                        self.let_extend_scope = prev_ext;
-                        if self.terminated {
-                            return;
-                        }
-                        let faddr = self.materialize_addr(fv, ptr_inner.ty);
-                        self.emit_pat_with_addr(IrVal::Addr(faddr), Some(faddr), ie.ty, pat, None);
-                    } else if ie.is_place() {
-                        let (paddr, packed) = self.eval_lvalue_addr(ie);
-                        self.let_extend_scope = prev_ext;
-                        if self.terminated {
-                            return;
-                        }
-                        let v = self.load_irval_from_addr(paddr, ie.ty, packed);
-                        self.emit_pat_with_addr(v, Some(paddr), ie.ty, pat, None);
-                    } else {
-                        let mut v = self.eval_expr(ie);
-                        self.let_extend_scope = prev_ext;
-                        if self.terminated {
-                            return;
-                        }
-                        let by_ref =
-                            |p: &HirPat| matches!(p.kind, HirPatKind::Binding { by_ref: true, .. });
-                        if ie.reads_place() && pat.any(&mut |p| by_ref(p)) {
-                            let slot = self.alloc_temp_slot(ie.ty);
-                            self.store_irval_to_slot(slot, v, ie.ty);
-                            v = self.load_irval_from_slot(slot, ie.ty);
-                        }
-                        self.emit_pat(v, ie.ty, pat, None);
-                    }
+                    self.match_pat(ie, pat, None, prev_ext);
                 }
                 if !self.terminated {
                     let mut locals = Vec::new();
@@ -1121,6 +1134,30 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         self.record_local_binding(lid);
                     }
                 }
+            }
+            HirStmt::LetElse(l) => {
+                self.set_src(l.span);
+                let (bb_else, bb_next) = (self.b.new_block(), self.b.new_block());
+                let prev_ext = self.let_extend_scope;
+                self.let_extend_scope = self.scopes.len().checked_sub(1);
+                self.match_pat(&l.init, &l.pat, Some(bb_else), prev_ext);
+                if self.terminated {
+                    return;
+                }
+                let mut locals = Vec::new();
+                collect_pat_local_ids(&l.pat, &mut locals);
+                for lid in locals {
+                    self.record_local_binding(lid);
+                }
+                self.b.jmp(bb_next);
+                self.b.switch_to(bb_else);
+                let _ = self.eval_block(&l.otherwise);
+                if !self.terminated {
+                    let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+                    self.b.unreachable();
+                }
+                self.terminated = false;
+                self.b.switch_to(bb_next);
             }
             HirStmt::Expr { expr, span } => {
                 self.set_src(*span);
@@ -1145,6 +1182,70 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
             }
         }
+    }
+
+    /// Evaluates `init` and matches it with `pat`; `fail` is for values that do not match.
+    /// `ext` is the scope for the temporaries of what comes after.
+    pub(super) fn match_pat(
+        &mut self,
+        init: &HirExpr,
+        pat: &HirPat,
+        fail: Option<BlockId>,
+        ext: Option<usize>,
+    ) {
+        if self.types().is_unsized(init.ty)
+            && let HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: ptr,
+            } = &init.kind
+            && self.types().is_fat_ptr(ptr.ty)
+        {
+            let fv = self.eval_expr(ptr);
+            self.let_extend_scope = ext;
+            if self.terminated {
+                return;
+            }
+            let faddr = self.materialize_addr(fv, ptr.ty);
+            self.emit_pat_with_addr(IrVal::Addr(faddr), Some(faddr), init.ty, pat, fail);
+        } else if init.is_place() {
+            let (paddr, packed) = self.eval_lvalue_addr(init);
+            self.let_extend_scope = ext;
+            if self.terminated {
+                return;
+            }
+            let v = self.load_irval_from_addr(paddr, init.ty, packed);
+            self.emit_pat_with_addr(v, Some(paddr), init.ty, pat, fail);
+        } else {
+            let mut v = self.eval_expr(init);
+            self.let_extend_scope = ext;
+            if self.terminated {
+                return;
+            }
+            let by_ref = |p: &HirPat| matches!(p.kind, HirPatKind::Binding { by_ref: true, .. });
+            if init.reads_place() && pat.any(&mut |p| by_ref(p)) {
+                let slot = self.alloc_temp_slot(init.ty);
+                self.store_irval_to_slot(slot, v, init.ty);
+                v = self.load_irval_from_slot(slot, init.ty);
+            }
+            self.emit_pat(v, init.ty, pat, fail);
+        }
+    }
+
+    /// The value of the condition `e`, which contains a pattern.
+    fn eval_condition(&mut self, e: &HirExpr) -> IrVal {
+        let slot = self.b.alloc_synthetic_local();
+        let (bb_true, bb_false) = (self.b.new_block(), self.b.new_block());
+        let bb_done = self.b.new_block();
+        self.emit_branch_cond(e, bb_true, bb_false);
+        for (bb, value) in [(bb_true, 1), (bb_false, 0)] {
+            self.b.switch_to(bb);
+            let value = self.b.imm(value);
+            self.b.store_local(slot, value, StoreKind::I8);
+            self.b.jmp(bb_done);
+        }
+        self.terminated = false;
+        self.b.switch_to(bb_done);
+        IrVal::Scalar(self.b.load_local(slot, LoadKind::U8))
     }
 
     pub(super) fn eval_block(&mut self, blk: &HirBlock) -> IrVal {
@@ -2537,6 +2638,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.switch_to(bb_ok);
                 IrVal::Void
             }
+            HirExprKind::Let(_) => self.eval_condition(expr),
+            HirExprKind::Scope(e) | HirExprKind::Extended(e) => self.eval_expr(e),
             HirExprKind::Await(aw) => {
                 let HirAwait {
                     into_fut,
@@ -2545,10 +2648,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     poll_dyn_slot,
                     poll_ret_ty,
                     await_idx,
+                    cancel,
                 } = aw.as_ref();
                 let Some(meta) = self.f.async_meta.as_ref() else {
                     return IrVal::Void;
                 };
+                let can_cancel = meta.unresumed.is_some();
                 let sp = self.async_self_ptr.expect("async self ptr");
                 let await_off = meta.await_storage_offset as i64;
                 let cx_local = meta.cx_local;
@@ -2590,6 +2695,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 } else {
                     self.b.binop_imm(BinOp::Add, sp, await_off)
                 };
+                if can_cancel {
+                    self.emit_cancel(ap_drop_fn.map(|f| (await_ptr, f)), cancel);
+                }
                 let cx_arg = HirExpr {
                     kind: HirExprKind::Local(cx_local),
                     ty: cx_ty,
@@ -2718,25 +2826,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
                 let running_st = self.b.imm((n_awaits + 1) as i64);
                 self.b.store(sp, running_st, StoreKind::I32);
-                if let Some(df) = ap_drop_fn {
-                    let dpc = self.m.fn_ent_pcs[&df];
-                    let dabi = self.m.fn_abis[&df].clone();
-                    let dp_tys: Vec<TypeId> = self.m.hir.fns[df.0 as usize]
-                        .params
-                        .iter()
-                        .map(|&(_, t)| t)
-                        .collect();
-                    let _ = self.emit_call_with_first_ptr(
-                        CallTarget::Direct(dpc),
-                        &dabi,
-                        &dp_tys,
-                        Some(await_ptr),
-                        &[],
-                        TY_UNIT,
-                        false,
-                        CallConv::Target,
-                        None,
-                    );
+                if let Some(drop_fn) = ap_drop_fn {
+                    self.emit_drop_at(await_ptr, drop_fn);
                 }
                 ready_val
             }

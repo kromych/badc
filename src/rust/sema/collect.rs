@@ -35,7 +35,7 @@ impl Sema {
             });
             self.block_mods.insert((mod_id, block.id), scope);
             self.collect_module_items(scope, block.items);
-            self.collect_nested(scope, block.blocks);
+            self.collect_blocks(scope, block.blocks);
         }
     }
 
@@ -47,57 +47,25 @@ impl Sema {
         }
     }
 
-    /// [`Self::collect_blocks`] for the blocks inside a block.
-    fn collect_nested(&mut self, mod_id: usize, blocks: Vec<BlockItems>) {
-        self.collect_blocks(mod_id, blocks);
-    }
-
     pub(super) fn collect_module_items(&mut self, mod_id: usize, items: Vec<Item>) {
         for item in items {
             self.collect_blocks(mod_id, item.blocks);
-            let template = |name: &str, generics, kind| GenericTypeTemplate {
-                mod_id,
-                span: item.span,
-                name: name.into(),
-                generics,
-                repr: Repr::default(),
-                kind,
-            };
             match item.kind {
-                ItemKind::Struct(mut d) => {
-                    let generics = core::mem::take(&mut d.generics);
-                    let decl = template(
-                        &d.name.clone(),
-                        generics,
-                        GenericTypeKind::Adt(AdtDecl::Struct(*d)),
-                    );
-                    self.declare_adt(decl, item.attrs, item.vis);
-                }
-                ItemKind::Union(mut d) => {
-                    let generics = core::mem::take(&mut d.generics);
-                    let decl = template(
-                        &d.name.clone(),
-                        generics,
-                        GenericTypeKind::Adt(AdtDecl::Union(*d)),
-                    );
-                    self.declare_adt(decl, item.attrs, item.vis);
-                }
-                ItemKind::Enum(mut d) => {
-                    let generics = core::mem::take(&mut d.generics);
-                    let decl = template(
-                        &d.name.clone(),
-                        generics,
-                        GenericTypeKind::Adt(AdtDecl::Enum(*d)),
-                    );
-                    self.declare_adt(decl, item.attrs, item.vis);
+                ItemKind::Adt(decl) => {
+                    self.declare_adt(mod_id, *decl, item.attrs, item.vis, item.span);
                 }
                 ItemKind::TypeAlias(alias) => {
                     let gid = GenericTypeId(self.generic_types.len() as u32);
                     let reach = self.reach_of(mod_id, item.vis);
                     self.declare_name(mod_id, &alias.name, TypeName::Alias(gid), reach);
-                    let kind = GenericTypeKind::Alias(alias.ty);
-                    let decl = template(&alias.name, alias.generics, kind);
-                    self.generic_types.push(Rc::new(decl));
+                    self.generic_types.push(Rc::new(GenericTypeTemplate {
+                        mod_id,
+                        span: item.span,
+                        name: alias.name,
+                        generics: alias.generics,
+                        repr: Repr::default(),
+                        kind: GenericTypeKind::Alias(alias.ty),
+                    }));
                 }
                 ItemKind::Const(c) => {
                     let name = c.name.clone();
@@ -210,18 +178,8 @@ impl Sema {
                                 self.constants.declare_static(gid, mod_id, *es);
                             }
                             // TODO: an extern type has no size.
-                            ItemKind::Struct(d) => {
-                                let (name, span) = (d.name.clone(), eitem.span);
-                                let kind = GenericTypeKind::Adt(AdtDecl::Struct(*d));
-                                let decl = GenericTypeTemplate {
-                                    mod_id,
-                                    span,
-                                    name,
-                                    generics: Vec::new(),
-                                    repr: Repr::default(),
-                                    kind,
-                                };
-                                self.declare_adt(decl, eitem.attrs, eitem.vis);
+                            ItemKind::Adt(decl) => {
+                                self.declare_adt(mod_id, *decl, eitem.attrs, eitem.vis, eitem.span);
                             }
                             _ => {}
                         }

@@ -20,11 +20,16 @@ impl Sema {
     }
 
     /// `core::panic::Location`
-    pub(crate) fn location_ty(&self) -> Option<TypeId> {
-        match self.core_adt("panic", "Location")? {
-            AdtId::Plain(id) => Some(id),
-            AdtId::Generic(_) => None,
-        }
+    pub(crate) fn location_ty(&mut self) -> Option<TypeId> {
+        self.core_plain("panic", "Location")
+    }
+
+    /// The type `name` without parameters of the library's module `module`.
+    pub(crate) fn core_plain(&mut self, module: &str, name: &str) -> Option<TypeId> {
+        let AdtId::Plain(id) = self.core_adt(module, name)? else {
+            return None;
+        };
+        self.demand_type(id).ok().map(|()| id)
     }
 
     /// Whether the function has the location of its caller as an additional last parameter.

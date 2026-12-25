@@ -9,7 +9,7 @@ use super::scope::ValueName;
 use super::testing::TestCase;
 use super::typeck::defs::{Def, Res, Scope};
 use super::typeck::lower::Lower;
-use super::typeck::ty::{Arg, Args, TraitRef};
+use super::typeck::ty::{AdtId, Arg, Args, TraitRef};
 use super::*;
 
 /// What the program needs a function for, whether or not another one refers to it.
@@ -30,11 +30,13 @@ impl Sema {
         self.resolve_imports();
         self.register_trait_impls();
         self.log_phase("names");
-        while let Some(id) = self.pending_types.pop_first() {
-            let errors = self.complete_type(id);
-            self.errors.extend(errors);
+        // Those of other crates get their fields when something needs them.
+        let mut own = self.pending_types.clone();
+        own.retain(|&id| self.is_own(AdtId::Plain(id)));
+        for id in own {
+            let result = self.demand_type(id);
+            self.errors.extend(result.err());
         }
-        self.types.lay_out_open();
         self.layouts_resolved = true;
         let mut endless = self.check_recursive_types();
         if endless.is_empty() {
@@ -53,11 +55,22 @@ impl Sema {
         self.errors.extend(allocator.err());
     }
 
-    /// Gives the declared type `id` its fields.
-    fn complete_type(&mut self, id: TypeId) -> Vec<RustError> {
-        let (parts, errors) = self.plain_parts(id);
+    /// Gives the declared type `id` its fields if it does not have them.
+    pub(crate) fn demand_type(&mut self, id: TypeId) -> Res<()> {
+        if !self.pending_types.remove(&id) {
+            return Ok(());
+        }
+        self.types.expect(id);
+        let (parts, mut errors) = self.plain_parts(id);
         self.types.complete(id, parts);
-        errors
+        // One error is enough for a type that something needs.
+        let first = (!errors.is_empty()).then(|| errors.swap_remove(0));
+        self.errors.extend(errors);
+        match first {
+            Some(e) => Err(e),
+            None if self.layouts_resolved => self.check_circles(),
+            None => Ok(()),
+        }
     }
 
     /// Makes sure that the layout of `ty` is known. It is not if it depends on the constant for
@@ -65,17 +78,14 @@ impl Sema {
     pub(crate) fn demand_layout(&mut self, ty: TypeId, span: Span) -> Res<()> {
         while !self.types.lay_out(ty) {
             let part = self.types.unknown_part(ty);
-            let Some(part) = part.filter(|part| self.pending_types.remove(part)) else {
+            let Some(part) = part.filter(|part| self.pending_types.contains(part)) else {
                 let name = self.types.type_name(ty);
                 let message = format!(
                     "cycle detected when evaluating type-level constant: the size of `{name}` depends on it"
                 );
                 return Err(RustError::new(Phase::Sema, span, message));
             };
-            let mut errors = self.complete_type(part);
-            if !errors.is_empty() {
-                return Err(errors.swap_remove(0));
-            }
+            self.demand_type(part)?;
         }
         Ok(())
     }

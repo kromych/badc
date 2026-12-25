@@ -117,8 +117,14 @@ impl Space for TypeName {
             TypeName::Module(m) if sema.modules[m].parent.is_none() => "crate",
             TypeName::Module(_) => "module",
             TypeName::Adt(id) => match sema.adt_decl(id).as_ref().map(|d| &d.kind) {
-                Ok(GenericTypeKind::Adt(AdtDecl::Enum(_))) => "enum",
-                Ok(GenericTypeKind::Adt(AdtDecl::Union(_))) => "union",
+                Ok(GenericTypeKind::Adt {
+                    body: AdtBody::Enum(_),
+                    ..
+                }) => "enum",
+                Ok(GenericTypeKind::Adt {
+                    body: AdtBody::Union(_),
+                    ..
+                }) => "union",
                 _ => "struct",
             },
             TypeName::Alias(_) => "type alias",
@@ -151,7 +157,7 @@ impl Space for ValueName {
     fn kind(self, sema: &Sema) -> &'static str {
         let is_tuple = |id| {
             let decl = sema.adt_decl(id);
-            decl.is_ok_and(|d| matches!(&d.kind, GenericTypeKind::Adt(AdtDecl::Struct(s)) if matches!(s.kind, StructKind::Tuple(_))))
+            decl.is_ok_and(|d| matches!(&d.kind, GenericTypeKind::Adt { body: AdtBody::Struct(s), .. } if matches!(s, StructKind::Tuple(_))))
         };
         match self {
             ValueName::Const(_) => "constant",
@@ -328,10 +334,14 @@ impl Sema {
         let Ok(decl) = self.adt_decl(id) else {
             return;
         };
-        let GenericTypeKind::Adt(AdtDecl::Struct(s)) = &decl.kind else {
+        let GenericTypeKind::Adt {
+            body: AdtBody::Struct(s),
+            ..
+        } = &decl.kind
+        else {
             return;
         };
-        let fields = match &s.kind {
+        let fields = match s {
             StructKind::Named(_) => return,
             StructKind::Unit => &[][..],
             StructKind::Tuple(fields) => fields,
@@ -580,10 +590,14 @@ impl Sema {
             Ok(decl) => decl,
             Err(_) => return Vec::new(),
         };
-        let GenericTypeKind::Adt(AdtDecl::Enum(e)) = &decl.kind else {
+        let GenericTypeKind::Adt {
+            body: AdtBody::Enum(e),
+            ..
+        } = &decl.kind
+        else {
             return Vec::new();
         };
-        let variants = e.variants.iter();
+        let variants = e.iter();
         variants.map(|v| self.tys.symbol(&v.name)).collect()
     }
 

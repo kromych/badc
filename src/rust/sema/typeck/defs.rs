@@ -10,7 +10,7 @@ use crate::hash::HashMap;
 
 use super::super::constant::{ConstId, Queries};
 use super::super::generics::{
-    AdtDecl, GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg,
+    GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg,
 };
 use super::super::{ExternFnId, GlobalId, Sema, TraitId};
 use super::capture::Capture;
@@ -407,7 +407,10 @@ impl Sema {
                 };
                 self.types.intern_fn_ptr(f)
             }
-            TyKind::Adt(AdtId::Plain(id), _) => id,
+            TyKind::Adt(AdtId::Plain(id), _) => {
+                self.demand_type(id)?;
+                id
+            }
             TyKind::Adt(AdtId::Generic(gid), args) => {
                 let args = self.mono_args_of(&args)?;
                 self.adt_instance(gid, args)?
@@ -1168,10 +1171,8 @@ impl Sema {
             mod_id: decl.mod_id,
             generics: decl.generics.clone(),
             where_clause: match &decl.kind {
-                GenericTypeKind::Adt(AdtDecl::Struct(d)) => d.where_clause.clone(),
-                GenericTypeKind::Adt(AdtDecl::Enum(d)) => d.where_clause.clone(),
-                GenericTypeKind::Adt(AdtDecl::Union(d)) => d.where_clause.clone(),
-                _ => Vec::new(),
+                GenericTypeKind::Adt { where_clause, .. } => where_clause.clone(),
+                GenericTypeKind::Alias(_) => Vec::new(),
             },
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;
@@ -1224,9 +1225,18 @@ impl Sema {
     fn declared_adt(&mut self, id: AdtId, decl: &GenericTypeTemplate) -> Res<AdtInfo> {
         let scope = self.decl_scope(id, decl)?;
         let kind = match &decl.kind {
-            GenericTypeKind::Adt(AdtDecl::Struct(_)) => AdtKind::Struct,
-            GenericTypeKind::Adt(AdtDecl::Union(_)) => AdtKind::Union,
-            GenericTypeKind::Adt(AdtDecl::Enum(_)) => AdtKind::Enum,
+            GenericTypeKind::Adt {
+                body: AdtBody::Struct(_),
+                ..
+            } => AdtKind::Struct,
+            GenericTypeKind::Adt {
+                body: AdtBody::Union(_),
+                ..
+            } => AdtKind::Union,
+            GenericTypeKind::Adt {
+                body: AdtBody::Enum(_),
+                ..
+            } => AdtKind::Enum,
             _ => return Err(no_item()),
         };
         let mut variants = Vec::new();

@@ -14,6 +14,7 @@ pub mod macro_names;
 pub mod macros;
 mod names;
 pub mod parser;
+pub mod process;
 pub mod sema;
 pub mod span;
 pub mod token;

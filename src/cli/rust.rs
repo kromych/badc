@@ -154,74 +154,6 @@ fn rust_stats_enabled() -> bool {
     std::env::var_os("BADC_RUST_STATS").is_some()
 }
 
-#[cfg(target_os = "macos")]
-fn cli_rss_mib() -> u64 {
-    #[repr(C)]
-    struct RUsageInfoV4 {
-        uuid: [u8; 16],
-        user_time: u64,
-        system_time: u64,
-        pkg_idle_wkups: u64,
-        interrupt_wkups: u64,
-        pageins: u64,
-        wired_size: u64,
-        resident_size: u64,
-        phys_footprint: u64,
-        _rest: [u64; 27],
-    }
-    unsafe extern "C" {
-        fn getpid() -> i32;
-        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RUsageInfoV4) -> i32;
-    }
-    let mut info = core::mem::MaybeUninit::<RUsageInfoV4>::zeroed();
-    let rc = unsafe { proc_pid_rusage(getpid(), 4, info.as_mut_ptr()) };
-    if rc == 0 {
-        let info = unsafe { info.assume_init() };
-        info.phys_footprint / (1024 * 1024)
-    } else {
-        0
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn cli_rss_mib() -> u64 {
-    if let Ok(s) = std::fs::read_to_string("/proc/self/statm")
-        && let Some(pages_str) = s.split_whitespace().nth(1)
-        && let Ok(pages) = pages_str.parse::<u64>()
-    {
-        return (pages * 4096) / (1024 * 1024);
-    }
-    0
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn cli_rss_mib() -> u64 {
-    0
-}
-
-#[cfg(target_os = "macos")]
-fn maybe_trim_heap() {
-    unsafe extern "C" {
-        fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
-    }
-    unsafe {
-        let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
-    }
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn maybe_trim_heap() {
-    unsafe extern "C" {
-        fn malloc_trim(pad: usize) -> core::ffi::c_int;
-    }
-    unsafe {
-        let _ = malloc_trim(0);
-    }
-}
-
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-fn maybe_trim_heap() {}
-
 fn compile_rust_sources_with_links(
     cli: &Cli,
     rust_sources: &[String],
@@ -232,9 +164,9 @@ fn compile_rust_sources_with_links(
     let t_prune = stats.then(std::time::Instant::now);
     let (kept_fns, total_fns) =
         badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.freestanding);
-    maybe_trim_heap();
+    badc::rust::process::trim_heap();
     let prune_ms = t_prune.map(|t| t.elapsed().as_secs_f64() * 1000.0);
-    let prune_rss = stats.then(cli_rss_mib);
+    let prune_rss = stats.then(badc::rust::process::memory_mib);
     let native_links = hir.native_links.clone();
     let mut raw_dylib_imports: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if opts.target.binary_format() == badc::BinaryFormat::Pe {
@@ -260,10 +192,10 @@ fn compile_rust_sources_with_links(
     let t_lower = stats.then(std::time::Instant::now);
     let program = badc::rust::irgen::lower_to_program_consuming(&mut hir, opts.target, lower);
     drop(hir);
-    maybe_trim_heap();
+    badc::rust::process::trim_heap();
     if let (Some(pm), Some(tl)) = (prune_ms, t_lower) {
         let lower_ms = tl.elapsed().as_secs_f64() * 1000.0;
-        let post_lower_rss = cli_rss_mib();
+        let post_lower_rss = badc::rust::process::memory_mib();
         eprintln!(
             "rust-stats: prune={pm:.1}ms(rss={}MiB fns={kept_fns}/{total_fns}) lower={lower_ms:.1}ms(rss={post_lower_rss}MiB)",
             prune_rss.unwrap_or(0),
@@ -287,12 +219,12 @@ fn analyze_rust_sources(
     let start = std::time::Instant::now();
     let loaded = Loader::new(cli, &opts).and_then(|loader| loader.load(&rust_sources[0], stdin));
     let parse_ms = ms(start);
-    maybe_trim_heap();
+    badc::rust::process::trim_heap();
     let analyzed = loaded.and_then(|(graph, counts)| {
         if stats {
             eprintln!(
                 "rust-stats: parse={parse_ms:.1}ms rss={}MiB files={} proc_macros={}",
-                cli_rss_mib(),
+                badc::rust::process::memory_mib(),
                 counts.files,
                 counts.expansions
             );
@@ -303,14 +235,14 @@ fn analyze_rust_sources(
             eprintln!(
                 "rust-stats: sema={:.1}ms rss={}MiB",
                 ms(start),
-                cli_rss_mib()
+                badc::rust::process::memory_mib()
             );
         }
         analyzed
     });
     match analyzed {
         Ok(hir) => {
-            maybe_trim_heap();
+            badc::rust::process::trim_heap();
             (hir, opts)
         }
         Err(errors) => {
@@ -405,7 +337,7 @@ fn emit_rust_reloc_bytes(
                 let emit_ms = te.elapsed().as_secs_f64() * 1000.0;
                 eprintln!(
                     "rust-stats: emit={emit_ms:.1}ms rss={}MiB obj_bytes={}",
-                    cli_rss_mib(),
+                    badc::rust::process::memory_mib(),
                     emitted.image.len()
                 );
             }

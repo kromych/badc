@@ -48,15 +48,11 @@ pub(crate) enum MonoArg {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum AdtDecl {
-    Struct(StructDecl),
-    Enum(EnumDecl),
-    Union(UnionDecl),
-}
-
-#[derive(Debug, Clone)]
 pub(crate) enum GenericTypeKind {
-    Adt(AdtDecl),
+    Adt {
+        where_clause: Vec<WherePredicate>,
+        body: AdtBody,
+    },
     Alias(TypeExpr),
 }
 

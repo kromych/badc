@@ -121,7 +121,7 @@ impl Sema {
         let fns = (self.completed_hir_fns.len(), total.0);
         let vtables = (reached.vtables.count(), total.1);
         self.used_vtables = Some((total.1, reached.vtables));
-        maybe_trim_heap();
+        super::super::process::trim_heap();
         self.log_phase(&format!(
             "pruned to {}/{} functions and {}/{} vtables",
             fns.0, fns.1, vtables.0, vtables.1

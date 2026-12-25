@@ -403,21 +403,18 @@ impl<'a> Parser<'a> {
 
     fn parse_item_kind(&mut self, start: Span) -> Result<(ItemKind, Span), RustError> {
         if self.at_kw(Kw::Struct) {
-            let decl = self.parse_struct_decl(start)?;
-            let span = decl.span;
-            return Ok((ItemKind::Struct(Box::new(decl)), span));
+            let (decl, end) = self.parse_struct_decl()?;
+            return Ok((ItemKind::Adt(Box::new(decl)), start.merge(end)));
         }
         if self.at_kw(Kw::Enum) {
-            let decl = self.parse_enum_decl(start)?;
-            let span = decl.span;
-            return Ok((ItemKind::Enum(Box::new(decl)), span));
+            let (decl, end) = self.parse_enum_decl()?;
+            return Ok((ItemKind::Adt(Box::new(decl)), start.merge(end)));
         }
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "union")
             && matches!(self.peek(1).kind, TokenKind::Ident(_))
         {
-            let decl = self.parse_union_decl(start)?;
-            let span = decl.span;
-            return Ok((ItemKind::Union(Box::new(decl)), span));
+            let (decl, end) = self.parse_union_decl()?;
+            return Ok((ItemKind::Adt(Box::new(decl)), start.merge(end)));
         }
         if self.at_kw(Kw::Type) {
             self.advance();
@@ -863,7 +860,8 @@ impl<'a> Parser<'a> {
             && self.peek(idx + 1).kind == TokenKind::Colon
     }
 
-    fn parse_struct_decl(&mut self, start: Span) -> Result<StructDecl, RustError> {
+    /// The declaration of a struct, and where it ends.
+    fn parse_struct_decl(&mut self) -> Result<(AdtDecl, Span), RustError> {
         self.expect_kw(Kw::Struct)?;
         let (name, _) = self.expect_ident()?;
         let generics = self.parse_generic_params()?;
@@ -883,13 +881,13 @@ impl<'a> Parser<'a> {
                 (StructKind::Unit, end)
             }
         };
-        Ok(StructDecl {
+        let decl = AdtDecl {
             name,
             generics,
             where_clause,
-            kind,
-            span: start.merge(end),
-        })
+            body: AdtBody::Struct(kind),
+        };
+        Ok((decl, end))
     }
 
     fn parse_named_fields(&mut self) -> Result<(Vec<FieldDecl>, Span), RustError> {
@@ -953,7 +951,8 @@ impl<'a> Parser<'a> {
         Ok((fields, end))
     }
 
-    fn parse_enum_decl(&mut self, start: Span) -> Result<EnumDecl, RustError> {
+    /// The declaration of an enum, and where it ends.
+    fn parse_enum_decl(&mut self) -> Result<(AdtDecl, Span), RustError> {
         self.expect_kw(Kw::Enum)?;
         let (name, _) = self.expect_ident()?;
         let generics = self.parse_generic_params()?;
@@ -1000,28 +999,29 @@ impl<'a> Parser<'a> {
             }
         }
         let end = self.expect(&TokenKind::RBrace)?;
-        Ok(EnumDecl {
+        let decl = AdtDecl {
             name,
             generics,
             where_clause,
-            variants,
-            span: start.merge(end),
-        })
+            body: AdtBody::Enum(variants),
+        };
+        Ok((decl, end))
     }
 
-    fn parse_union_decl(&mut self, start: Span) -> Result<UnionDecl, RustError> {
+    /// The declaration of a union, and where it ends.
+    fn parse_union_decl(&mut self) -> Result<(AdtDecl, Span), RustError> {
         self.advance(); // contextual keyword `union`
         let (name, _) = self.expect_ident()?;
         let generics = self.parse_generic_params()?;
         let where_clause = self.parse_where_clause()?;
         let (fields, end) = self.parse_named_fields()?;
-        Ok(UnionDecl {
+        let decl = AdtDecl {
             name,
             generics,
             where_clause,
-            fields,
-            span: start.merge(end),
-        })
+            body: AdtBody::Union(fields),
+        };
+        Ok((decl, end))
     }
 
     fn parse_const_decl(&mut self, start: Span) -> Result<ConstDecl, RustError> {
@@ -1107,14 +1107,13 @@ impl<'a> Parser<'a> {
         } else if self.eat_kw(Kw::Type) {
             let (name, _) = self.expect_ident()?;
             let span = start.merge(self.expect(&TokenKind::Semi)?);
-            let decl = StructDecl {
+            let decl = AdtDecl {
                 name,
                 generics: Vec::new(),
                 where_clause: Vec::new(),
-                kind: StructKind::Named(Vec::new()),
-                span,
+                body: AdtBody::Struct(StructKind::Named(Vec::new())),
             };
-            (ItemKind::Struct(Box::new(decl)), span)
+            (ItemKind::Adt(Box::new(decl)), span)
         } else {
             let decl = self.parse_fn_decl(true, start)?;
             let span = decl.span;

@@ -251,12 +251,12 @@ impl Analyzer {
         self.cast_internal(expr, target)
     }
 
-    /// C3 pointer offset conversion (`ptr + off`, `ptr - off`, `ptr += off`, `ptr -= off`):
-    /// `ptr + off` (`!is_sub`) uses explicit-cast-to-`sz` rules; `ptr - off` (`is_sub`) uses implicit-binary-to-`sz` rules.
+    /// Plain addition permits an explicit conversion of the offset to sz.
+    /// Subtraction and compound assignments require an implicit conversion.
     pub(crate) fn coerce_ptr_offset(
         &mut self,
         off: TypedExpr,
-        is_sub: bool,
+        implicit: bool,
         span: Span,
     ) -> TypedExpr {
         if self.is_diverging_expr(&off) {
@@ -273,7 +273,7 @@ impl Analyzer {
             return self.cast_internal(off, TypeId::ISZ);
         }
         let u = unwrap_inline_numeric(&self.types, off.ty);
-        let TypeKind::Int { bits, signed } = self.types.get(u).kind else {
+        let TypeKind::Int { .. } = self.types.get(u).kind else {
             self.err(
                 span,
                 format!(
@@ -283,25 +283,11 @@ impl Analyzer {
             );
             return self.cast_internal(off, TypeId::ISZ);
         };
-        let ptr_bits = (self.types.ptr_size() * 8) as u8;
-        if is_sub && bits > ptr_bits {
-            self.err(
-                span,
-                format!(
-                    "'{}' cannot implicitly be narrowed to 'sz' for pointer arithmetic.",
-                    self.types.type_name(off.ty)
-                ),
-            );
-            return self.cast_internal(off, TypeId::ISZ);
+        if implicit {
+            self.coerce_expr(off, TypeId::ISZ)
+        } else {
+            self.cast_internal(off, TypeId::ISZ)
         }
-        if is_sub && bits < ptr_bits && !self.typed_expr_is_simple(&off, false) {
-            self.err(
-                span,
-                "This conversion requires an explicit cast to 'sz', because the widening of the expression may be done in more than one way.",
-            );
-        }
-        let _ = signed;
-        self.cast_internal(off, TypeId::ISZ)
     }
 
     pub(crate) fn eval_typed_const_num(&self, e: &TypedExpr) -> Option<EvalNum> {
@@ -966,39 +952,25 @@ impl Analyzer {
         }
 
         // Pointer <-> Integer explicit cast: non-constant integer must match pointer byte size;
-        // constant integer must fit in 64-bit pointer range.
+        // constant integer must fit in the unsigned target pointer range.
         let ptr_like = |t: TypeId| {
             self.types.is_ptr(t) || matches!(self.types.get(t).kind, TypeKind::FnPtr { .. })
         };
         if ptr_like(to_u) && self.types.is_int(from_u) {
             let ptr_sz = self.types.size_of(TypeId::VOID_PTR);
             if let Some(num) = self.eval_typed_const_num(inner) {
+                let max = (1u128 << (ptr_sz * 8)) - 1;
                 let fits = match num {
-                    EvalNum::Signed(v) => {
-                        if ptr_sz == 8 {
-                            v >= i128::from(i64::MIN) && v <= i128::from(u64::MAX)
-                        } else {
-                            v >= i128::from(i32::MIN) && v <= i128::from(u32::MAX)
-                        }
-                    }
-                    EvalNum::Unsigned(u) => {
-                        if ptr_sz == 8 {
-                            u <= u128::from(u64::MAX)
-                        } else {
-                            u <= u128::from(u32::MAX)
-                        }
-                    }
+                    EvalNum::Signed(v) => v >= 0 && v as u128 <= max,
+                    EvalNum::Unsigned(u) => u <= max,
                     EvalNum::Float(_) => false,
                 };
                 if !fits {
-                    self.err(
-                        span,
-                        format!(
-                            "The value '{}' is out of range for pointer type '{}'.",
-                            format_eval_num(num),
-                            self.types.type_name(to)
-                        ),
-                    );
+                    let value = match num {
+                        EvalNum::Signed(v) if v < 0 => format!("-0x{:x}", v.unsigned_abs()),
+                        _ => format_eval_num(num),
+                    };
+                    self.err(inner.span, format!("'{value}' does not fit in a pointer."));
                 }
             } else if self.types.size_of(from_u) != ptr_sz {
                 self.err(

@@ -438,8 +438,21 @@ impl Parser {
         self.expect(&TokenKind::LParen, "`(`");
         let cond = self.parse_if_cond();
         self.check_cond_unparenthesized_assign(&cond);
-        self.expect(&TokenKind::RParen, "`)`");
+        let rp = self.expect(&TokenKind::RParen, "`)`");
+        let next_line = *self.peek_kind() != TokenKind::LBrace
+            && self.count_newlines_between(rp, self.peek().span) > 0;
         let then_br = Box::new(self.parse_stmt());
+        if next_line {
+            let at = match &then_br.kind {
+                StmtKind::Return(Some(value)) => value.span,
+                StmtKind::Return(None) => self.prev_span(),
+                _ => then_br.span,
+            };
+            self.err(
+                at,
+                "The 'then' part of a single line if-statement must start on the same line as the 'if' or use '{ }'.",
+            );
+        }
         self.check_not_bare_defer(&then_br);
         let else_br = if self.eat(&TokenKind::Else) {
             let eb = Box::new(self.parse_stmt());
@@ -808,6 +821,7 @@ impl Parser {
             let colon_span = if self.eat(&TokenKind::Default) {
                 self.expect(&TokenKind::Colon, "`:`")
             } else if self.eat(&TokenKind::Case) {
+                let first_pattern = self.peek().span;
                 loop {
                     if self.starts_type()
                         && !matches!(self.peek_kind(), TokenKind::ConstIdent(_))
@@ -825,6 +839,10 @@ impl Parser {
                     }
                     if !self.eat(&TokenKind::Comma) {
                         break;
+                    }
+                    // Continue to the colon for recovery, reporting only the first comma.
+                    if patterns.len() == 1 {
+                        self.err(first_pattern, "Missing ':' after case");
                     }
                 }
                 self.expect(&TokenKind::Colon, "`:`")

@@ -1378,6 +1378,56 @@ fn explicit_casts_require_a_rule_for_the_type_pair() {
 }
 
 #[test]
+fn single_line_if_and_switch_cases_observe_statement_boundaries() {
+    for (stmt, message) in [
+        ("if (x > 1)\n return 1;", "The 'then' part"),
+        (
+            "switch (x) { case 1, 2: return 1; }",
+            "Missing ':' after case",
+        ),
+    ] {
+        let src = format!("fn int f(int x) {{ {stmt} return 0; }}");
+        let errs = analyze(&src).expect_err(stmt);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].message.starts_with(message), "{errs:?}");
+        assert!(src[errs[0].span.start as usize..].starts_with('1'));
+    }
+    analyze(
+        "fn int f(int x) { if (\nx > 1) return 1; if (x < 0)\n { return -1; } \
+             switch (x) { case 0: case 1: return 2; } return 0; }",
+    )
+    .expect("same-line statements, blocks and successive cases");
+}
+
+#[test]
+fn pointer_offsets_and_constant_casts_observe_target_size() {
+    for (stmt, message) in [
+        ("p += n + 4;", "widening"),
+        ("p -= n + 4;", "widening"),
+        ("p += u;", "narrowed"),
+        ("p -= u;", "narrowed"),
+        ("p = p - u;", "narrowed"),
+        ("p = (char*)(sz)-1;", "does not fit in a pointer"),
+        ("Action a = (Action)(sz)-1;", "does not fit in a pointer"),
+    ] {
+        let src =
+            format!("alias Action = fn void(void*); fn void f(char* p, int n, usz u) {{ {stmt} }}");
+        let errs = analyze(&src).expect_err(stmt);
+        assert_eq!(errs.len(), 1, "{stmt}: {errs:?}");
+        assert!(errs[0].message.contains(message), "{stmt}: {errs:?}");
+        if stmt.contains("(sz)-1") {
+            assert!(src[errs[0].span.start as usize..].starts_with("(sz)-1"));
+        }
+    }
+    analyze(
+        "alias Action = fn void(void*); fn void f(char* p, int n, usz u, sz s) { \
+             p += n; p += (sz)(n + 4); p += (sz)u; p = p + (n + 4); p = p + u; \
+             Action a = (Action)s; Action b = (Action)uptr::max; }",
+    )
+    .expect("simple offsets, explicit casts and representable pointer values");
+}
+
+#[test]
 fn attribute_macro_constants_use_the_defining_module() {
     let head = "module factors; const int FACTOR @private = 4; \
                 attrmacro @Scaled(x) = @align(x * FACTOR); \

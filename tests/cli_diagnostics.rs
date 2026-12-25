@@ -31,3 +31,39 @@ fn every_path_honors_the_diagnostics_color_choice() {
         }
     }
 }
+
+#[test]
+fn a_literal_ends_before_an_unspliced_newline() {
+    let dir = TempDir::new("badc-unclosed-literal");
+    let check = |source: &str| {
+        std::fs::write(dir.join("literal.c"), source).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_badc"))
+            .current_dir(&dir)
+            .args(["-std=c17", "-fsyntax-only", "literal.c"])
+            .output()
+            .unwrap()
+    };
+    for prefix in ["", "L", "u", "U", "u8"] {
+        for quote in ['"', '\''] {
+            if quote == '\'' && prefix == "u8" {
+                continue;
+            }
+            for tail in [format!("\nb{quote}; }}"), String::new()] {
+                let out = check(&format!("void f(void) {{\n(void){prefix}{quote}a{tail}"));
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    !out.status.success()
+                        && err.contains("literal.c:2:")
+                        && err.contains("missing terminating"),
+                    "{prefix}{quote}: {err}"
+                );
+            }
+        }
+    }
+    let out = check("void f(void) { (void)\"a\\\nb\"\n\"c\"; (void)'\\n'; }\n");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -941,15 +941,11 @@ impl Lexer {
             loop {
                 match self.src.get(pos) {
                     // Unterminated: the part lexer reports it.
-                    None => return Ok((found, pos)),
+                    None | Some(b'\n' | b'\r') => return Ok((found, pos)),
                     Some(&b'\\') => pos += 2,
                     Some(&b'"') => {
                         pos += 1;
                         break;
-                    }
-                    Some(&b'\n') => {
-                        line += 1;
-                        pos += 1;
                     }
                     Some(_) => pos += 1,
                 }
@@ -1034,6 +1030,19 @@ impl Lexer {
         self.ival = v as i32 as i64;
     }
 
+    // C17 6.4.4.4 and 6.4.5 exclude new-lines after line splicing.
+    fn literal_end(&self, quote: u8) -> Result<bool, C5Error> {
+        match self.src.get(self.pos) {
+            None | Some(b'\n' | b'\r') => Err(C5Error::at(
+                Code::INVALID_TOKEN,
+                &self.file,
+                self.line,
+                format!("missing terminating `{}` character", quote as char),
+            )),
+            Some(&b) => Ok(b == quote),
+        }
+    }
+
     /// Tokenize a wide string (`L"..."`, `u"..."`, `U"..."`) or wide
     /// character (`L'...'`) literal. Caller has consumed the prefix;
     /// `self.pos` points at the opening quote. Characters are emitted
@@ -1062,7 +1071,7 @@ impl Lexer {
         let start_data = data.len() as i64;
         let mut char_value: i64 = 0;
         loop {
-            while self.pos < self.src.len() && self.src[self.pos] != quote {
+            while !self.literal_end(quote)? {
                 // A wide literal's elements are Unicode code points
                 // (C99 6.4.4.4 / 6.4.5): decode the UTF-8 source bytes
                 // so `L'a'` is U+00E1 = 225, not the trailing byte of
@@ -1167,14 +1176,6 @@ impl Lexer {
                     char_value = val;
                 }
             }
-            if self.pos >= self.src.len() {
-                return Err(C5Error::at(
-                    Code::INVALID_TOKEN,
-                    &self.file,
-                    self.line,
-                    "unterminated wide literal",
-                ));
-            }
             self.pos += 1; // consume closing quote
             if quote != b'"' {
                 self.ival = char_value;
@@ -1240,7 +1241,7 @@ impl Lexer {
         // its exact value.
         let mut char_acc: i64 = 0;
         let mut char_count: i64 = 0;
-        while self.pos < self.src.len() && self.src[self.pos] != quote {
+        while !self.literal_end(quote)? {
             let mut val = self.src[self.pos] as i64;
             self.pos += 1;
             if val == b'\\' as i64 {

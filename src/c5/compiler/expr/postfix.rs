@@ -34,7 +34,7 @@ impl Compiler {
             return self.emit_direct_inc_dec(lvalue, ty, is_inc, true);
         }
         self.require_complete_pointee(self.ty, if is_inc { "++" } else { "--" })?;
-        let (lvalue, fn_ptr_step) = self.inc_dec_lvalue("post-increment")?;
+        let (lvalue, fn_ptr_step, local) = self.inc_dec_lvalue("post-increment")?;
         let step = if fn_ptr_step {
             1
         } else {
@@ -77,6 +77,9 @@ impl Compiler {
         } else if let Some(lvalue) = lvalue {
             self.operator_at = self.lex.position();
             self.ast_emit_post_inc(lvalue, if is_inc { step } else { -step }, ty);
+        }
+        if let Some(idx) = local {
+            self.record_assignment_value(idx);
         }
         self.next()
     }

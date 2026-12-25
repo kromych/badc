@@ -1031,6 +1031,42 @@ fn an_assignment_whose_value_is_used_reads_its_left_operand() {
     assert_eq!(set, ["u", "v", "w", "z"], "{:?}", p.warnings);
 }
 
+#[test]
+fn discarded_updates_distinguish_set_parameters_from_unused_parameters() {
+    use crate::badc_codegen::diag::Code;
+    let src = "void f(int a, int b, int c, int d) { a = 0; b++; --c; }\n\
+               int loop(int n) { int t = 0; for (int i = 0; i < n; i++) t += i; return n; }\n\
+               int read(int x, int y, int z) { int n = x++; y += y; return n + (++z) + (x += 1); }\n\
+               int main(void) { return 0; }";
+    let diagnostics = |flags: &[&str]| {
+        super::compile_str_bare_with_diags(src, flags)
+            .warnings
+            .into_iter()
+            .filter(|d| {
+                matches!(
+                    d.code,
+                    Code::UNUSED_PARAMETER
+                        | Code::UNUSED_BUT_SET_PARAMETER
+                        | Code::UNUSED_BUT_SET_VARIABLE
+                )
+            })
+            .map(|d| (d.code, d.text.split('`').nth(1).unwrap().to_string()))
+            .collect::<alloc::vec::Vec<_>>()
+    };
+    let set = Code::UNUSED_BUT_SET_PARAMETER;
+    let params = [(set, "a".into()), (set, "b".into()), (set, "c".into())];
+    assert_eq!(diagnostics(&["unused-but-set-parameter"]), params);
+    assert_eq!(
+        diagnostics(&["unused-parameter"]),
+        [(Code::UNUSED_PARAMETER, "d".into())]
+    );
+    assert_eq!(
+        diagnostics(&["unused-but-set-variable"]),
+        [(Code::UNUSED_BUT_SET_VARIABLE, "t".into())]
+    );
+    assert_eq!(diagnostics(&["all", "extra"]).len(), 5);
+}
+
 /// A binding starts with no uses and the outer one keeps its own: `n` is
 /// unused in `second` and ends no lifetime there, the outer `k` stays unread.
 #[test]

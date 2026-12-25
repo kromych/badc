@@ -677,9 +677,8 @@ impl Compiler {
     /// assignment / compound-assign / increment paths call this
     /// after `rewrite_trailing_load_as_psh` (or
     /// `pop_trailing_scalar_load`) so they can mark the lvalue
-    /// as written; paths that re-emit the load (compound assign,
-    /// post-/pre-increment) also force `was_read` back to true
-    /// after the call to reflect the surviving load. Returns
+    /// as written. The assignment's result counts as a use
+    /// only where the surrounding expression consumes it. Returns
     /// `None` when the trailing load wasn't a local (a global, a
     /// dereferenced pointer rvalue, a field load through `->` /
     /// `.`) -- the unused-symbol analysis tracks `Token::Loc`

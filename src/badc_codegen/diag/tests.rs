@@ -481,6 +481,7 @@ fn the_named_codes_match_their_rows() {
     for (code, name) in [
         (Code::UNUSED_VARIABLE, "unused-variable"),
         (Code::UNUSED_PARAMETER, "unused-parameter"),
+        (Code::UNUSED_BUT_SET_PARAMETER, "unused-but-set-parameter"),
         (Code::UNUSED_BUT_SET_VARIABLE, "unused-but-set-variable"),
         (Code::UNUSED_FUNCTION, "unused-function"),
         (Code::UNDEFINED_FUNCTION, "undefined-function"),

@@ -1349,6 +1349,7 @@ impl Compiler {
             Variable,
             Parameter,
             ValueSet,
+            ParameterSet,
         }
         let mut unused: Vec<(u32, Site, String, UnusedKind)> = Vec::new();
         for &bi in bound {
@@ -1372,15 +1373,14 @@ impl Compiler {
             if !is_param && sym.val >= 0 {
                 continue;
             }
-            // `was_referenced` separates "never mentioned" from "mentioned, but every
-            // mention was a write" -- the dead-store case. A parameter is written at
-            // call entry, so it takes the unused-parameter diagnostic instead.
-            let kind = if sym.binding.was_referenced && sym.binding.was_written && !is_param {
-                UnusedKind::ValueSet
-            } else if is_param {
-                UnusedKind::Parameter
-            } else {
-                UnusedKind::Variable
+            // Binding an incoming parameter or initializing a local is not
+            // a reference in the body.
+            let set = sym.binding.was_referenced && sym.binding.was_written;
+            let kind = match (is_param, set) {
+                (true, true) => UnusedKind::ParameterSet,
+                (true, false) => UnusedKind::Parameter,
+                (false, true) => UnusedKind::ValueSet,
+                (false, false) => UnusedKind::Variable,
             };
             let b = &sym.binding;
             unused.push((b.decl_seq, b.decl_site(), sym.name.clone(), kind));
@@ -1399,6 +1399,10 @@ impl Compiler {
                 UnusedKind::ValueSet => (
                     Code::UNUSED_BUT_SET_VARIABLE,
                     alloc::format!("variable `{name}` set but never used"),
+                ),
+                UnusedKind::ParameterSet => (
+                    Code::UNUSED_BUT_SET_PARAMETER,
+                    alloc::format!("parameter `{name}` set but never used"),
                 ),
             };
             self.warn_at(code, at, msg);

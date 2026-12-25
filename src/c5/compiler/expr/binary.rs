@@ -309,8 +309,7 @@ impl Compiler {
             self.ast_assign();
             if let Some(idx) = assigned_local {
                 self.record_local_store(idx, at);
-                let prior = core::mem::replace(&mut self.symbols[idx].binding.was_read, true);
-                self.pending.value_assignment = self.ast_acc.map(|id| (id, idx, prior));
+                self.record_assignment_value(idx);
             }
         } else {
             return Err(self.compile_err(Code::INVALID_OPERANDS, "bad lvalue in assignment"));
@@ -566,7 +565,6 @@ impl Compiler {
         let at = self.site();
         let assigned_local = self.take_last_loaded_local();
         if let Some(idx) = assigned_local {
-            self.symbols[idx].binding.was_read = true;
             self.symbols[idx].binding.was_written = true;
             self.record_local_read(idx);
         }
@@ -591,6 +589,9 @@ impl Compiler {
                 && self.size_of_type(op_ty) == self.size_of_type(lhs_ty);
             self.operator_at = op_at;
             self.ast_emit_compound_assign(bop, lhs, rhs, lhs_ty, op_ty, nsw);
+        }
+        if let Some(idx) = assigned_local {
+            self.record_assignment_value(idx);
         }
         Ok(())
     }

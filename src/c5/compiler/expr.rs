@@ -1495,7 +1495,7 @@ impl Compiler {
             return self.emit_direct_inc_dec(lvalue, ty, is_inc, false);
         }
         self.require_complete_pointee(self.ty, if is_inc { "++" } else { "--" })?;
-        let (lvalue, fn_ptr_step) = self.inc_dec_lvalue("pre-increment")?;
+        let (lvalue, fn_ptr_step, local) = self.inc_dec_lvalue("pre-increment")?;
         let step = if fn_ptr_step {
             1
         } else {
@@ -1513,6 +1513,9 @@ impl Compiler {
             self.ast_acc = Some(self.vla_step_assign(lvalue, slot, is_inc, ty));
         } else if let Some(lvalue) = lvalue {
             self.ast_emit_pre_inc(lvalue, if is_inc { step } else { -step }, ty);
+        }
+        if let Some(idx) = local {
+            self.record_assignment_value(idx);
         }
         Ok(())
     }
@@ -1547,13 +1550,12 @@ impl Compiler {
 
     /// The lvalue of a `++` / `--` that reads and stores through the
     /// trailing load: the load becomes a push of the address, and the
-    /// local it read is recorded as read and written. Returns the lvalue
-    /// node and whether the value is a function pointer, which steps by
-    /// one byte.
+    /// old value feeds the update. The caller records whether the
+    /// expression's result is used once it has built the final node.
     fn inc_dec_lvalue(
         &mut self,
         what: &str,
-    ) -> Result<(Option<super::super::ast::ExprId>, bool), C5Error> {
+    ) -> Result<(Option<super::super::ast::ExprId>, bool, Option<usize>), C5Error> {
         self.reject_function_designator(what)?;
         let lvalue = self.ast_acc;
         let fn_ptr_step = self.value_is_function_pointer();
@@ -1561,15 +1563,23 @@ impl Compiler {
             self.compile_err(Code::INVALID_OPERANDS, format!("bad lvalue in {what}"))
         })?;
         let at = self.site();
-        if let Some(idx) = self.take_last_loaded_local() {
-            self.symbols[idx].binding.was_read = true;
+        let local = self.take_last_loaded_local();
+        if let Some(idx) = local {
             self.symbols[idx].binding.was_written = true;
             self.record_local_read(idx);
             self.record_local_store(idx, at);
         }
         self.mark_emit_other();
         self.ast_psh();
-        Ok((lvalue, fn_ptr_step))
+        Ok((lvalue, fn_ptr_step, local))
+    }
+
+    /// A read-modify-write consumes the preceding store, but only a use of
+    /// the result counts for unused-binding warnings. `discard_value` undoes
+    /// this tentative use. Capture prior reads after evaluating the RHS.
+    fn record_assignment_value(&mut self, idx: usize) {
+        let prior = core::mem::replace(&mut self.symbols[idx].binding.was_read, true);
+        self.pending.value_assignment = self.ast_acc.map(|id| (id, idx, prior));
     }
 
     /// A `++` / `--` on a bitfield member or a 128-bit integer, whose

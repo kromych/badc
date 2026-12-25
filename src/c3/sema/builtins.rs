@@ -169,14 +169,17 @@ impl Analyzer {
                 let hay = self.eval_const_string(args.first()?)?;
                 let from = self.eval_const_string(args.get(1)?)?;
                 let to = self.eval_const_string(args.get(2)?)?;
-                let limit =
-                    args.get(3)
-                        .and_then(|e| self.eval_const_expr(e))
-                        .and_then(|cv| match cv {
-                            ConstVal::Int(n) if n > 0 => Some(n as usize),
-                            ConstVal::Uint(n) if n > 0 => Some(n as usize),
-                            _ => None,
-                        });
+                let limit = match args.get(3) {
+                    None => None,
+                    Some(arg) => match self.eval_const_expr(arg) {
+                        Some(ConstVal::Int(n)) => (n > 0).then_some(n as usize),
+                        Some(ConstVal::Uint(n)) => (n > 0).then_some(n as usize),
+                        _ => {
+                            self.err(arg.span, "Expected a constant limit.");
+                            return None;
+                        }
+                    },
+                };
                 let out = if let Some(n) = limit {
                     hay.replacen(&from, &to, n)
                 } else {
@@ -218,9 +221,11 @@ impl Analyzer {
                 let fmt = self.eval_const_string(args.first()?)?;
                 let mut vals = Vec::new();
                 for a in args.iter().skip(1) {
-                    if let Some(cv) = self.eval_const_expr(a) {
-                        vals.push(cv);
-                    }
+                    let Some(cv) = self.eval_const_expr(a) else {
+                        self.err(a.span, "Expected a constant expression.");
+                        return None;
+                    };
+                    vals.push(cv);
                 }
                 let formatted = ct_sprintf(&fmt, &vals);
                 return Some(ConstVal::String(formatted.into_bytes()));
@@ -441,6 +446,7 @@ impl Analyzer {
         }
 
         // 3. Compile-time `$$` constants & string utilities
+        let before_eval = self.errors.len();
         if let Some(cv) = self.eval_builtin_const(name, args, span) {
             if let ConstVal::String(bytes) = cv {
                 return TypedExpr {
@@ -453,6 +459,16 @@ impl Analyzer {
             return TypedExpr {
                 kind: TypedExprKind::Const(cv),
                 ty,
+                span,
+            };
+        }
+        if matches!(name, "str_replace" | "sprintf") {
+            if self.errors.len() == before_eval {
+                self.err(span, "Expected a constant string.");
+            }
+            return TypedExpr {
+                kind: TypedExprKind::StringLit(Vec::new()),
+                ty: TypeId::STRING,
                 span,
             };
         }
@@ -1392,10 +1408,22 @@ impl Analyzer {
         }
         if name == "int_to_mask" && args.len() == 2 {
             let val = self.check_expr(&args[0], None);
-            let raw_len = self.eval_const_int(&args[1]);
+            let rlen = match self.eval_const_int(&args[1]) {
+                Some(n) if n > 0 => n,
+                Some(_) => {
+                    self.err(args[1].span, "The vector length must be positive.");
+                    1
+                }
+                None => {
+                    self.err(
+                        args[1].span,
+                        "Expected constant integer for the vector length.",
+                    );
+                    1
+                }
+            };
             let unw = self.types.unwrap_distinct(val.ty);
             if let Some((bits, _)) = self.types.int_info(unw)
-                && let Some(rlen) = raw_len
                 && rlen > i128::from(bits)
             {
                 self.err(
@@ -1405,7 +1433,7 @@ impl Analyzer {
                     ),
                 );
             }
-            let len = raw_len.unwrap_or(1).clamp(1, 128) as u64;
+            let len = rlen.min(128) as u64;
             let vty = val.ty;
             let vlid = self.alloc_local(String::from("__i2m"), vty, false);
             let vref = TypedExpr {

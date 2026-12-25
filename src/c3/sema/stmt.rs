@@ -954,12 +954,8 @@ impl Analyzer {
                     && cname == "$expand"
                     && args.len() == 1
                 {
-                    if self.macro_depth >= 32 {
-                        self.err(span, "$expand recursion depth limit exceeded");
-                    } else if let Some(ConstVal::String(bytes)) =
-                        self.eval_const_expr(&args[0].value)
-                        && let Ok(src) = core::str::from_utf8(&bytes)
-                        && let Ok(parsed) = crate::c3::parser::parse_stmts_snippet(src)
+                    if let Some(parsed) =
+                        self.parse_expansion(&args[0].value, crate::c3::parser::parse_stmts_snippet)
                     {
                         self.macro_depth += 1;
                         let checked = self.check_stmt_list(&parsed);

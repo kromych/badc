@@ -1080,6 +1080,7 @@ impl Analyzer {
 
     fn check_builtin_align_arg(&mut self, arg: &Expr, allow_zero: bool) {
         let Some(v) = self.eval_const_int(arg) else {
+            self.err(arg.span, "Expected a constant power-of-two alignment.");
             return;
         };
         if v == 0 {

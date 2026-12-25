@@ -13,6 +13,31 @@ use super::{
 };
 
 impl Analyzer {
+    /// A snippet has its own offsets. Report failures at the source
+    /// argument, where the caller can find the expansion.
+    pub(crate) fn parse_expansion<T>(
+        &mut self,
+        arg: &Expr,
+        parse: fn(&str) -> Result<T, Vec<crate::c3::C3Error>>,
+    ) -> Option<T> {
+        if self.macro_depth >= 32 {
+            self.err(arg.span, "$expand recursion depth limit exceeded");
+            return None;
+        }
+        let Some(src) = self.eval_const_string(arg) else {
+            self.err(arg.span, "Expected a constant string for $expand.");
+            return None;
+        };
+        match parse(&src) {
+            Ok(parsed) => Some(parsed),
+            Err(errs) => {
+                let reason = errs.first().map_or("invalid syntax", |e| &e.message);
+                self.err(arg.span, format!("Invalid $expand source: {reason}"));
+                None
+            }
+        }
+    }
+
     /// The default value of parameter `key.2` of function `key.1` in module
     /// `key.0`, checked where a call omits it. A default value whose check
     /// reaches the same default again has none.
@@ -281,11 +306,8 @@ impl Analyzer {
                 };
             }
             if s == "$expand" && args.len() == 1 {
-                if self.macro_depth >= 32 {
-                    self.err(span, "$expand recursion depth limit exceeded");
-                } else if let Some(ConstVal::String(bytes)) = self.eval_const_expr(&args[0].value)
-                    && let Ok(src) = core::str::from_utf8(&bytes)
-                    && let Ok(parsed) = crate::c3::parser::parse_expr_snippet(src)
+                if let Some(parsed) =
+                    self.parse_expansion(&args[0].value, crate::c3::parser::parse_expr_snippet)
                 {
                     self.macro_depth += 1;
                     let res = self.check_expr(&parsed, expected);

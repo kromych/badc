@@ -1535,6 +1535,56 @@ fn signed_byte_array_and_c_string_elements_are_constant_operands() {
 }
 
 #[test]
+fn failed_builtin_arguments_and_expansions_are_diagnosed() {
+    for (body, message) in [
+        (
+            r#"String s = $$str_replace("aaa", "a", "b", n);"#,
+            "constant limit",
+        ),
+        (r#"String s = $$sprintf("%s", n);"#, "constant expression"),
+        (
+            r#"uint[2] w = $$wstr32("a", n);"#,
+            "boolean compile time constant",
+        ),
+        ("bool[<1>] m = $$int_to_mask(n, n);", "constant integer"),
+        ("bool[<1>] m = $$int_to_mask(n, 0);", "positive"),
+        (
+            "int a = $$unaligned_load(p, n, false);",
+            "constant power-of-two alignment",
+        ),
+        (
+            "$$unaligned_store(p, 1, n, false);",
+            "constant power-of-two alignment",
+        ),
+        ("$expand(n);", "constant string for $expand"),
+        ("int a = $expand(n);", "constant string for $expand"),
+        (r#"$expand("int x = ;");"#, "Invalid $expand source"),
+        (
+            r#"int x = $expand("1 2");"#,
+            "Unexpected token after expression",
+        ),
+    ] {
+        let src = format!("fn void f(int n, int* p) {{ {body} }}");
+        let errs = analyze(&src).expect_err(body);
+        assert!(
+            errs.iter().any(|e| e.message.contains(message)),
+            "{body}: {errs:?}"
+        );
+    }
+    analyze(
+        r#"fn void f(int n, int* p) {
+        String a = $$str_replace("aaa", "a", "b", 1);
+        String b = $$sprintf("%s", "ok");
+        bool[<2>] m = $$int_to_mask(n, 2);
+        int v = $$unaligned_load(p, 1, false);
+        int k = $expand("1+2");
+        $expand("int j = 4;");
+    }"#,
+    )
+    .expect("valid compile-time arguments and expansions");
+}
+
+#[test]
 fn inferred_lengths_designators_and_lane_indices_require_constants() {
     for body in [
         "int[3] a = { [i] = 5 };",

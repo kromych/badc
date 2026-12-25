@@ -146,6 +146,9 @@ pub(crate) fn parse_expr_snippet(source: &str) -> Result<super::ast::Expr, Vec<C
     let tokens = lex(source)?;
     let mut parser = Parser::new_with_src(tokens, source);
     let expr = parser.parse_expr();
+    if !parser.at_eof() && parser.errors.is_empty() {
+        parser.err(parser.peek().span, "Unexpected token after expression.");
+    }
     if parser.errors.is_empty() {
         Ok(expr)
     } else {

@@ -592,6 +592,7 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
         ),
         ("fmov v0.4s, #1.0\n\tmov %0, %1", "this `fmov` form"),
     ] {
+        let template = template.escape_default();
         let src = format!(
             "int main(void) {{ unsigned long x = 1, y; \
              __asm__(\"{template}\" : \"=r\"(y) : \"r\"(&x)); return (int)y; }}"

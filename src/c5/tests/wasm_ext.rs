@@ -882,8 +882,7 @@ fn objects_use_only_the_tool_conventions_relocation_types() {
         int main(void) {
             int (*volatile f)(int) = twice;
             tls_count += local_tab[2];
-            printf("%s %d
-", greeting, f(tls_count) + *data_ptrs[0]);
+            printf("%s %d\n", greeting, f(tls_count) + *data_ptrs[0]);
             return fp_tab[0](ext_counter);
         }
     "#;

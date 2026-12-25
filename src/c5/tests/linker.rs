@@ -11333,6 +11333,7 @@ fn percent_is_an_ordinary_character_outside_an_extended_template() {
         for set in ["", ".set x, 1\n"] {
             let file = format!("{set}.section .str,\"a\"\n.ascii \"a%%b\"\n");
             assert_eq!(emitted_section(&file, target, true, ".str"), b"a%%b");
+            let set = set.escape_default();
             let c = format!(
                 "void f(void) {{ __asm__(\"{set}.pushsection .str,\\\"a\\\"\\n\
                  .ascii \\\"a%%b\\\"\\n.popsection\"); }}\n"

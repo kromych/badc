@@ -603,6 +603,50 @@ fn disjoint_hare_locals_share_frame_cells() {
     }
 }
 
+#[cfg(feature = "full")]
+#[test]
+fn by_reference_argument_copies_share_storage_after_the_call() {
+    use crate::badc_codegen::{ir::Inst, ssa};
+    let src = r#"
+type wide = struct { x: int, y: int, z: i64, w: i64 };
+fn change(p: *wide) int = { p.x += 1; return 5; };
+fn read(a: wide, b: int) int = a.x + b;
+export fn test_main() int = {
+    let w = wide { x = 1, y = 0, z = 0, w = 0 };
+    let a = read(w, change(&w));
+    let b = read(w, 1);
+    let c = read(w, change(&w));
+    return a + b + c + read(w, 1);
+};
+"#;
+    run_vm_and_jit(src, 6 + 3 + 7 + 4);
+    for target in [
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let mut prog = compile_source(src, target).expect("compile");
+        enter_test_main(&mut prog);
+        let mut funcs = ssa::bodies::prebuilt(&prog).to_vec();
+        let f = funcs.iter().find(|f| f.ent_pc == prog.entry_pc).unwrap();
+        let copies: Vec<_> = f
+            .insts
+            .iter()
+            .filter_map(|inst| match inst {
+                Inst::LifetimeEnd(slot) => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies.len(), 4, "{target:?}");
+        // The optimized pass uses end markers to bound escaped pointers.
+        // At -O0 the coalescer keeps those objects pinned.
+        let moves = ssa::slot_coalesce::run(&mut funcs, true, Default::default());
+        for slot in copies {
+            assert_eq!(moves[&prog.entry_pc].get(slot), Some(None), "{target:?}");
+        }
+    }
+}
+
 /// A `void` function whose body only returns has no instructions; it lowers
 /// under either alignment mode on every target.
 #[cfg(feature = "full")]

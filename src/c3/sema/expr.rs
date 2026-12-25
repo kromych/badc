@@ -1669,24 +1669,44 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
-        let (exp_ret, exp_params) = expected
-            .and_then(|t| {
-                let unw = self.types.unwrap_distinct(self.types.unwrap_optional(t));
-                match &self.types.get(unw).kind {
-                    TypeKind::FnPtr { ret, params, .. } => Some((*ret, params.clone())),
-                    _ => None,
-                }
-            })
-            .unwrap_or((TypeId::VOID, Vec::new()));
-
+        let signature = expected.and_then(|t| {
+            let unw = self.types.unwrap_distinct(self.types.unwrap_optional(t));
+            match &self.types.get(unw).kind {
+                TypeKind::FnPtr { ret, params, .. } => Some((*ret, params.clone())),
+                _ => None,
+            }
+        });
+        let refused = || TypedExpr {
+            kind: TypedExprKind::Const(ConstVal::Null),
+            ty: expected.unwrap_or(TypeId::VOID_PTR),
+            span,
+        };
+        if let Some((_, target_params)) = &signature
+            && target_params.len() != params.len()
+        {
+            self.err(span, "The lambda doesn't match the required type.");
+            return refused();
+        }
+        let cannot_infer =
+            "Inferred lambda expressions cannot be used unless the type can be determined.";
+        let Some(ret_ty) = ret
+            .map(|t| self.resolve_type(t))
+            .or_else(|| signature.as_ref().map(|(ret, _)| *ret))
+        else {
+            self.err(span, cannot_infer);
+            return refused();
+        };
         let mut fn_params = Vec::new();
         let mut param_tys = Vec::new();
         for (i, p) in params.iter().enumerate() {
-            let pty =
+            let Some(pty) =
                 p.ty.as_ref()
                     .map(|t| self.resolve_type(t))
-                    .or_else(|| exp_params.get(i).copied())
-                    .unwrap_or(TypeId::INT);
+                    .or_else(|| signature.as_ref().map(|(_, params)| params[i]))
+            else {
+                self.err(span, cannot_infer);
+                return refused();
+            };
             param_tys.push(pty);
             fn_params.push(super::FnParamSig {
                 name: p.name.clone(),
@@ -1697,7 +1717,6 @@ impl Analyzer {
                 inout_mode: crate::c3::ast::ParamInOutMode::Any,
             });
         }
-        let ret_ty = ret.map(|t| self.resolve_type(t)).unwrap_or(exp_ret);
         let fty = self.types.make_fn_ptr(ret_ty, param_tys.clone(), false);
 
         let out_fn_ty = expected

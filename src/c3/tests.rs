@@ -7783,3 +7783,26 @@ fn a_fault_made_an_optional_and_force_unwrapped_takes_the_expected_type() {
     "#;
     assert_eq!(run_all(src), 1);
 }
+
+#[test]
+fn inferred_lambdas_need_a_function_pointer_context() {
+    for sig in ["fn (x)", "fn int (x)", "fn (int x)"] {
+        let src = format!("fn void f() {{ var op = {sig} => x + 1; }}");
+        let errs = analyze(&src).expect_err(&src);
+        assert_eq!(
+            errs[0].message,
+            "Inferred lambda expressions cannot be used unless the type can be determined."
+        );
+        assert_eq!(errs.len(), 1, "{errs:?}");
+    }
+    let head = "alias Op = fn long(long);";
+    analyze(&format!("{head} fn void f() {{ Op op = fn (x) => x; }}")).expect("target signature");
+    analyze("fn void f() { var op = fn int(int x) => x + 1; }").expect("explicit signature");
+    let src = format!("{head} fn void f() {{ Op op = fn(x, y) => x + y; }}");
+    let errors = analyze(&src).expect_err("parameter count");
+    assert!(
+        errors[0]
+            .message
+            .contains("doesn't match the required type")
+    );
+}

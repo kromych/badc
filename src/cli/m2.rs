@@ -8,8 +8,7 @@ use badc::m2::{
     resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
 };
 use badc::{
-    BinaryFormat, Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options,
-    parse_native_elf,
+    Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options, parse_native_elf,
 };
 
 use super::args::Cli;
@@ -17,7 +16,7 @@ use super::diag::{
     color_diagnostics, colorize_diagnostic, eprint_diagnostic, eprint_diagnostics, eprint_error,
     rendered,
 };
-use super::inputs::{Inputs, LinkInput, StdinSource};
+use super::inputs::{Inputs, StdinSource};
 use super::options::Mode;
 use super::output::write_output;
 
@@ -539,7 +538,12 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
 /// load the units and the modules their imports reach, analyze them, and
 /// lower the program; C and assembly sources, objects, archives and
 /// libraries join it as each mode joins them.
-pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
+pub(crate) fn run_modula2(
+    cli: Cli,
+    mut inputs: Inputs,
+    stdin: &StdinSource,
+    mut objects: super::programs::Objects,
+) {
     let part = Partition::new(&cli, &inputs);
     refuse_unsupported(&cli, &inputs, &part);
     let parse_opts = ParseOptions {
@@ -554,6 +558,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         && !cli.syntax_only
         && !cli.compile_only
         && !part.has_mixed()
+        && objects.first.is_none()
         && !cli.link.no_entry
         && !matches!(cli.mode, Mode::SharedLibrary | Mode::BuildArchive)
     {
@@ -568,11 +573,9 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         .unwrap_or_else(|| String::from("<modula2>"));
     let typed = analyze_loaded(&cli, &loaded, &primary_path);
     if cli.syntax_only {
-        if part.has_c_sources() {
-            inputs.sources = part.other;
-            super::objects::check_syntax(&cli, &inputs, stdin);
-        }
-        return;
+        inputs.remap_sources(&part.old_to_new);
+        inputs.sources = part.other;
+        return objects.finish(cli, inputs, stdin);
     }
     let names: Vec<(u32, String)> = (loaded.main.iter())
         .chain(&loaded.impls)
@@ -603,7 +606,10 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         return super::hand_off(exec);
     }
     if cli.compile_only {
-        return write_relocatable(&cli, inputs, stdin, program, part, &primary_path);
+        write_relocatable(&cli, program, &primary_path);
+        inputs.remap_sources(&part.old_to_new);
+        inputs.sources = part.other;
+        return objects.finish(cli, inputs, stdin);
     }
     if cli.mode == Mode::BuildArchive {
         return write_archive(&cli, inputs, stdin, program, part, &primary_path);
@@ -616,24 +622,9 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
             main_path,
             &primary_path,
         );
-        let stem = Some(default_stem.as_str());
-        if cli.target.is_wasm() {
-            let bytes = emit_m2_wasm_bytes(&cli, &program);
-            super::native_link::link_wasm_bytes_with_prebuilt(
-                &cli,
-                inputs,
-                stdin,
-                &bytes,
-                &primary_path,
-                stem,
-            );
-            return;
-        }
-        let placed = cli.exec_form().placed() && cli.target.binary_format() == BinaryFormat::Elf;
-        let shared = cli.mode == Mode::SharedLibrary;
-        let m2_obj = emit_m2_object(&cli, &program, &primary_path, shared, !placed);
-        super::native_link::link_image_with_prebuilt(&cli, inputs, stdin, vec![m2_obj], stem);
-        return;
+        objects.first.get_or_insert(default_stem);
+        objects.emit(&cli, program, &primary_path);
+        return objects.finish(cli, inputs, stdin);
     }
     unreachable!(
         "every supported Modula-2 mode was handled above: {}",
@@ -843,16 +834,7 @@ fn run_jit(
     super::jit_exec(primary, args, jit_opts, sources, &mut report)
 }
 
-/// `-c` / `-S`: the program's relocatable object or listing, then each C
-/// or assembly source's.
-fn write_relocatable(
-    cli: &Cli,
-    mut inputs: Inputs,
-    stdin: &StdinSource,
-    program: badc::Program,
-    part: Partition,
-    primary_path: &str,
-) {
+fn write_relocatable(cli: &Cli, program: badc::Program, primary_path: &str) {
     let pic_link = super::objects::pic_link_default(cli);
     let mut reloc_opts =
         cli.codegen
@@ -885,10 +867,6 @@ fn write_relocatable(
             write_output(&out, &bytes, cli.target, cli.quiet, false);
         }
     }
-    if part.has_c_sources() {
-        inputs.sources = part.other;
-        super::objects::compile_objects(cli, &inputs, stdin);
-    }
 }
 
 /// `--ar`: the program's object as a member beside the other inputs'.
@@ -918,23 +896,6 @@ fn write_archive(
     inputs.sources = part.other;
     let member = vec![(format!("{base}.o"), bytes)];
     super::objects::build_archive_with_prebuilt(cli, &inputs, stdin, member);
-}
-
-fn emit_m2_wasm_bytes(cli: &Cli, program: &badc::Program) -> Vec<u8> {
-    let mut reloc_opts =
-        cli.codegen
-            .relocatable_options(cli.front.optimize, false, &cli.front.diag);
-    reloc_opts.dump_ssa = cli.codegen.dump_ssa;
-    if cli.codegen.verify_ssa {
-        reloc_opts = reloc_opts.with_verify_ssa();
-    }
-    match emit_native_with_options(program, cli.target, reloc_opts) {
-        Ok(b) => b,
-        Err(e) => {
-            eprint_error("badc: ", &e);
-            std::process::exit(1);
-        }
-    }
 }
 
 fn emit_m2_object(
@@ -981,23 +942,12 @@ fn remap_inputs_for_link(
     main_path: Option<&str>,
     primary_path: &str,
 ) -> String {
-    let mut remapped = Vec::with_capacity(inputs.ordered.len());
-    for item in core::mem::take(&mut inputs.ordered) {
-        match item {
-            LinkInput::Source(old_idx) => {
-                if let Some(new_idx) = old_to_new.get(old_idx).copied().flatten() {
-                    remapped.push(LinkInput::Source(new_idx));
-                }
-            }
-            other => remapped.push(other),
-        }
-    }
+    inputs.remap_sources(old_to_new);
     let default_stem = main_path
         .map(String::from)
         .or_else(|| non_m2_sources.first().cloned())
         .unwrap_or_else(|| primary_path.to_string());
     inputs.sources = non_m2_sources;
-    inputs.ordered = remapped;
     default_stem
 }
 

@@ -538,6 +538,41 @@ fn linker_input_kind(path: &str, target: Target) -> Result<InputKind, String> {
 }
 
 impl Inputs {
+    #[cfg(any(feature = "c3", feature = "zig", feature = "fortran"))]
+    pub(super) fn take_sources(&mut self, take: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut selected = Vec::new();
+        let mut remap = Vec::with_capacity(self.sources.len());
+        for src in std::mem::take(&mut self.sources) {
+            if take(&src) {
+                remap.push(None);
+                selected.push(src);
+            } else {
+                remap.push(Some(self.sources.len()));
+                self.sources.push(src);
+            }
+        }
+        self.remap_sources(&remap);
+        selected
+    }
+
+    #[cfg(any(
+        feature = "modula2",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
+    pub(super) fn remap_sources(&mut self, remap: &[Option<usize>]) {
+        self.ordered.retain_mut(|item| {
+            if let LinkInput::Source(index) = item {
+                let Some(new) = remap[*index] else {
+                    return false;
+                };
+                *index = new;
+            }
+            true
+        });
+    }
+
     /// Classify every positional input by extension, unless a `-x` names
     /// its language: `.c`, and a name
     /// with no extension, is a C source; `.s` / `.S` / `.sx` an

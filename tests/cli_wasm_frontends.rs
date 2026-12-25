@@ -2284,3 +2284,61 @@ fn fortran_wasm_bind_c_structures_cross_by_value_both_ways() {
         }
     }
 }
+
+#[test]
+fn mixed_program_groups_compile_and_link() {
+    let dir = tempdir("mixed-groups");
+    let sources = [
+        ("M.mod", "MODULE M; BEGIN END M."),
+        (
+            "funcs.c3",
+            r#"module funcs; fn int c3_fn() @export("c3_fn") { return 2; }"#,
+        ),
+        ("za.zig", "export fn zig_fn() i32 { return 3; }"),
+        ("fa.f90", "subroutine fsub()\nend subroutine fsub\n"),
+    ];
+    for (name, text) in sources {
+        write_src(&dir, name, text);
+    }
+    must_badc(
+        &dir,
+        &["-fsyntax-only", "za.zig", "fa.f90", "M.mod", "funcs.c3"],
+    );
+    must_badc(&dir, &["-c", "M.mod", "funcs.c3", "za.zig", "fa.f90"]);
+    for (name, _) in sources {
+        assert!(dir.join(name).with_extension("o").is_file(), "{name}");
+    }
+    write_src(
+        &dir,
+        "caller.c",
+        "int c3_fn(void), zig_fn(void); void fsub_(void);\n\
+         int main(void) { fsub_(); return c3_fn() + zig_fn() - 5; }\n",
+    );
+    let exe = if cfg!(windows) { "mixed.exe" } else { "mixed" };
+    must_badc(
+        &dir,
+        &["caller.c", "fa.f90", "za.zig", "funcs.c3", "-o", exe],
+    );
+    assert!(Command::new(dir.join(exe)).status().unwrap().success());
+
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "--freestanding",
+            "--no-entry",
+            "funcs.c3",
+            "za.zig",
+            "-o",
+            "mixed.wasm",
+        ],
+    );
+    if common::requires("node", common::node_runs()) {
+        let out = run_node_js(
+            &dir.join("mixed.wasm"),
+            "console.log(inst.exports.c3_fn() + inst.exports.zig_fn());",
+        );
+        assert_eq!(out.exit, 0, "{}", out.stderr);
+        assert_eq!(out.stdout.trim(), "5");
+    }
+}

@@ -2212,48 +2212,11 @@ pub(crate) fn refuse_in_process_wasm_target(cli: &Cli) {
     }
 }
 
-/// Parse one relocatable WebAssembly `.o` buffer and link it ahead of the
-/// remaining command-line inputs, used by non-C frontends (`m2`, `c3`, `zig`, `fortran`).
-#[cfg(any(
-    feature = "modula2",
-    feature = "c3",
-    feature = "zig",
-    feature = "fortran"
-))]
-pub(crate) fn link_wasm_bytes_with_prebuilt(
-    cli: &Cli,
-    inputs: Inputs,
-    stdin: &StdinSource,
-    bytes: &[u8],
-    source_name: &str,
-    default_first_source: Option<&str>,
-) {
-    let obj = match badc::parse_wasm_object(bytes, source_name) {
-        Ok(o) => o,
-        Err(e) => {
-            eprint_diagnostic(format!("badc: {source_name}: {e}"));
-            std::process::exit(1);
-        }
-    };
-    let Inputs {
-        sources, ordered, ..
-    } = inputs;
-    super::driver::refuse_link_options(cli, false);
-    link_wasm_image(
-        cli,
-        sources,
-        ordered,
-        vec![obj],
-        default_first_source,
-        stdin,
-    );
-}
-
 /// WebAssembly static link path (`--target=wasm32*` / `--target=wasm64*`):
 /// compiles `.c` sources to relocatable `linking` v2 `.o` objects in memory,
 /// reads `.o` and `.a` inputs in command-line order, runs `badc::link_wasm_items`,
 /// and writes the resulting `.wasm` module without setting the executable bit.
-fn link_wasm_image(
+pub(super) fn link_wasm_image(
     cli: &Cli,
     sources: Vec<String>,
     ordered: Vec<LinkInput>,

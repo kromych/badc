@@ -13,7 +13,7 @@ use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
 use super::args::Cli;
 use super::diag::{eprint_diagnostic, eprint_diagnostics, rendered};
-use super::inputs::{Inputs, LinkInput, StdinSource};
+use super::inputs::{Inputs, StdinSource};
 use super::objects::pic_link_default;
 use super::options::{Mode, SourceKind};
 use super::output::write_output;
@@ -31,33 +31,13 @@ struct LoadedUnit {
 }
 
 /// Dispatch a CLI invocation containing one or more Fortran sources.
-pub(crate) fn run_fortran(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
-    let mut f_sources: Vec<String> = Vec::new();
-    let mut remaining_sources: Vec<String> = Vec::new();
-    let mut remap: Vec<Option<usize>> = Vec::with_capacity(inputs.sources.len());
-    for src in core::mem::take(&mut inputs.sources) {
-        if cli.front.source_kind(&src).is_fortran() {
-            remap.push(None);
-            f_sources.push(src);
-        } else {
-            let new_idx = remaining_sources.len();
-            remap.push(Some(new_idx));
-            remaining_sources.push(src);
-        }
-    }
-    inputs.sources = remaining_sources;
-    let mut new_ordered = Vec::with_capacity(inputs.ordered.len());
-    for item in core::mem::take(&mut inputs.ordered) {
-        match item {
-            LinkInput::Source(old) => {
-                if let Some(new_idx) = remap.get(old).copied().flatten() {
-                    new_ordered.push(LinkInput::Source(new_idx));
-                }
-            }
-            other => new_ordered.push(other),
-        }
-    }
-    inputs.ordered = new_ordered;
+pub(crate) fn run_fortran(
+    cli: Cli,
+    mut inputs: Inputs,
+    stdin: &StdinSource,
+    mut objects: super::programs::Objects,
+) {
+    let f_sources = inputs.take_sources(|src| cli.front.source_kind(src).is_fortran());
 
     if f_sources.is_empty() {
         eprint_diagnostic("badc: error: no Fortran source files specified");
@@ -105,10 +85,7 @@ pub(crate) fn run_fortran(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 
     if cli.syntax_only {
         let _ = compile_fortran_sources(&cli, &f_sources, stdin, false, false);
-        if !inputs.sources.is_empty() {
-            super::objects::check_syntax(&cli, &inputs, stdin);
-        }
-        return;
+        return objects.finish(cli, inputs, stdin);
     }
 
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
@@ -118,7 +95,7 @@ pub(crate) fn run_fortran(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 
     if cli.compile_only {
         compile_fortran_objects(&cli, &f_sources, &inputs, stdin);
-        return;
+        return objects.finish(cli, inputs, stdin);
     }
 
     if cli.mode == Mode::BuildArchive {
@@ -127,8 +104,15 @@ pub(crate) fn run_fortran(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
 
     if cli.mode == Mode::NativeExecutable || cli.mode == Mode::SharedLibrary {
-        link_fortran_image(&cli, &f_sources, inputs, stdin);
-        return;
+        let program = compile_fortran_sources(
+            &cli,
+            &f_sources,
+            stdin,
+            false,
+            cli.front.fortran_mod_dir.is_some(),
+        );
+        objects.emit(&cli, program, &f_sources[0]);
+        return objects.finish(cli, inputs, stdin);
     }
 
     eprint_diagnostic(format!(
@@ -747,9 +731,6 @@ fn compile_fortran_objects(cli: &Cli, f_sources: &[String], inputs: &Inputs, std
             .unwrap_or_else(|| Path::new(src).with_extension(extension));
         write_output(&out, &bytes, cli.target, cli.quiet, false);
     });
-    if !inputs.sources.is_empty() {
-        super::objects::compile_objects(cli, inputs, stdin);
-    }
 }
 
 fn build_fortran_archive(cli: &Cli, f_sources: &[String], inputs: &Inputs, stdin: &StdinSource) {
@@ -780,52 +761,4 @@ fn build_fortran_archive(cli: &Cli, f_sources: &[String], inputs: &Inputs, stdin
         prebuilt.push((format!("{base}.o"), bytes));
     });
     super::objects::build_archive_with_prebuilt(cli, inputs, stdin, prebuilt);
-}
-
-fn link_fortran_image(cli: &Cli, f_sources: &[String], inputs: Inputs, stdin: &StdinSource) {
-    let program = compile_fortran_sources(
-        cli,
-        f_sources,
-        stdin,
-        false,
-        cli.front.fortran_mod_dir.is_some(),
-    );
-    let first = &f_sources[0];
-    if cli.target.is_wasm() {
-        let reloc_opts =
-            cli.codegen
-                .relocatable_options(cli.front.optimize, false, &cli.front.diag);
-        let (bytes, dump) = emit_fortran_reloc_bytes(cli, program, reloc_opts);
-        eprint!("{dump}");
-        super::native_link::link_wasm_bytes_with_prebuilt(
-            cli,
-            inputs,
-            stdin,
-            &bytes,
-            first,
-            Some(first),
-        );
-        return;
-    }
-    let placed = cli.mode == Mode::NativeExecutable
-        && cli.exec_form().placed()
-        && cli.target.binary_format() == badc::BinaryFormat::Elf;
-    let mut reloc_opts =
-        cli.codegen
-            .relocatable_options(cli.front.optimize, !placed, &cli.front.diag);
-    if cli.mode == Mode::SharedLibrary {
-        reloc_opts.pic = true;
-        reloc_opts.pie = false;
-    }
-    let (bytes, dump) = emit_fortran_reloc_bytes(cli, program, reloc_opts);
-    eprint!("{dump}");
-    let mut obj = match badc::parse_native_elf(&bytes) {
-        Ok(o) => o,
-        Err(e) => {
-            eprint_diagnostic(format!("badc: {first}: {e}"));
-            std::process::exit(1);
-        }
-    };
-    obj.source = first.clone();
-    super::native_link::link_image_with_prebuilt(cli, inputs, stdin, vec![obj], Some(first));
 }

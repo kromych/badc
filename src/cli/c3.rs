@@ -30,33 +30,13 @@ struct LoadedUnit {
 }
 
 /// Dispatch a CLI invocation containing one or more C3 sources or a `--c3-project`.
-pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
-    let mut c3_sources: Vec<String> = Vec::new();
-    let mut remaining_sources: Vec<String> = Vec::new();
-    let mut remap: Vec<Option<usize>> = Vec::with_capacity(inputs.sources.len());
-    for src in core::mem::take(&mut inputs.sources) {
-        if cli.front.source_kind(&src).is_c3() {
-            remap.push(None);
-            c3_sources.push(src);
-        } else {
-            let new_idx = remaining_sources.len();
-            remap.push(Some(new_idx));
-            remaining_sources.push(src);
-        }
-    }
-    inputs.sources = remaining_sources;
-    let mut new_ordered = Vec::with_capacity(inputs.ordered.len());
-    for item in core::mem::take(&mut inputs.ordered) {
-        match item {
-            LinkInput::Source(old) => {
-                if let Some(new_idx) = remap.get(old).copied().flatten() {
-                    new_ordered.push(LinkInput::Source(new_idx));
-                }
-            }
-            other => new_ordered.push(other),
-        }
-    }
-    inputs.ordered = new_ordered;
+pub(crate) fn run_c3(
+    mut cli: Cli,
+    mut inputs: Inputs,
+    stdin: &StdinSource,
+    mut objects: super::programs::Objects,
+) {
+    let mut c3_sources = inputs.take_sources(|src| cli.front.source_kind(src).is_c3());
 
     let mut bundle = C3ManifestBundle::default();
     if let Some(proj) = cli.front.c3_project.clone()
@@ -95,7 +75,7 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 
     if cli.syntax_only {
         let _ = compile_c3_sources(&cli, &c3_sources, &bundle.search_dirs, stdin, false);
-        return;
+        return objects.finish(cli, inputs, stdin);
     }
 
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
@@ -105,7 +85,7 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 
     if cli.compile_only {
         compile_c3_objects(&cli, &c3_sources, &bundle.search_dirs, &inputs, stdin);
-        return;
+        return objects.finish(cli, inputs, stdin);
     }
 
     if cli.mode == Mode::BuildArchive {
@@ -114,8 +94,9 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
 
     if cli.mode == Mode::NativeExecutable || cli.mode == Mode::SharedLibrary {
-        link_c3_image(&cli, &c3_sources, &bundle.search_dirs, inputs, stdin);
-        return;
+        let program = compile_c3_sources(&cli, &c3_sources, &bundle.search_dirs, stdin, false);
+        objects.emit(&cli, program, &c3_sources[0]);
+        return objects.finish(cli, inputs, stdin);
     }
 
     eprint_diagnostic(format!(
@@ -997,9 +978,6 @@ fn compile_c3_objects(
             .unwrap_or_else(|| Path::new(src).with_extension(extension));
         write_output(&out, &bytes, cli.target, cli.quiet, false);
     }
-    if !inputs.sources.is_empty() {
-        super::objects::compile_objects(cli, inputs, stdin);
-    }
 }
 
 fn build_c3_archive(
@@ -1073,49 +1051,4 @@ fn build_c3_archive(
     }
     let blob = badc::write_archive(&members, &sym_index);
     write_output(&out_path, &blob, cli.target, cli.quiet, false);
-}
-
-fn link_c3_image(
-    cli: &Cli,
-    c3_sources: &[String],
-    extra_search_dirs: &[PathBuf],
-    inputs: Inputs,
-    stdin: &StdinSource,
-) {
-    let program = compile_c3_sources(cli, c3_sources, extra_search_dirs, stdin, false);
-    if cli.target.is_wasm() {
-        let reloc_opts = c3_reloc_options(cli, false);
-        let (bytes, dump) = emit_c3_reloc_bytes(cli, program, reloc_opts);
-        eprint!("{dump}");
-        let first = &c3_sources[0];
-        super::native_link::link_wasm_bytes_with_prebuilt(
-            cli,
-            inputs,
-            stdin,
-            &bytes,
-            first,
-            Some(first),
-        );
-        return;
-    }
-    let placed = cli.mode == Mode::NativeExecutable
-        && cli.exec_form().placed()
-        && cli.target.binary_format() == badc::BinaryFormat::Elf;
-    let mut reloc_opts = c3_reloc_options(cli, !placed);
-    if cli.mode == Mode::SharedLibrary {
-        reloc_opts.pic = true;
-        reloc_opts.pie = false;
-    }
-    let (bytes, dump) = emit_c3_reloc_bytes(cli, program, reloc_opts);
-    eprint!("{dump}");
-    let first = &c3_sources[0];
-    let mut obj = match badc::parse_native_elf(&bytes) {
-        Ok(o) => o,
-        Err(e) => {
-            eprint_diagnostic(format!("badc: {first}: {e}"));
-            std::process::exit(1);
-        }
-    };
-    obj.source = first.clone();
-    super::native_link::link_image_with_prebuilt(cli, inputs, stdin, vec![obj], Some(first));
 }

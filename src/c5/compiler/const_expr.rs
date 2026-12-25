@@ -2569,9 +2569,15 @@ impl Compiler {
                 format!("use of undeclared identifier `{name}`{hint}"),
             ));
         }
+        let expected = if self.const_object_fold > 0 && is_floating_scalar(self.symbols[idx].type_)
+        {
+            "constant expression"
+        } else {
+            "constant integer"
+        };
         Err(self.compile_err(
             Code::CONSTANT_EXPRESSION,
-            format!("constant integer expected (got identifier `{name}`)"),
+            format!("{expected} expected (got identifier `{name}`)"),
         ))
     }
 }

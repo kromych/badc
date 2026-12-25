@@ -805,11 +805,11 @@ impl Compiler {
     /// Fold a read of a scalar sub-object of a `const` object with static
     /// storage duration, reached by a `[i]` / `.field` chain from its name
     /// (`tab[i].addr` over `static const struct { ... } tab[]`), or of a
-    /// `const` pointer object, under C99 6.6p10: the
+    /// `const` pointer or floating object, under C99 6.6p10: the
     /// initializer has already written the value into the object's `.data`
     /// bytes. The cursor is on the name. `None`, with the cursor restored,
-    /// for any other shape: no chain to a non-pointer, a chain ending at an
-    /// array, aggregate or `long double`, an index outside the object, or
+    /// for any other shape: a chain ending at an array or aggregate,
+    /// an index outside the object, or
     /// bytes a relocation patches other than a whole address.
     /// Walk a `[i]` / `.field` member chain rooted at `(off, ty, dims)` in
     /// `self.object_image(tls)` and read the resulting scalar value. Returns
@@ -821,7 +821,7 @@ impl Compiler {
         mut dims: alloc::vec::Vec<i64>,
         mut function: bool,
         tls: bool,
-        require_step_for_non_ptr: bool,
+        require_step: bool,
     ) -> Result<Option<ConstVal>, C5Error> {
         let dims_of = |dims: &[i64], size: i64| match (dims.is_empty(), size) {
             (false, _) => dims.to_vec(),
@@ -876,11 +876,13 @@ impl Compiler {
             steps += 1;
         }
         let size = self.size_of_type(ty);
-        let scalar = is_pointer_ty(ty) || (!is_struct_ty(ty) && !is_long_double_ty(ty));
-        let read = if (require_step_for_non_ptr && steps == 0 && !is_pointer_ty(ty))
+        let scalar = is_pointer_ty(ty) || !is_struct_ty(ty);
+        let max_size = if is_long_double_ty(ty) { 16 } else { 8 };
+        let read = if (require_step && steps == 0)
             || !dims.is_empty()
             || !scalar
-            || !(1..=8).contains(&size)
+            || !(1..=max_size).contains(&size)
+            || crate::badc_codegen::types::is_volatile_ty(ty)
             || off < 0
             || off as usize + size > self.object_image(tls).len()
         {
@@ -937,7 +939,9 @@ impl Compiler {
         };
         let cp = self.mark_parse();
         self.next()?;
-        let Some(v) = self.walk_const_member_chain(off, ty, dims, function, tls, true)? else {
+        let require_step = !is_pointer_ty(ty) && !is_floating_scalar(ty);
+        let Some(v) = self.walk_const_member_chain(off, ty, dims, function, tls, require_step)?
+        else {
             self.rewind_parse(cp);
             return Ok(None);
         };
@@ -972,16 +976,20 @@ impl Compiler {
             return Some(ConstVal::Addr(a));
         }
         let image = self.object_image(tls);
+        if is_floating_scalar(ty) {
+            let ld = self.ld_format();
+            let raw = (0..size).fold(0u128, |v, k| v | u128::from(image[at + k]) << (8 * k));
+            return Some(ConstVal::float(
+                F128::from_image(raw, float_format(ty, ld)),
+                ty,
+                ld,
+            ));
+        }
         let bits = read_image_int(image, at, size, ty);
-        let ld = self.ld_format();
-        Some(match is_floating_scalar(ty) {
-            true => {
-                let raw =
-                    (0..size.min(16)).fold(0u128, |v, k| v | u128::from(image[at + k]) << (8 * k));
-                ConstVal::float(F128::from_image(raw, float_format(ty, ld)), ty, ld)
-            }
-            _ if is_pointer_ty(ty) => self.const_pointer_of(bits, ty, function),
-            false => self.const_int_of(bits, ty),
+        Some(if is_pointer_ty(ty) {
+            self.const_pointer_of(bits, ty, function)
+        } else {
+            self.const_int_of(bits, ty)
         })
     }
 

@@ -3665,6 +3665,35 @@ fn compile_for_target(
 }
 
 #[test]
+fn static_float_initializers_read_const_objects_at_target_precision() {
+    use crate::Target;
+    let src = r#"
+        static const float one = 1.0f;
+        static const double a = one / 2.0, c = a;
+        static const long double b = 0x1p-70L, d = b + a;
+        static const struct { long double x; } table[] = {{ 0x1p-70L }};
+        static const long double from_member = table[0].x;
+        _Static_assert(c == 0.5, "double");
+        _Static_assert(d == 0x1p-70L + 0.5, "sum");
+        _Static_assert(from_member == 0x1p-70L, "member");
+        int main(void) { return 0; }
+    "#;
+    for target in Target::ALL {
+        compile_for_target(src, target).unwrap_or_else(|e| panic!("{target:?}: {e}"));
+    }
+    for decl in [
+        "static double",
+        "extern const double",
+        "static const volatile double",
+    ] {
+        let src =
+            format!("{decl} value; static double copy = value; int main(void) {{ return 0; }}");
+        let err = compile_for_target(&src, Target::LinuxX64).unwrap_err();
+        assert!(err.contains("constant expression expected"), "{err}");
+    }
+}
+
+#[test]
 fn typedef_aligned_type_attribute_layout_linux_x64() {
     // A GNU `aligned(N)` type attribute on a typedef sets the aliased
     // type's alignment. Pinned to LinuxX64 (LP64) so the exact ABI sizes

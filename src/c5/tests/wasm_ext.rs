@@ -71,6 +71,60 @@ fn wasm_section_ids(bytes: &[u8]) -> Vec<u8> {
     ids
 }
 
+#[test]
+fn wasm_object_checks_local_indices_before_tracing_relocations() {
+    let bytes = compile_emit_wasm(
+        "static int local_value = 7;
+         static int read_value(void) { return local_value; }
+         static int (*const callbacks[])(void) = {read_value};
+         int run(unsigned i) { return callbacks[i](); }",
+        Target::Wasm32,
+        OutputKind::Relocatable,
+        WasmExtFlags::default(),
+    )
+    .unwrap()
+    .image;
+    let options = WasmLinkOptions {
+        no_entry: true,
+        gc_sections: true,
+        exports: vec!["run".to_string()],
+        pull_compiler_rt: false,
+        ..Default::default()
+    };
+    let link = |bytes: &[u8]| {
+        let obj = parse_wasm_object(bytes, "unit.o")?;
+        link_wasm_objects(vec![obj], &options)
+    };
+    link(&bytes).unwrap();
+    // The segment follows the data name. The function index precedes
+    // the one-byte length of the function name.
+    for (name, data) in [("callbacks", true), ("read_value", false)] {
+        let start = bytes
+            .windows(name.len())
+            .position(|w| w == name.as_bytes())
+            .unwrap();
+        let mut damaged = bytes.clone();
+        damaged[if data { start + name.len() } else { start - 2 }] = 0x1c;
+        let err = parse_wasm_object(&damaged, "unit.o").unwrap_err();
+        assert_eq!(err.diagnostics()[0].code, Code::MALFORMED_INPUT);
+        let message = err.to_string();
+        assert!(
+            message.contains("unit.o") && message.contains(name),
+            "{message}"
+        );
+    }
+
+    let mut seed = 42u32;
+    for i in 0..bytes.len() {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let mut damaged = bytes.clone();
+        damaged[i] ^= (seed >> 24) as u8;
+        if let Ok(module) = link(&damaged) {
+            assert!(module.starts_with(b"\0asm"));
+        }
+    }
+}
+
 /// Modules that declare one 64-bit memory, and one 64-bit funcref table, as
 /// wasm64 output does: limits flag 0x04 of the memory64 proposal, minimum 0.
 const MEMORY64_MODULE: [u8; 13] = [0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 5, 3, 1, 4, 0];

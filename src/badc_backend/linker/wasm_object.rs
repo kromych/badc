@@ -17,7 +17,7 @@ use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::wasm::abi::WasmFuncType;
 use crate::badc_codegen::wasm::encode::{ValType, desc, section};
 use crate::badc_codegen::wasm::reloc::{
-    LINKING_VERSION, WasmInitFunc, WasmReloc, WasmSegInfo, WasmSym, reloc_has_addend,
+    LINKING_VERSION, WasmInitFunc, WasmReloc, WasmSegInfo, WasmSym, reloc_has_addend, reloc_type,
     reloc_type_known, seg_flag, subsec, sym_flag, sym_kind,
 };
 
@@ -126,16 +126,18 @@ pub fn wasm_index_types(bytes: &[u8]) -> Result<WasmIndexTypes, C5Error> {
             .map_err(|m| malformed(SOURCE, m))?;
         let mut p = Reader::new(payload, 0);
         match sec_id {
-            section::IMPORT => parse_import_section(
-                payload,
-                &mut Vec::new(),
-                &mut Vec::new(),
-                &mut Vec::new(),
-                &mut Vec::new(),
-                &mut index,
-                &mut false,
-                SOURCE,
-            )?,
+            section::IMPORT => {
+                parse_import_section(
+                    payload,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut index,
+                    &mut false,
+                    SOURCE,
+                )?;
+            }
             section::TABLE | section::MEMORY => {
                 let count = p.u32_leb().map_err(|m| malformed(SOURCE, m))?;
                 for _ in 0..count {
@@ -222,6 +224,9 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
     let mut global_imports: Vec<WasmObjImport> = Vec::new();
     let mut table_imports: Vec<WasmObjImport> = Vec::new();
     let mut tag_imports: Vec<WasmObjImport> = Vec::new();
+    let mut tables = 0;
+    let mut globals = 0;
+    let mut memories = 0;
     let mut tags: Vec<u32> = Vec::new();
     let mut func_type_indices: Vec<u32> = Vec::new();
     let mut exports: Vec<WasmObjExport> = Vec::new();
@@ -257,16 +262,30 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
 
         match sec_id {
             section::TYPE => parse_type_section(payload, &mut types, source)?,
-            section::IMPORT => parse_import_section(
-                payload,
-                &mut func_imports,
-                &mut global_imports,
-                &mut table_imports,
-                &mut tag_imports,
-                &mut index,
-                &mut shared_memory,
-                source,
-            )?,
+            section::IMPORT => {
+                memories += parse_import_section(
+                    payload,
+                    &mut func_imports,
+                    &mut global_imports,
+                    &mut table_imports,
+                    &mut tag_imports,
+                    &mut index,
+                    &mut shared_memory,
+                    source,
+                )?;
+            }
+            section::TABLE | section::MEMORY | section::GLOBAL => {
+                let mut p = Reader::new(payload, 0);
+                let count = p.u32_leb().map_err(|m| malformed(source, m))? as usize;
+                if count > p.remaining() {
+                    return Err(malformed(source, "definition count exceeds section size"));
+                }
+                match sec_id {
+                    section::TABLE => tables += count,
+                    section::GLOBAL => globals += count,
+                    _ => memories += count,
+                }
+            }
             section::FUNCTION => parse_function_section(payload, &mut func_type_indices, source)?,
             section::TAG => parse_tag_section(payload, &mut tags, source)?,
             section::EXPORT => parse_export_section(payload, &mut exports, source)?,
@@ -338,7 +357,7 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
                     parse_name_section(cbody, &mut func_names);
                 }
             }
-            // Table, Memory, Global, Element, DataCount, Start: accepted and skipped.
+            // Element, DataCount, Start: accepted and skipped.
             _ => {}
         }
         sec_idx += 1;
@@ -470,7 +489,13 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
         line_relocs: debug_line_relocs,
     });
 
-    Ok(WasmObject {
+    if funcs.len() != func_type_indices.len() {
+        return Err(malformed(
+            source,
+            "missing Code section for defined functions",
+        ));
+    }
+    let obj = WasmObject {
         source: source.to_string(),
         is_wasm64: index.memory64 || index.table64,
         shared_memory,
@@ -486,7 +511,112 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
         symbols,
         init_funcs,
         debug,
-    })
+    };
+    obj.validate_indices(tables, globals, memories, sec_idx)?;
+    Ok(obj)
+}
+
+impl WasmObject {
+    fn validate_indices(
+        &self,
+        tables: usize,
+        globals: usize,
+        memories: usize,
+        sections: u32,
+    ) -> Result<(), C5Error> {
+        let bad = |msg: &str| malformed(&self.source, msg);
+        let functions = self.func_imports.len() + self.funcs.len();
+        let tags = self.tag_imports.len() + self.tags.len();
+        let tables = self.table_imports.len() + tables;
+        let globals = self.global_imports.len() + globals;
+        for sym in &self.symbols {
+            let undefined = sym.flags & sym_flag::UNDEFINED != 0;
+            let (kind, imports, count) = match sym.kind {
+                sym_kind::FUNCTION => ("function", self.func_imports.len(), functions),
+                sym_kind::TAG => ("tag", self.tag_imports.len(), tags),
+                sym_kind::TABLE => ("table", self.table_imports.len(), tables),
+                sym_kind::GLOBAL => ("global", self.global_imports.len(), globals),
+                sym_kind::SECTION => ("section", 0, sections as usize),
+                sym_kind::DATA => {
+                    if !undefined && sym.data_seg as usize >= self.data_segments.len() {
+                        return Err(bad(&format!(
+                            "data symbol `{}` references missing segment {}",
+                            sym.name, sym.data_seg
+                        )));
+                    }
+                    continue;
+                }
+                _ => unreachable!(),
+            };
+            let idx = sym.elem_index as usize;
+            if idx >= count || (idx < imports) != undefined {
+                return Err(bad(&format!(
+                    "{kind} symbol `{}` has invalid index {idx}",
+                    sym.name
+                )));
+            }
+        }
+        for exp in &self.exports {
+            let count = match exp.kind {
+                desc::FUNC => functions,
+                desc::TABLE => tables,
+                desc::GLOBAL => globals,
+                desc::TAG => tags,
+                desc::MEMORY => memories,
+                _ => return Err(bad("unknown export descriptor kind")),
+            };
+            if exp.index as usize >= count {
+                return Err(bad(&format!(
+                    "export `{}` has invalid index {}",
+                    exp.name, exp.index
+                )));
+            }
+        }
+        for index in self
+            .func_imports
+            .iter()
+            .chain(&self.tag_imports)
+            .map(|i| i.type_idx)
+            .chain(self.funcs.iter().map(|f| f.type_idx))
+            .chain(self.tags.iter().copied())
+        {
+            if index as usize >= self.types.len() {
+                return Err(bad(&format!("out-of-range type index {index}")));
+            }
+        }
+        for init in &self.init_funcs {
+            if self
+                .symbols
+                .get(init.sym_index as usize)
+                .is_none_or(|s| s.kind != sym_kind::FUNCTION)
+            {
+                return Err(bad(&format!(
+                    "invalid initializer symbol index {}",
+                    init.sym_index
+                )));
+            }
+        }
+        let code = self.funcs.iter().flat_map(|f| &f.relocs);
+        let data = self.data_segments.iter().flat_map(|s| &s.relocs);
+        let debug = self
+            .debug
+            .iter()
+            .flat_map(|d| d.info_relocs.iter().chain(&d.line_relocs));
+        for rel in code.chain(data).chain(debug) {
+            let (kind, len) = if rel.kind == reloc_type::TYPE_INDEX_LEB {
+                ("type", self.types.len())
+            } else {
+                ("symbol", self.symbols.len())
+            };
+            if rel.index as usize >= len {
+                return Err(bad(&format!(
+                    "relocation references out-of-range {kind} index {}",
+                    rel.index
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn is_bss_name(name: &str) -> bool {
@@ -566,7 +696,8 @@ fn parse_import_section(
     index: &mut WasmIndexTypes,
     shared_memory: &mut bool,
     source: &str,
-) -> Result<(), C5Error> {
+) -> Result<usize, C5Error> {
+    let mut memories = 0;
     let mut r = Reader::new(payload, 0);
     let count = r.u32_leb().map_err(|m| malformed(source, m))?;
     for _ in 0..count {
@@ -595,6 +726,7 @@ fn parse_import_section(
                 });
             }
             desc::MEMORY => {
+                memories += 1;
                 let (is_64, is_shared) = parse_limits(&mut r).map_err(|m| malformed(source, m))?;
                 index.memory64 |= is_64;
                 *shared_memory |= is_shared;
@@ -622,7 +754,7 @@ fn parse_import_section(
             _ => return Err(malformed(source, "unknown import descriptor kind")),
         }
     }
-    Ok(())
+    Ok(memories)
 }
 
 fn parse_tag_section(payload: &[u8], tags: &mut Vec<u32>, source: &str) -> Result<(), C5Error> {

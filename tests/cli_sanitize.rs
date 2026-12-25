@@ -1054,6 +1054,36 @@ fn without_addresses(o: &Output) -> Vec<String> {
     reports(o).into_iter().map(strip).collect()
 }
 
+#[test]
+fn alignment_reports_name_an_untagged_record_by_its_typedef() {
+    let dir = TempDir::new("badc-sanitize-typedef");
+    let src = dir.join("alignment.c");
+    std::fs::write(
+        &src,
+        "typedef struct { int a; } T;\n\
+        int main(void) { T t[2] = {{0}, {0}}; char *p = (char *)t + 1; return ((T *)p)->a; }",
+    )
+    .unwrap();
+    let exe = dir.join("alignment");
+    let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+        .args(["-q", "-fsanitize=alignment", "-o"])
+        .arg(&exe)
+        .arg(&src)
+        .output()
+        .expect("run badc");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let output = run(&exe, &[]);
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        text.contains("for type 'T'") && !text.contains("__anon_"),
+        "{text}"
+    );
+}
+
 /// An access through a null or misaligned address reports under
 /// `-fsanitize=null` and `alignment`: the load or store at the `*`, the
 /// pointer operand of a subscript or the member name, a

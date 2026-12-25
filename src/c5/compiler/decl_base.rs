@@ -18,7 +18,7 @@
 
 use crate::c5::token::is_decl_modifier;
 use alloc::format;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 
 use super::super::token::Token;
 use super::Compiler;
@@ -269,6 +269,11 @@ impl Compiler {
         }
     }
 
+    pub(super) fn anonymous_type_site(&self, keyword: usize) -> String {
+        let (line, column) = self.lex.position_at(keyword);
+        format!("{}:{line}:{column}", self.lex.file)
+    }
+
     /// Parse a struct / union / typedef-name base reference --
     /// the keyword token has already been peeked, but not yet
     /// consumed. Used by both `parse_decl_base_type` and the
@@ -276,6 +281,7 @@ impl Compiler {
     /// the same "named tag or anonymous body" handling and the
     /// same anonymous-struct synthetic tag scheme.
     pub(super) fn parse_aggregate_base_type(&mut self) -> Result<i64, C5Error> {
+        let keyword = self.lex.tok_start();
         let is_union = self.lex.tk == Token::Union;
         let kind = if is_union { "union" } else { "struct" };
         self.next()?;
@@ -307,8 +313,12 @@ impl Compiler {
             return Err(self.compile_err(Code::SYNTAX, format!("{kind} name or `{{` expected")));
         };
         let id = if self.lex.tk == '{' {
+            let site = anonymous.then(|| self.anonymous_type_site(keyword));
             let (id, prior) = self.parse_aggregate_body(&name, is_union, packed)?;
             self.structs[id].is_anonymous = anonymous;
+            if let Some(site) = site {
+                self.quals.locate_untagged_type(id, site);
+            }
             // `struct name { ... } __attribute__((...))`: the attributes
             // follow the body and apply to the aggregate just laid out.
             let ((), post) = self.own_deprecated(|c| c.apply_post_body_attributes(id))?;

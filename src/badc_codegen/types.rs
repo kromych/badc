@@ -1017,10 +1017,17 @@ impl QualifierTable {
                     self.ptr_suffix(ty, depth)
                 );
             }
-            if structs.get(id).is_some_and(|s| s.is_anonymous)
-                && let Some(alias) = self.tag_typedefs.get(&id)
-            {
-                return format!("{base_const}{alias}{}", self.ptr_suffix(ty, depth));
+            if let Some(s) = structs.get(id).filter(|s| s.is_anonymous) {
+                if let Some(alias) = self.tag_typedefs.get(&id) {
+                    return format!("{base_const}{alias}{}", self.ptr_suffix(ty, depth));
+                }
+                if let Some(site) = self.tag_sites.get(&id) {
+                    return format!(
+                        "{base_const}{} (unnamed at {site}){}",
+                        s.keyword(),
+                        self.ptr_suffix(ty, depth)
+                    );
+                }
             }
             let name = structs
                 .get(id)

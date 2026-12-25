@@ -1135,6 +1135,7 @@ impl Compiler {
     /// registered id, which the caller keeps as the promotion candidate a
     /// declarator-less member becomes (C11 6.7.2.1p13).
     fn parse_nested_aggregate_member(&mut self, name: &str) -> Result<(i64, usize), C5Error> {
+        let keyword = self.lex.tok_start();
         let nested_is_union = self.lex.tk == Token::Union;
         self.next()?;
         let (nested_packed, head) = self.own_deprecated(Self::skip_attribute_specifiers)?;
@@ -1164,9 +1165,13 @@ impl Compiler {
             );
         };
         let inner_id = if self.lex.tk == '{' {
+            let site = inner_anonymous.then(|| self.anonymous_type_site(keyword));
             let (id, prior) =
                 self.parse_aggregate_body(&inner_name, nested_is_union, nested_packed)?;
             self.structs[id].is_anonymous = inner_anonymous;
+            if let Some(site) = site {
+                self.quals.locate_untagged_type(id, site);
+            }
             let ((), post) = self.own_deprecated(|c| c.apply_post_body_attributes(id))?;
             let id = self.settle_tag_redefinition(id, prior)?;
             self.deprecate_tag(id, "", head.or(post));

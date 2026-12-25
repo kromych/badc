@@ -8410,6 +8410,19 @@ fn vla_larger_than_reads_a_typedef_bound() {
 }
 
 #[test]
+fn untagged_parameters_without_an_alias_name_the_definition() {
+    for kind in ["struct", "union"] {
+        let src =
+            format!("\nvoid f({kind} {{ int a; }} *); void f(int *); int main(void) {{return 0;}}");
+        let err = compile_for_target(&src, crate::Target::LinuxX64).unwrap_err();
+        assert!(
+            err.contains(&format!("{kind} (unnamed at <source>:2:8)*")),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn diagnostic_names_of_untagged_types_use_the_first_direct_typedef() {
     let src = "typedef enum { A0, A1 } *APtr, a_t;\n\
                typedef a_t alias_t; enum { B0, B1 };\n\

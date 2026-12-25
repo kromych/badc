@@ -42,6 +42,7 @@ pub(crate) struct QualifierTable {
     /// The first direct typedef of each untagged type. Keep the registry
     /// keys intact for type identity, layout and cross-unit compatibility.
     pub(super) tag_typedefs: BTreeMap<usize, alloc::string::String>,
+    pub(super) tag_sites: BTreeMap<usize, alloc::string::String>,
     #[cfg(feature = "std")]
     entries: std::sync::Mutex<Entries>,
     #[cfg(not(feature = "std"))]
@@ -52,6 +53,7 @@ impl Clone for QualifierTable {
     fn clone(&self) -> Self {
         Self {
             tag_typedefs: self.tag_typedefs.clone(),
+            tag_sites: self.tag_sites.clone(),
             entries: self.entries().clone().into(),
         }
     }
@@ -60,6 +62,11 @@ impl Clone for QualifierTable {
 impl QualifierTable {
     pub(crate) fn name_untagged_type(&mut self, id: usize, name: &str) {
         self.tag_typedefs.entry(id).or_insert_with(|| name.into());
+        self.tag_sites.remove(&id);
+    }
+
+    pub(crate) fn locate_untagged_type(&mut self, id: usize, at: alloc::string::String) {
+        self.tag_sites.insert(id, at);
     }
 
     fn entries(&self) -> impl core::ops::DerefMut<Target = Entries> + '_ {

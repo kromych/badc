@@ -284,8 +284,15 @@ pub(crate) fn run_ctfe_call(
     target: crate::badc_codegen::target::Target,
     cfg: &CtfeConfig<'_>,
 ) -> Result<i64, C5Error> {
-    let index = entry_index(funcs);
-    let prog = ctfe_program(funcs, &index, entry_pc, target, cfg)?;
+    let own;
+    let index = match cfg.index {
+        Some(index) => index,
+        None => {
+            own = entry_index(funcs);
+            &own
+        }
+    };
+    let prog = ctfe_program(funcs, index, entry_pc, target, cfg)?;
     let mut mem = ctfe_memory(data, target, cfg)?;
     let ret = ctfe_run(
         &prog,
@@ -316,8 +323,15 @@ pub(crate) fn run_ctfe_agg_call(
     target: crate::badc_codegen::target::Target,
     cfg: &CtfeConfig<'_>,
 ) -> Result<Vec<u8>, C5Error> {
-    let index = entry_index(funcs);
-    let prog = ctfe_program(funcs, &index, entry_pc, target, cfg)?;
+    let own;
+    let index = match cfg.index {
+        Some(index) => index,
+        None => {
+            own = entry_index(funcs);
+            &own
+        }
+    };
+    let prog = ctfe_program(funcs, index, entry_pc, target, cfg)?;
     let mut mem = ctfe_memory(data, target, cfg)?;
     let base = if indirect_outptr {
         let out_addr = mem.alloc_frame(ret_size.max(8))?;
@@ -362,7 +376,7 @@ fn ctfe_program<'a>(
     index: &'a alloc::collections::BTreeMap<usize, usize>,
     entry_pc: usize,
     target: crate::badc_codegen::target::Target,
-    cfg: &CtfeConfig<'_>,
+    cfg: &CtfeConfig<'a>,
 ) -> Result<Program<'a>, C5Error> {
     let mut prog = Program::new(funcs, index, target);
     if prog.lookup(entry_pc).is_none() {

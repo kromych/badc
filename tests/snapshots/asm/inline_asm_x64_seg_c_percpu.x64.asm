@@ -24,6 +24,11 @@ Disassembly of section .text:
                	int3
                	int3
                	int3
+               	movq	%gs:0x40, %rax
+               	movq	%gs:<rip>, %rdx
+		...
+               	addb	%al, (%rax)
+               	addb	%ch, %cl
 
 <main>:
                	movslq	<rip>, %rax # <addr>
@@ -57,6 +62,3 @@ Disassembly of section .text:
                	nop
                	movl	$0x2a, %eax
                	retq
-               	addb	%ah, 0x48(%rbp)
-               	movl	0x40, %eax
-               	movq	%gs:<rip>, %rdx

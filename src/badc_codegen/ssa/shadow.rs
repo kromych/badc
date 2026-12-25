@@ -21,6 +21,9 @@ pub(crate) struct PrebuiltSsa {
     /// `passes::ipa_const_param`'s entry range per parameter, by entry
     /// PC, for the passes that run on these bodies and read ranges.
     pub param_ranges: ParamRanges,
+    /// The bodies are the program's own as its frontend made them, before
+    /// the prune and every pass.
+    pub is_raw: bool,
 }
 
 /// Entry range of each parameter of a function, by entry PC.
@@ -52,13 +55,32 @@ pub(crate) fn drop_unreachable_statics(
 ) -> Option<LiveSets> {
     // The prune removes bodies and changes none, so both solves share
     // the use counts.
-    let mut counts = Default::default();
+    let counts = &mut Default::default();
+    drop_unreachable_functions(funcs, graph, reachable_owners, counts);
+    let sets = compute_live_sets_counted(
+        funcs,
+        &Default::default(),
+        graph,
+        (false, Some(reachable_owners)),
+        counts,
+    );
+    (force || sets.data_live.iter().any(|&l| !l)).then_some(sets)
+}
+
+/// Drop every function that no root reaches. `counts` takes the use counts of
+/// the bodies.
+pub(crate) fn drop_unreachable_functions(
+    funcs: &mut Vec<FunctionSsa>,
+    graph: &ReachGraph,
+    reachable_owners: &alloc::collections::BTreeSet<usize>,
+    counts: &mut UseCounts,
+) {
     let live = compute_live_sets_counted(
         funcs,
         &Default::default(),
         graph,
         (true, Some(reachable_owners)),
-        &mut counts,
+        counts,
     )
     .func_pcs;
     funcs.retain(|f| {
@@ -73,14 +95,6 @@ pub(crate) fn drop_unreachable_statics(
         }
         keep
     });
-    let sets = compute_live_sets_counted(
-        funcs,
-        &Default::default(),
-        graph,
-        (false, Some(reachable_owners)),
-        &mut counts,
-    );
-    (force || sets.data_live.iter().any(|&l| !l)).then_some(sets)
 }
 
 /// The program's bodies a root reaches, in SSA and section order.
@@ -147,6 +161,21 @@ pub(crate) fn produce_ssa_funcs_on(
     #[cfg(feature = "codegen_test")]
     measure_dead_data(&funcs, graph);
     Ok(order_by_section(funcs, program))
+}
+
+/// [`produce_ssa_funcs_on`] for bodies that a frontend has made in SSA, taken
+/// over from the program.
+pub(crate) fn prune_ssa_funcs(mut funcs: Vec<FunctionSsa>, graph: &ReachGraph) -> Vec<FunctionSsa> {
+    #[cfg(test)]
+    super::thread_state::count(|w| w.ssa_builds += 1);
+    let all_data = data_dce_disabled();
+    let reachable = super::bodies::reachable_ssa(&funcs, graph, all_data);
+    let mut covered = alloc::collections::BTreeSet::new();
+    funcs.retain(|f| reachable.contains(&f.ent_pc) && covered.insert(f.ent_pc));
+    funcs.sort_by_key(|f| f.ent_pc);
+    let live = compute_live_sets(&funcs, &Default::default(), graph, all_data, None).func_pcs;
+    funcs.retain(|f| live.contains(&f.ent_pc));
+    order_by_section(funcs, graph.program)
 }
 
 /// The bodies lowered from source that the SSA liveness `live` keeps and
@@ -606,6 +635,9 @@ pub(crate) fn compute_live_sets(
     compute_live_sets_counted(funcs, unwalked, graph, solve, &mut Default::default())
 }
 
+/// The use counts of functions, by entry pc.
+type UseCounts = alloc::collections::BTreeMap<usize, alloc::sync::Arc<Vec<u32>>>;
+
 /// [`compute_live_sets`] reading each body's use counts from `counts`, by
 /// entry pc, and filling it with those it computes; every body it holds
 /// must be unchanged since.
@@ -614,7 +646,7 @@ fn compute_live_sets_counted(
     unwalked: &alloc::collections::BTreeSet<usize>,
     graph: &ReachGraph,
     (assume_data_live, reachable_owners): (bool, Option<&alloc::collections::BTreeSet<usize>>),
-    counts: &mut alloc::collections::BTreeMap<usize, alloc::sync::Arc<Vec<u32>>>,
+    counts: &mut UseCounts,
 ) -> LiveSets {
     let by_ent: alloc::collections::BTreeMap<usize, &FunctionSsa> =
         funcs.iter().map(|f| (f.ent_pc, f)).collect();

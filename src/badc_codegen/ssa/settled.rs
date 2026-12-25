@@ -13,6 +13,16 @@ use crate::badc_codegen::passes::value_range::Range;
 pub(crate) struct Settled(Vec<(&'static str, BodyKey, Vec<Range>)>);
 
 impl Settled {
+    #[cfg(feature = "codegen_test")]
+    pub(crate) fn bytes(&self) -> usize {
+        let own = self.0.capacity() * core::mem::size_of::<(&str, BodyKey, Vec<Range>)>();
+        own + self
+            .0
+            .iter()
+            .map(|(.., r)| r.capacity() * 32)
+            .sum::<usize>()
+    }
+
     pub(crate) fn holds(&self, pass: &'static str, key: BodyKey, params: &[Range]) -> bool {
         (self.0.iter()).any(|(p, k, r)| *p == pass && *k == key && r == params)
     }

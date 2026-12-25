@@ -296,6 +296,19 @@ pub(crate) struct HeldCfg {
     idom: crate::badc_codegen::ir::Derived<CfgKey, alloc::sync::Arc<Vec<BlockId>>>,
 }
 
+#[cfg(feature = "codegen_test")]
+impl HeldCfg {
+    pub(crate) fn bytes(&self) -> usize {
+        let graph = self.graph.peek(|g| {
+            g.map_or(0, |g| {
+                let words = g.offsets.capacity() + g.targets.capacity();
+                (words + g.preds.capacity() + g.pred_offsets.capacity()) * 4 + 112
+            })
+        });
+        graph + self.idom.peek(|d| d.map_or(0, |d| d.capacity() * 4 + 40))
+    }
+}
+
 /// Whether the successor graph and the dominator tree `func` holds, if
 /// any, are the ones its body gives.
 pub(crate) fn check_held_cfg(func: &FunctionSsa) -> Result<(), alloc::string::String> {

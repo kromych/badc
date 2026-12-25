@@ -199,8 +199,8 @@ fn ent_pc=3 n_params=5 variadic=false locals=25
     v108 LoadLocal { off=-25, disp=8, kind=I64 }          -> x2
     v109 Imm(0)                                           -> -
     v110 Imm(0)                                           -> -
-    v111 AggParts { desc=6, parts=[v107, v108], fp_mask=0x0 } -> -
-    v112 AggParts { desc=7, parts=[v94, v97], fp_mask=0x0 } -> -
+    v111 AggParts { desc=0, parts=[v107, v108], fp_mask=0x0 } -> -
+    v112 AggParts { desc=0, parts=[v94, v97], fp_mask=0x0 } -> -
     v113 LocalAddr(-20)                                   -> x5
     v114 Imm(0)                                           -> -
     v115 StoreLocal { off=-20, value=v83, kind=I64 }      -> -

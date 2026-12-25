@@ -230,6 +230,8 @@ impl Pipeline {
     }
 
     fn after(self, funcs: &[FunctionSsa], label: &str) {
+        #[cfg(feature = "codegen_test")]
+        report_sizes(funcs, label);
         self.check(funcs, label);
         #[cfg(feature = "codegen_test")]
         super::operands::report(label, funcs);
@@ -283,7 +285,7 @@ pub(crate) fn optimize_unit(
     target_passes: &'static [Pass],
     sink: &mut Sink,
 ) -> Result<OptimizedUnit, crate::badc_codegen::error::C5Error> {
-    let walked = prebuilt.is_none();
+    let walked = prebuilt.as_ref().is_none_or(|p| p.is_raw);
     let graph_cell = OnceCell::new();
     let graph = || graph_cell.get_or_init(|| ReachGraph::new(program, target));
     let pipeline = Pipeline {
@@ -291,6 +293,14 @@ pub(crate) fn optimize_unit(
         verify: cfg!(debug_assertions) || native.verify_ssa,
     };
     let (mut ssa_funcs, prebuilt_promoted, prebuilt_owners, param_ranges) = match prebuilt {
+        Some(p) if p.is_raw => (
+            time_pass_arch("ssa::prune_ssa_funcs", arch, || {
+                super::shadow::prune_ssa_funcs(p.funcs, graph())
+            }),
+            BTreeMap::new(),
+            None,
+            ParamRanges::new(),
+        ),
         Some(p) => (
             p.funcs,
             p.promoted_local_slots,
@@ -372,6 +382,7 @@ pub(crate) fn optimize_unit(
                     promoted_local_slots,
                     reachable_owners,
                     param_ranges,
+                    is_raw: false,
                 },
             }),
         });
@@ -383,6 +394,107 @@ pub(crate) fn optimize_unit(
         objects,
         data_liveness: None,
     })
+}
+
+/// Under the `codegen_test` feature, print what the bodies take in memory,
+/// used and reserved, after the passes that `BADC_BODY_SIZES` names.
+#[cfg(feature = "codegen_test")]
+fn report_sizes(funcs: &[FunctionSsa], label: &str) {
+    use crate::badc_codegen::ir::{Block, Inst, InstSrc};
+    let Ok(want) = std::env::var("BADC_BODY_SIZES") else {
+        return;
+    };
+    if want != "all" && !want.split(',').any(|w| label.contains(w)) {
+        return;
+    }
+    let mut sums: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut add = |name: &'static str, used: usize, held: usize| {
+        let s = sums.entry(name).or_default();
+        (s.0, s.1) = (s.0 + used, s.1 + held);
+    };
+    let mut live = 0usize;
+    for f in funcs {
+        add(
+            "function",
+            core::mem::size_of::<FunctionSsa>(),
+            core::mem::size_of::<FunctionSsa>(),
+        );
+        add("insts", f.insts.len() * 40, f.insts.capacity() * 40);
+        let src = core::mem::size_of::<InstSrc>();
+        add(
+            "inst_src",
+            f.inst_src.len() * src,
+            f.inst_src.capacity() * src,
+        );
+        let block = core::mem::size_of::<Block>();
+        add(
+            "blocks",
+            f.blocks.len() * block,
+            f.blocks.capacity() * block,
+        );
+        live += f.blocks.iter().map(|b| b.inst_range.len()).sum::<usize>();
+        for i in f.insts.iter() {
+            match i {
+                Inst::Call { call, .. }
+                | Inst::CallExt { call, .. }
+                | Inst::CallIndirect { call, .. } => {
+                    let own = core::mem::size_of::<crate::badc_codegen::ir::CallOperands>();
+                    let lists = call.args.capacity() * 4 + call.arg_aggs.capacity() * 8;
+                    add("calls", own + call.args.len() * 4, own + lists);
+                }
+                Inst::Phi { incoming, .. } => {
+                    add("phis", incoming.len() * 8, incoming.capacity() * 8)
+                }
+                _ => {}
+            }
+        }
+        let marks = f.f32_values.len() + f.cmp32.len() + f.div32.len() + f.low_word_tests.len();
+        let held = f.f32_values.capacity() + f.cmp32.capacity() + f.div32.capacity();
+        add("marks", marks, held + f.low_word_tests.capacity());
+        add("held counts", f.use_counts.bytes(), f.use_counts.bytes());
+        add("held graphs", f.cfg.bytes(), f.cfg.bytes());
+        add("settled", f.settled.bytes(), f.settled.bytes());
+        let descs = core::mem::size_of::<crate::badc_codegen::ir::AggDesc>();
+        add(
+            "agg_descs",
+            f.agg_descs.len() * descs,
+            f.agg_descs.capacity() * descs,
+        );
+        let field = core::mem::size_of::<crate::badc_codegen::abi_classify::FlatField>();
+        let fields = f
+            .agg_descs
+            .iter()
+            .map(|d| d.fields.capacity() * field)
+            .sum();
+        add("agg fields", fields, fields);
+        let refs = [
+            &f.extern_call_refs,
+            &f.extern_imm_code_refs,
+            &f.extern_imm_data_refs,
+            &f.extern_tls_refs,
+        ];
+        for r in refs {
+            add("extern refs", r.len() * 8, r.capacity() * 8);
+        }
+        let slots = &f.multi_cell_slots;
+        add("cell slots", slots.len() * 16, slots.capacity() * 16);
+        let tables = f.jump_tables.iter().map(|t| t.capacity() * 4 + 24).sum();
+        add("jump tables", tables, tables);
+        let params = f.param_local_slots.capacity() * 8 + f.param_aggs.capacity() * 8;
+        add("params", params, params + f.extra_param_widths.capacity());
+    }
+    let mib = |n: usize| n >> 20;
+    let total = sums.values().fold((0, 0), |a, s| (a.0 + s.0, a.1 + s.1));
+    let insts: usize = funcs.iter().map(|f| f.insts.len()).sum();
+    std::eprintln!(
+        "sizes: after {label}: {} functions, {insts} insts ({live} in blocks), {} MiB used, {} MiB reserved",
+        funcs.len(),
+        mib(total.0),
+        mib(total.1),
+    );
+    for (name, (used, held)) in sums {
+        std::eprintln!("sizes:   {name}: {} / {} MiB", mib(used), mib(held));
+    }
 }
 
 /// Under the `codegen_test` feature, print the SSA of every function after
@@ -708,6 +820,21 @@ pub(crate) static O: &[Pass] = &[
                 false => (super::reg_alloc::RegBanks::for_target(cx.target).callee_gprs).len(),
             };
             inline::inline_self(funcs, cx.limits(true), cx.target.abi(), callee_gprs);
+        },
+    },
+    // Most bodies that the inliner has taken whole have no caller left. The
+    // passes below neither work on them nor count their calls.
+    Pass {
+        name: "ssa::shadow::drop_unreachable_functions",
+        when: walked,
+        run: |cx, funcs| {
+            let (graph, owners) = (cx.graph(), cx.reachable_owners);
+            super::shadow::drop_unreachable_functions(
+                funcs,
+                graph,
+                owners,
+                &mut Default::default(),
+            );
         },
     },
     // A function no path of which returns ends the blocks of the calls

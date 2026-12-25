@@ -393,6 +393,7 @@ impl Compiler {
             opaque: &replaceable,
             static_end,
             undefined_callees: &undefined_callees,
+            index: None,
         };
         if is_struct_value_ty(ret_ty) {
             let ret_size = self.size_of_type(ret_ty);

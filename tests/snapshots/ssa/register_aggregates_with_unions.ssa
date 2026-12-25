@@ -435,8 +435,8 @@ fn ent_pc=7 n_params=0 variadic=false locals=12
     v102 Imm(0)                                           -> -
     v103 Imm(0)                                           -> -
     v104 Imm(0)                                           -> -
-    v105 AggParts { desc=2, parts=[v60, v61], fp_mask=0x0 } -> -
-    v106 AggParts { desc=3, parts=[v4, v5], fp_mask=0x0 } -> -
+    v105 AggParts { desc=0, parts=[v60, v61], fp_mask=0x0 } -> -
+    v106 AggParts { desc=0, parts=[v4, v5], fp_mask=0x0 } -> -
     v107 Call { target_pc=2, args=[v105, v106], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v108 RetPart(0, kind=I64)                             -> x0
     v109 RetPart(1, kind=I64)                             -> x2
@@ -509,8 +509,8 @@ fn ent_pc=7 n_params=0 variadic=false locals=12
     v170 ImmData(32)                                      -> x1
     v171 BinopI { op=add, lhs=v170, rhs_imm=8 }           -> x7
     v172 Imm(1)                                           -> x6
-    v173 AggParts { desc=6, parts=[v171, v172], fp_mask=0x0 } -> -
-    v174 AggParts { desc=7, parts=[v160, v161], fp_mask=0x0 } -> -
+    v173 AggParts { desc=0, parts=[v171, v172], fp_mask=0x0 } -> -
+    v174 AggParts { desc=0, parts=[v160, v161], fp_mask=0x0 } -> -
     v175 Call { target_pc=2, args=[v173, v174], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v176 RetPart(0, kind=I64)                             -> x0
     v177 RetPart(1, kind=I64)                             -> x2
@@ -613,7 +613,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=12
     v262 Imm(0)                                           -> -
     v263 Imm(0)                                           -> -
     v264 Imm(10)                                          -> x6
-    v265 AggParts { desc=11, parts=[v258, v264], fp_mask=0x0 } -> -
+    v265 AggParts { desc=2, parts=[v258, v264], fp_mask=0x0 } -> -
     v266 Call { target_pc=4, args=[v265], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v267 RetPart(0, kind=I64)                             -> x0
     v268 RetPart(1, kind=I64)                             -> x2
@@ -681,7 +681,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=12
     v322 Imm(1)                                           -> -
     v323 Imm(0)                                           -> -
     v324 Imm(0)                                           -> -
-    v325 AggParts { desc=13, parts=[v317, v319], fp_mask=0x0 } -> -
+    v325 AggParts { desc=3, parts=[v317, v319], fp_mask=0x0 } -> -
     v326 Call { target_pc=5, args=[v325, v322], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v327 RetPart(0, kind=I64)                             -> x0
     v328 RetPart(1, kind=I64)                             -> x2
@@ -750,7 +750,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=12
     v383 Imm(0)                                           -> -
     v384 Imm(0)                                           -> -
     v385 Imm(0)                                           -> -
-    v386 AggParts { desc=15, parts=[v378, v380], fp_mask=0x0 } -> -
+    v386 AggParts { desc=3, parts=[v378, v380], fp_mask=0x0 } -> -
     v387 Call { target_pc=5, args=[v386, v383], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v388 RetPart(0, kind=I64)                             -> x0
     v389 RetPart(1, kind=I64)                             -> x2

@@ -462,7 +462,7 @@ impl Monitor for Ctfe<'_> {
         }
         // A transitively pure function of scalar arguments: its result is
         // memoized by them.
-        let pure = prog.ctfe_memo_eligible.get(call.callee).copied() == Some(true)
+        let pure = prog.is_ctfe_scalar(call.callee)
             && call.arg_aggs.iter().all(Option::is_none)
             && call.arg_is_addr.iter().all(|&a| !a);
         let key = pure.then(|| (func.ent_pc, call.args.to_vec()));
@@ -883,9 +883,7 @@ fn call<'a, H: Host, M: Monitor>(
     let prog = cx.prog;
     let top = active.frames.last_mut().expect("the calling frame");
     match &top.frame.func.insts[v as usize] {
-        Inst::Call { .. } if prog.ctfe && prog.ctfe_foreign[top.frame.func_idx].contains(&v) => {
-            Err(ctfe_external())
-        }
+        Inst::Call { .. } if prog.is_ctfe_foreign(top.frame.func_idx, v) => Err(ctfe_external()),
         Inst::CallExt { .. } if prog.ctfe => Err(ctfe_external()),
         Inst::Call { target_pc, call } => {
             let callee = prog.lookup(*target_pc).ok_or_else(|| {

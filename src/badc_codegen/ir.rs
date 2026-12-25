@@ -2310,7 +2310,7 @@ impl core::fmt::LowerHex for FpMask {
 /// `param_aggs` / `ret_agg`. The layout records how the calling
 /// convention classifies the aggregate.
 /// Each target passes it to `abi_classify::classify_aggregate`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AggDesc {
     pub size: u32,
     pub align: u32,
@@ -2322,6 +2322,18 @@ pub(crate) struct AggDesc {
     pub homogeneous: Option<crate::badc_codegen::abi_classify::HomogeneousAggregate>,
     /// The value is a GNU vector itself, not a composite holding one.
     pub vector: bool,
+}
+
+impl AggDesc {
+    /// The index of this layout in `table`, which holds each one once.
+    pub(crate) fn intern(&self, table: &mut Vec<AggDesc>) -> u32 {
+        let known = table.iter().position(|d| d == self);
+        let index = known.unwrap_or_else(|| {
+            table.push(self.clone());
+            table.len() - 1
+        });
+        index as u32
+    }
 }
 
 /// A static-initializer data slot holding the address of a labeled

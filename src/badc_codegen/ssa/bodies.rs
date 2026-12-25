@@ -56,6 +56,11 @@ pub(crate) trait FunctionBodies:
     /// Drops the bodies `live` lacks; under `leak` their storage stays
     /// allocated, for a process that exits before it would be reused.
     fn retain(&mut self, live: &BTreeSet<usize>, leak: bool);
+    /// Hands over bodies that are in SSA already, for a lowering that is the
+    /// last to read them. Their names and imports stay.
+    fn take_ssa(&mut self) -> Option<TakenSsa> {
+        None
+    }
     /// Moves the body at `from` to the free entry pc `to`, under `name`.
     #[cfg(feature = "linker")]
     fn rename(&mut self, from: usize, to: usize, name: &str);
@@ -66,10 +71,24 @@ pub(crate) trait FunctionBodies:
     fn clone_box(&self) -> Box<dyn FunctionBodies>;
 }
 
+/// Bodies in SSA, and what their program keeps of them.
+pub(crate) struct TakenSsa {
+    funcs: Vec<FunctionSsa>,
+    left: TakenBodies,
+}
+
 /// A unit's [`FunctionBodies`].
 pub(crate) struct Bodies(Box<dyn FunctionBodies>);
 
 impl Bodies {
+    /// [`FunctionBodies::take_ssa`], leaving the names and the imports here.
+    #[cfg(feature = "native-emit")]
+    pub(crate) fn take(&mut self) -> Option<Vec<FunctionSsa>> {
+        let TakenSsa { funcs, left } = self.0.take_ssa()?;
+        *self = Self::new(left);
+        Some(funcs)
+    }
+
     pub(crate) fn new(bodies: impl FunctionBodies) -> Self {
         Bodies(Box::new(bodies))
     }
@@ -135,15 +154,7 @@ impl FunctionBodies for SsaBodies {
     }
 
     fn reachable(&self, graph: &ReachGraph, all_data: bool) -> BTreeSet<usize> {
-        let by_ent: BTreeMap<usize, &FunctionSsa> = self.0.iter().map(|f| (f.ent_pc, f)).collect();
-        let defined = by_ent.keys().copied().collect();
-        let (funcs, _) = graph.solve(&defined, None, all_data, |pc, work| {
-            if let Some(f) = by_ent.get(&pc) {
-                let counts = super::operands::compute_use_counts(f);
-                super::shadow::ssa_body_edges(f, &counts, graph, work);
-            }
-        });
-        funcs
+        reachable_ssa(&self.0, graph, all_data)
     }
 
     fn lower(
@@ -167,6 +178,12 @@ impl FunctionBodies for SsaBodies {
 
     fn label_data_slots(&self) -> Vec<(u64, usize)> {
         Vec::new()
+    }
+
+    fn take_ssa(&mut self) -> Option<TakenSsa> {
+        let funcs = core::mem::take(&mut self.0);
+        let left = TakenBodies(funcs.iter().map(TakenBody::of).collect());
+        Some(TakenSsa { funcs, left })
     }
 
     fn retain(&mut self, live: &BTreeSet<usize>, leak: bool) {
@@ -203,6 +220,104 @@ impl FunctionBodies for SsaBodies {
                 }
             }
         }
+    }
+
+    fn clone_box(&self) -> Box<dyn FunctionBodies> {
+        Box::new(self.clone())
+    }
+}
+
+/// The bodies of `funcs` that a root of `graph` reaches, every object live
+/// under `all_data`.
+pub(crate) fn reachable_ssa(
+    funcs: &[FunctionSsa],
+    graph: &ReachGraph,
+    all_data: bool,
+) -> BTreeSet<usize> {
+    let by_ent: BTreeMap<usize, &FunctionSsa> = funcs.iter().map(|f| (f.ent_pc, f)).collect();
+    let defined = by_ent.keys().copied().collect();
+    let (reached, _) = graph.solve(&defined, None, all_data, |pc, work| {
+        if let Some(f) = by_ent.get(&pc) {
+            let counts = super::operands::compute_use_counts(f);
+            super::shadow::ssa_body_edges(f, &counts, graph, work);
+        }
+    });
+    reached
+}
+
+/// What is left of a body in SSA that a lowering has taken over.
+#[derive(Clone, Debug)]
+struct TakenBody {
+    ent_pc: usize,
+    name: alloc::string::String,
+    /// The import bindings that it names.
+    imports: Vec<i64>,
+}
+
+impl TakenBody {
+    fn of(f: &FunctionSsa) -> Self {
+        let mut imports = Vec::new();
+        ssa_imports(core::slice::from_ref(f), &mut |binding| {
+            if !imports.contains(&binding) {
+                imports.push(binding);
+            }
+        });
+        Self {
+            ent_pc: f.ent_pc,
+            name: f.name.clone(),
+            imports,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TakenBodies(Vec<TakenBody>);
+
+impl DataOffsets for TakenBodies {
+    fn remap_data_offsets(&mut self, _: &dyn DataRemap) {}
+}
+
+impl FunctionBodies for TakenBodies {
+    fn heads<'a>(&'a self, _: &'a [Symbol]) -> Vec<Head<'a>> {
+        let head = |f: &'a TakenBody| Head {
+            ent_pc: f.ent_pc,
+            link_name: &f.name,
+            source_name: None,
+        };
+        self.0.iter().map(head).collect()
+    }
+
+    fn reachable(&self, _: &ReachGraph, _: bool) -> BTreeSet<usize> {
+        unreachable!("the bodies are taken")
+    }
+
+    fn lower(
+        &self,
+        _: &Program,
+        _: BodyOptions,
+        _: &BTreeSet<usize>,
+    ) -> (Vec<FunctionSsa>, Vec<(usize, C5Error)>) {
+        unreachable!("the bodies are taken")
+    }
+
+    fn imports(&self, used: &mut dyn FnMut(i64)) {
+        self.0
+            .iter()
+            .flat_map(|f| &f.imports)
+            .for_each(|&i| used(i));
+    }
+
+    fn label_data_slots(&self) -> Vec<(u64, usize)> {
+        Vec::new()
+    }
+
+    fn retain(&mut self, live: &BTreeSet<usize>, _: bool) {
+        self.0.retain(|f| live.contains(&f.ent_pc));
+    }
+
+    #[cfg(feature = "linker")]
+    fn rename(&mut self, _: usize, _: usize, _: &str) {
+        unreachable!("the bodies are taken")
     }
 
     fn clone_box(&self) -> Box<dyn FunctionBodies> {

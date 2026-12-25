@@ -398,14 +398,51 @@ pub(super) struct Program<'a> {
     pub(super) target: crate::badc_codegen::target::Target,
     /// CTFE mode: reject impure / non-deterministic operations.
     ctfe: bool,
-    /// CTFE mode: per-function transitive scalar-purity flag for intra-VM
-    /// memoization (`true` iff neither this function nor any transitive callee
-    /// dereferences pointers or performs side effects).
-    ctfe_memo_eligible: Vec<bool>,
-    /// CTFE mode: per function, the values that name an object or a function
-    /// defined in another unit, whose contents and effects are that unit's,
-    /// and the calls of a function with no body here yet.
-    ctfe_foreign: Vec<alloc::collections::BTreeSet<ValueId>>,
+    /// CTFE mode: what the evaluation has found out about the functions it
+    /// came to.
+    ctfe_facts: Option<CtfeFacts<'a>>,
+}
+
+/// Facts about the functions that an evaluation at translation time comes
+/// to, each found when it is first asked for: a unit can have many more
+/// functions than the evaluation runs.
+struct CtfeFacts<'a> {
+    undefined_callees: &'a alloc::collections::BTreeSet<u32>,
+    /// Per function, the values that name an object or a function defined in
+    /// another unit, whose contents and effects are that unit's, and the
+    /// calls of a function with no body here yet.
+    foreign: core::cell::RefCell<alloc::collections::BTreeMap<usize, Vec<ValueId>>>,
+    /// Per function, whether neither it nor a function it can come to call
+    /// dereferences pointers or has side effects, so that a call with equal
+    /// arguments has an equal result.
+    scalar: core::cell::RefCell<alloc::collections::BTreeMap<usize, bool>>,
+}
+
+/// Whether the body computes with scalars alone, apart from what it calls.
+fn is_scalar_body(f: &FunctionSsa) -> bool {
+    f.param_aggs.iter().all(|a| a.is_none())
+        && f.agg_descs.is_empty()
+        && !f.insts.iter().any(|i| {
+            matches!(
+                i,
+                Inst::Load { .. }
+                    | Inst::Store { .. }
+                    | Inst::LoadIndexed { .. }
+                    | Inst::StoreIndexed { .. }
+                    | Inst::SegLoad { .. }
+                    | Inst::SegStore { .. }
+                    | Inst::Mcpy { .. }
+                    | Inst::CallExt { .. }
+                    | Inst::CallIndirect { .. }
+                    | Inst::InlineAsm { .. }
+                    | Inst::TlsAddr(_)
+                    | Inst::AtomicRmw { .. }
+                    | Inst::AtomicCas { .. }
+                    | Inst::AtomicCas16 { .. }
+                    | Inst::AtomicLoad { .. }
+                    | Inst::AtomicStore { .. }
+            )
+        })
 }
 
 /// Each function's index in `funcs` by its `ent_pc`.
@@ -430,78 +467,78 @@ impl<'a> Program<'a> {
             aarch64: target.is_aarch64(),
             target,
             ctfe: false,
-            ctfe_memo_eligible: Vec::new(),
-            ctfe_foreign: Vec::new(),
+            ctfe_facts: None,
         }
     }
 
-    fn enable_ctfe(&mut self, undefined_callees: &alloc::collections::BTreeSet<u32>) {
+    fn enable_ctfe(&mut self, undefined_callees: &'a alloc::collections::BTreeSet<u32>) {
         self.ctfe = true;
-        self.ctfe_foreign = (self.funcs.iter())
-            .map(|f| {
-                let calls =
-                    (f.extern_call_refs.iter()).filter(|(_, s)| undefined_callees.contains(s));
-                (f.extern_imm_data_refs.iter())
-                    .chain(&f.extern_imm_code_refs)
-                    .chain(calls)
-                    .map(|&(v, _)| v)
-                    .collect()
-            })
-            .collect();
-        let mut eligible: Vec<bool> = self
-            .funcs
-            .iter()
-            .map(|f| {
-                f.param_aggs.iter().all(|a| a.is_none())
-                    && f.agg_descs.is_empty()
-                    && !f.insts.iter().any(|i| {
-                        matches!(
-                            i,
-                            Inst::Load { .. }
-                                | Inst::Store { .. }
-                                | Inst::LoadIndexed { .. }
-                                | Inst::StoreIndexed { .. }
-                                | Inst::SegLoad { .. }
-                                | Inst::SegStore { .. }
-                                | Inst::Mcpy { .. }
-                                | Inst::CallExt { .. }
-                                | Inst::CallIndirect { .. }
-                                | Inst::InlineAsm { .. }
-                                | Inst::TlsAddr(_)
-                                | Inst::AtomicRmw { .. }
-                                | Inst::AtomicCas { .. }
-                                | Inst::AtomicCas16 { .. }
-                                | Inst::AtomicLoad { .. }
-                                | Inst::AtomicStore { .. }
-                        )
-                    })
-            })
-            .collect();
-        loop {
-            let mut changed = false;
-            for (fi, f) in self.funcs.iter().enumerate() {
-                if !eligible[fi] {
+        self.ctfe_facts = Some(CtfeFacts {
+            undefined_callees,
+            foreign: Default::default(),
+            scalar: Default::default(),
+        });
+    }
+
+    /// Whether the value `v` of the function `fi` names something of another
+    /// unit, in an evaluation at translation time.
+    pub(super) fn is_ctfe_foreign(&self, fi: usize, v: ValueId) -> bool {
+        let Some(facts) = &self.ctfe_facts else {
+            return false;
+        };
+        let mut foreign = facts.foreign.borrow_mut();
+        let values = foreign.entry(fi).or_insert_with(|| {
+            let f = &self.funcs[fi];
+            let is_undefined = |s: &u32| facts.undefined_callees.contains(s);
+            let calls = (f.extern_call_refs.iter()).filter(|(_, s)| is_undefined(s));
+            let names = (f.extern_imm_data_refs.iter()).chain(&f.extern_imm_code_refs);
+            names.chain(calls).map(|&(v, _)| v).collect()
+        });
+        values.contains(&v)
+    }
+
+    /// Whether equal calls of the function `fi` have equal results in an
+    /// evaluation at translation time.
+    pub(super) fn is_ctfe_scalar(&self, fi: usize) -> bool {
+        let Some(facts) = &self.ctfe_facts else {
+            return false;
+        };
+        if let Some(&known) = facts.scalar.borrow().get(&fi) {
+            return known;
+        }
+        // The functions that calls lead to, up to one that is not scalar.
+        let mut seen = alloc::collections::BTreeSet::from([fi]);
+        let mut work = alloc::vec![fi];
+        let mut is_scalar = true;
+        while let Some(i) = work.pop() {
+            let known = facts.scalar.borrow().get(&i).copied();
+            if known == Some(true) {
+                continue;
+            }
+            if known == Some(false) || !is_scalar_body(&self.funcs[i]) {
+                is_scalar = false;
+                break;
+            }
+            for inst in &self.funcs[i].insts {
+                let Inst::Call { target_pc, .. } = inst else {
                     continue;
-                }
-                for inst in &f.insts {
-                    if let Inst::Call { target_pc, .. } = inst {
-                        let ok = self
-                            .ent_pc_to_idx
-                            .get(target_pc)
-                            .is_some_and(|&ci| eligible[ci]);
-                        if !ok {
-                            eligible[fi] = false;
-                            changed = true;
-                            break;
-                        }
-                    }
+                };
+                match self.lookup(*target_pc) {
+                    Some(callee) if seen.insert(callee) => work.push(callee),
+                    Some(_) => {}
+                    None => is_scalar = false,
                 }
             }
-            if !changed {
+            if !is_scalar {
                 break;
             }
         }
-        self.ctfe_memo_eligible = eligible;
+        let mut scalar = facts.scalar.borrow_mut();
+        match is_scalar {
+            true => scalar.extend(seen.into_iter().map(|i| (i, true))),
+            false => _ = scalar.insert(fi, false),
+        }
+        is_scalar
     }
 
     pub(super) fn with_bindings(mut self, names: &'a [alloc::string::String]) -> Self {
@@ -1630,9 +1667,7 @@ pub(super) fn run_inst<H: Host>(
             frame.regs[v as usize] = 0;
             return Ok(());
         }
-        Inst::ImmData(_) | Inst::ImmCode(_)
-            if prog.ctfe && prog.ctfe_foreign[frame.func_idx].contains(&v) =>
-        {
+        Inst::ImmData(_) | Inst::ImmCode(_) if prog.is_ctfe_foreign(frame.func_idx, v) => {
             return Err(C5Error::Runtime(
                 "CTFE: an object or a function of another unit".to_string(),
             ));

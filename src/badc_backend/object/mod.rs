@@ -800,12 +800,19 @@ fn compact_and_lower(
         )?;
         return Ok((laid, bss_size, build));
     }
+    // The second lowering starts from what this one leaves, so nothing reads
+    // bodies that are in SSA already after it.
+    let own = program.bodies.take().map(|funcs| shadow::PrebuiltSsa {
+        funcs,
+        is_raw: true,
+        ..Default::default()
+    });
     let probe = crate::badc_codegen::lower_for_with_prebuilt(
         crate::badc_backend::vm::run_ctfe_call,
         &program,
         target,
         options.clone(),
-        None,
+        own,
         LowerMode::DataLivenessProbe,
     )?;
     let mut report = probe

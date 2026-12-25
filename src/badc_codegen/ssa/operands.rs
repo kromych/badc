@@ -18,6 +18,14 @@ pub(crate) struct HeldCounts {
 }
 
 #[cfg(feature = "codegen_test")]
+impl HeldCounts {
+    pub(crate) fn bytes(&self) -> usize {
+        let of = |c: Option<&Arc<Vec<u32>>>| c.map_or(0, |c| c.capacity() * 4 + 40);
+        self.raw.peek(of) + self.live.peek(of)
+    }
+}
+
+#[cfg(feature = "codegen_test")]
 fn profiling() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("BADC_OPERAND_STATS").is_some())

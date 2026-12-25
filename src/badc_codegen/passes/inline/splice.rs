@@ -297,16 +297,14 @@ fn remap_inst_agg_descs(inst: &mut Inst, agg_map: &[u32]) {
     }
 }
 
-/// Append the callee's aggregate layouts to the caller's table and
+/// Enter the callee's aggregate layouts into the caller's table and
 /// return the callee-index -> caller-index map [`remap_inst_agg_descs`]
 /// rewrites through.
 fn merge_agg_descs(
     caller: &mut Vec<crate::badc_codegen::ir::AggDesc>,
     callee: &[crate::badc_codegen::ir::AggDesc],
 ) -> Vec<u32> {
-    let base = caller.len() as u32;
-    caller.extend(callee.iter().cloned());
-    (0..callee.len() as u32).map(|i| base + i).collect()
+    callee.iter().map(|d| d.intern(caller)).collect()
 }
 
 /// Rewrite block terminators through the caller's value remap.
@@ -1851,11 +1849,8 @@ pub(super) fn inline_caller(
     let agg_maps: BTreeMap<usize, Vec<u32>> = called
         .into_iter()
         .map(|pc| {
-            let descs = callees
-                .get(&pc)
-                .map(|c| c.agg_descs.clone())
-                .unwrap_or_default();
-            (pc, merge_agg_descs(&mut caller.agg_descs, &descs))
+            let descs = callees.get(&pc).map_or(&[][..], |c| &c.agg_descs);
+            (pc, merge_agg_descs(&mut caller.agg_descs, descs))
         })
         .collect();
     // The flat sites of a cycle member past the caller's budget, fixed

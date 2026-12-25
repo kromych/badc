@@ -800,9 +800,7 @@ impl SsaBuilder {
     /// returning its index for a call's `arg_aggs` or the function's
     /// `param_aggs`.
     pub(crate) fn intern_agg_desc(&mut self, desc: crate::badc_codegen::ir::AggDesc) -> u32 {
-        let idx = self.func.agg_descs.len() as u32;
-        self.func.agg_descs.push(desc);
-        idx
+        desc.intern(&mut self.func.agg_descs)
     }
 
     /// Record the per-parameter aggregate map and the matching
@@ -2693,6 +2691,22 @@ mod tests {
             assert!(returns.all(|t| matches!(t, Terminator::Return(v) if v.is_none() == is_void)));
             assert_eq!(crate::badc_codegen::ssa::verify::check(&func), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_function_holds_each_aggregate_layout_once() {
+        let desc = |size| crate::badc_codegen::ir::AggDesc {
+            size,
+            align: 8,
+            member_align: 8,
+            fields: alloc::vec::Vec::new(),
+            homogeneous: None,
+            vector: false,
+        };
+        let mut b = SsaBuilder::new(0, 0, false);
+        let indices = [16, 24, 16, 24, 32].map(|size| b.intern_agg_desc(desc(size)));
+        assert_eq!(indices, [0, 1, 0, 1, 2]);
+        assert_eq!(b.func.agg_descs.len(), 3);
     }
 
     /// A division or remainder by a constant is strength-reduced, or by

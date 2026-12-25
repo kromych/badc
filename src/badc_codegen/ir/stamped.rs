@@ -121,6 +121,11 @@ pub(crate) struct Derived<K, T> {
 unsafe impl<K: Send, T: Send> Sync for Derived<K, T> {}
 
 impl<K, T> Derived<K, T> {
+    #[cfg(feature = "codegen_test")]
+    pub(crate) fn peek<R>(&self, f: impl FnOnce(Option<&T>) -> R) -> R {
+        self.with(|slot| f(slot.as_ref().map(|(_, t)| t)))
+    }
+
     fn with<R>(&self, f: impl FnOnce(&mut Option<(K, T)>) -> R) -> R {
         let mut spins = 0u32;
         while (self.locked)

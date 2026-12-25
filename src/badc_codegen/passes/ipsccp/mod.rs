@@ -51,6 +51,8 @@ pub(crate) struct CtfeConfig<'a> {
     /// of another unit or of the C library, or one this unit defines later.
     /// Their entries are placeholders until the link.
     pub undefined_callees: &'a alloc::collections::BTreeSet<u32>,
+    /// Each function's index by its entry pc, if the caller has it.
+    pub index: Option<&'a BTreeMap<usize, usize>>,
 }
 
 /// The static objects in an image of `image_end` bytes an evaluation must
@@ -480,17 +482,15 @@ impl<'a> Solver<'a> {
             mutable_ranges.push((off, off + pw));
         }
 
-        let mut states = Vec::with_capacity(funcs.len());
-        let mut cfg_worklist = Vec::new();
-        for (fi, f) in funcs.iter().enumerate() {
+        let mut items: Vec<&FunctionSsa> = funcs.iter().collect();
+        let states = crate::badc_codegen::ssa::pool::map_mut(&mut items, |f| {
             let closed =
                 f.is_internal && !f.is_variadic && !f.is_naked && !escaping.contains(&f.ent_pc);
-            let binds_here = !opaque.contains(&f.ent_pc);
-            states.push(FuncState::new(f, closed, binds_here));
-            if !closed && !f.blocks.is_empty() {
-                cfg_worklist.push((fi as u32, 0));
-            }
-        }
+            FuncState::new(f, closed, !opaque.contains(&f.ent_pc))
+        });
+        let open = (funcs.iter().zip(&states).enumerate())
+            .filter(|(_, (f, st))| !st.closed_callers && !f.blocks.is_empty());
+        let cfg_worklist = open.map(|(fi, _)| (fi as u32, 0)).collect();
 
         Self {
             evaluate,
@@ -635,6 +635,7 @@ impl<'a> Solver<'a> {
             opaque: &self.opaque,
             static_end: self.static_end,
             undefined_callees: &alloc::collections::BTreeSet::new(),
+            index: Some(&self.ent_pc_to_idx),
         };
         let res = (self.evaluate)(
             self.funcs,

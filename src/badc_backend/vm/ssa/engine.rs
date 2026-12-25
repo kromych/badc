@@ -1058,7 +1058,7 @@ fn enter<'a, H: Host, M: Monitor>(
             return Err(e);
         }
     };
-    let link = frame.link_to(cx.prog.target, callee, v);
+    let link = frame.link_to(cx.mem, cx.prog.target, callee, v);
     let regs = cx.pool.pop().unwrap_or_default();
     let frame = match enter_frame(
         cx.prog,
@@ -1275,7 +1275,7 @@ fn compare<'a, H: Host, M: Monitor>(
         match cx.monitor.enter(cx.prog, cx.mem, entering)? {
             Entered::Answered(r) => answer = Some(r),
             Entered::Frame(data) => {
-                let link = frame.link_to(cx.prog.target, callee, lib.v);
+                let link = frame.link_to(cx.mem, cx.prog.target, callee, lib.v);
                 let regs = cx.pool.pop().unwrap_or_default();
                 let callee = enter_frame(
                     cx.prog,

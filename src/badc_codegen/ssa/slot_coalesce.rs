@@ -473,8 +473,10 @@ fn use_scan(
                 // An aggregate return writes its whole result through
                 // the out-pointer; the pointer is emit-internal (never a
                 // C-level lvalue address), so the call bounds it.
+                // One that hands on the caller's own pointer only reads its slot.
                 if let Some(ai) = ret_agg
                     && movable(*ret_slot_local)
+                    && *ret_slot_local != f.indirect_result_slot
                     && let Some(d) = f.agg_descs.get(*ai as usize)
                 {
                     let e = extent.entry(*ret_slot_local).or_insert(0);

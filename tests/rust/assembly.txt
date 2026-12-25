@@ -158,3 +158,90 @@ fn main() {
 }
 -- prints
 [0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45] 3.75
+== a function can write to what it gets by address
+use std::arch::naked_asm;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct Five {
+    n: [i64; 5],
+}
+
+/// Returns the third number and overwrites the argument, which the convention gives to the
+/// function: at an address, or on the stack.
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn eat(f: Five) -> i64 {
+    naked_asm!(
+        "ldr x9, [x0, #16]",
+        "mov x10, #-1",
+        "stp x10, x10, [x0]",
+        "stp x10, x10, [x0, #16]",
+        "str x10, [x0, #32]",
+        "mov x0, x9",
+        "ret"
+    )
+}
+
+#[cfg(all(target_arch = "x86_64", windows))]
+#[unsafe(naked)]
+unsafe extern "C" fn eat(f: Five) -> i64 {
+    naked_asm!(
+        "mov rax, [rcx + 16]",
+        "mov qword ptr [rcx], -1",
+        "mov qword ptr [rcx + 16], -1",
+        "mov qword ptr [rcx + 32], -1",
+        "ret"
+    )
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(naked)]
+unsafe extern "C" fn eat(f: Five) -> i64 {
+    naked_asm!(
+        "mov rax, [rsp + 24]",
+        "mov qword ptr [rsp + 8], -1",
+        "mov qword ptr [rsp + 24], -1",
+        "mov qword ptr [rsp + 40], -1",
+        "ret"
+    )
+}
+
+static KEPT: Five = Five { n: [5, 6, 7, 8, 9] };
+const FIXED: Five = Five { n: [15, 16, 17, 18, 19] };
+
+#[repr(C, packed(2))]
+struct Tight {
+    x: u16,
+    f: Five,
+}
+
+fn main() {
+    let f = Five { n: [1, 2, 3, 4, 5] };
+    let (place, pointer) = (&f, &raw const f);
+    let all = [f; 3];
+    let nested = (1, (f, 2));
+    let tight = Tight { x: 1, f };
+    let call: unsafe extern "C" fn(Five) -> i64 = eat;
+    unsafe {
+        println!("{} {} {f:?}", eat(f), eat(f));
+        println!("{} {} {:?}", eat(KEPT), eat(KEPT), KEPT);
+        println!("{} {} {:?}", eat(FIXED), eat(FIXED), FIXED);
+        println!("{} {} {f:?}", eat(*place), eat(*place));
+        println!("{} {} {f:?}", eat(pointer.read()), eat(pointer.read()));
+        println!("{} {} {f:?}", call(f), call(f));
+        println!("{} {} {:?}", eat(all[1]), eat(all[1]), all[1]);
+        println!("{} {} {:?}", eat(nested.1.0), eat({ nested.1.0 }), nested.1);
+        println!("{} {:?} {}", eat(tight.f), { tight.f }, { tight.x });
+    }
+}
+-- prints
+3 3 Five { n: [1, 2, 3, 4, 5] }
+7 7 Five { n: [5, 6, 7, 8, 9] }
+17 17 Five { n: [15, 16, 17, 18, 19] }
+3 3 Five { n: [1, 2, 3, 4, 5] }
+3 3 Five { n: [1, 2, 3, 4, 5] }
+3 3 Five { n: [1, 2, 3, 4, 5] }
+3 3 Five { n: [1, 2, 3, 4, 5] }
+3 3 (Five { n: [1, 2, 3, 4, 5] }, 2)
+3 Five { n: [1, 2, 3, 4, 5] } 1

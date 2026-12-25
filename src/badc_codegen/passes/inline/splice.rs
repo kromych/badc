@@ -1,6 +1,7 @@
 //! Remap values and merge the callee body and stack frame at each call site.
 
 use super::*;
+use crate::badc_codegen::passes::result_in_place::is_result_address;
 
 /// Map a single operand `v` through `remap`. `NO_VALUE` stays.
 #[inline]
@@ -25,19 +26,59 @@ pub(in super::super) fn remap_inst_operands(inst: &mut Inst, remap: &[ValueId]) 
 }
 
 /// Relocate a spliced call's aggregate-return frame slot by the region
-/// the callee's own locals moved to. A slot that is not a callee own
-/// local (`>= 0`) is not relocated and the candidate filter refused the
-/// body holding it.
-fn shift_ret_slot(inst: &mut Inst, region_base: i64) {
-    let slot = match inst {
-        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
-            let CallOperands { ret_slot_local, .. } = &mut **call;
-            ret_slot_local
-        }
-        _ => return,
+/// the callee's own locals moved to; one that hands on where the callee's
+/// result goes, by the slot `own`, now names `ret_slot`. A slot that is not
+/// a callee own local (`>= 0`) is not relocated and the candidate filter
+/// refused the body holding it.
+fn shift_ret_slot(inst: &mut Inst, region_base: i64, (own, ret_slot): (i64, i64)) {
+    let Some(call) = inst.call_operands_mut() else {
+        return;
     };
-    if *slot < 0 {
+    let slot = &mut call.ret_slot_local;
+    if *slot < 0 && *slot == own {
+        *slot = ret_slot;
+    } else if *slot < 0 {
         *slot -= region_base;
+    }
+}
+
+/// How the result of an aggregate-returning callee gets from the address it
+/// returns to the caller's return slot.
+enum ResultCopy {
+    /// The callee builds it there.
+    InPlace,
+    /// By a load and a store per piece, which scalar replacement matches
+    /// with the accesses of the fields.
+    Pieces(Vec<(u32, u32)>),
+    /// By a block copy.
+    Whole(i64),
+}
+
+impl ResultCopy {
+    /// The most pieces an aggregate is copied in.
+    const MAX_PIECES: usize = 16;
+
+    fn of(callee: &FunctionSsa, whole_vector: u32) -> Option<Self> {
+        let desc = &callee.agg_descs[callee.ret_agg? as usize];
+        let builds_there = callee.blocks.iter().all(|b| match b.terminator {
+            Terminator::Return(Some(v)) => is_result_address(callee, v),
+            _ => true,
+        });
+        let pieces = agg_pieces(desc, whole_vector);
+        Some(match builds_there {
+            true => Self::InPlace,
+            false if pieces.len() > Self::MAX_PIECES => Self::Whole(i64::from(desc.size)),
+            false => Self::Pieces(pieces),
+        })
+    }
+
+    /// The instructions it takes.
+    fn len(&self) -> u32 {
+        match self {
+            Self::InPlace => 0,
+            Self::Pieces(pieces) => 1 + 2 * pieces.len() as u32,
+            Self::Whole(_) => 2,
+        }
     }
 }
 
@@ -525,8 +566,10 @@ struct SitePlan<'a> {
     ret_slot: i64,
     region_base: i64,
     needed: i64,
-    ret_pieces: Option<Vec<(u32, u32)>>,
+    ret_copy: Option<ResultCopy>,
     ret_align: u32,
+    /// The instruction for the address of the memory for the result.
+    result_address: Inst,
     held_ends: BTreeSet<i64>,
     param_slot_copy: Vec<(i64, usize, u32)>,
     param_slot_arg: BTreeMap<i64, usize>,
@@ -557,9 +600,18 @@ impl<'a> SitePlan<'a> {
         // slot -- the register transfer a non-inlined call performs. The call
         // result has no scalar value (the caller reads its own slot), so
         // `remap[call_pc]` stays NO_VALUE.
-        let ret_pieces = callee
-            .ret_agg
-            .map(|i| agg_pieces(&callee.agg_descs[i as usize], whole_vector));
+        let ret_copy = ResultCopy::of(callee, whole_vector);
+        // The caller's own result can go to memory of its caller.
+        let result_address =
+            match site.ret_slot < 0 && site.ret_slot == original.indirect_result_slot {
+                true => Inst::LoadLocal {
+                    off: site.ret_slot,
+                    disp: 0,
+                    kind: LoadKind::I64,
+                    volatile: false,
+                },
+                false => Inst::LocalAddr(site.ret_slot),
+            };
         // The pieces are read from the caller's object, so its own
         // alignment bounds each read; the return slot they land in is a
         // frame slot and needs no bound.
@@ -569,7 +621,7 @@ impl<'a> SitePlan<'a> {
         // The callee ends a returned object's lifetime ahead of its `Return`,
         // which reads it out of line; spliced, the postfix copy reads it, so
         // its markers move to follow the copy.
-        let held_ends = if ret_pieces.is_some() {
+        let held_ends = if ret_copy.is_some() {
             returned_marked_slots(callee)
         } else {
             BTreeSet::new()
@@ -671,8 +723,9 @@ impl<'a> SitePlan<'a> {
             ret_slot: site.ret_slot,
             region_base,
             needed: callee.locals + facts.relocated.len() as i64,
-            ret_pieces,
+            ret_copy,
             ret_align,
+            result_address,
             held_ends,
             param_slot_copy,
             param_slot_arg,
@@ -724,7 +777,7 @@ impl<'a> SitePlan<'a> {
                 moved |= core::mem::replace(&mut self.callee_remap[ce_pc], arg) != arg;
             }
         }
-        if self.ret_pieces.is_none() && !self.use_join {
+        if self.ret_copy.is_none() && !self.use_join {
             for cblock in &callee.blocks {
                 if let Terminator::Return(v) = cblock.terminator {
                     let result = map_ret(v, &self.callee_remap);
@@ -808,7 +861,7 @@ impl<'a> SitePlan<'a> {
         // postfix copy writes the caller's return slot -- but its
         // multi-return join phi (over the result addresses) sits at the
         // same reserved id.
-        if self.ret_pieces.is_some() {
+        if self.ret_copy.is_some() {
             if self.use_join {
                 self.agg_join_phi = *at;
             }
@@ -829,7 +882,7 @@ impl<'a> SitePlan<'a> {
     /// The address the aggregate-return copy reads: the single Return's
     /// mapped result address, or the join phi merging the per-return ones.
     fn agg_ret_src(&self) -> ValueId {
-        if self.ret_pieces.is_none() {
+        if self.ret_copy.is_none() {
             return NO_VALUE;
         }
         if self.use_join {
@@ -959,6 +1012,11 @@ fn emit_callee_body(
                 Inst::LocalAddr(s) if *s < 0 || *s >= 2 => {
                     out.push(Inst::LocalAddr(relocated(*s)), false)
                 }
+                // Where the result goes, which the prologue takes from the
+                // call out of line.
+                Inst::LoadLocal { off, .. } if *off < 0 && *off == callee.indirect_result_slot => {
+                    out.push(p.result_address.clone(), false)
+                }
                 Inst::LoadLocal {
                     off,
                     disp,
@@ -1010,7 +1068,8 @@ fn emit_callee_body(
                         // own local; it takes the region shift its `LocalAddr`
                         // readers take just above.
                         Some(mut translated) => {
-                            shift_ret_slot(&mut translated, p.region_base);
+                            let result = (callee.indirect_result_slot, p.ret_slot);
+                            shift_ret_slot(&mut translated, p.region_base, result);
                             out.push(translated, f32)
                         }
                         None => continue,
@@ -1049,7 +1108,7 @@ fn emit_callee_body(
                     // NO_VALUE: the postfix copy reads `rv` and the
                     // caller consumes its own return slot.
                     debug_assert!(
-                        p.ret_pieces.is_some() || remap[p.call_pc as usize] == rv,
+                        p.ret_copy.is_some() || remap[p.call_pc as usize] == rv,
                         "the counting pass mapped the call to its return"
                     );
                     Terminator::Jmp(p.postfix_id)
@@ -1100,7 +1159,7 @@ fn emit_callee_body(
         );
         debug_assert_eq!(
             phi_id,
-            if p.ret_pieces.is_some() {
+            if p.ret_copy.is_some() {
                 p.agg_join_phi
             } else {
                 remap[p.call_pc as usize]
@@ -1213,11 +1272,10 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
             // parameter), then one synthesized initializing store per
             // materialized cell.
             at += 2 * p.param_slot_copy.len() as u32 + p.facts.materialized.len() as u32;
-            // The aggregate-return copy opens the continuation: one
-            // `LocalAddr(ret_slot)` plus a load and a store per piece.
-            if let Some(pieces) = &p.ret_pieces {
+            // The aggregate-return copy opens the continuation.
+            if let Some(copy) = &p.ret_copy {
                 p.pieces_base = at;
-                at += 1 + 2 * pieces.len() as u32 + p.held_ends.len() as u32;
+                at += copy.len() + p.held_ends.len() as u32;
             }
             at += p.returned_ends.len() as u32;
             pc = p.call_pc + 1;
@@ -1334,10 +1392,24 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
             // precede all stores so an overlapping source (the callee
             // returning through a pointer into the caller's own slot) copies
             // correctly, matching the register transfer of a non-inlined call.
-            if let Some(pieces) = &p.ret_pieces {
+            if p.ret_copy.is_some() {
                 debug_assert_eq!(out.len(), p.pieces_base);
+            }
+            if let Some(ResultCopy::Whole(size)) = p.ret_copy {
                 let src = p.agg_ret_src();
-                let la = out.push(Inst::LocalAddr(p.ret_slot), false);
+                let dst = out.push(p.result_address.clone(), false);
+                let align = p.ret_align;
+                let copy = Inst::Mcpy {
+                    dst,
+                    src,
+                    size,
+                    align,
+                };
+                out.push(copy, false);
+            }
+            if let Some(ResultCopy::Pieces(pieces)) = &p.ret_copy {
+                let src = p.agg_ret_src();
+                let la = out.push(p.result_address.clone(), false);
                 let loaded: Vec<ValueId> = (pieces.iter())
                     .map(|&(off, size)| {
                         out.push(
@@ -1367,9 +1439,9 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
                         false,
                     );
                 }
-                for &s in &p.held_ends {
-                    out.push(Inst::LifetimeEnd(s - p.region_base), false);
-                }
+            }
+            for &s in &p.held_ends {
+                out.push(Inst::LifetimeEnd(s - p.region_base), false);
             }
             for &s in &p.returned_ends {
                 out.push(Inst::LifetimeEnd(s), false);
@@ -1537,6 +1609,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         ret_type_tag: original.ret_type_tag,
         ret_low_word: original.ret_low_word,
         indirect_result_slot: original.indirect_result_slot,
+        result_param: original.result_param,
         computed_goto_targets: (original.computed_goto_targets.iter())
             .map(|&b| entry_of(b))
             .collect(),

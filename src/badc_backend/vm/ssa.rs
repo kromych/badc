@@ -667,16 +667,30 @@ impl Frame<'_> {
     /// The link a call at instruction `call` of this frame hands `callee`.
     pub(super) fn link_to(
         &self,
+        mem: &Memory,
         target: crate::badc_codegen::target::Target,
         callee: usize,
         call: ValueId,
     ) -> CallLink {
         let block = &self.func.blocks[self.block_idx];
         let offset = (call - block.inst_range.start + 1) as usize;
+        let operands = self.func.insts[call as usize].call_operands();
+        let result = operands.and_then(|c| self.result_at(mem, c.ret_slot_local));
         CallLink {
             func_idx: callee,
             caller_record: self.record,
             return_address: code_position_for(target, self.func_idx, self.block_idx, offset),
+            result: result.unwrap_or(0),
+        }
+    }
+
+    /// Where a call puts the aggregate it returns to `slot`: there, or where
+    /// the frame's own result goes if the slot holds that address.
+    fn result_at(&self, mem: &Memory, slot: i64) -> Option<usize> {
+        let at = self.slot_addr(slot)?;
+        match slot < 0 && slot == self.func.indirect_result_slot {
+            true => Some(host_index_u64(word_at(mem, at))),
+            false => Some(at),
         }
     }
 
@@ -898,12 +912,21 @@ impl Host for NullHost {
 /// What a call hands the callee's frame: the callee and the two words
 /// its frame record holds, the caller's record and the position the
 /// callee returns to. Both words are 0 for a frame the program entry
-/// runs.
+/// runs. `result` is where an aggregate result goes.
 #[derive(Clone, Copy)]
 pub(super) struct CallLink {
     func_idx: usize,
     caller_record: usize,
     return_address: i64,
+    result: usize,
+}
+
+/// The word at `at`, 0 outside of the memory.
+fn word_at(mem: &Memory, at: usize) -> u64 {
+    let bytes = mem
+        .peek_bytes(at, 8)
+        .and_then(|b| <[u8; 8]>::try_from(b).ok());
+    u64::from_le_bytes(bytes.unwrap_or_default())
 }
 
 impl CallLink {
@@ -912,22 +935,19 @@ impl CallLink {
             func_idx,
             caller_record: 0,
             return_address: 0,
+            result: 0,
         }
     }
 
     /// The link of `frame`, for `callee` entered in its place by a tail
-    /// call: the same caller and return address.
+    /// call: the same caller, return address, and place for the result.
     pub(super) fn replacing(frame: &Frame<'_>, mem: &Memory, callee: usize) -> Self {
-        let word = |at: usize| {
-            let bytes = mem
-                .peek_bytes(at, 8)
-                .and_then(|b| <[u8; 8]>::try_from(b).ok());
-            u64::from_le_bytes(bytes.unwrap_or_default())
-        };
+        let result = frame.result_at(mem, frame.func.indirect_result_slot);
         Self {
             func_idx: callee,
-            caller_record: host_index_u64(word(frame.record)),
-            return_address: word(frame.record + 8) as i64,
+            caller_record: host_index_u64(word_at(mem, frame.record)),
+            return_address: word_at(mem, frame.record + 8) as i64,
+            result: result.unwrap_or(0),
         }
     }
 }
@@ -998,6 +1018,10 @@ pub(super) fn enter_frame<'a>(
         sve_args: core::mem::take(&mut mem.sve_args),
         pack_len: 0,
     };
+    let result = Some(func.indirect_result_slot).filter(|&s| s < 0);
+    if let Some(at) = result.and_then(|s| frame.slot_addr(s)) {
+        mem.write_bytes(at, &(link.result as u64).to_le_bytes())?;
+    }
     for (i, &v) in args.iter().enumerate() {
         // Host-ABI register-passed aggregate parameter. The callee body
         // reads the aggregate from a parser-reserved body local (no entry
@@ -1184,7 +1208,7 @@ pub(super) fn finish_agg_return(
         return Ok(ret.unwrap_or(0));
     };
     let size = frame.func.agg_descs[ai as usize].size as usize;
-    let dst = frame.slot_addr(ret_slot_local).ok_or_else(|| {
+    let dst = frame.result_at(mem, ret_slot_local).ok_or_else(|| {
         C5Error::Runtime(format!(
             "vm_ssa: aggregate return: slot {ret_slot_local} out of range"
         ))

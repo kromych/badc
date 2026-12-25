@@ -2704,7 +2704,7 @@ fn emit_parts_return(
 /// member k in `v[k]`; an aggregate of at most 16 bytes returns its
 /// eightbytes in x0/x1; a larger one is copied through the caller-supplied
 /// x8 pointer (saved to `indirect_result_slot` by the prologue) and that
-/// pointer is returned in x0.
+/// pointer is returned in x0, unless `value` is the pointer itself.
 #[allow(clippy::too_many_arguments)]
 fn emit_aggregate_return(
     code: &mut CodeBuf,
@@ -2718,6 +2718,9 @@ fn emit_aggregate_return(
 ) -> Emit {
     if let Some(Inst::AggParts { parts, fp_mask, .. }) = func.insts.get(value as usize) {
         return emit_parts_return(code, parts, *fp_mask, alloc, frame, scratch);
+    }
+    if super::passes::result_in_place::is_result_address(func, value) {
+        return Ok(());
     }
     let desc = &func.agg_descs[ai as usize];
     let size = desc.size;

@@ -915,6 +915,15 @@ impl Inst {
         }
     }
 
+    pub(crate) fn call_operands_mut(&mut self) -> Option<&mut CallOperands> {
+        match self {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => Some(call),
+            _ => None,
+        }
+    }
+
     /// The convention a call's callee follows, the target's own for a
     /// library import.
     pub(crate) fn call_conv(&self) -> Option<crate::badc_codegen::target::CallConv> {
@@ -2630,6 +2639,10 @@ pub(crate) struct FunctionSsa {
     /// writes the result through it. `0` when the function does not
     /// return through x8.
     pub indirect_result_slot: i64,
+    /// The first parameter is the address of the caller's memory for the
+    /// result (System V AMD64 3.2.3, the Microsoft x64 convention), which
+    /// the function reaches in no other way.
+    pub result_param: bool,
     /// Successor blocks of every `Terminator::GotoIndirect` in this
     /// function: each block whose address is taken via `&&label`
     /// (GNU C computed goto). The CFG, liveness, and the allocator
@@ -3284,6 +3297,7 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             array_slots: _,
             vector_objects: _,
             owned_params: _,
+            result_param: _,
             over_aligned: _,
             frame_align: _,
             realign_region_bytes: _,

@@ -7,7 +7,7 @@ use crate::badc_codegen::target::CallConv;
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
-use super::expr::{FnIrGen, IrVal};
+use super::expr::{AggDst, FnIrGen, IrVal};
 use super::{AbiSig, load_kind_for, store_kind_for};
 
 pub(super) enum CallTarget {
@@ -17,6 +17,20 @@ pub(super) enum CallTarget {
 }
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
+    /// Evaluates an argument that is passed by address, which gives its memory to the callee.
+    /// A place that keeps its value, or that is written before the call, is copied. `given`
+    /// gets the slot that the call is the last to use.
+    fn eval_given(&mut self, e: &HirExpr, keep: bool, given: &mut Vec<i64>) -> IrVal {
+        if e.source(self.types()) == Source::Moved && !keep {
+            let value = self.eval_expr(e);
+            given.extend(self.moved_slot(e));
+            return value;
+        }
+        let slot = self.alloc_slot(e.ty);
+        given.extend((slot < 0).then_some(slot));
+        self.eval_expr_into(e, Some(AggDst::FreshSlot(slot)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_call_common(
         &mut self,
@@ -63,20 +77,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let mut ret_slot = None;
         if abi.ret_abi.is_out_ptr() {
             let slot = ret_dst_slot.unwrap_or_else(|| self.alloc_temp_slot(ret_ty));
-            call_args.push(self.local_addr_tracked(slot));
+            call_args.push(self.b.local_addr(slot));
             arg_aggs.push(None);
             widths.set(0, 8);
             ret_slot = Some(slot);
         }
 
-        let prev_ext = self.let_extend_scope.take();
         let mut abi_idx = usize::from(abi.ret_abi.is_out_ptr());
         let param_offset = usize::from(first_raw_ptr.is_some());
         if let Some(p0) = first_raw_ptr {
             let arg_pos = call_args.len();
             if let Some(desc) = abi.param_agg_descs.get(abi_idx).cloned().flatten() {
                 let slot = self.alloc_temp_slot(TY_U64);
-                let addr = self.local_addr_tracked(slot);
+                let addr = self.b.local_addr(slot);
                 self.b.store(addr, p0, StoreKind::I64);
                 call_args.push(addr);
                 arg_aggs.push(Some(self.b.intern_agg_desc(desc)));
@@ -88,31 +101,31 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             abi_idx += 1;
         }
         let last_write = args.iter().rposition(HirExpr::may_write).unwrap_or(0);
+        let mut given = Vec::new();
         for (i, arg_expr) in args.iter().enumerate() {
-            let val = self.eval_operand(arg_expr, i < last_write);
-            if self.terminated {
-                self.let_extend_scope = prev_ext;
-                return IrVal::Void;
-            }
             let aty = param_tys
                 .get(i + param_offset)
                 .copied()
                 .unwrap_or(arg_expr.ty);
+            let abi_aty = self.types().unwrap_transparent_abi(aty);
+            let is_aggregate = self.types().is_aggregate(abi_aty);
+            let desc = abi.param_agg_descs.get(abi_idx).and_then(Option::as_ref);
+            let keep = i < last_write;
+            let val = match is_aggregate && desc.is_none() {
+                true => self.eval_given(arg_expr, keep, &mut given),
+                false => self.eval_operand(arg_expr, keep),
+            };
+            if self.terminated {
+                return IrVal::Void;
+            }
             if self.types().is_zero_sized(aty) {
                 continue;
             }
             let arg_pos = call_args.len();
-            let abi_aty = self.types().unwrap_transparent_abi(aty);
-            if self.types().is_aggregate(abi_aty) {
+            if is_aggregate {
                 let addr = self.materialize_addr(val, aty);
-                let desc_opt = abi
-                    .param_agg_descs
-                    .get(abi_idx)
-                    .cloned()
-                    .flatten()
-                    .map(|d| self.b.intern_agg_desc(d));
                 call_args.push(addr);
-                arg_aggs.push(desc_opt);
+                arg_aggs.push(desc.map(|d| self.b.intern_agg_desc(d.clone())));
                 widths.set(arg_pos, 8);
             } else if let Some(fk) = self.types().float_kind(abi_aty) {
                 let mut fv = self.as_scalar(val, abi_aty);
@@ -137,7 +150,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             abi_idx += 1;
         }
-        self.let_extend_scope = prev_ext;
 
         let fixed_count = if is_variadic {
             param_tys
@@ -182,10 +194,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             ret_slot = Some(slot);
         }
 
-        if self.types().is_zero_sized(ret_ty) {
+        given.into_iter().for_each(|slot| self.end_storage(slot));
+        if ret_ty == TY_NEVER {
+            self.end_code();
+            IrVal::Void
+        } else if self.types().is_zero_sized(ret_ty) {
             IrVal::Void
         } else if let Some(slot) = ret_slot {
-            IrVal::Addr(self.local_addr_tracked(slot))
+            IrVal::Addr(self.b.local_addr(slot))
         } else {
             let abi_ret = self.types().unwrap_transparent_abi(ret_ty);
             let norm_ty = match self.types().get(abi_ret) {
@@ -201,7 +217,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             };
             if self.types().is_aggregate(ret_ty) {
                 let slot = ret_dst_slot.unwrap_or_else(|| self.alloc_temp_slot(ret_ty));
-                let addr = self.local_addr_tracked(slot);
+                let addr = self.b.local_addr(slot);
                 self.b.store(addr, v, store_kind_for(self.types(), abi_ret));
                 IrVal::Addr(addr)
             } else {

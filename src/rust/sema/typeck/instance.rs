@@ -275,10 +275,23 @@ impl Sema {
 
     /// Whether clones of values of the type are copies of them.
     pub(crate) fn clones_trivially(&mut self, ty: TypeId) -> bool {
+        self.has_marker(ty, |lang| lang.trivial_clone)
+    }
+
+    /// Whether using a value of the type copies it instead of moving it.
+    pub(crate) fn is_copy(&mut self, ty: TypeId) -> bool {
+        if let Some(&known) = self.copy_cache.get(&ty) {
+            return known;
+        }
+        let is_copy = self.has_marker(ty, |lang| lang.copy);
+        self.copy_cache.insert(ty, is_copy);
+        is_copy
+    }
+
+    fn has_marker(&mut self, ty: TypeId, marker: fn(&Lang) -> Option<TraitId>) -> bool {
         let args: Args = Rc::new([Arg::Ty(self.ty_of(ty))]);
         let holds = self.in_instance(|cx| {
-            let marker = cx.lang.trivial_clone;
-            Ok(marker.is_some_and(|trait_id| {
+            Ok(marker(&cx.lang).is_some_and(|trait_id| {
                 let goal = Pred::Trait(TraitRef { trait_id, args });
                 cx.holds(&goal, 0) == Holds::Yes
             }))

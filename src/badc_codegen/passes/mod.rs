@@ -34,6 +34,7 @@ pub(crate) mod noreturn;
 pub(crate) mod owned_params;
 pub(crate) mod prune_unreachable;
 pub(crate) mod remap_blocks;
+pub(crate) mod result_in_place;
 pub(crate) mod return_call;
 pub(crate) mod rotate;
 pub(crate) mod shifted_operand;

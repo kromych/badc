@@ -14262,48 +14262,40 @@ fn an_object_passed_by_value_splits_into_the_argument_copy() {
     }
 }
 
-/// A split object returned through an x86-64 indirect result pointer writes
-/// its fields through it; AArch64 hands the object's address to the return,
-/// which copies it into the caller's x8 destination, so the object stays.
-/// The inlined returns -- one word wide, which `passes::struct_return_reg`
-/// forwards, and three words -- leave no memory access.
+/// A split object returned in memory of the caller, whose address comes as
+/// the first argument on x86-64 and in x8 on AArch64, writes its fields
+/// there. The inlined returns -- one word wide, which
+/// `passes::struct_return_reg` forwards, and three words -- leave no memory
+/// access.
 #[test]
 fn struct_returns_of_split_objects_leave_no_block_copy() {
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
         let (body, insts) = optimized_function_full_pool(BLOCK_COPY_SHAPES, "make_large", target);
-        if matches!(target, crate::Target::LinuxX64) {
-            let result = insts
-                .iter()
-                .find_map(|(_, i)| {
-                    i.strip_prefix("Store { addr=v")?
-                        .split(',')
-                        .next()?
-                        .parse::<u32>()
-                        .ok()
-                })
-                .unwrap_or_else(|| panic!("{target:?}: no store: {body}"));
-            let stores = stores_through(&insts, result);
-            assert_eq!(
-                store_shape(&stores),
-                [(0, "I64"), (8, "I64"), (16, "I64")],
-                "{target:?}: {body}"
-            );
-            assert!(
-                !has_inst(&insts, &["Mcpy", "LocalAddr"])
-                    && insts
-                        .iter()
-                        .filter(|(_, i)| i.starts_with("Store {"))
-                        .count()
-                        == 3,
-                "{target:?}: {body}"
-            );
-        } else {
-            let object = inst_id(&insts, "LocalAddr(", &body);
-            assert!(
-                body.contains(&alloc::format!("Return(v{object})")),
-                "{target:?}: {body}"
-            );
-        }
+        let result = insts
+            .iter()
+            .find_map(|(_, i)| {
+                i.strip_prefix("Store { addr=v")?
+                    .split(',')
+                    .next()?
+                    .parse::<u32>()
+                    .ok()
+            })
+            .unwrap_or_else(|| panic!("{target:?}: no store: {body}"));
+        let stores = stores_through(&insts, result);
+        assert_eq!(
+            store_shape(&stores),
+            [(0, "I64"), (8, "I64"), (16, "I64")],
+            "{target:?}: {body}"
+        );
+        assert!(
+            !has_inst(&insts, &["Mcpy", "LocalAddr"])
+                && insts
+                    .iter()
+                    .filter(|(_, i)| i.starts_with("Store {"))
+                    .count()
+                    == 3,
+            "{target:?}: {body}"
+        );
         for name in ["large_return_inlined", "use_wrap"] {
             let (body, insts) = optimized_function_full_pool(BLOCK_COPY_SHAPES, name, target);
             assert!(

@@ -355,6 +355,7 @@ impl SsaBuilder {
             array_slots: Vec::new(),
             vector_objects: Vec::new(),
             owned_params: Vec::new(),
+            result_param: false,
             over_aligned: Vec::new(),
             frame_align: 0,
             realign_region_bytes: 0,
@@ -822,6 +823,12 @@ impl SsaBuilder {
     /// than 16 bytes.
     pub(crate) fn set_indirect_result_slot(&mut self, slot: i64) {
         self.func.indirect_result_slot = slot;
+    }
+
+    /// Record that the first parameter is the address of the memory for the
+    /// result.
+    pub(crate) fn set_result_param(&mut self) {
+        self.func.result_param = true;
     }
 
     /// Mark the call instruction whose result is `v` as returning the

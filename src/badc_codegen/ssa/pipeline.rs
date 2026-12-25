@@ -682,7 +682,8 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::owned_params::run",
         when: walked,
         run: |cx, funcs| {
-            free_from_each(cx, funcs, passes::owned_params::run);
+            let usable = super::reg_alloc::usable_gpr_count(cx.target, cx.native.fixed_regs);
+            free_from_each(cx, funcs, |f| passes::owned_params::run(f, usable));
         },
     },
     // Vector slots become `V128` slot accesses, and inline-asm register
@@ -933,6 +934,15 @@ pub(crate) static O: &[Pass] = &[
         when: |cx, _| cx.walked && !cx.target.is_wasm(),
         run: |_, funcs| super::pool::for_each_mut(funcs, super::vector_slots::split_wide_lanes),
     },
+    // The copy of a result into the caller's memory becomes an
+    // instruction, for the passes over memory below.
+    Pass {
+        name: "passes::result_in_place::make_copies",
+        when: walked,
+        run: |_, funcs| {
+            super::pool::for_each_mut(funcs, passes::result_in_place::make_copies);
+        },
+    },
     // Split address-taken local aggregates into per-field slots and
     // re-run mem2reg to promote them to SSA values, in every function
     // holding a candidate object.
@@ -970,6 +980,16 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::copy_elide::run",
         when: walked,
         run: |_, funcs| passes::copy_elide::run(funcs),
+    },
+    // A result that returns copy from one object is built in the
+    // caller's memory. Runs after sroa, which prefers registers for the
+    // object, and after the copies from temporaries into it are elided.
+    Pass {
+        name: "passes::result_in_place::run",
+        when: walked,
+        run: |cx, funcs| {
+            free_from_each(cx, funcs, passes::result_in_place::run);
+        },
     },
     // Fold constants promoted by post-inline mem2reg and sroa before the
     // idiom matchers and const-global fold read them; skipped on functions

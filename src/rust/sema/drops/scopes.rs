@@ -136,12 +136,64 @@ impl Sema {
     }
 }
 
+/// What an expression does with a place.
+#[derive(Default)]
+struct Use {
+    moved: Moved,
+    /// A reference to it or to a part of it can be left afterwards.
+    is_borrowed: bool,
+}
+
+impl Use {
+    fn by_value(moved: Moved) -> Self {
+        let is_borrowed = false;
+        Self { moved, is_borrowed }
+    }
+
+    fn borrowed() -> Self {
+        let (moved, is_borrowed) = (Moved::default(), true);
+        Self { moved, is_borrowed }
+    }
+
+    /// The use by patterns, which move `moved` out of the place.
+    fn of(pats: &[&HirPat], moved: Moved) -> Self {
+        let is_borrowed = pats.iter().any(|p| p.borrows());
+        Self { moved, is_borrowed }
+    }
+
+    /// The use of the value whose part at `step` this is.
+    fn within(self, step: Step) -> Self {
+        let moved = self.moved.within(step);
+        Self { moved, ..self }
+    }
+
+    /// The use of a value from whose part nothing moves.
+    fn of_part(self) -> Self {
+        let moved = Moved::default();
+        Self { moved, ..self }
+    }
+}
+
 /// The value after the statements, or alone if there are none.
 fn after(stmts: Vec<HirStmt>, value: HirExpr) -> HirExpr {
     match stmts.is_empty() {
         true => value,
         false => block(stmts, value),
     }
+}
+
+/// The value `value`, after which `last` runs.
+fn then(value: HirExpr, last: Vec<HirStmt>) -> HirExpr {
+    let (ty, span) = (value.ty, value.span);
+    let last = HirBlock {
+        stmts: last,
+        ..HirBlock::empty(span)
+    };
+    hir(
+        HirExprKind::Then(Box::new(HirThen { value, last })),
+        ty,
+        span,
+    )
 }
 
 fn block_expr(b: HirBlock, label_id: Option<u32>) -> HirExpr {
@@ -281,6 +333,16 @@ fn place_operands<'e>(sema: &Sema, e: &'e mut HirExpr, out: &mut Vec<&'e mut Hir
     }
 }
 
+/// Whether the place can have a lower alignment than its type.
+fn is_packed(types: &TypeTable, place: &HirExpr) -> bool {
+    match &place.kind {
+        HirExprKind::Field { base, .. } => {
+            types.packed_align(base.ty).is_some() || is_packed(types, base)
+        }
+        _ => false,
+    }
+}
+
 fn is_pointer(sema: &Sema, ty: TypeId) -> bool {
     let kind = sema.types.get(ty);
     matches!(kind, TypeKind::Ref { .. } | TypeKind::Ptr { .. })
@@ -352,17 +414,36 @@ impl Drops<'_> {
         Ok(self.between(stmts, value, last))
     }
 
-    /// Ends the innermost scope after the statements `out`.
-    fn close_after(&mut self, out: &mut Vec<HirStmt>) -> Res<()> {
+    /// Ends the innermost scope after `out`, a statement that gives values to `ids`. What it
+    /// declares for itself ends with it.
+    fn close_after(&mut self, ids: &[LocalId], out: &mut Vec<HirStmt>) -> Res<()> {
         let at = self.scopes.len() - 1;
         let is_left = |s: &HirStmt| matches!(s, HirStmt::Expr { expr, .. } if expr.ty == TY_NEVER);
-        if !out.last().is_some_and(is_left) {
+        let is_left = out.last().is_some_and(is_left);
+        if !is_left {
             self.drop_items(at, out)?;
         }
         let mut stmts = self.declarations(at);
-        stmts.append(out);
-        *out = stmts;
         self.scopes.pop();
+        if stmts.is_empty() {
+            return Ok(());
+        }
+        stmts.append(out);
+        let ty = if is_left { TY_NEVER } else { TY_UNIT };
+        let (tail, span) = (None, Span::DUMMY);
+        let names = ids
+            .iter()
+            .map(|id| declaration(*id, self.locals[id.0 as usize].ty));
+        out.extend(names);
+        out.push(stmt(block_expr(
+            HirBlock {
+                stmts,
+                tail,
+                ty,
+                span,
+            },
+            None,
+        )));
         Ok(())
     }
 
@@ -376,7 +457,7 @@ impl Drops<'_> {
 
     /// The block of `stmts` and `tail` with the drops `last` at the end.
     fn block_of(
-        &mut self,
+        &self,
         mut stmts: Vec<HirStmt>,
         tail: Option<HirExpr>,
         last: Vec<HirStmt>,
@@ -390,13 +471,7 @@ impl Drops<'_> {
                 stmts.extend(last);
                 None
             }
-            Some(e) => {
-                let (ty, span) = (e.ty, e.span);
-                let id = self.temp("value", ty, span);
-                stmts.push(let_local(id, e));
-                stmts.extend(last);
-                Some(local(id, ty, span))
-            }
+            Some(e) => Some(then(e, last)),
             None if ty == TY_NEVER => None,
             None => {
                 stmts.extend(last);
@@ -798,7 +873,7 @@ impl Drops<'_> {
                     }
                     false => own.push(stmt(v)),
                 }
-                self.close_after(&mut own)?;
+                self.close_after(&[], &mut own)?;
             }
             HirStmt::Let {
                 pat,
@@ -869,8 +944,8 @@ impl Drops<'_> {
             out.push(let_local(ids[0], v));
             self.extended = outer;
         } else {
-            let moved = self.moves_of(&[&p]);
-            let place = self.place(init, moved, out)?;
+            let use_ = Use::of(&[&p], self.moves_of(&[&p]));
+            let place = self.place(init, use_, out)?;
             self.extended = outer;
             let mut after = Vec::new();
             let of = path(self.sema, &place);
@@ -892,7 +967,7 @@ impl Drops<'_> {
         }
         self.register_names(&p, scope, out)?;
         if is_ordinary {
-            self.close_after(out)?;
+            self.close_after(&ids, out)?;
         }
         Ok(())
     }
@@ -953,16 +1028,16 @@ impl Drops<'_> {
             }
             let span = slot.span;
             let id = held.unwrap_or_else(|| self.temp("operand", ty, span));
-            let v = core::mem::replace(slot, local(id, ty, span));
+            let operand = self.used_up(local(id, ty, span));
+            let v = core::mem::replace(slot, operand);
             out.push(let_local(id, v));
         }
         Ok(())
     }
 
-    /// The place `e`, in which a value becomes a temporary. `moved` is what is moved out of
-    /// the place.
-    fn place(&mut self, mut e: HirExpr, moved: Moved, out: &mut Vec<HirStmt>) -> Res<HirExpr> {
-        self.root(&mut e, moved, out)?;
+    /// The place `e`, in which a value becomes a temporary.
+    fn place(&mut self, mut e: HirExpr, use_: Use, out: &mut Vec<HirStmt>) -> Res<HirExpr> {
+        self.root(&mut e, use_, out)?;
         let mut slots = Vec::new();
         place_operands(self.sema, &mut e, &mut slots);
         self.operands(slots, out)?;
@@ -970,66 +1045,82 @@ impl Drops<'_> {
     }
 
     /// Puts the value into a temporary of which the place `e` is a part.
-    fn root(&mut self, e: &mut HirExpr, moved: Moved, out: &mut Vec<HirStmt>) -> Res<()> {
+    fn root(&mut self, e: &mut HirExpr, use_: Use, out: &mut Vec<HirStmt>) -> Res<()> {
         let in_box = boxed(self.sema, e).is_some();
         match &mut e.kind {
             HirExprKind::Local(_) | HirExprKind::Global(_) => Ok(()),
             HirExprKind::Field { base, field_idx } => {
                 let step = Step::Field(*field_idx);
-                self.root(base, moved.within(step), out)
+                self.root(base, use_.within(step), out)
             }
-            HirExprKind::UnionField { base, .. } => self.root(base, Moved::default(), out),
+            HirExprKind::UnionField { base, .. } => self.root(base, use_.of_part(), out),
             HirExprKind::Index { base, .. } => match is_pointer(self.sema, base.ty) {
                 true => Ok(()),
-                false => self.root(base, Moved::default(), out),
+                false => self.root(base, use_.of_part(), out),
             },
             HirExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr,
             } => match &mut expr.kind {
                 HirExprKind::Field { base, .. } if in_box => {
-                    self.root(base, moved.within(Step::Boxed), out)
+                    self.root(base, use_.within(Step::Boxed), out)
                 }
                 _ => Ok(()),
             },
             _ => {
                 let v = core::mem::replace(e, unit(Span::DUMMY));
-                *e = self.materialized(v, moved, out)?;
+                *e = self.materialized(v, use_, out)?;
                 Ok(())
             }
         }
     }
 
-    fn materialized(&mut self, e: HirExpr, moved: Moved, out: &mut Vec<HirStmt>) -> Res<HirExpr> {
+    fn materialized(&mut self, e: HirExpr, use_: Use, out: &mut Vec<HirStmt>) -> Res<HirExpr> {
         let (e, scope) = match e.kind {
             HirExprKind::Extended(e) => (*e, Some(self.extended)),
             kind => (HirExpr { kind, ..e }, None),
         };
         let v = self.value(e)?;
-        if scope.is_none() && self.awaits.is_none() && !self.needs_drop(v.ty) {
-            // The code generator finds a place for it.
+        let is_kept = use_.is_borrowed || scope.is_some() || self.awaits.is_some();
+        if !is_kept && !self.needs_drop(v.ty) {
+            // The value only passes through the expression.
             return Ok(match v.is_place() {
                 true => block(Vec::new(), v),
                 false => v,
             });
         }
         let scope = scope.unwrap_or_else(|| self.temporaries());
-        self.temporary(v, scope, moved, out)
+        self.temporary(v, scope, use_.moved, out)
     }
 
     /// The value in the place `e`, which moves out of it unless it is copied.
     fn read(&mut self, e: HirExpr) -> Res<HirExpr> {
         let mut out = Vec::new();
-        let moves = self.needs_drop(e.ty);
-        let moved = match moves {
+        let is_dropped = self.needs_drop(e.ty);
+        let moved = match is_dropped {
             true => Moved::whole(),
             false => Moved::default(),
         };
-        let place = self.place(e, moved, &mut out)?;
-        if moves && let Some(path) = path(self.sema, &place) {
+        let place = self.place(e, Use::by_value(moved), &mut out)?;
+        let Some(path) = path(self.sema, &place) else {
+            return Ok(after(out, place));
+        };
+        if is_dropped {
             self.mark(&path, false, &mut out);
         }
-        Ok(after(out, place))
+        Ok(after(out, self.used_up(place)))
+    }
+
+    /// The value in the place, which is marked if that ends the use of its memory. That matters
+    /// for values that functions can get by address.
+    fn used_up(&mut self, place: HirExpr) -> HirExpr {
+        let (ty, span) = (place.ty, place.span);
+        let types = &self.sema.types;
+        let is_large = types.is_aggregate(ty) && types.size_of(ty) > 8;
+        match is_large && !is_packed(types, &place) && !self.sema.is_copy(ty) {
+            true => hir(HirExprKind::Move(Box::new(place)), ty, span),
+            false => place,
+        }
     }
 
     fn value(&mut self, e: HirExpr) -> Res<HirExpr> {
@@ -1095,7 +1186,7 @@ impl Drops<'_> {
                     | UnaryOp::RawAddrOfMut),
                 expr,
             } => {
-                let expr = Box::new(self.place(*expr, Moved::default(), &mut out)?);
+                let expr = Box::new(self.place(*expr, Use::borrowed(), &mut out)?);
                 K::Unary { op, expr }
             }
             K::Assign { lhs, rhs } => return self.assign(*lhs, *rhs, span),
@@ -1105,7 +1196,7 @@ impl Drops<'_> {
                 mut rhs,
             } => {
                 let mut slots = alloc::vec![&mut *rhs];
-                self.root(&mut lhs, Moved::default(), &mut out)?;
+                self.root(&mut lhs, Use::default(), &mut out)?;
                 place_operands(self.sema, &mut lhs, &mut slots);
                 self.operands(slots, &mut out)?;
                 K::CompoundAssign { op, lhs, rhs }
@@ -1143,7 +1234,7 @@ impl Drops<'_> {
                 out_place: Some(p), ..
             } = operand
             {
-                self.root(p, Moved::default(), out)?;
+                self.root(p, Use::default(), out)?;
             }
         }
         let mut slots = Vec::new();
@@ -1198,29 +1289,14 @@ impl Drops<'_> {
             return Ok(v.clone());
         }
         let drops = self.leave(to, false)?;
-        let mut stmts = Vec::with_capacity(drops.len() + 2);
-        let value = match value {
-            Some(v) if !drops.is_empty() => {
-                let (ty, span) = (v.ty, v.span);
-                let id = self.temp("result", ty, span);
-                stmts.push(let_local(id, v));
-                Some(local(id, ty, span))
-            }
-            v => v,
-        };
-        let jump = hir(kind(value.map(Box::new)), TY_NEVER, span);
         if drops.is_empty() {
-            return Ok(jump);
+            return Ok(hir(kind(value.map(Box::new)), TY_NEVER, span));
         }
-        stmts.extend(drops);
-        stmts.push(stmt(jump));
-        let left = HirBlock {
-            stmts,
-            tail: None,
-            ty: TY_NEVER,
-            span,
+        let Some(value) = value else {
+            return Ok(block(drops, hir(kind(None), TY_NEVER, span)));
         };
-        Ok(block_expr(left, None))
+        let value = Box::new(then(value, drops));
+        Ok(hir(kind(Some(value)), TY_NEVER, span))
     }
 
     fn wait(&mut self, mut a: HirAwait, ty: TypeId, span: Span) -> Res<HirExpr> {
@@ -1258,7 +1334,7 @@ impl Drops<'_> {
         let (ty, at) = (v.ty, v.span);
         let id = self.temp("assigned", ty, at);
         out.push(let_local(id, v));
-        let mut place = self.place(lhs, Moved::default(), &mut out)?;
+        let mut place = self.place(lhs, Use::default(), &mut out)?;
         let of = path(self.sema, &place);
         let old = of.as_ref().and_then(|(id, steps)| {
             let value = self.values.get(id)?;
@@ -1312,8 +1388,8 @@ impl Drops<'_> {
         } = l;
         let at = self.scopes.len() - 1;
         let mut out = Vec::new();
-        let moved = self.moves_of(&[&pat]);
-        let scrutinee = self.place(scrutinee, moved, &mut out)?;
+        let use_ = Use::of(&[&pat], self.moves_of(&[&pat]));
+        let scrutinee = self.place(scrutinee, use_, &mut out)?;
         let of = path(self.sema, &scrutinee);
         let mut then = Vec::new();
         self.take_parts(&pat, &scrutinee, &of, &mut then);
@@ -1387,8 +1463,8 @@ impl Drops<'_> {
     fn match_expr(&mut self, m: HirMatch, ty: TypeId, span: Span) -> Res<HirExpr> {
         let mut out = Vec::new();
         let pats: Vec<&HirPat> = m.arms.iter().map(|a| &a.pat).collect();
-        let moved = self.moves_of(&pats);
-        let place = self.place(*m.scrutinee, moved, &mut out)?;
+        let use_ = Use::of(&pats, self.moves_of(&pats));
+        let place = self.place(*m.scrutinee, use_, &mut out)?;
         let of = path(self.sema, &place);
         self.depth += 1;
         let mut arms = Vec::with_capacity(m.arms.len());

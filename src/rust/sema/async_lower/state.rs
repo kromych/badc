@@ -42,15 +42,6 @@ fn waits(b: &HirBlock) -> bool {
     b.any(&mut |e| matches!(e.kind, HirExprKind::Await(_)))
 }
 
-fn binds_a_reference(p: &HirPat) -> bool {
-    p.any(&mut |p| match &p.kind {
-        HirPatKind::Binding { by_ref, .. } => *by_ref,
-        HirPatKind::Slice(s) => s.rest_binding.is_some(),
-        HirPatKind::Overloaded { .. } => true,
-        _ => false,
-    })
-}
-
 impl Uses<'_> {
     fn used(&mut self, id: LocalId) {
         let seen = &mut self.seen[id.0 as usize];
@@ -115,7 +106,7 @@ impl Uses<'_> {
     }
 
     fn matched(&mut self, e: &HirExpr, p: &HirPat) {
-        if binds_a_reference(p) {
+        if p.borrows() {
             self.borrowed(e);
         }
         self.expr(e);
@@ -139,8 +130,8 @@ impl Uses<'_> {
                     | UnaryOp::RawAddrOfMut,
                 expr,
             } => self.borrowed(expr),
-            HirExprKind::Let(l) if binds_a_reference(&l.pat) => self.borrowed(&l.scrutinee),
-            HirExprKind::Match(m) if m.arms.iter().any(|a| binds_a_reference(&a.pat)) => {
+            HirExprKind::Let(l) if l.pat.borrows() => self.borrowed(&l.scrutinee),
+            HirExprKind::Match(m) if m.arms.iter().any(|a| a.pat.borrows()) => {
                 self.borrowed(&m.scrutinee);
             }
             // A destructor does not keep the address.

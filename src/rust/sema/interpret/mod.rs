@@ -694,7 +694,14 @@ impl Machine<'_> {
                 }
                 Image::number(u128::from(matches), size)
             }
-            HirExprKind::Scope(e) | HirExprKind::Extended(e) => self.expr(e)?,
+            HirExprKind::Scope(e) | HirExprKind::Extended(e) | HirExprKind::Move(e) => {
+                self.expr(e)?
+            }
+            HirExprKind::Then(t) => {
+                let value = self.expr(&t.value)?;
+                self.block(&t.last)?;
+                value
+            }
             HirExprKind::Loop { label_id, body } => loop {
                 self.step(e.span)?;
                 match self.block(body) {

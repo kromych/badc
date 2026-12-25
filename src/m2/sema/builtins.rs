@@ -650,97 +650,78 @@ impl Sema {
         } else {
             0
         };
-        if let ExprKind::String { value, .. } = &unit.expr(args[0]).kind {
+        let type_name = match &unit.expr(args[0]).kind {
+            ExprKind::Designator(d) => d
+                .clone()
+                .into_qual_ident()
+                .ok()
+                .and_then(|q| self.lookup_qual_silent(&q)),
+            _ => None,
+        };
+        let ty = if let Some(Sym::Type(ty)) = type_name {
+            ty
+        } else {
+            let value = self.check_expr(unit, args[0], None);
+            if value.ty == self.types.ty_error {
+                return err(self.types.ty_cardinal);
+            }
+            if let TypedExprKind::String(s) = &value.kind {
+                return TypedExpr {
+                    kind: TypedExprKind::Int(s.len() as i128 + 1),
+                    ty: self.types.ty_cardinal,
+                    line,
+                    span,
+                };
+            }
+            if let M2TypeKind::OpenArray { dims, .. } =
+                self.types.get(self.types.resolve_opaque(value.ty)).kind
+                && dim < dims
+                && let TypedExprKind::Load(lv) = value.kind
+            {
+                let all = self.open_array_dims_of(&lv, dims);
+                let hi = all
+                    .get(dim as usize)
+                    .cloned()
+                    .unwrap_or(OpenDimLen::Const(0));
+                let hi_expr = TypedExpr {
+                    kind: TypedExprKind::OpenHigh(hi),
+                    ty: self.types.ty_cardinal,
+                    line,
+                    span,
+                };
+                let one = TypedExpr {
+                    kind: TypedExprKind::Int(1),
+                    ty: self.types.ty_cardinal,
+                    line,
+                    span,
+                };
+                return TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: TypedBinaryOp::IntAdd,
+                        lhs: Box::new(hi_expr),
+                        rhs: Box::new(one),
+                    },
+                    ty: self.types.ty_cardinal,
+                    line,
+                    span,
+                };
+            }
+            value.ty
+        };
+        let mut cur = self.types.resolve_opaque(ty);
+        for _ in 0..dim {
+            let M2TypeKind::Array { elem, .. } = self.types.get(cur).kind else {
+                break;
+            };
+            cur = self.types.resolve_opaque(elem);
+        }
+        if let M2TypeKind::Array { len, .. } = self.types.get(cur).kind {
             return TypedExpr {
-                kind: TypedExprKind::Int(value.len() as i128 + 1),
+                kind: TypedExprKind::Int(len as i128),
                 ty: self.types.ty_cardinal,
                 line,
                 span,
             };
-        }
-        if let ExprKind::Designator(d) = &unit.expr(args[0]).kind
-            && let Ok(q) = d.clone().into_qual_ident()
-            && let Some(sym) = self.lookup_qual_silent(&q)
-        {
-            match sym {
-                Sym::Const {
-                    val: ConstVal::String(s),
-                    ..
-                } => {
-                    return TypedExpr {
-                        kind: TypedExprKind::Int(s.len() as i128 + 1),
-                        ty: self.types.ty_cardinal,
-                        line,
-                        span,
-                    };
-                }
-                Sym::Const { ty: tid, .. } | Sym::Type(tid) => {
-                    let mut cur = self.types.resolve_opaque(tid);
-                    for _ in 0..dim {
-                        if let M2TypeKind::Array { elem, .. } = self.types.get(cur).kind {
-                            cur = self.types.resolve_opaque(elem);
-                        }
-                    }
-                    if let M2TypeKind::Array { len, .. } = self.types.get(cur).kind {
-                        return TypedExpr {
-                            kind: TypedExprKind::Int(len as i128),
-                            ty: self.types.ty_cardinal,
-                            line,
-                            span,
-                        };
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(lv) = self.check_arg_lvalue(unit, args[0]) {
-            let mut cur = self.types.resolve_opaque(lv.ty);
-            match self.types.get(cur).kind {
-                M2TypeKind::OpenArray { dims, .. } if dim < dims => {
-                    let all = self.open_array_dims_of(&lv, dims);
-                    let hi = all
-                        .get(dim as usize)
-                        .cloned()
-                        .unwrap_or(OpenDimLen::Const(0));
-                    let hi_expr = TypedExpr {
-                        kind: TypedExprKind::OpenHigh(hi),
-                        ty: self.types.ty_cardinal,
-                        line,
-                        span,
-                    };
-                    let one = TypedExpr {
-                        kind: TypedExprKind::Int(1),
-                        ty: self.types.ty_cardinal,
-                        line,
-                        span,
-                    };
-                    return TypedExpr {
-                        kind: TypedExprKind::Binary {
-                            op: TypedBinaryOp::IntAdd,
-                            lhs: Box::new(hi_expr),
-                            rhs: Box::new(one),
-                        },
-                        ty: self.types.ty_cardinal,
-                        line,
-                        span,
-                    };
-                }
-                _ => {
-                    for _ in 0..dim {
-                        if let M2TypeKind::Array { elem, .. } = self.types.get(cur).kind {
-                            cur = self.types.resolve_opaque(elem);
-                        }
-                    }
-                    if let M2TypeKind::Array { len, .. } = self.types.get(cur).kind {
-                        return TypedExpr {
-                            kind: TypedExprKind::Int(len as i128),
-                            ty: self.types.ty_cardinal,
-                            line,
-                            span,
-                        };
-                    }
-                }
-            }
         }
         self.error(
             ErrorKind::Type,

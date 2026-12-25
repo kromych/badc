@@ -6685,3 +6685,23 @@ END NestedRecords.
 ";
     run_all_backends(src, 0);
 }
+
+#[test]
+fn len_uses_the_string_value_in_constants_and_statements() {
+    let src = r#"
+MODULE Length;
+CONST s = "ab" + "c"; n = LEN(("abc")); k = LEN("ab" + "c");
+TYPE Row = ARRAY [0..4] OF CHAR;
+VAR row: Row;
+PROCEDURE Check(a: ARRAY OF CHAR);
+BEGIN
+  IF LEN(a) # 5 THEN HALT(2) END
+END Check;
+BEGIN
+  IF (n # 4) OR (k # n) OR (LEN(("abc")) # n) OR (LEN("ab" + "c") # k)
+     OR (LEN((s)) # n) OR (LEN("") # 1) OR (LEN(Row) # 5) THEN HALT(1) END;
+  Check(row)
+END Length.
+"#;
+    run_all_backends(src, 0);
+}

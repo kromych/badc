@@ -320,7 +320,9 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
     let hidden_outptr = matches!(ret_abi, ReturnAbi::AggOutPtr { .. });
     let total_abi_params = usize::from(hidden_outptr) + abi_params.len();
 
-    let mut b = SsaBuilder::hand_built(finfo.ent_pc, total_abi_params, is_c_variadic);
+    // Every local, including a parameter's home, is allocated below
+    // through the builder. Aggregate allocations record their cell ranges.
+    let mut b = SsaBuilder::with_movable_slots(finfo.ent_pc, total_abi_params, is_c_variadic, 0);
     b.set_name(sym.link_name.clone());
     b.set_end_pc(finfo.ent_pc + 1);
     b.set_conv(CallConv::Target);

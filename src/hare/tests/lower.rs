@@ -559,6 +559,50 @@ export fn probe() i64 = {
     assert_eq!(prog.tls_data.len(), 16, ".tdata (8B) + .tbss (8B) = 16B");
 }
 
+/// Without optimization these scalar values still live in memory, but
+/// their disjoint lifetimes let the frame reuse the locals' storage.
+#[cfg(feature = "full")]
+#[test]
+fn disjoint_hare_locals_share_frame_cells() {
+    let src = "export fn chain(n: int) int = {
+        let a = n + 1;
+        let b = a + 2;
+        let c = b + 3;
+        let d = c + 4;
+        let e = d + 5;
+        return e;
+    };";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let out = compile(&[("chain.ha", src)], opts).expect("compile");
+        let native = NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            ..NativeOptions::default().with_dump_ssa().with_verify_ssa()
+        };
+        let dump = crate::badc_codegen::lower_for(&out.program, target, native)
+            .expect("lower")
+            .ssa_dump;
+        let pc = out
+            .program
+            .symbols
+            .iter()
+            .find(|s| s.defined_here && s.name == "chain")
+            .unwrap()
+            .val;
+        let head = format!("fn ent_pc={pc} ");
+        let chain = dump.lines().find(|l| l.starts_with(&head)).expect("chain");
+        let (_, count) = chain.split_once("locals=").unwrap();
+        let cells = count
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert!(cells < 6, "{target:?}: {dump}");
+    }
+}
+
 /// A `void` function whose body only returns has no instructions; it lowers
 /// under either alignment mode on every target.
 #[cfg(feature = "full")]
@@ -1854,11 +1898,28 @@ export fn main() void = {
         [("a", true), ("b", true), ("sum", false), ("p", false)]
     );
     let var = |name: &str| add.scope.variables.iter().find(|v| v.name == name).unwrap();
+    // Sharing a cell gives neither local a single location for its
+    // entire scope. Parameter homes must always remain available.
+    let mut funcs = crate::badc_codegen::ssa::bodies::prebuilt(&prog).to_vec();
+    let moves = crate::badc_codegen::ssa::slot_coalesce::run_with_parameters(
+        &mut funcs,
+        false,
+        Default::default(),
+        &prog.variables,
+    );
     for v in &add.scope.variables {
-        assert!(
-            matches!(v.location, Location::RegisterRelative { .. }),
-            "{v:?}"
-        );
+        let original = prog.variables.iter().find(|x| x.name == v.name).unwrap();
+        let moved = moves
+            .get(&(original.function_bc_pc as usize))
+            .and_then(|m| m.get(original.fp_slot));
+        if !v.is_parameter && moved == Some(None) {
+            assert!(matches!(v.location, Location::Unavailable), "{v:?}");
+        } else {
+            assert!(
+                matches!(v.location, Location::RegisterRelative { .. }),
+                "{v:?}"
+            );
+        }
     }
     let ty = |name: &str| &info.types[var(name).ty.expect("typed")];
     assert!(

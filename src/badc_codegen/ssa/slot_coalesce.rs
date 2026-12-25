@@ -78,10 +78,35 @@ pub(crate) fn run(
     compact: bool,
     ssp: super::super::StackProtect,
 ) -> CoalesceDwarf {
+    run_with_parameters(funcs, compact, ssp, &[])
+}
+
+/// Some frontends copy parameters into ordinary negative frame slots.
+/// At -O0 keep those homes available throughout the function for the
+/// debugger, like a parameter in a caller-provided argument cell.
+pub(crate) fn run_with_parameters(
+    funcs: &mut [FunctionSsa],
+    compact: bool,
+    ssp: super::super::StackProtect,
+    variables: &[crate::badc_codegen::program::VariableInfo],
+) -> CoalesceDwarf {
+    let mut homes: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
+    for v in variables {
+        if v.is_parameter && v.fp_slot < 0 {
+            homes
+                .entry(v.function_bc_pc as usize)
+                .or_default()
+                .push(v.fp_slot);
+        }
+    }
     let moves = super::pool::map_mut(funcs, |f| {
         // `has_frame` is true here: a function with storage to order has one.
         let protected = super::emit_common::protected(f, ssp, true);
-        (f.ent_pc, coalesce(f, compact, protected))
+        let params = homes.get(&f.ent_pc).map_or(&[][..], Vec::as_slice);
+        (
+            f.ent_pc,
+            coalesce_with_parameters(f, compact, protected, params),
+        )
     });
     moves.into_iter().filter(|(_, m)| !m.is_empty()).collect()
 }
@@ -988,7 +1013,17 @@ fn group_interference(
     }
 }
 
+#[cfg(test)]
 fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option<i64>> {
+    coalesce_with_parameters(f, compact, protected, &[])
+}
+
+fn coalesce_with_parameters(
+    f: &mut FunctionSsa,
+    compact: bool,
+    protected: bool,
+    params: &[i64],
+) -> Moves<Option<i64>> {
     // A returns-twice call (setjmp family / vfork) re-enters the frame after
     // the first-return path ran, and stack-pointer asm (longjmp / stack-switch
     // idioms) parks an activation the CFG does not model. Live ranges from
@@ -1142,7 +1177,12 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option
     if movable(f.indirect_result_slot) {
         field_slots.insert(f.indirect_result_slot);
     }
-    for &s in f.param_local_slots.iter().chain(&f.funclet_slots) {
+    for &s in f
+        .param_local_slots
+        .iter()
+        .chain(&f.funclet_slots)
+        .chain(params)
+    {
         if movable(s) {
             field_slots.insert(s);
         }

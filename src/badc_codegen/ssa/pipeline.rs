@@ -624,7 +624,12 @@ pub(crate) static O0: &[Pass] = &[
         name: "ssa::slot_coalesce::run",
         when: |cx, _| !cx.probe(),
         run: |cx, funcs| {
-            let moves = super::slot_coalesce::run(funcs, false, cx.native.stack_protect);
+            let moves = super::slot_coalesce::run_with_parameters(
+                funcs,
+                false,
+                cx.native.stack_protect,
+                &cx.program.variables,
+            );
             cx.coalesced_slot_remap.extend(moves);
         },
     },

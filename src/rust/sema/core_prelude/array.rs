@@ -1,5 +1,4 @@
 /// Arrays. A function here whose first parameter is the array is a method of `[T; N]`.
-#[cfg(badc_next)]
 pub mod array {
     use crate::borrow::{Borrow, BorrowMut};
     use crate::fmt;

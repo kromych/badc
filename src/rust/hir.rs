@@ -34,9 +34,9 @@ pub struct VtableId(pub u32);
 #[derive(Debug, Clone)]
 pub struct HirVtable {
     pub id: VtableId,
+    /// The type of the object's data.
+    pub ty: TypeId,
     pub drop_fn: Option<FnId>,
-    pub size: u64,
-    pub align: u64,
     pub methods: Vec<Option<FnId>>,
     pub super_vtables: Vec<Option<VtableId>>,
 }
@@ -59,7 +59,6 @@ pub struct HirProgram {
     pub panic_handler: Option<FnId>,
     pub global_allocator: Option<HirGlobalAllocator>,
     pub file_asm: Vec<HirNakedAsm>,
-    pub tests: Vec<HirTest>,
     pub sources: Rc<SourceMap>,
     /// Functions whose integer arithmetic panics on overflow.
     pub overflow_checked: BTreeSet<FnId>,
@@ -175,14 +174,6 @@ impl Check {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct HirTest {
-    pub name: String,
-    pub fn_id: FnId,
-    pub should_panic: bool,
-    pub ignored: bool,
-}
-
 /// The name of a local, for debug information and messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalName {
@@ -254,6 +245,7 @@ pub enum Lives {
 #[derive(Debug, Clone)]
 pub struct HirAwaitPoint {
     pub fut_ty: TypeId,
+    /// Drops the future, if that does something.
     pub drop_fn: Option<FnId>,
 }
 
@@ -271,11 +263,9 @@ pub struct HirAsyncMeta {
     pub ready_variant_idx: u32,
     pub pending_variant_idx: u32,
     pub output_ty: TypeId,
-    pub capture_drop_flags: Vec<LocalId>,
-    pub body_drop_flags: Vec<LocalId>,
     /// What drops the captures of a coroutine that was never resumed. It and the `cancel` blocks
     /// run when the coroutine is resumed without a context, which its destructor does.
-    pub unresumed: Option<HirBlock>,
+    pub unresumed: HirBlock,
 }
 
 /// The name of a function or a static in the object file.
@@ -430,6 +420,19 @@ pub enum HirReloc {
         offset: usize,
         target: VtableId,
     },
+}
+
+impl HirReloc {
+    /// Where the address is.
+    pub fn offset(&self) -> usize {
+        match self {
+            HirReloc::Global { offset, .. }
+            | HirReloc::Bytes { offset, .. }
+            | HirReloc::Fn { offset, .. }
+            | HirReloc::ExternFn { offset, .. }
+            | HirReloc::Vtable { offset, .. } => *offset,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1197,8 +1200,6 @@ pub enum HirExprKind {
     Field {
         base: Box<HirExpr>,
         field_idx: usize,
-        offset: u64,
-        is_packed: bool,
     },
     UnionField {
         base: Box<HirExpr>,

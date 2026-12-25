@@ -136,7 +136,8 @@ pub(crate) struct BodyTypes {
     /// The `&mut` expressions that a coercion reborrows, by `&mut` or `&`.
     pub reborrows: HashMap<Key, bool>,
     /// The types that `offset_of!` expressions name.
-    pub offsets: HashMap<Key, Ty>,
+    /// The type of `offset_of!` and the indices of the fields.
+    pub offsets: HashMap<Key, (Ty, Vec<u32>)>,
     /// The types that the `impl Trait` types in the return type of the function stand for.
     pub opaques: Vec<Ty>,
     /// The types that the function gives those of aliases, in the parameters of the alias.
@@ -478,7 +479,7 @@ impl Checker<'_> {
         for (k, ts) in &mut out.pointers {
             ts.iter_mut().for_each(|t| resolve(t, *k));
         }
-        for (k, t) in &mut out.offsets {
+        for (k, (t, _)) in &mut out.offsets {
             resolve(t, *k);
         }
         for l in &mut out.locals {

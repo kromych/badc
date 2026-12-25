@@ -593,6 +593,23 @@ impl TypeTable {
         }
     }
 
+    /// The offset of the field `index` of the struct or the tuple `id`.
+    pub fn field_offset(&self, id: TypeId, index: usize) -> u64 {
+        match self.laid_out(id) {
+            TypeKind::Struct(s) => s.fields[index].offset,
+            TypeKind::Tuple(t) => t.offsets[index],
+            _ => unreachable!("only structs and tuples have such fields"),
+        }
+    }
+
+    /// The largest alignment of the fields of a struct with `#[repr(packed)]`.
+    pub fn packed_align(&self, id: TypeId) -> Option<u64> {
+        match self.get(id) {
+            TypeKind::Struct(s) => s.repr.packed.map(|align| u64::from(align.max(1))),
+            _ => None,
+        }
+    }
+
     pub fn size_of(&self, id: TypeId) -> u64 {
         match self.laid_out(id) {
             TypeKind::Unit | TypeKind::Never => 0,

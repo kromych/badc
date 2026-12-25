@@ -37,13 +37,6 @@ pub use parser::{CfgContext, Next, ParseEnv, ParseHost};
 pub use sema::{SemaConfig, analyze};
 pub use span::{LineCol, Origin, Source, SourceMap, Span};
 
-/// TODO: remove with the old checker. Whether bodies are checked once with their type parameters
-/// and lowered for each instance.
-pub(crate) fn next() -> bool {
-    static NEXT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *NEXT.get_or_init(|| std::env::var_os("BADC_RUST_NEXT").is_some())
-}
-
 /// Options for analyzing and compiling Rust sources.
 #[derive(Debug, Clone)]
 pub struct CompileOptions {
@@ -194,7 +187,6 @@ pub fn compile_source_with_options(source: &str, opts: &CompileOptions) -> Resul
     let mut hir = analyze_graph(parse_source(source, opts)?, opts)?;
     let lower = LowerOptions {
         runtime_checks: opts.runtime_checks,
-        test_mode: opts.test_mode,
         freestanding: opts.freestanding,
         no_fp_regs: opts.no_fp_regs,
         debug_info: true,

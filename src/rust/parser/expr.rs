@@ -11,7 +11,6 @@ use alloc::vec::Vec;
 use super::Parser;
 use super::expand::{CallSite, Invoked};
 use super::item::{self, move_param};
-use super::old_checker;
 use super::path::PathStyle;
 use super::scan::scan_items;
 use crate::rust::ast::*;
@@ -900,12 +899,9 @@ impl<'a> Parser<'a> {
                 span = start.merge(e.span);
                 value = Some(Box::new(e));
             }
-            return Ok(match crate::rust::next() {
-                true => Expr {
-                    kind: ExprKind::Yeet(value),
-                    span,
-                },
-                false => old_checker::yeet(value, span),
+            return Ok(Expr {
+                kind: ExprKind::Yeet(value),
+                span,
             });
         }
 
@@ -1010,10 +1006,8 @@ impl<'a> Parser<'a> {
             {
                 let bspan = body.span;
                 let mut moved = Vec::new();
-                if crate::rust::next() {
-                    for (i, p) in params.iter_mut().enumerate() {
-                        move_param(i, &mut p.pat, p.span, &mut moved);
-                    }
+                for (i, p) in params.iter_mut().enumerate() {
+                    move_param(i, &mut p.pat, p.span, &mut moved);
                 }
                 let async_body = match body.kind {
                     ExprKind::Block { block, .. } => *block,

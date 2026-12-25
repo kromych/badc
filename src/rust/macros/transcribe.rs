@@ -357,7 +357,7 @@ impl<'a> Transcriber<'a> {
         while kind(end) == Some(&TokenKind::ColonColon) {
             end += 2;
         }
-        is_first && crate::rust::next() && kind(end) != Some(&TokenKind::Bang)
+        is_first && kind(end) != Some(&TokenKind::Bang)
     }
 
     /// Writes the path of an item of the definition site, whose last name is marked: the item
@@ -370,8 +370,7 @@ impl<'a> Transcriber<'a> {
             match (i, segment.as_str()) {
                 (0, "") => {}
                 (0, "crate") => self.push(TokenKind::Kw(Kw::DollarCrate)),
-                // The old checker knows the mark of a plain name only.
-                _ if i + 1 == path.len() && (i == 0 || crate::rust::next()) => {
+                _ if i + 1 == path.len() => {
                     self.push(TokenKind::Ident(names::item(segment)));
                 }
                 _ => self.push(TokenKind::Ident(segment.clone())),

@@ -487,7 +487,7 @@ impl Check<'_, '_> {
         match self.out.values.get(&key).cloned() {
             Some(v) => {
                 let (cv, ty) = self.constant(&v, p.span)?;
-                let p = self.cx.sema.const_val_to_pat(&cv, ty, p.span)?;
+                let p = self.cx.sema.const_pat(&cv, ty, p.span)?;
                 Ok(hir_decon(&p))
             }
             None => Ok(Decon::new(Ctor::Value, Vec::new())),

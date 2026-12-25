@@ -1,5 +1,4 @@
 /// Waiting until another thread changes a word.
-#[cfg(badc_next)]
 pub(crate) mod __futex {
     use crate::sync::atomic::AtomicU32;
     use crate::time::Duration;

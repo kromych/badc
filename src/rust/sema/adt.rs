@@ -6,10 +6,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Sema;
-use super::body::ast_util::type_expr_mentions_ident;
 use super::generics::{GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg};
-use super::resolve::{has_attr, has_derive, parse_repr_attrs};
-use super::typeck::defs::{CtorKind, Res};
+use super::resolve::{has_attr, parse_repr_attrs};
+use super::typeck::defs::{CtorKind, Res, Scope};
 use super::typeck::ty::AdtId;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -64,7 +63,7 @@ impl GenericTypeTemplate {
                 });
                 new.collect()
             }
-            GenericTypeKind::Alias(_) | GenericTypeKind::OpaqueAlias(_) => Vec::new(),
+            GenericTypeKind::Alias(_) => Vec::new(),
         }
     }
 
@@ -121,7 +120,11 @@ impl GenericTypeTemplate {
         };
         let fields = d.kind.fields();
         let depends = |g: &GenericParam| match (g, fields.last()) {
-            (GenericParam::Type(p), Some(last)) => type_expr_mentions_ident(last.ty, &p.name),
+            (GenericParam::Type(p), Some(last)) => last.ty.any(&mut |part| match part {
+                TypePart::Type(t) => matches!(&t.kind, TypeExprKind::Path { segs, .. }
+                    if segs.first() == Some(&p.name)),
+                TypePart::Const(_) => false,
+            }),
             _ => false,
         };
         self.generics.iter().any(depends)
@@ -147,25 +150,14 @@ impl Sema {
         };
         decl.repr.keeps_last = decl.has_open_tail();
         let decl = Rc::new(decl);
-        let scope = &mut self.modules[mod_id];
-        let (id, private) = if generics.is_empty() {
+        let id = if generics.is_empty() {
             let ty = self.types.declare(decl.empty_type(name.clone()));
-            scope.types.insert(name.clone(), ty);
-            if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
-                self.derived_partial_eq.insert(ty);
-            }
             self.plain_types.insert(ty, decl);
             self.pending_types.insert(ty);
-            (AdtId::Plain(ty), &mut scope.private_types)
+            AdtId::Plain(ty)
         } else {
-            let gid = GenericTypeId(self.generic_types.len() as u32);
             self.generic_types.push(decl);
-            scope.generic_types.insert(name.clone(), gid);
-            (AdtId::Generic(gid), &mut scope.private_generic_types)
-        };
-        match item.vis {
-            Vis::Private => private.insert(name.clone()),
-            _ => private.remove(name),
+            AdtId::Generic(GenericTypeId(self.generic_types.len() as u32 - 1))
         };
         if has_attr(&item.attrs, "non_exhaustive") {
             self.non_exhaustive.insert(id);
@@ -186,92 +178,10 @@ impl Sema {
         }
     }
 
-    /// The names of the variants of an enum without type parameters.
-    pub(super) fn plain_variants(&self, ty: TypeId) -> Option<Vec<String>> {
-        match &self.plain_types.get(&ty)?.kind {
-            GenericTypeKind::Enum(d) => Some(d.variants.iter().map(|v| v.name.clone()).collect()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn is_unit_struct(&self, ty: TypeId) -> bool {
-        self.declaration(ty).is_some_and(
-            |d| matches!(&d.kind, GenericTypeKind::Struct(s) if matches!(s.kind, StructKind::Unit)),
-        )
-    }
-
-    /// The default value of a field of the variant `variant`, and the module that declares it.
-    pub(crate) fn field_default(
-        &self,
-        ty: TypeId,
-        variant: usize,
-        name: &str,
-    ) -> Option<(Expr, usize)> {
-        let decl = self.declaration(ty)?;
-        let variants = decl.variants();
-        let mut fields = variants.get(variant)?.fields.iter();
-        let value = fields.find(|f| f.name == name)?.default?;
-        Some((value.clone(), decl.mod_id))
-    }
-
-    /// Gives the declared types their fields. The type of a field can depend on a constant, as
-    /// the length of an array does, and the constant on the size of another type.
-    pub(super) fn resolve_declared_types(&mut self) {
-        self.sync_generic_impl_index();
-        loop {
-            let pending = core::mem::take(&mut self.pending_types);
-            let mut progress = false;
-            for id in pending {
-                let (parts, errors) = self.plain_parts(id);
-                if errors.is_empty() {
-                    self.types.complete(id, parts);
-                    progress = true;
-                } else {
-                    self.pending_types.insert(id);
-                }
-            }
-            self.types.lay_out_open();
-            if progress {
-                self.assoc_type_cache.1.retain(|_, v| v.is_some());
-            }
-            if self.pending_types.is_empty() && self.pending_aliases.is_empty() {
-                break;
-            }
-            progress |= self.resolve_early_constants();
-            if !progress {
-                break;
-            }
-        }
-        self.resolve_type_aliases_finalize();
-        for id in core::mem::take(&mut self.pending_types) {
-            let (parts, errors) = self.plain_parts(id);
-            self.errors.extend(errors);
-            self.types.complete(id, parts);
-        }
-    }
-
-    /// Evaluates the constants and resolves the aliases that can be by now. Whether there were
-    /// any.
-    fn resolve_early_constants(&mut self) -> bool {
-        let left = self.pending_consts.len();
-        let found = self.inherent_consts.len();
-        if left == 0 && self.pending_aliases.is_empty() {
-            return false;
-        }
-        self.resolve_impl_consts_prelim();
-        self.resolve_consts_prelim();
-        if self.pending_consts.len() < left {
-            self.resolve_uses();
-        }
-        self.resolve_type_aliases_prelim()
-            || self.pending_consts.len() < left
-            || self.inherent_consts.len() > found
-    }
-
     pub(super) fn plain_parts(&mut self, id: TypeId) -> (Parts, Vec<RustError>) {
         let decl = Rc::clone(&self.plain_types[&id]);
         self.declared_parts(id, &decl, |sema, _, ty| {
-            sema.resolve_type(ty, decl.mod_id, Some(id))
+            sema.declared_type(ty, decl.mod_id, Some(id))
         })
     }
 
@@ -330,12 +240,16 @@ impl Sema {
     ) -> Res<i128> {
         let ty = decl.discriminant_ty();
         let evaluate = |s: &mut Self| {
-            let (value, _) = s.eval_const_expr(value, Some(ty), decl.mod_id, Some(id))?;
-            Ok(value.as_i128().unwrap_or_default())
+            let scope = Rc::new(Scope {
+                mod_id: decl.mod_id,
+                self_ty: Some(s.ty_of(id)),
+                ..Scope::default()
+            });
+            Ok(s.expr_value(value, ty, scope)?
+                .as_i128()
+                .unwrap_or_default())
         };
-        if !crate::rust::next() {
-            return evaluate(self);
-        }
+
         let cycle = |_: &Self| {
             let message = format!(
                 "cycle detected when evaluating a discriminant of `{}`",

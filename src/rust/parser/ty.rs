@@ -17,10 +17,7 @@ use crate::rust::token::{FragGroup, Kw, TokenKind};
 
 /// The type of the trait objects with these bounds.
 fn dyn_type(bounds: Vec<Bound>, span: Span) -> TypeExpr {
-    let kind = match crate::rust::next() {
-        true => TypeExprKind::Dyn(bounds),
-        false => old_checker::dyn_type(&bounds, span),
-    };
+    let kind = TypeExprKind::Dyn(bounds);
     TypeExpr { kind, span }
 }
 
@@ -280,10 +277,7 @@ impl<'a> Parser<'a> {
                 let msg = "at least one trait must be specified";
                 return Err(RustError::new(Phase::Parse, span, msg));
             }
-            let kind = match crate::rust::next() {
-                true => TypeExprKind::Impl(bounds),
-                false => old_checker::impl_type(&bounds, span),
-            };
+            let kind = TypeExprKind::Impl(bounds);
             return Ok(TypeExpr { kind, span });
         }
 

@@ -1,7 +1,7 @@
 //! The functions of an instance, and the functions that the compiler makes itself.
 
 use super::super::FnSig;
-use super::super::generics::{GenericTypeId, MonoArg, MonoFnKey, SubstEnv};
+use super::super::generics::GenericTypeId;
 use super::super::resolve::{fn_head, has_attr};
 use super::super::typeck::defs::*;
 use super::super::typeck::instance::Resolved;
@@ -29,7 +29,7 @@ impl Sema {
 
     /// Whether the function has the location of its caller as an additional last parameter.
     pub(crate) fn is_tracked(&self, id: FnId) -> bool {
-        crate::rust::next() && self.track_caller_fns.contains(&id)
+        self.track_caller_fns.contains(&id)
     }
 
     /// The type of the parameter that a function with `#[track_caller]` has after its own.
@@ -61,9 +61,10 @@ impl Sema {
         for t in args.iter().filter_map(Arg::ty) {
             self.check_nesting(t)?;
         }
-        let Some(mut pf) = self.pending_of(declared) else {
+        let Some(decl) = self.fn_decl(declared) else {
             return Err(self.type_error("the item is not a function", self.tys.error));
         };
+        let decl = decl.clone();
         let info = self.def_info(def)?;
         let self_ty = match info.scope.self_ty {
             Some(t) => {
@@ -74,14 +75,14 @@ impl Sema {
         };
         let mut prefix = match self_ty {
             Some(t) => self.types.type_name(t),
-            None => self.modules[pf.mod_id].path_prefix.clone(),
+            None => self.modules[info.scope.mod_id].path_prefix.clone(),
         };
         while prefix.len() > MAX_PREFIX {
             prefix.pop();
         }
         let attrs = self.attrs_of(declared).to_vec();
         let id = FnId(self.fn_sigs.len() as u32);
-        let head = fn_head(&prefix, &pf.decl, &attrs);
+        let head = fn_head(&prefix, &decl, &attrs);
         self.record_fn_attrs(id, &head.name, &attrs);
         if self.is_tracked_by_trait(declared) {
             self.track_caller_fns.insert(id);
@@ -96,22 +97,9 @@ impl Sema {
         }
         let sig = &mut self.fn_sigs[id.0 as usize];
         (sig.params, sig.ret) = (params, ret);
-        let env = self.subst_env(&info.generics, args)?;
-        if pf.decl.is_const {
-            let decl = Rc::new(pf.decl.clone());
-            self.const_fns.insert(id, (pf.mod_id, self_ty, decl));
-            self.const_fn_substs.insert(id, env.clone());
-        }
-        pf.fn_id = id;
-        pf.self_ty = self_ty;
-        pf.subst = Some(env);
-        pf.instance = Some(key);
-        if self.constants.are_evaluated() {
-            // The program has the function only if the value of the constant refers to it.
-            self.discarded_pending_fns.insert(id, pf);
-        } else {
-            self.mono_worklist.push_back(pf);
-        }
+        // The program has a function that a constant calls only if its value refers to it.
+        let is_used = !self.constants.are_evaluated();
+        self.requests.add(id, is_used);
         Ok(id)
     }
 
@@ -140,78 +128,6 @@ impl Sema {
         item.is_some_and(|k| has_attr(&decl.item_attrs[k], "track_caller"))
     }
 
-    /// The arguments of an instance by the names of its parameters.
-    pub(super) fn subst_env(&mut self, generics: &Generics, args: &[Arg]) -> Res<SubstEnv> {
-        let mut env = SubstEnv::default();
-        for (p, a) in generics.params.iter().zip(args) {
-            let name = String::from(self.tys.name(p.name));
-            match (a, p.konst) {
-                (Arg::Ty(t), _) => {
-                    let id = self.type_id_of(*t)?;
-                    env.types.insert(name, id);
-                }
-                (Arg::Const(Const::Value(v)), Some(t)) => {
-                    let id = self.type_id_of(t)?;
-                    env.consts.insert(name, (*v, id));
-                }
-                _ => {}
-            }
-        }
-        Ok(env)
-    }
-
-    /// The instance that the passes after the checker name by a template and its arguments.
-    pub(crate) fn keyed_instance(
-        &mut self,
-        key: &MonoFnKey,
-        args: &[MonoArg],
-        self_ty: Option<TypeId>,
-    ) -> Res<FnId> {
-        let args: Args = self.args_of(args).into();
-        let missing = |s: &Self| Err(s.type_error("the function is not declared", s.tys.error));
-        let (def, args) = match key {
-            MonoFnKey::Free(g) => (Def::Free(*g), args),
-            MonoFnKey::ImplMethod {
-                impl_idx,
-                method_name,
-            } => {
-                let items = &self.generic_impls[*impl_idx].block.items;
-                match fn_named(items, method_name) {
-                    Some(k) => (Def::Inherent(*impl_idx, k), args),
-                    None => return missing(self),
-                }
-            }
-            MonoFnKey::TraitMethod {
-                impl_idx,
-                method_name,
-            } => {
-                let items = &self.trait_impls[*impl_idx].block.items;
-                if let Some(k) = fn_named(items, method_name) {
-                    (Def::ImplItem(*impl_idx, k), args)
-                } else {
-                    let Ok(info) = self.trait_impl(*impl_idx) else {
-                        return missing(self);
-                    };
-                    let Some(tr) = &info.trait_ref else {
-                        return missing(self);
-                    };
-                    let Some(k) = self.trait_item(tr.trait_id, method_name) else {
-                        return missing(self);
-                    };
-                    let own = &args[info.generics.params.len()..];
-                    let mut all = self.instance_args(&tr.args, &args)?.to_vec();
-                    if let Some(t) = self_ty {
-                        all[0] = Arg::Ty(self.ty_of(t));
-                    }
-                    all.extend_from_slice(own);
-                    (Def::Trait(tr.trait_id, k), all.into())
-                }
-            }
-        };
-        let def = self.def_id(def);
-        self.fn_value(def, &args)
-    }
-
     /// The function to which a pointer to `def` points, unless the function is foreign.
     /// To a function with `#[track_caller]` it seems to be called from its own definition.
     pub(crate) fn fn_value(&mut self, def: DefId, args: &Args) -> Res<FnId> {
@@ -226,8 +142,8 @@ impl Sema {
                         return Ok(id);
                     }
                     let declared = self.def(d);
-                    if let Some(pf) = self.pending_of(declared) {
-                        span = pf.decl.span;
+                    if let Some(decl) = self.fn_decl(declared) {
+                        span = decl.span;
                     }
                 }
             }
@@ -314,11 +230,6 @@ impl Sema {
         self.defs.instances.builtins.insert(key, id);
         Ok(id)
     }
-}
-
-fn fn_named(items: &[Item], name: &str) -> Option<u32> {
-    let is_it = |it: &Item| matches!(&it.kind, ItemKind::Fn(f) if f.name == name);
-    items.iter().position(is_it).map(|k| k as u32)
 }
 
 impl Lowerer<'_> {

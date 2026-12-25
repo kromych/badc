@@ -1,5 +1,4 @@
 /// Indexing of slices and strings.
-#[cfg(badc_next)]
 mod __index {
     use crate::ops::{self, Bound};
     use crate::option::Option::{self, None, Some};

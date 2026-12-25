@@ -950,7 +950,6 @@ pub mod prelude {
     pub use crate::marker::{Copy, Send, Sized, Sync, Unpin};
     pub use crate::mem::{align_of, align_of_val, drop, size_of, size_of_val};
     pub use crate::ops::Drop;
-    #[cfg(badc_next)]
     pub use crate::ops::{Fn, FnMut, FnOnce};
     pub use crate::option::Option;
     pub use crate::option::Option::*;

@@ -1037,10 +1037,11 @@ impl Selection {
         }
     }
 
-    /// A global or weak definition satisfies references; only a strong
-    /// (STB_GLOBAL) undefined reference pulls a member, matching ELF
-    /// archive practice. An import the object routes to a library is
-    /// resolved at load time.
+    /// A global or weak definition satisfies references. A strong
+    /// (STB_GLOBAL) undefined reference pulls a member, and in a Mach-O link
+    /// a weak one does too, as under ld64: a declaration with an
+    /// availability attribute makes its references weak. An import the
+    /// object routes to a library is resolved at load time.
     fn account(&mut self, o: &badc::NativeObject) {
         for (name, _) in &o.import_dylib_map {
             self.shared.insert(name.clone());
@@ -1060,7 +1061,7 @@ impl Selection {
             if s.section != badc::NativeSymSection::Undef {
                 self.defined.insert(s.name.clone());
                 self.undefined.remove(&s.name);
-            } else if s.binding == 1
+            } else if (s.binding == 1 || self.target.binary_format() == badc::BinaryFormat::MachO)
                 && !self.defined.contains(&s.name)
                 && !self.shared.contains(&s.name)
                 && !(self.target.binary_format() == badc::BinaryFormat::Pe

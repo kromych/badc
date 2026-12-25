@@ -1,5 +1,4 @@
 /// `std::sync::mpsc`: a queue behind a lock, with a condition for each side to wait for.
-#[cfg(badc_next)]
 pub mod __mpsc {
     use crate::collections::VecDeque;
     use crate::error::Error;

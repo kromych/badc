@@ -910,6 +910,8 @@ struct Parser {
     /// The language the last `-x` gave the inputs after it; `None` before
     /// any and after `-x none`.
     language: Option<SourceKind>,
+    #[cfg(feature = "modula2")]
+    m2_dialect: Option<badc::m2::Dialect>,
     /// The mode-picking flag seen, with its spelling for the
     /// mutual-exclusion diagnostic.
     mode: Option<(Mode, &'static str)>,
@@ -1451,7 +1453,9 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "assembler" => SourceKind::Asm { preprocess: false },
         "assembler-with-cpp" => SourceKind::Asm { preprocess: true },
         #[cfg(feature = "modula2")]
-        "modula2" | "m2" | "modula2-iso" => SourceKind::Modula2 {
+        "modula2" | "m2" => SourceKind::Modula2 { dialect: None },
+        #[cfg(feature = "modula2")]
+        "modula2-iso" => SourceKind::Modula2 {
             dialect: Some(badc::m2::Dialect::Iso),
         },
         #[cfg(feature = "modula2")]

@@ -2786,3 +2786,20 @@ fn cli_modula2_string_literals_hold_the_source_bytes() {
         assert_eq!(out.status.code(), Some(7), "{name}: {err}");
     }
 }
+
+#[test]
+fn stdin_language_preserves_the_explicit_dialect() {
+    let src = r#"MODULE M; BEGIN ASM("nop") END M."#;
+    for args in [
+        ["-x", "m2", "--m2-dialect=gm2-pim"],
+        ["--m2-dialect=gm2-iso", "-x", "modula2"],
+    ] {
+        let [a, b, c] = args;
+        let out = run_with_stdin(badc_bin(), &["-fsyntax-only", a, b, c, "-"], src);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

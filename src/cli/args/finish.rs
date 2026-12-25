@@ -85,6 +85,21 @@ impl Parser {
     /// Resolve the target, check every flag combination the argument
     /// vector alone decides, and hand back the parsed command line.
     pub(super) fn finish(mut self) -> Result<Parsed, ParseError> {
+        #[cfg(feature = "modula2")]
+        {
+            let mut dialect = self.m2_dialect;
+            for (path, kind) in &self.front.languages {
+                if let Some(implied) = kind.m2_dialect() {
+                    if dialect.is_some_and(|given| given != implied) {
+                        return Err(ParseError::diag(format!(
+                            "badc: error: conflicting Modula-2 dialects: -x for `{path}` disagrees with another -x or --m2-dialect"
+                        )));
+                    }
+                    dialect = Some(implied);
+                }
+            }
+            self.front.m2_dialect = dialect.unwrap_or_default();
+        }
         // A Zig release mode selects the optimizer unless an `-O` option names a level.
         #[cfg(feature = "zig")]
         let release = self.front.zig_translate_mode() != badc::c5::aro::Mode::Debug;

@@ -3,9 +3,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use badc::m2::{
-    CompilationUnit, Dialect, LineMap, ParseError, ParseOptions, STDLIB_UNIT, TypedProgram,
-    UnitKind, analyze_modules_for_target, is_stdlib_module, lower_to_program_named,
-    parse_with_options, resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
+    CompilationUnit, LineMap, ParseError, ParseOptions, STDLIB_UNIT, TypedProgram, UnitKind,
+    analyze_modules_for_target, is_stdlib_module, lower_to_program_named, parse_with_options,
+    resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
 };
 use badc::{
     BinaryFormat, Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options,
@@ -248,16 +248,6 @@ fn find_module_file(search_dirs: &[PathBuf], mod_name: &str, is_def: bool) -> Op
         }
     }
     None
-}
-
-fn select_dialect(cli: &Cli, sources: &[String]) -> Dialect {
-    let mut dialect = cli.front.m2_dialect;
-    for s in sources {
-        if let Some(d) = cli.front.source_kind(s).m2_dialect() {
-            dialect = d;
-        }
-    }
-    dialect
 }
 
 /// A run's sources, split by language.
@@ -553,7 +543,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     let part = Partition::new(&cli, &inputs);
     refuse_unsupported(&cli, &inputs, &part);
     let parse_opts = ParseOptions {
-        dialect: select_dialect(&cli, &part.m2),
+        dialect: cli.front.m2_dialect,
         defines: cli.front.defines.clone(),
         undefines: cli.front.undefines.clone(),
         target: Some(cli.target),

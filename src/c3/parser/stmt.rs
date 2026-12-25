@@ -1571,12 +1571,13 @@ impl Parser {
                 span: start.merge(end),
             };
         }
-        let mut cur_ty = self.parse_type();
+        let cur_ty = self.parse_type();
         let mut decls = Vec::new();
         loop {
             let dstart = self.peek().span;
             if !decls.is_empty() && self.looks_like_var_decl() {
-                cur_ty = self.parse_type();
+                self.err(dstart, "A type cannot be used as a variable name, you must use a different identifier.");
+                self.parse_type();
             }
             let is_ct = matches!(
                 self.peek_kind(),
@@ -1616,6 +1617,7 @@ impl Parser {
             }
         }
         let end = self.expect(&TokenKind::Semi, "`;`");
+        self.finish_var_decls(&mut decls, false);
         if decls.len() == 1 {
             Stmt {
                 kind: StmtKind::VarDecl(decls.pop().unwrap()),

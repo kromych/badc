@@ -1062,7 +1062,7 @@ impl Analyzer {
         if let Some(dt) = deref_ty {
             push_distinct_chain(dt, &mut candidates);
         }
-        // Append the 64-bit integer aliases (`usz`/`uptr` <-> `ulong`, `isz`/`iptr` <-> `long`)
+        // Append the 64-bit integer aliases (`usz`/`uptr` <-> `ulong`, `sz`/`iptr` <-> `long`)
         // and wildcard vector (`T[<*>]`) / array (`T[*]`) method receiver candidates.
         let base_cands_len = candidates.len();
         for i in 0..base_cands_len {

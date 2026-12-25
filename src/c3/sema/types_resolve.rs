@@ -352,7 +352,7 @@ impl Analyzer {
             "ulong" => TypeId::ULONG,
             "int128" => TypeId::INT128,
             "uint128" => TypeId::UINT128,
-            "isz" => TypeId::ISZ,
+            "sz" => TypeId::ISZ,
             "usz" => TypeId::USZ,
             "iptr" => TypeId::IPTR,
             "uptr" => TypeId::UPTR,

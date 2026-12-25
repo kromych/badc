@@ -123,6 +123,12 @@ impl Parser {
             }
             let is_ct_ty = matches!(self.peek_kind(), TokenKind::CtTypeIdent(_));
             let (tname, tsp) = self.expect_any_ident("type name");
+            if path.is_empty() && tname == "isz" {
+                self.err(
+                    tsp,
+                    "Expected a type here. Use 'sz' for the signed size type.",
+                );
+            }
             path.push(if is_ct_ty { format!("${tname}") } else { tname });
             span = span.merge(tsp);
             let mut generic_args = Vec::new();
@@ -452,6 +458,13 @@ impl Parser {
             self.peek_kind(),
             TokenKind::Var | TokenKind::Static | TokenKind::Tlocal | TokenKind::Const
         ) {
+            return true;
+        }
+        // Offer the renamed type when two identifiers start a declaration.
+        // An ordinary variable, function, or module named `isz` stays legal.
+        if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "isz")
+            && matches!(self.peek_at(1), TokenKind::Ident(_))
+        {
             return true;
         }
         if !self.starts_type() {

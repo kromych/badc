@@ -1036,7 +1036,7 @@ fn keyword_of(s: &str) -> Option<TokenKind> {
         "ulong" => TokenKind::Ulong,
         "int128" => TokenKind::Int128,
         "uint128" => TokenKind::Uint128,
-        "isz" | "sz" => TokenKind::Isz,
+        "sz" => TokenKind::Isz,
         "usz" => TokenKind::Usz,
         "iptr" => TokenKind::Iptr,
         "uptr" => TokenKind::Uptr,

@@ -1322,11 +1322,11 @@ macro fetch_exchange(ptr, val, ...) => $$atomic_fetch_exchange(ptr, val, false, 
 const STD_SORT_SRC: &str = r#"
 module std::sort;
 
-fn void quicksort_int_range(int* a, isz lo, isz hi) {
+fn void quicksort_int_range(int* a, sz lo, sz hi) {
     if (lo >= hi) return;
     int pivot = a[(lo + hi) / 2];
-    isz i = lo;
-    isz j = hi;
+    sz i = lo;
+    sz j = hi;
     while (i <= j) {
         while (a[i] < pivot) { i++; }
         while (a[j] > pivot) { j--; }
@@ -1344,7 +1344,7 @@ fn void quicksort_int_range(int* a, isz lo, isz hi) {
 
 fn void quicksort_ints(int[] slice) {
     if (slice.len <= 1) return;
-    quicksort_int_range(slice.ptr, 0, (isz)slice.len - 1);
+    quicksort_int_range(slice.ptr, 0, (sz)slice.len - 1);
 }
 "#;
 

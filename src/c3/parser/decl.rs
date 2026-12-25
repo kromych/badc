@@ -1601,25 +1601,53 @@ impl Parser {
             }
         }
         let end = self.expect(&TokenKind::Semi, "`;`");
-        if decls.len() > 1 {
-            let shared_attrs = decls
-                .last()
-                .filter(|d| d.init.is_none() && !d.attrs.is_empty())
-                .map(|d| d.attrs.clone());
-            if let Some(shared) = shared_attrs {
-                let last_idx = decls.len() - 1;
-                for d in &mut decls[..last_idx] {
-                    if d.init.is_none() && d.attrs.is_empty() {
-                        d.attrs = shared.clone();
-                        d.no_init = d.attrs.iter().any(|a| a.name == "noinit");
-                    }
-                }
-            }
-        }
+        self.finish_var_decls(&mut decls, true);
         if let Some(last) = decls.last_mut() {
             last.span = last.span.merge(end);
         }
         decls
+    }
+
+    /// A variable declaration can share a type and trailing attributes,
+    /// but only a single declarator can have an initializer. The entries
+    /// in a `for` header are separate declarations or expressions.
+    pub(super) fn finish_var_decls(&mut self, decls: &mut [VarDecl], global: bool) {
+        let Some((last, preceding)) = decls.split_last_mut() else {
+            return;
+        };
+        if preceding.is_empty() {
+            return;
+        }
+        for (i, decl) in preceding.iter().chain(core::iter::once(&*last)).enumerate() {
+            if let Some(init) = &decl.init {
+                let msg = match (global, i) {
+                    (true, 0) => "Expected ';'",
+                    (true, _) => "Initialization is not allowed with multiple declarations.",
+                    (false, _) => "Multiple variable declarations cannot use initialization.",
+                };
+                self.err(init.span, msg);
+                return;
+            }
+            if i < preceding.len()
+                && let Some(attr) = decl.attrs.last()
+            {
+                self.err(
+                    attr.span,
+                    if global {
+                        "Expected ';'"
+                    } else {
+                        "Multiple variable declarations must have attributes at the end."
+                    },
+                );
+                return;
+            }
+        }
+        if !last.attrs.is_empty() {
+            for d in preceding {
+                d.attrs.clone_from(&last.attrs);
+                d.no_init = last.no_init;
+            }
+        }
     }
 
     fn parse_ct_if_top(&mut self) -> CtIfTop {

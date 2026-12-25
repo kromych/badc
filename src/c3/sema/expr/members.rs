@@ -333,7 +333,20 @@ impl Analyzer {
             }
             _ => format!("'{tdisp}' does not have a member or method '{name}'."),
         };
-        self.err(span, msg);
+        let suggestion = match name {
+            "sizeof" | "size" => Some("size"),
+            "alignof" | "alignment" => Some("alignment"),
+            "min" | "max" if self.types.is_int(tid) || self.types.is_float(tid) => Some(name),
+            _ => None,
+        };
+        if let Some(prop) = suggestion {
+            self.err(
+                span,
+                format!("{msg} Use '{tdisp}::{prop}' for the type property."),
+            );
+        } else {
+            self.err(span, msg);
+        }
     }
 
     /// The value `cv` of `tid`'s property or constant `prop`.

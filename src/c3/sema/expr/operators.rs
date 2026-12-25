@@ -1056,7 +1056,7 @@ impl Analyzer {
             && matches!(op, BinaryOp::Add | BinaryOp::Sub)
         {
             let esz = self.types.size_of(pointee).max(1) as i128;
-            // `ptr_vec - ptr_vec` -> `isz[<N>]` element difference.
+            // `ptr_vec - ptr_vec` -> `sz[<N>]` element difference.
             if op == BinaryOp::Sub
                 && let Some((re, rlen)) = self.types.vector_info(r.ty)
                 && rlen == len

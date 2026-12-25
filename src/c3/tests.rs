@@ -2763,6 +2763,57 @@ fn declaration_cycles_are_recursive_definitions() {
     }
 }
 
+#[test]
+fn shared_variable_declarations_and_reserved_size_type() {
+    for (src, message) in [
+        ("int a = 1, b;", "Expected ';'"),
+        (
+            "int a, b = 2;",
+            "Initialization is not allowed with multiple declarations.",
+        ),
+        (
+            "fn void f() { int a = 1, b = 2; }",
+            "Multiple variable declarations cannot use initialization.",
+        ),
+        (
+            "fn void f() { int a, b, c = 2; }",
+            "Multiple variable declarations cannot use initialization.",
+        ),
+        (
+            "fn void f() { int a @noinit, b; }",
+            "Multiple variable declarations must have attributes at the end.",
+        ),
+        (
+            "fn void f() { int a, int b; }",
+            "A type cannot be used as a variable name",
+        ),
+        ("fn void f() { isz n = 1; }", "Use 'sz'"),
+        ("isz n = 1;", "Use 'sz'"),
+        ("fn void f(isz n) {}", "Use 'sz'"),
+        ("fn int f() => int.max;", "Use 'int::max'"),
+        ("fn usz f() => uint.sizeof;", "Use 'uint::size'"),
+    ] {
+        let errs = analyze(src).expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(message)),
+            "{src}: {errs:?}"
+        );
+    }
+    analyze(
+        r#"
+        int a, b;
+        fn sz add(sz isz) {
+            int i, j @noinit;
+            i = 1;
+            j = 2;
+            for (int x = i, int y = j; x < y; x++) isz += x;
+            return isz;
+        }
+    "#,
+    )
+    .expect("shared attributes, separate for declarations, and isz as an identifier");
+}
+
 /// `Type::prop` names a type property and `Type.name` an enum constant, a
 /// member, or a method; a method named like a property is reached by `.`.
 #[cfg(feature = "std")]
@@ -5781,8 +5832,8 @@ fn double_dollar_builtins_constants_and_ct_macros() {
     const String PASCAL = $$str_pascalcase("foo_bar_baz");
     const String SNAKE = $$str_snakecase("FooBar");
     const String REPL = $$str_replace("a-b-c", "-", ":");
-    const isz FOUND = $$str_find("abcdef", "cd");
-    const isz NOTFOUND = $$str_find("abcdef", "zz");
+    const sz FOUND = $$str_find("abcdef", "cd");
+    const sz NOTFOUND = $$str_find("abcdef", "zz");
     const String FMT = $$sprintf("x=%d,hex=%x,s=%s", 42, 255, "ok");
 
     fn int main() {

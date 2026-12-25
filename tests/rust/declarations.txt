@@ -201,3 +201,16 @@ second
 first
 third
 main 2
+== an async function next to a crate with the name of the library
+
+mod core { pub mod future { pub trait Future {} } }
+extern crate self as alloc;
+async fn one() -> u32 { 1 }
+fn poll_once<F: std::future::Future>(f: F) -> bool {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    f.as_mut().poll(&mut cx).is_ready()
+}
+fn main() { println!("{} {}", poll_once(one()), std::any::type_name::<dyn core::future::Future>().len() > 0); }
+-- prints
+true true

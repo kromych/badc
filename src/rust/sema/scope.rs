@@ -432,8 +432,6 @@ impl Sema {
                 break;
             }
         }
-        // The old checker, which needs the names of impl headers, has traits in scope of its own.
-        {}
         for m in 0..self.modules.len() {
             let names = &self.modules[m].names;
             let mut found: Vec<TraitId> = names.unnamed.iter().map(|b| b.to).collect();

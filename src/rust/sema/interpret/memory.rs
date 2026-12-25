@@ -101,16 +101,27 @@ impl Image {
     pub fn address_at(&self, at: usize) -> Address {
         let mut bytes = [0; WORD];
         bytes.copy_from_slice(&self.bytes[at..at + WORD]);
-        let base = self.bases.iter().find(|(place, _)| *place == at);
+        let found = self.bases.binary_search_by_key(&at, |(place, _)| *place);
         Address {
-            base: base.map(|(_, base)| *base),
+            base: found.ok().map(|i| self.bases[i].1),
             offset: u64::from_le_bytes(bytes),
         }
     }
 
+    /// The addresses that have a byte between `start` and `end`, as a range of `bases`.
+    fn bases_in(&self, start: usize, end: usize) -> core::ops::Range<usize> {
+        let first = self
+            .bases
+            .partition_point(|(place, _)| place + WORD <= start);
+        let after = self.bases.partition_point(|(place, _)| *place < end);
+        first..after.max(first)
+    }
+
     pub fn part(&self, at: usize, len: usize) -> Self {
         let inside = |place: usize| place >= at && place + WORD <= at + len;
-        let bases = self.bases.iter().filter(|(place, _)| inside(*place));
+        let bases = &self.bases[self.bases_in(at, at + len)];
+        // The first and the last one can be cut.
+        let bases = bases.iter().filter(|(place, _)| inside(*place));
         Self {
             bytes: self.bytes[at..at + len].to_vec(),
             bases: bases.map(|(place, base)| (place - at, *base)).collect(),
@@ -120,11 +131,8 @@ impl Image {
     pub fn put(&mut self, at: usize, part: &Image) {
         let end = at + part.len();
         self.bytes[at..end].copy_from_slice(&part.bytes);
-        self.bases
-            .retain(|(place, _)| *place >= end || place + WORD <= at);
         let new = part.bases.iter().map(|(place, base)| (place + at, *base));
-        self.bases.extend(new);
-        self.bases.sort_unstable_by_key(|(place, _)| *place);
+        self.bases.splice(self.bases_in(at, end), new);
     }
 
     /// The image with another length: cut, or with zeros at the end.
@@ -304,6 +312,25 @@ mod tests {
         image.put(12, &Image::number(1, 4));
         assert!(image.bases().is_empty());
         assert_eq!(image.part(8, 8).as_number(), Some(4 | 1 << 32));
+    }
+
+    #[test]
+    fn a_store_replaces_the_addresses_that_it_touches() {
+        let global = |n| Address::of(Base::Global(GlobalId(n)));
+        let mut image = Image::zero(8 * WORD);
+        for n in [5, 0, 7, 2, 1, 6, 3, 4] {
+            image.put(n * WORD, &Image::address(global(n as u32)));
+        }
+        let places = |image: &Image| image.bases().iter().map(|b| b.0 / WORD).collect::<Vec<_>>();
+        assert_eq!(places(&image), [0, 1, 2, 3, 4, 5, 6, 7]);
+        // The middle of the second one to the middle of the fourth.
+        let mut two = Image::zero(2 * WORD);
+        two.put(4, &Image::address(global(9)));
+        image.put(WORD + 4, &two);
+        let bases: Vec<_> = image.bases().iter().map(|b| b.0).collect();
+        assert_eq!(bases, [0, 2 * WORD, 4 * WORD, 5 * WORD, 6 * WORD, 7 * WORD]);
+        assert_eq!(image.address_at(2 * WORD), global(9));
+        assert_eq!(image.part(2 * WORD + 1, 3 * WORD).bases().len(), 1);
     }
 
     #[test]

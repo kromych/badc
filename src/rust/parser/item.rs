@@ -782,9 +782,8 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             });
             let span = start.merge(end);
-            let future = ["", "core", "future", "Future"];
             let bound = Bound::Trait(TraitBound {
-                path: future.map(String::from).into(),
+                path: names::library(&["future", "Future"]),
                 args: Vec::new(),
                 assocs: vec![AssocConstraint {
                     name: String::from("Output"),

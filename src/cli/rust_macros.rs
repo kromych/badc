@@ -12,7 +12,7 @@ use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use badc::rust::{MacroKind, Next, ProcMacro};
 
@@ -20,8 +20,11 @@ use super::args::Cli;
 use super::rust::rust_debug_assertions_enabled;
 use super::rust_crates::crate_names;
 
-/// The number of programs that are built at the same time.
-const BUILDS: usize = 4;
+/// The number of programs that are built at the same time. Each build has one thread.
+fn max_builds() -> usize {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    (threads / 2).clamp(2, 12)
+}
 
 /// The number of builds inside one another: a macro can be made with macros of its own.
 const MAX_DEPTH: usize = 16;
@@ -195,7 +198,7 @@ impl Builds {
     fn run(&self, build: impl FnOnce() -> Built) -> Built {
         let ignore = PoisonError::into_inner;
         let mut running = self.running.lock().unwrap_or_else(ignore);
-        while *running >= BUILDS {
+        while *running >= max_builds() {
             running = self.ended.wait(running).unwrap_or_else(ignore);
         }
         *running += 1;
@@ -447,8 +450,27 @@ pub(super) struct Runners<'a> {
     macros: &'a ProcMacros<'a>,
     env: Vec<(&'a str, &'a str)>,
     running: RefCell<BTreeMap<String, Runner>>,
-    /// The number of expansions.
-    pub(super) count: Cell<usize>,
+    pub(super) counts: Cell<Counts>,
+}
+
+/// What the expansions of procedural macros cost.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Counts {
+    pub(super) expansions: usize,
+    /// The questions that macros ask the compiler while they run.
+    pub(super) questions: usize,
+    /// The time that the compiler waits for programs to be built, and for macros to run.
+    pub(super) built: Duration,
+    pub(super) ran: Duration,
+}
+
+impl std::ops::AddAssign for Counts {
+    fn add_assign(&mut self, other: Self) {
+        self.expansions += other.expansions;
+        self.questions += other.questions;
+        self.built += other.built;
+        self.ran += other.ran;
+    }
 }
 
 impl<'a> Runners<'a> {
@@ -457,7 +479,7 @@ impl<'a> Runners<'a> {
             macros,
             env,
             running: RefCell::default(),
-            count: Cell::new(0),
+            counts: Cell::default(),
         }
     }
 
@@ -467,14 +489,28 @@ impl<'a> Runners<'a> {
         request: &[u8],
         reply: &mut dyn FnMut(&[u8]) -> Next,
     ) -> Result<(), String> {
-        self.count.set(self.count.get() + 1);
+        let mut counts = self.counts.get();
+        counts.expansions += 1;
         let mut running = self.running.borrow_mut();
         let mut runner = match running.remove(&mac.krate) {
             Some(runner) => runner,
-            None => Runner::start(&self.macros.program(&mac.krate)?, &self.env)
-                .map_err(|e| format!("cannot start its program: {e}"))?,
+            None => {
+                let start = Instant::now();
+                let program = self.macros.program(&mac.krate)?;
+                counts.built += start.elapsed();
+                Runner::start(&program, &self.env)
+                    .map_err(|e| format!("cannot start its program: {e}"))?
+            }
         };
-        match runner.run(request, reply) {
+        let start = Instant::now();
+        let ran = runner.run(request, &mut |message| {
+            let next = reply(message);
+            counts.questions += usize::from(matches!(next, Next::Answer(_)));
+            next
+        });
+        counts.ran += start.elapsed();
+        self.counts.set(counts);
+        match ran {
             Ok(true) => {
                 running.insert(mac.krate.clone(), runner);
                 Ok(())

@@ -16,7 +16,7 @@ use super::args::Cli;
 use super::diag::eprint_diagnostic;
 use super::inputs::StdinSource;
 use super::rust::rust_debug_assertions_enabled;
-use super::rust_macros::{Digest, PipeErrors, ProcMacros, Runners};
+use super::rust_macros::{Counts, Digest, PipeErrors, ProcMacros, Runners};
 
 /// What one crate asks for.
 struct Host<'a> {
@@ -76,7 +76,7 @@ impl ParseHost for Host<'_> {
 #[derive(Default)]
 pub(super) struct LoadStats {
     pub(super) files: usize,
-    pub(super) expansions: usize,
+    pub(super) macros: Counts,
 }
 
 pub(super) struct Loader<'a> {
@@ -85,7 +85,7 @@ pub(super) struct Loader<'a> {
     sources: Rc<SourceMap>,
     names: RefCell<MacroNames>,
     macros: ProcMacros<'a>,
-    expansions: Cell<usize>,
+    expanded: Cell<Counts>,
 }
 
 impl<'a> Loader<'a> {
@@ -108,7 +108,7 @@ impl<'a> Loader<'a> {
             sources,
             names: RefCell::new(names),
             macros: ProcMacros::new(cli, library),
-            expansions: Cell::new(0),
+            expanded: Cell::default(),
         })
     }
 
@@ -165,7 +165,7 @@ impl<'a> Loader<'a> {
         });
         let stats = LoadStats {
             files: self.sources.all().len(),
-            expansions: self.expansions.get(),
+            macros: self.expanded.get(),
         };
         let graph = CrateGraph {
             sources: Rc::clone(&self.sources),
@@ -240,8 +240,9 @@ impl<'a> Loader<'a> {
             }
         }
         let krate = parse.parse(source);
-        self.expansions
-            .set(self.expansions.get() + host.runners.count.get());
+        let mut expanded = self.expanded.get();
+        expanded += host.runners.counts.get();
+        self.expanded.set(expanded);
         if let Some(name) = name {
             let macros = self.names.borrow().proc_macros(name);
             self.macros

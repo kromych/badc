@@ -697,7 +697,6 @@ impl Drops<'_> {
                     }
                     let kind = HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                         variant_idx: index,
-                        discriminant: variant.discriminant,
                         fields,
                     }));
                     arms.push((pat(kind, v.ty, span), stmts));
@@ -827,7 +826,6 @@ impl Drops<'_> {
                 } = *l;
                 self.declare(pat, init, Some(otherwise), span, &mut own)?;
             }
-            HirStmt::StorageDead { .. } => own.push(s),
         }
         out.append(&mut own);
         Ok(())

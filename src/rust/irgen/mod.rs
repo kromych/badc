@@ -276,8 +276,6 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) init_funcs: Vec<crate::badc_codegen::program::InitFunc>,
     pub(crate) entry_pc: usize,
     pub(crate) variables: Vec<VariableInfo>,
-    pub(crate) eq_helper_pcs: BTreeMap<TypeId, usize>,
-    pub(crate) pending_eq_helpers: Vec<(TypeId, usize)>,
     pub(crate) reachable_fns: Vec<bool>,
     pub(crate) reachable_externs: Vec<bool>,
     pub(crate) reachable_globals: Vec<bool>,
@@ -359,8 +357,6 @@ impl<'a> ModuleIrGen<'a> {
             init_funcs: Vec::new(),
             entry_pc: 0,
             variables: Vec::new(),
-            eq_helper_pcs: BTreeMap::new(),
-            pending_eq_helpers: Vec::new(),
             reachable_fns: reach.fns,
             reachable_externs: reach.externs,
             reachable_globals: reach.globals,
@@ -1025,23 +1021,6 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
-    pub(crate) fn get_or_declare_eq_helper(&mut self, ty: TypeId) -> usize {
-        if let Some(&pc) = self.eq_helper_pcs.get(&ty) {
-            return pc;
-        }
-        let pc = self.alloc_ent_pc();
-        let name = format!("eq.{}", ty.0);
-        let mut sym = Symbol::named(name);
-        sym.class = SymbolClass::Fun as i64;
-        sym.val = pc as i64;
-        sym.defined_here = true;
-        sym.linkage = Linkage::Internal;
-        self.symbols.push(sym);
-        self.eq_helper_pcs.insert(ty, pc);
-        self.pending_eq_helpers.push((ty, pc));
-        pc
-    }
-
     fn lower_all_fns(&mut self) {
         for f in &self.hir.fns {
             if !self.reachable_fns[f.id.0 as usize] {
@@ -1049,11 +1028,6 @@ impl<'a> ModuleIrGen<'a> {
             }
             let mut ssa = expr::lower_fn(self, f);
             set_head(&mut ssa, &f.head);
-            self.ssa_funcs.push(ssa);
-        }
-        while let Some((ty, pc)) = self.pending_eq_helpers.pop() {
-            let mut ssa = cmp::lower_eq_helper(self, ty, pc);
-            ssa.is_internal = true;
             self.ssa_funcs.push(ssa);
         }
     }
@@ -1069,11 +1043,6 @@ impl<'a> ModuleIrGen<'a> {
             tmp.async_meta = async_meta;
             let mut ssa = expr::lower_fn(self, &tmp);
             set_head(&mut ssa, &tmp.head);
-            self.ssa_funcs.push(ssa);
-        }
-        while let Some((ty, pc)) = self.pending_eq_helpers.pop() {
-            let mut ssa = cmp::lower_eq_helper(self, ty, pc);
-            ssa.is_internal = true;
             self.ssa_funcs.push(ssa);
         }
     }
@@ -1406,13 +1375,10 @@ pub(crate) fn load_kind_for(types: &TypeTable, ty: TypeId) -> LoadKind {
     match types.get(ty) {
         TypeKind::Bool => LoadKind::U8,
         TypeKind::Char => LoadKind::U32,
-        TypeKind::Enum(e) => {
-            if let Some(niche) = e.niche {
-                load_kind_for(types, niche.niche_ty)
-            } else {
-                load_kind_for(types, e.tag_ty)
-            }
-        }
+        TypeKind::Enum(e) => match e.scalar() {
+            Some(kind) => load_kind_for(types, int_type(kind)),
+            None => LoadKind::I64,
+        },
         TypeKind::Int(k) => match k {
             IntKind::I8 => LoadKind::I8,
             IntKind::U8 => LoadKind::U8,
@@ -1432,13 +1398,10 @@ pub(crate) fn store_kind_for(types: &TypeTable, ty: TypeId) -> StoreKind {
     match types.get(ty) {
         TypeKind::Bool => StoreKind::I8,
         TypeKind::Char => StoreKind::I32,
-        TypeKind::Enum(e) => {
-            if let Some(niche) = e.niche {
-                store_kind_for(types, niche.niche_ty)
-            } else {
-                store_kind_for(types, e.tag_ty)
-            }
-        }
+        TypeKind::Enum(e) => match e.scalar() {
+            Some(kind) => store_kind_for(types, int_type(kind)),
+            None => StoreKind::I64,
+        },
         TypeKind::Int(k) => match k.bits() {
             8 => StoreKind::I8,
             16 => StoreKind::I16,
@@ -1456,10 +1419,7 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         TypeKind::Unit | TypeKind::Never => None,
         TypeKind::Bool => Some((Ty::Char as i64) | UNSIGNED_BIT),
         TypeKind::Char => Some((Ty::Int as i64) | UNSIGNED_BIT),
-        TypeKind::Enum(e) if !e.has_payload => c5_type_tag(types, e.tag_ty),
-        TypeKind::Enum(e) if e.niche.is_some_and(|n| n.is_scalar(types, e.size)) => {
-            c5_type_tag(types, e.niche.unwrap().niche_ty)
-        }
+        TypeKind::Enum(e) => c5_type_tag(types, int_type(e.scalar()?)),
         TypeKind::Int(k) => match k {
             IntKind::I8 => Some(Ty::Char as i64),
             IntKind::U8 => Some((Ty::Char as i64) | UNSIGNED_BIT),

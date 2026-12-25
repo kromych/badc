@@ -673,7 +673,7 @@ mod __btree {
 }
 
 pub mod __btree_map {
-    pub use self::Entry::{Occupied, Vacant};
+    use self::Entry::{Occupied, Vacant};
     use crate::__btree::{Dying, Gap, Slot, Span, Tree, without_duplicates};
     use crate::borrow::Borrow;
     use crate::cmp::Ordering;
@@ -1567,7 +1567,7 @@ pub mod __btree_set {
 
     /// The value of all entries of the map under a set.
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Clone, Copy, Default)]
-    pub struct SetValZST;
+    pub(crate) struct SetValZST;
 
     #[derive(Hash, PartialEq, Eq, Ord, PartialOrd)]
     #[badc_allocator_parameter]
@@ -1957,7 +1957,7 @@ pub mod __btree_set {
     }
 
     /// A predicate on values as one on the entries of the map.
-    pub struct Unvalued<F>(F);
+    struct Unvalued<F>(F);
     impl<T, F: FnMut(&T) -> bool> FnOnce<(&T, &mut SetValZST)> for Unvalued<F> {
         type Output = bool;
         extern "rust-call" fn call_once(mut self, (value, _): (&T, &mut SetValZST)) -> bool {

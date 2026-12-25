@@ -474,9 +474,8 @@ impl Lowerer<'_> {
         }
         let variant_idx = self.variant(key, span)? as usize;
         let kind = match self.sema.types.get(ty) {
-            TypeKind::Enum(e) => HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
+            TypeKind::Enum(_) => HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                 variant_idx,
-                discriminant: e.variants[variant_idx].discriminant,
                 fields,
             })),
             _ => HirPatKind::Struct { fields },

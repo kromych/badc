@@ -96,6 +96,8 @@ pub(crate) fn run() {
         Err(e) => e.report(),
     };
     super::diag::set_color(cli.color);
+    #[cfg(all(target_os = "macos", feature = "rust"))]
+    super::rust::return_freed_memory(&cli);
     super::compile::set_thread_budget(cli.jobs);
     if let Some(n) = cli.backend_threads {
         badc::set_backend_threads(n);

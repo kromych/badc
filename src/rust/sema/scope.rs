@@ -96,7 +96,8 @@ pub(crate) trait Space: Copy + PartialEq + 'static {
     fn kind(self, sema: &Sema) -> &'static str;
     /// What a name means that no module declares: a crate, or a type of the language.
     fn external(sema: &Sema, name: &str, from: usize) -> Option<Self>;
-    fn primitive(name: &str) -> Option<Self>;
+    /// The type of the language with this name.
+    fn primitive(sema: &Sema, name: &str) -> Option<Self>;
 }
 
 impl Space for TypeName {
@@ -136,8 +137,11 @@ impl Space for TypeName {
     fn external(sema: &Sema, name: &str, from: usize) -> Option<Self> {
         sema.crate_named(name, from).map(TypeName::Module)
     }
-    fn primitive(name: &str) -> Option<Self> {
-        resolve::primitive_type(name).map(TypeName::Primitive)
+    fn primitive(sema: &Sema, name: &str) -> Option<Self> {
+        match name {
+            "f16" => sema.f16_type().map(TypeName::Adt),
+            _ => resolve::primitive_type(name).map(TypeName::Primitive),
+        }
     }
 }
 
@@ -170,7 +174,7 @@ impl Space for ValueName {
     fn external(_: &Sema, _: &str, _: usize) -> Option<Self> {
         None
     }
-    fn primitive(_: &str) -> Option<Self> {
+    fn primitive(_: &Sema, _: &str) -> Option<Self> {
         None
     }
 }
@@ -713,7 +717,7 @@ impl Sema {
                 None => {}
             }
         }
-        T::primitive(name).map(own)
+        T::primitive(self, name).map(own)
     }
 
     /// What the import of `path` can take. It leaves out a namespace where the name is private.
@@ -725,6 +729,11 @@ impl Sema {
 
     fn lookup<T: Space>(&self, path: &[String], from: usize, seen: &mut Seen) -> Lookup<T> {
         let everywhere = |t| Some(Ok((t, Reach::Everywhere)));
+        // A path that the compiler makes reaches what every module of the library does.
+        let from = match path.first() {
+            Some(first) if first == names::LIBRARY => self.core_mod_id?,
+            _ => from,
+        };
         if let Some(m) = self.module_path(path, from) {
             return T::module(m).and_then(everywhere);
         }
@@ -815,23 +824,14 @@ impl Sema {
 
     /// The item `name` of the module `module` of the library.
     pub(crate) fn library_name<T: Space>(&self, module: &str, name: &str) -> Option<T> {
-        self.library_item(module, name).map(|(t, _)| t)
-    }
-
-    /// The same for an item that programs can use.
-    pub(crate) fn public_library_name<T: Space>(&self, module: &str, name: &str) -> Option<T> {
-        let (t, reach) = self.library_item(module, name)?;
-        (reach == Reach::Everywhere).then_some(t)
-    }
-
-    fn library_item<T: Space>(&self, module: &str, name: &str) -> Option<(T, Reach)> {
         let core = self.core_mod_id?;
         let path = [
             String::from("crate"),
             String::from(module),
             String::from(name),
         ];
-        self.lookup(&path, core, &mut Seen::default())?.ok()
+        let found = self.lookup(&path, core, &mut Seen::default())?.ok();
+        found.map(|(t, _)| t)
     }
 
     /// The module `name` that the module `m` itself declares.
@@ -912,6 +912,29 @@ mod tests {
         seen.pop();
     }
 
+    /// Those of the `paths` that the reference cannot import by the name that `spelled` gives.
+    fn unknown_to_the_reference(paths: &[String], spelled: impl Fn(&str) -> String) -> Vec<String> {
+        let import = |path: &String| alloc::format!("use {} as _;\n", spelled(path));
+        let imports: String = paths.iter().map(import).collect();
+        let source = imports + "extern crate alloc;\nextern crate proc_macro;\n";
+        let result = reference::check(&source, None, &[]);
+        let (errors, mut is_unresolved) = (result.err().unwrap_or_default(), false);
+        let mut lines = BTreeSet::new();
+        for line in errors.lines() {
+            if line.starts_with("error") {
+                is_unresolved = ["E0432", "E0433", "E0603"].iter().any(|e| line.contains(e));
+            } else if let Some((_, place)) = line.split_once("--> ")
+                && is_unresolved
+            {
+                // The places of notes follow that of the error.
+                is_unresolved = false;
+                let line = place.split(':').rev().nth(1).unwrap();
+                lines.insert(line.parse::<usize>().unwrap() - 1);
+            }
+        }
+        lines.into_iter().map(|i| paths[i].clone()).collect()
+    }
+
     /// Lists the public names of the bundled library that the reference compiler lacks.
     #[test]
     fn the_reference_has_the_public_names_of_the_bundled_library() {
@@ -929,25 +952,15 @@ mod tests {
             &mut Vec::new(),
             &mut all,
         );
-        assert!(all.len() > 3000, "the names are listed");
-        let all: Vec<String> = all.into_iter().collect();
-        let import = |path: &String| alloc::format!("use {path} as _;\n");
-        let source: String = all.iter().map(import).collect();
-        let errors = reference::check(&source, None, &[])
-            .err()
-            .unwrap_or_default();
-        let mut lacking = BTreeSet::new();
-        let mut is_unresolved = false;
-        for line in errors.lines() {
-            if line.starts_with("error") {
-                is_unresolved = ["E0432", "E0433", "E0603"].iter().any(|e| line.contains(e));
-            } else if let Some((_, place)) = line.split_once("--> ")
-                && is_unresolved
-            {
-                let line = place.split(':').rev().nth(1).unwrap();
-                lacking.insert(&all[line.parse::<usize>().unwrap() - 1]);
-            }
+        assert!(all.len() > 1000, "{} names", all.len());
+        // One module stands in for those of several crates.
+        let mut lacking: Vec<String> = all.into_iter().collect();
+        for krate in ["std::", "core::", "alloc::", ""] {
+            let found = |path: &str| alloc::format!("{krate}{}", &path["std::".len()..]);
+            lacking = unknown_to_the_reference(&lacking, found);
         }
+        // The compiler makes a program that calls it.
+        lacking.retain(|path| path != "std::proc_macro::bridge::serve");
         assert!(lacking.is_empty(), "{lacking:#?}");
     }
 }

@@ -501,7 +501,7 @@ impl<'a> Lower<'a> {
         let last = self.sema.sources.segment(span, segs.len() - 1);
         // A module can have the name of a primitive type.
         let primitive = match (found, segs) {
-            (Some(TypeName::Module(_)), [name]) => TypeName::primitive(name),
+            (Some(TypeName::Module(_)), [name]) => TypeName::primitive(self.sema, name),
             _ => None,
         };
         let what = match primitive.or(found) {

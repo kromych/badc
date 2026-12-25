@@ -774,7 +774,10 @@ pub mod ffi {
 
 pub mod os {
     pub mod raw {
-        pub use crate::ffi::*;
+        pub use crate::ffi::{
+            c_char, c_double, c_float, c_int, c_long, c_longlong, c_schar, c_short, c_uchar, c_uint,
+            c_ulong, c_ulonglong, c_ushort, c_void,
+        };
     }
 
     #[cfg(unix)]
@@ -1129,7 +1132,7 @@ pub mod os {
         pub mod prelude {
             pub use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
             pub use crate::os::unix::ffi::{OsStrExt, OsStringExt};
-            pub use crate::os::unix::fs::{DirBuilderExt, DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+            pub use crate::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
             pub use crate::os::unix::process::{CommandExt, ExitStatusExt};
             pub use crate::os::unix::thread::JoinHandleExt;
         }

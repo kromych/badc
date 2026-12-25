@@ -79,7 +79,8 @@ macro_rules! __hash_iterator_traits {
 }
 
 mod __hash_table {
-    use crate::alloc::{TryReserveError, TryReserveErrorKind, handle_alloc_error};
+    use crate::__try_reserve::{TryReserveError, TryReserveErrorKind};
+    use crate::alloc::handle_alloc_error;
 
     #[derive(Clone)]
     pub(super) struct Entry<T> {
@@ -351,7 +352,7 @@ mod __hash_table {
 mod __hash_map {
     use self::Entry::{Occupied, Vacant};
     use crate::__hash_table::{self as table, Table};
-    use crate::alloc::TryReserveError;
+    use crate::__try_reserve::TryReserveError;
     use crate::borrow::Borrow;
     use crate::fmt;
     use crate::hash::{BuildHasher, Hash};
@@ -1046,7 +1047,7 @@ mod __hash_map {
 mod __hash_set {
     use self::Entry::{Occupied, Vacant};
     use crate::__hash_table::{self as table, Table};
-    use crate::alloc::TryReserveError;
+    use crate::__try_reserve::TryReserveError;
     use crate::borrow::Borrow;
     use crate::fmt;
     use crate::hash::{BuildHasher, Hash, RandomState};

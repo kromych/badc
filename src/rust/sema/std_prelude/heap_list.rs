@@ -1,7 +1,7 @@
 // The binary heap and the doubly linked list.
 
 pub mod __binary_heap {
-    use crate::alloc::TryReserveError;
+    use crate::__try_reserve::TryReserveError;
     use crate::fmt;
     use crate::iter::{FusedIterator, TrustedLen};
     use crate::mem::{self, ManuallyDrop};

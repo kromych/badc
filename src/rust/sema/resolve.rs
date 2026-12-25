@@ -125,14 +125,13 @@ pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> Repr {
             }
             ("lang", AttrArgs::EqStr(item)) => {
                 repr.is_cell |= item == "unsafe_cell";
-                repr.hides_niches |= item == "unsafe_cell" || item == "maybe_uninit";
             }
-            // The value next to the first or the last one that the scalar can have.
             ("rustc_layout_scalar_valid_range_start", AttrArgs::List(items)) => {
-                repr.hole = first_int(items).map(|n| (n as u64).wrapping_sub(1));
+                repr.first_value = first_int(items).map(|n| n as u128);
             }
+            ("badc_range_arguments", _) => repr.has_range_arguments = true,
             ("rustc_layout_scalar_valid_range_end", AttrArgs::List(items)) => {
-                repr.hole = first_int(items).map(|n| (n as u64).wrapping_add(1));
+                repr.last_value = first_int(items).map(|n| n as u128);
             }
             _ => {}
         }

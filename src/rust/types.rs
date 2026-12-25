@@ -8,12 +8,16 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use core::ops::{Deref, DerefMut};
 
+mod enums;
 mod layout;
+mod niche;
 
 use layout::{Layout, Progress};
 
 use super::call_kind::CallKind;
-pub use layout::{Frame, Missing, Niche, Parts, field, tag_type};
+pub use enums::{Tag, TagNiche};
+pub use layout::{Frame, Missing, Parts, field};
+pub use niche::Niche;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypeId(pub u32);
@@ -25,16 +29,17 @@ pub struct Repr {
     pub packed: Option<u32>,
     pub align: Option<u32>,
     pub int_tag: Option<IntKind>,
-    /// The values that a field never has are no values that the type never has.
-    pub hides_niches: bool,
-    /// The last field of the struct stays the last because it can have no size.
-    pub keeps_last: bool,
-    /// Holds what can change behind a shared reference.
+    /// Holds what can change behind a shared reference. It can have all values there, so that
+    /// a niche of a field is none of the type.
     pub is_cell: bool,
     /// A vector, which has the alignment of its size.
     pub is_simd: bool,
-    /// The bits that the scalar at the start of the type never has.
-    pub hole: Option<u64>,
+    /// The first and the last value of the scalar at the start of the type, if they are not
+    /// those of its own type.
+    pub first_value: Option<u128>,
+    pub last_value: Option<u128>,
+    /// The last two arguments of the type are these values.
+    pub has_range_arguments: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,6 +83,19 @@ impl IntKind {
 
     pub fn bytes(self) -> u64 {
         u64::from(self.bits() / 8)
+    }
+
+    /// The type with the same sign that has this size.
+    pub fn with_bytes(self, bytes: u64) -> Option<Self> {
+        use IntKind::*;
+        let all = [I8, I16, I32, I64, I128, U8, U16, U32, U64, U128];
+        let is_it = |kind: &Self| kind.bytes() == bytes && kind.signed() == self.signed();
+        all.into_iter().find(is_it)
+    }
+
+    /// The largest number with as many bits as the type.
+    pub fn mask(self) -> u128 {
+        u128::MAX >> (128 - u32::from(self.bits()))
     }
 
     /// The smallest and the largest value. That of `u128` has the bits of -1.
@@ -252,6 +270,8 @@ pub enum Metadata {
 pub struct StructType {
     pub name: String,
     pub is_tuple: bool,
+    /// The last field stays the last because it can have no size in another instance.
+    pub has_open_end: bool,
     pub repr: Repr,
     pub fields: Known<Vec<StructFieldInfo>>,
     pub size: u64,
@@ -272,7 +292,7 @@ pub struct EnumVariantInfo {
     pub name: String,
     pub discriminant: i128,
     pub is_tuple: bool,
-    pub fields: Vec<StructFieldInfo>, // offsets are relative to the variant payload start
+    pub fields: Vec<StructFieldInfo>,
 }
 
 impl EnumVariantInfo {
@@ -283,47 +303,16 @@ impl EnumVariantInfo {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EnumNiche {
-    pub some_idx: usize,
-    pub none_idx: usize,
-    pub payload_ty: TypeId,
-    pub niche_offset: u64,
-    pub niche_ty: TypeId,
-    pub niche_val: i128,
-}
-
-impl EnumNiche {
-    pub fn is_scalar(&self, types: &TypeTable, enum_size: u64) -> bool {
-        enum_size > 0
-            && enum_size <= 8
-            && self.niche_offset == 0
-            && !matches!(
-                types.int_kind(self.niche_ty),
-                Some(IntKind::I128 | IntKind::U128)
-            )
-            && types.size_of(self.niche_ty) == enum_size
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct EnumType {
     pub name: String,
     pub repr: Repr,
-    pub tag_ty: TypeId,
-    pub has_payload: bool,
-    pub payload_offset: u64,
+    /// Whether a variant has fields.
+    pub has_fields: bool,
     pub variants: Known<Vec<EnumVariantInfo>>,
+    pub tag: Known<Tag>,
     pub size: u64,
     pub align: u64,
-    /// When `Some(niche)`, this 2-variant Rust enum uses niche optimization:
-    /// `none_idx` is represented by writing `niche_val` at `niche_offset` (type `niche_ty`),
-    /// and `some_idx` stores its single non-ZST field directly at offset 0 (no separate tag).
-    pub niche: Option<EnumNiche>,
-    /// True when a compact Rust multi-variant enum has at most one inhabited
-    /// variant and that variant is zero-sized (e.g. `Option<Infallible>`),
-    /// giving total size 0 without mutating `tag_ty`.
-    pub tagless_zst: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -379,6 +368,7 @@ impl TypeKind {
         Self::Struct(alloc::rc::Rc::new(StructType {
             name,
             is_tuple,
+            has_open_end: false,
             repr,
             fields: Known::NOT_YET,
             size: 0,
@@ -650,10 +640,12 @@ impl TypeTable {
 
     /// The largest alignment of the fields of a struct with `#[repr(packed)]`.
     pub fn packed_align(&self, id: TypeId) -> Option<u64> {
-        match self.get(id) {
-            TypeKind::Struct(s) => s.repr.packed.map(|align| u64::from(align.max(1))),
+        let packed = match self.get(id) {
+            TypeKind::Struct(s) => s.repr.packed,
+            TypeKind::Union(u) => u.repr.packed,
             _ => None,
-        }
+        };
+        packed.map(|align| u64::from(align.max(1)))
     }
 
     pub fn size_of(&self, id: TypeId) -> u64 {
@@ -710,16 +702,7 @@ impl TypeTable {
             TypeKind::Int(IntKind::I128 | IntKind::U128) => true,
             TypeKind::Int(_) => false,
             TypeKind::Ptr { .. } | TypeKind::Ref { .. } => self.is_fat_ptr(id),
-            TypeKind::Enum(e) => {
-                if self.is_zero_sized(id) {
-                    false
-                } else if let Some(niche) = e.niche {
-                    !niche.is_scalar(self, e.size)
-                } else {
-                    e.has_payload
-                        || matches!(self.int_kind(e.tag_ty), Some(IntKind::I128 | IntKind::U128))
-                }
-            }
+            TypeKind::Enum(e) => e.scalar().is_none() && !self.is_zero_sized(id),
             TypeKind::Struct(_)
             | TypeKind::Union(_)
             | TypeKind::Tuple(_)
@@ -789,7 +772,7 @@ impl TypeTable {
     }
 
     pub fn is_fieldless_enum(&self, id: TypeId) -> bool {
-        matches!(self.get(id), TypeKind::Enum(e) if !e.has_payload)
+        matches!(self.get(id), TypeKind::Enum(e) if !e.has_fields)
     }
 
     pub fn type_name(&self, id: TypeId) -> String {

@@ -2792,3 +2792,36 @@ fn main() {
         );
     }
 }
+
+/// The allocator of macOS keeps freed memory unless the environment says otherwise at the start of
+/// the process, so the driver starts itself again for a unit of many crates.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_unit_of_many_crates_gives_freed_memory_back() {
+    let dir = TempDir::new("many-crates");
+    let setting = |crates: usize| {
+        let main = dir.join("main.rs");
+        let source = "fn main() { print!(\"{:?}\", option_env!(\"MallocLargeCache\")); }\n";
+        std::fs::write(&main, source).unwrap();
+        let mut command = badc();
+        command.env_remove("MallocLargeCache");
+        for i in 0..crates {
+            let file = dir.join(format!("c{i}.rs"));
+            std::fs::write(&file, "pub fn f() {}\n").unwrap();
+            command
+                .arg("--extern")
+                .arg(format!("c{i}={}", file.display()));
+        }
+        let program = exe_path(&dir, "main");
+        let out = command.arg(&main).arg("-o").arg(&program).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(program).output().unwrap();
+        String::from_utf8(run.stdout).unwrap()
+    };
+    assert_eq!(setting(2), "None");
+    assert_eq!(setting(40), "Some(\"0\")");
+}

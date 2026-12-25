@@ -27,12 +27,7 @@ impl Sema {
         let Some(&(id, _)) = self.mono_type_origin.get(&ty) else {
             return false;
         };
-        let wrappers = [
-            ("mem", "ManuallyDrop"),
-            ("mem", "MaybeUninit"),
-            ("marker", "PhantomData"),
-        ];
-        let mut wrappers = wrappers.into_iter();
+        let mut wrappers = [("mem", "ManuallyDrop"), ("marker", "PhantomData")].into_iter();
         wrappers.any(|(module, name)| self.core_adt(module, name) == Some(AdtId::Generic(id)))
     }
     /// Whether the type itself has a destructor, not only its parts.

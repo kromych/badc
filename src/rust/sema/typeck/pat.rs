@@ -508,4 +508,9 @@ impl super::super::Sema {
             _ => None,
         }
     }
+
+    /// The type `f16`, which the library declares.
+    pub(crate) fn f16_type(&self) -> Option<AdtId> {
+        self.core_adt("$f16", "f16")
+    }
 }

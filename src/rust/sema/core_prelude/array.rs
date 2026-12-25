@@ -1,4 +1,4 @@
-/// Arrays. A function here whose first parameter is the array is a method of `[T; N]`.
+/// Arrays.
 pub mod array {
     use crate::borrow::{Borrow, BorrowMut};
     use crate::fmt;
@@ -114,36 +114,6 @@ pub mod array {
     pub fn repeat<T: Clone, const N: usize>(val: T) -> [T; N] {
         let mut items = repeat_n(val, N);
         from_fn(|_| unsafe { items.next().unwrap_unchecked() })
-    }
-
-    pub fn map<T, const N: usize, F: FnMut(T) -> U, U>(array: [T; N], mut f: F) -> [U; N] {
-        let mut items = array.into_iter();
-        from_fn(|_| f(unsafe { items.next().unwrap_unchecked() }))
-    }
-
-    pub const fn try_map<T, const N: usize, R>(array: [T; N], mut f: impl FnMut(T) -> R) -> Wrap<R, N>
-    where
-        R: Try<Residual: Residual<[R::Output; N]>>,
-    {
-        let mut items = array.into_iter();
-        try_from_fn(|_| f(unsafe { items.next().unwrap_unchecked() }))
-    }
-
-    pub const fn as_slice<T, const N: usize>(array: &[T; N]) -> &[T] {
-        array
-    }
-
-    pub const fn as_mut_slice<T, const N: usize>(array: &mut [T; N]) -> &mut [T] {
-        array
-    }
-
-    pub const fn each_ref<T, const N: usize>(array: &[T; N]) -> [&T; N] {
-        from_fn(|i| &array[i])
-    }
-
-    pub const fn each_mut<T, const N: usize>(array: &mut [T; N]) -> [&mut T; N] {
-        let first = array.as_mut_ptr();
-        from_fn(|i| unsafe { &mut *first.add(i) })
     }
 
     /// The next `N` items, or those that are left.
@@ -333,6 +303,38 @@ pub mod array {
     impl<T: fmt::Debug, const N: usize> fmt::Debug for IntoIter<T, N> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.debug_tuple("IntoIter").field(&self.as_slice()).finish()
+        }
+    }
+
+    impl<T, const N: usize> [T; N] {
+        pub fn map<F: FnMut(T) -> U, U>(self, mut f: F) -> [U; N] {
+            let mut items = self.into_iter();
+            from_fn(|_| f(unsafe { items.next().unwrap_unchecked() }))
+        }
+
+        pub const fn try_map<R>(self, mut f: impl FnMut(T) -> R) -> Wrap<R, N>
+        where
+            R: Try<Residual: Residual<[R::Output; N]>>,
+        {
+            let mut items = self.into_iter();
+            try_from_fn(|_| f(unsafe { items.next().unwrap_unchecked() }))
+        }
+
+        pub const fn as_slice(&self) -> &[T] {
+            self
+        }
+
+        pub const fn as_mut_slice(&mut self) -> &mut [T] {
+            self
+        }
+
+        pub const fn each_ref(&self) -> [&T; N] {
+            from_fn(|i| &self[i])
+        }
+
+        pub const fn each_mut(&mut self) -> [&mut T; N] {
+            let first = self.as_mut_ptr();
+            from_fn(|i| unsafe { &mut *first.add(i) })
         }
     }
 }

@@ -103,248 +103,80 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// Evaluates `value` into the part with the type `ty` at `at`. Returns false if the code
+    /// ends there.
+    pub(super) fn eval_part(
+        &mut self,
+        value: &HirExpr,
+        at: ValueId,
+        ty: TypeId,
+        is_packed: bool,
+    ) -> bool {
+        let in_memory = self.types().is_aggregate(ty) && !self.types().is_zero_sized(ty);
+        if in_memory && !is_packed {
+            let _ = self.eval_expr_into(value, Some(AggDst::FreshAddr(at)));
+        } else {
+            let v = self.eval_expr(value);
+            if !self.terminated {
+                self.store_irval_to_addr(at, v, ty, is_packed);
+            }
+        }
+        !self.terminated
+    }
+
+    /// A value of the type `ty` whose parts have these values, offsets, and types. The bytes
+    /// between them, and those of a union besides its field, have no value.
+    fn eval_parts<'h>(
+        &mut self,
+        parts: impl IntoIterator<Item = (&'h HirExpr, u64, TypeId)>,
+        ty: TypeId,
+        dst: Option<AggDst>,
+    ) -> IrVal {
+        if self.types().is_zero_sized(ty) {
+            for (value, ..) in parts {
+                let _ = self.eval_expr(value);
+            }
+            return IrVal::Void;
+        }
+        let addr = match dst {
+            Some(d) => self.agg_dst_addr(d),
+            None => self.alloc_temp_addr(ty),
+        };
+        let is_packed = self.types().packed_align(ty).is_some();
+        for (value, offset, part) in parts {
+            let at = self.after(addr, offset);
+            if !self.eval_part(value, at, part, is_packed) {
+                return IrVal::Void;
+            }
+        }
+        IrVal::Addr(addr)
+    }
+
+    pub(super) fn eval_union_init(
+        &mut self,
+        value: &HirExpr,
+        ty: TypeId,
+        dst: Option<AggDst>,
+    ) -> IrVal {
+        self.eval_parts([(value, 0, value.ty)], ty, dst)
+    }
+
     pub(super) fn eval_struct_init(
         &mut self,
         fields: &[(usize, HirExpr)],
         ty: TypeId,
         dst: Option<AggDst>,
     ) -> IrVal {
-        if self.types().is_zero_sized(ty) {
-            for (_, fe) in fields {
-                let _ = self.eval_expr(fe);
-            }
+        let TypeKind::Struct(s) = self.types().get(ty) else {
             return IrVal::Void;
-        }
-        let (st_fields, size, align, packed) = match self.types().get(ty).clone() {
-            TypeKind::Struct(s) => (
-                s.fields.clone(),
-                s.size as i64,
-                s.align.max(1) as u32,
-                s.repr.packed.is_some(),
-            ),
-            _ => return IrVal::Void,
         };
-        let addr = match dst {
-            Some(d) => self.agg_dst_addr(d),
-            None => self.alloc_temp_addr(ty),
-        };
-        let need_zero = fields.len() != st_fields.len()
-            || !struct_has_no_padding(self.types(), &st_fields, size as u64);
-        if need_zero {
-            self.b.mzero(addr, size, align);
-        }
-        for (fidx, fe) in fields {
-            let fi = &st_fields[*fidx];
-            let faddr = if fi.offset == 0 {
-                addr
-            } else {
-                self.b.binop_imm(BinOp::Add, addr, fi.offset as i64)
-            };
-            if !packed && self.types().is_aggregate(fi.ty) && !self.types().is_zero_sized(fi.ty) {
-                let _ = self.eval_expr_into(fe, Some(AggDst::FreshAddr(faddr)));
-                if self.terminated {
-                    return IrVal::Void;
-                }
-            } else {
-                let fv = self.eval_expr(fe);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                self.store_irval_to_addr(faddr, fv, fi.ty, packed);
-            }
-        }
-        IrVal::Addr(addr)
-    }
-
-    pub(super) fn eval_enum_init(
-        &mut self,
-        variant_idx: usize,
-        discriminant: i128,
-        fields: &[(usize, HirExpr)],
-        ty: TypeId,
-        dst: Option<AggDst>,
-    ) -> IrVal {
-        let (has_payload, tag_ty, payload_off, vfields, size, align, niche, tagless_zst) =
-            match self.types().get(ty).clone() {
-                TypeKind::Enum(e) => (
-                    e.has_payload,
-                    e.tag_ty,
-                    e.payload_offset,
-                    e.variants[variant_idx].fields.clone(),
-                    e.size as i64,
-                    e.align.max(1) as u32,
-                    e.niche,
-                    e.tagless_zst,
-                ),
-                _ => return IrVal::Void,
-            };
-        if !has_payload {
-            if matches!(
-                self.types().int_kind(tag_ty),
-                Some(IntKind::I128 | IntKind::U128)
-            ) {
-                let addr = match dst {
-                    Some(d) => self.agg_dst_addr(d),
-                    None => self.alloc_temp_addr(ty),
-                };
-                let (lo, hi) = imm_i128(&mut self.b, discriminant);
-                store_i128(&mut self.b, addr, lo, hi);
-                return IrVal::Addr(addr);
-            }
-            return IrVal::Scalar(self.b.imm(discriminant as i64));
-        }
-        if tagless_zst {
-            for (_, fe) in fields {
-                let _ = self.eval_expr(fe);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-            }
-            return IrVal::Void;
-        }
-        if let Some(niche) = niche {
-            if variant_idx == niche.none_idx {
-                if !self.types().is_aggregate(ty) {
-                    for (_, fe) in fields {
-                        let _ = self.eval_expr(fe);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                    }
-                    return self.emit_niche_none_val(ty, niche, dst);
-                }
-                let res = self.emit_niche_none_val(ty, niche, dst);
-                if let IrVal::Addr(addr) = res {
-                    for (fidx, fe) in fields {
-                        let fi = &vfields[*fidx];
-                        if self.types().is_zero_sized(fi.ty) {
-                            let _ = self.eval_expr(fe);
-                            if self.terminated {
-                                return IrVal::Void;
-                            }
-                        } else {
-                            let faddr = if fi.offset == 0 {
-                                addr
-                            } else {
-                                self.b.binop_imm(BinOp::Add, addr, fi.offset as i64)
-                            };
-                            if self.types().is_aggregate(fi.ty) {
-                                let _ = self.eval_expr_into(fe, Some(AggDst::FreshAddr(faddr)));
-                                if self.terminated {
-                                    return IrVal::Void;
-                                }
-                            } else {
-                                let fv = self.eval_expr(fe);
-                                if self.terminated {
-                                    return IrVal::Void;
-                                }
-                                self.store_irval_to_addr(faddr, fv, fi.ty, false);
-                            }
-                        }
-                    }
-                }
-                return res;
-            }
-            debug_assert_eq!(variant_idx, niche.some_idx);
-            if !self.types().is_aggregate(ty) {
-                let mut payload_val: Option<ValueId> = None;
-                for (fidx, fe) in fields {
-                    let fi = &vfields[*fidx];
-                    let fv = self.eval_expr(fe);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    if !self.types().is_zero_sized(fi.ty) {
-                        payload_val = Some(self.as_scalar(fv, niche.niche_ty));
-                    }
-                }
-                return IrVal::Scalar(payload_val.unwrap_or_else(|| self.b.imm(0)));
-            }
-            let addr = match dst {
-                Some(d) => self.agg_dst_addr(d),
-                None => self.alloc_temp_addr(ty),
-            };
-            let need_zero =
-                niche.payload_ty == TY_UNIT || size as u64 > self.types().size_of(niche.payload_ty);
-            if need_zero {
-                self.b.mzero(addr, size, align);
-            }
-            for (fidx, fe) in fields {
-                let fi = &vfields[*fidx];
-                if self.types().is_zero_sized(fi.ty) {
-                    let _ = self.eval_expr(fe);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                } else {
-                    let faddr = if fi.offset == 0 {
-                        addr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, addr, fi.offset as i64)
-                    };
-                    if self.types().is_aggregate(fi.ty) {
-                        let _ = self.eval_expr_into(fe, Some(AggDst::FreshAddr(faddr)));
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                    } else {
-                        let fv = self.eval_expr(fe);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        self.store_irval_to_addr(faddr, fv, fi.ty, false);
-                    }
-                }
-            }
-            return IrVal::Addr(addr);
-        }
-        let addr = match dst {
-            Some(d) => self.agg_dst_addr(d),
-            None => self.alloc_temp_addr(ty),
-        };
-        let tag_sz = self.types().size_of(tag_ty);
-        let fields_sz: u64 = vfields.iter().map(|f| self.types().size_of(f.ty)).sum();
-        let need_zero = fields.len() != vfields.len()
-            || tag_sz != payload_off
-            || payload_off + fields_sz != size as u64;
-        if need_zero {
-            self.b.mzero(addr, size, align);
-        }
-        if tag_ty != TY_UNIT {
-            if matches!(
-                self.types().int_kind(tag_ty),
-                Some(IntKind::I128 | IntKind::U128)
-            ) {
-                let (lo, hi) = imm_i128(&mut self.b, discriminant);
-                store_i128(&mut self.b, addr, lo, hi);
-            } else {
-                let tag_v = self.b.imm(discriminant as i64);
-                let tag_sk = store_kind_for(self.types(), tag_ty);
-                self.b.store(addr, tag_v, tag_sk);
-            }
-        }
-        for (fidx, fe) in fields {
-            let fi = &vfields[*fidx];
-            let off = (payload_off + fi.offset) as i64;
-            let faddr = if off == 0 {
-                addr
-            } else {
-                self.b.binop_imm(BinOp::Add, addr, off)
-            };
-            if self.types().is_aggregate(fi.ty) && !self.types().is_zero_sized(fi.ty) {
-                let _ = self.eval_expr_into(fe, Some(AggDst::FreshAddr(faddr)));
-                if self.terminated {
-                    return IrVal::Void;
-                }
-            } else {
-                let fv = self.eval_expr(fe);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                self.store_irval_to_addr(faddr, fv, fi.ty, false);
-            }
-        }
-        IrVal::Addr(addr)
+        let s = s.clone();
+        debug_assert_eq!(fields.len(), s.fields.len(), "`{}`", s.name);
+        let parts = fields.iter().map(|(i, value)| {
+            let f = &s.fields[*i];
+            (value, f.offset, f.ty)
+        });
+        self.eval_parts(parts, ty, dst)
     }
 
     pub(super) fn eval_tuple_init(
@@ -353,45 +185,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         ty: TypeId,
         dst: Option<AggDst>,
     ) -> IrVal {
-        if self.types().is_zero_sized(ty) {
-            for e in elems {
-                let _ = self.eval_expr(e);
-            }
+        let TypeKind::Tuple(t) = self.types().get(ty).clone() else {
             return IrVal::Void;
-        }
-        let (offsets, etys, size, align) = match self.types().get(ty).clone() {
-            TypeKind::Tuple(t) => (t.offsets, t.elems, t.size as i64, t.align.max(1) as u32),
-            _ => return IrVal::Void,
         };
-        let addr = match dst {
-            Some(d) => self.agg_dst_addr(d),
-            None => self.alloc_temp_addr(ty),
-        };
-        let sum_sz: u64 = etys.iter().map(|&t| self.types().size_of(t)).sum();
-        if elems.len() != etys.len() || sum_sz != size as u64 {
-            self.b.mzero(addr, size, align);
-        }
-        for (i, e) in elems.iter().enumerate() {
-            let off = offsets[i] as i64;
-            let eaddr = if off == 0 {
-                addr
-            } else {
-                self.b.binop_imm(BinOp::Add, addr, off)
-            };
-            if self.types().is_aggregate(etys[i]) && !self.types().is_zero_sized(etys[i]) {
-                let _ = self.eval_expr_into(e, Some(AggDst::FreshAddr(eaddr)));
-                if self.terminated {
-                    return IrVal::Void;
-                }
-            } else {
-                let ev = self.eval_expr(e);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                self.store_irval_to_addr(eaddr, ev, etys[i], false);
-            }
-        }
-        IrVal::Addr(addr)
+        let places = t.offsets.into_iter().zip(t.elems);
+        let parts = elems.iter().zip(places);
+        self.eval_parts(
+            parts.map(|(value, (offset, ty))| (value, offset, ty)),
+            ty,
+            dst,
+        )
     }
 
     pub(super) fn eval_array_init(
@@ -400,42 +203,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         ty: TypeId,
         dst: Option<AggDst>,
     ) -> IrVal {
-        if self.types().is_zero_sized(ty) {
-            for e in elems {
-                let _ = self.eval_expr(e);
-            }
+        let TypeKind::Array { elem, .. } = *self.types().get(ty) else {
             return IrVal::Void;
-        }
-        let elem_ty = match self.types().get(ty) {
-            TypeKind::Array { elem, .. } => *elem,
-            _ => return IrVal::Void,
         };
-        let esz = self.types().size_of(elem_ty) as i64;
-        let addr = match dst {
-            Some(d) => self.agg_dst_addr(d),
-            None => self.alloc_temp_addr(ty),
-        };
-        for (i, e) in elems.iter().enumerate() {
-            let off = (i as i64) * esz;
-            let eaddr = if off == 0 {
-                addr
-            } else {
-                self.b.binop_imm(BinOp::Add, addr, off)
-            };
-            if self.types().is_aggregate(elem_ty) && !self.types().is_zero_sized(elem_ty) {
-                let _ = self.eval_expr_into(e, Some(AggDst::FreshAddr(eaddr)));
-                if self.terminated {
-                    return IrVal::Void;
-                }
-            } else {
-                let ev = self.eval_expr(e);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                self.store_irval_to_addr(eaddr, ev, elem_ty, false);
-            }
-        }
-        IrVal::Addr(addr)
+        let size = self.types().size_of(elem);
+        let parts = (0..).zip(elems).map(|(i, value)| (value, i * size, elem));
+        self.eval_parts(parts, ty, dst)
     }
 
     pub(super) fn eval_array_repeat(
@@ -583,7 +356,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => {
                 !self.types().is_unsized(*inner)
             }
-            TypeKind::Enum(e) => !e.has_payload,
+            TypeKind::Enum(e) => e.scalar().is_some(),
             _ => false,
         }
     }
@@ -742,45 +515,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         rty: TypeId,
         out_ty: TypeId,
     ) -> IrVal {
-        // Structural equality `==` / `!=` for references (`&str`, `&[T]`, `&T`),
-        // aggregates (`Struct`, `Enum`, `Tuple`, `Array`), and zero-sized types.
-        if matches!(op, BinOpKind::Eq | BinOpKind::Ne)
-            && (self.types().is_zero_sized(lty)
-                || matches!(
-                    self.types().get(lty),
-                    TypeKind::Ref { .. }
-                        | TypeKind::Struct(_)
-                        | TypeKind::Tuple(_)
-                        | TypeKind::Array { .. }
-                )
-                || matches!(self.types().get(lty), TypeKind::Enum(e) if e.has_payload))
-        {
-            let eq = self.emit_structural_eq(lv, rv, lty);
-            return IrVal::Scalar(if op == BinOpKind::Ne {
-                self.b.binop_imm(BinOp::Eq, eq, 0)
-            } else {
-                eq
-            });
-        }
-
-        // Structural ordering `<` / `<=` / `>` / `>=` for aggregates, payload/fieldless enums,
-        // references, and zero-sized types.
-        if matches!(
-            op,
-            BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge
-        ) && (self.types().is_zero_sized(lty)
-            || matches!(
-                self.types().get(lty),
-                TypeKind::Ref { .. }
-                    | TypeKind::Struct(_)
-                    | TypeKind::Tuple(_)
-                    | TypeKind::Array { .. }
-                    | TypeKind::Enum(_)
-            ))
-        {
-            return IrVal::Scalar(self.emit_structural_ord(op, lv, rv, lty));
-        }
-
         // Pointers to unsized values: first by address, then by length or vtable.
         if op.is_comparison() && self.types().is_fat_ptr(lty) {
             let (la, ra) = (
@@ -1007,30 +741,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     pub(crate) fn eval_cast(&mut self, inner: &HirExpr, target: TypeId) -> IrVal {
-        let src_ty = inner.ty;
         let v = self.eval_expr(inner);
-        if self.terminated || src_ty == target {
+        match self.terminated {
+            true => v,
+            false => self.convert(v, inner.ty, target),
+        }
+    }
+
+    /// The value `v` of the type `src_ty` as one of the type `target`.
+    pub(super) fn convert(&mut self, v: IrVal, src_ty: TypeId, target: TypeId) -> IrVal {
+        if src_ty == target {
             return v;
         }
-        // Single-variant fieldless enum is zero-sized (no stored tag), so casting it to an
-        // integer always yields its sole variant's discriminant.
-        if let TypeKind::Enum(e) = self.types().get(src_ty).clone()
-            && !e.has_payload
-            && e.variants.len() == 1
-            && self.types().is_int(target)
-        {
-            let disc = e.variants[0].discriminant;
-            if matches!(
-                self.types().int_kind(target),
-                Some(IntKind::I128 | IntKind::U128)
-            ) {
-                let addr = self.alloc_temp_addr(target);
-                let (lo, hi) = imm_i128(&mut self.b, disc);
-                store_i128(&mut self.b, addr, lo, hi);
-                return IrVal::Addr(addr);
-            }
-            let raw = self.b.imm(disc as i64);
-            return IrVal::Scalar(self.normalize_int(raw, target));
+        if matches!(self.types().get(src_ty), TypeKind::Enum(_)) {
+            return self.discriminant(v, None, src_ty, target);
         }
         // Fat pointer -> fat pointer (`&str` -> `&[u8]`, `&mut [T]` -> `&[T]`).
         if self.types().is_fat_ptr(src_ty) && self.types().is_fat_ptr(target) {
@@ -1619,14 +1343,6 @@ pub(super) fn expr_contains_addr_of(expr: &HirExpr) -> bool {
         }
         _ => false,
     }
-}
-
-pub(super) fn struct_has_no_padding(
-    types: &TypeTable,
-    fields: &[StructFieldInfo],
-    size: u64,
-) -> bool {
-    fields.iter().map(|f| types.size_of(f.ty)).sum::<u64>() == size
 }
 
 pub(super) fn is_all_zero_expr(expr: &HirExpr, types: &TypeTable) -> bool {

@@ -279,11 +279,11 @@ impl Checker<'_> {
             false => self.sema.meaning::<TypeName>(owner, mod_id, span)?,
         };
         if let Some(TypeName::Module(_)) = found
-            && (owner.len() > 1 || TypeName::primitive(&owner[0]).is_none())
+            && (owner.len() > 1 || TypeName::primitive(self.sema, &owner[0]).is_none())
         {
             let what = self.sought(name);
             self.span = self.sema.sources.segment(span, owner.len());
-            let owner = owner.last().map_or("", String::as_str);
+            let owner = names::path(owner);
             return self.err(alloc::format!(
                 "cannot find {what} `{name}` in module `{owner}`"
             ));

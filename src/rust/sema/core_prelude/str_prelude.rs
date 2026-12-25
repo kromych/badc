@@ -940,7 +940,6 @@ impl u128 {
 pub mod prelude {
     /// The names that each edition has in scope.
     pub mod v1 {
-        pub use crate::f16;
         pub use crate::borrow::ToOwned;
         pub use crate::boxed::Box;
         pub use crate::clone::Clone;

@@ -171,59 +171,62 @@ const impl crate::convert::TryFrom<u32> for char {
     }
 }
 
-#[repr(transparent)]
-#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct f16(u16);
-impl f16 {
-    #[inline]
-    #[unstable(feature = "f16")]
-    pub const fn from_bits(v: u16) -> f16 { f16(v) }
-    #[inline]
-    #[unstable(feature = "f16")]
-    pub const fn to_bits(self) -> u16 { self.0 }
-    /// `self as f64`.
-    pub const fn __to_f64(self) -> f64 {
-        let bits = self.0 as u64;
-        let sign = (bits & 0x8000) << 48;
-        let exp = (bits >> 10) & 0x1F;
-        let frac = bits & 0x03FF;
-        if exp == 0 {
-            // A subnormal is a multiple of 2^-24.
-            let magnitude = frac as f64 / 16777216.0;
-            return f64::from_bits(sign | magnitude.to_bits());
+/// The type `f16` of the language.
+mod __f16 {
+    #[repr(transparent)]
+    #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct f16(u16);
+    impl f16 {
+        #[inline]
+        #[unstable(feature = "f16")]
+        pub const fn from_bits(v: u16) -> f16 { f16(v) }
+        #[inline]
+        #[unstable(feature = "f16")]
+        pub const fn to_bits(self) -> u16 { self.0 }
+        /// `self as f64`.
+        pub const fn __to_f64(self) -> f64 {
+            let bits = self.0 as u64;
+            let sign = (bits & 0x8000) << 48;
+            let exp = (bits >> 10) & 0x1F;
+            let frac = bits & 0x03FF;
+            if exp == 0 {
+                // A subnormal is a multiple of 2^-24.
+                let magnitude = frac as f64 / 16777216.0;
+                return f64::from_bits(sign | magnitude.to_bits());
+            }
+            let exp = if exp == 31 { 0x7FF } else { exp + (1023 - 15) };
+            f64::from_bits(sign | (exp << 52) | (frac << 42))
         }
-        let exp = if exp == 31 { 0x7FF } else { exp + (1023 - 15) };
-        f64::from_bits(sign | (exp << 52) | (frac << 42))
-    }
-    /// `v as f16`, rounded to nearest with ties to even.
-    pub const fn __from_f64(v: f64) -> f16 {
-        let bits = v.to_bits();
-        let sign = ((bits >> 48) & 0x8000) as u16;
-        let exp = ((bits >> 52) & 0x7FF) as i32;
-        let frac = bits & 0x000F_FFFF_FFFF_FFFF;
-        if exp == 0x7FF {
-            let quiet = if frac == 0 { 0 } else { 0x0200 | ((frac >> 42) as u16) };
-            return f16(sign | 0x7C00 | quiet);
+        /// `v as f16`, rounded to nearest with ties to even.
+        pub const fn __from_f64(v: f64) -> f16 {
+            let bits = v.to_bits();
+            let sign = ((bits >> 48) & 0x8000) as u16;
+            let exp = ((bits >> 52) & 0x7FF) as i32;
+            let frac = bits & 0x000F_FFFF_FFFF_FFFF;
+            if exp == 0x7FF {
+                let quiet = if frac == 0 { 0 } else { 0x0200 | ((frac >> 42) as u16) };
+                return f16(sign | 0x7C00 | quiet);
+            }
+            let exp = exp - (1023 - 15);
+            if exp >= 31 {
+                return f16(sign | 0x7C00);
+            }
+            // The dropped bits of the significand; a subnormal result drops more.
+            let shift = if exp > 0 { 42 } else { 43 - exp };
+            if shift > 53 {
+                return f16(sign);
+            }
+            let significand = if exp > 0 {
+                ((exp as u64) << 52) | frac
+            } else {
+                (1 << 52) | frac
+            };
+            let kept = significand >> shift;
+            let rest = significand & ((1 << shift) - 1);
+            let half = 1 << (shift - 1);
+            let up = rest > half || (rest == half && (kept & 1) == 1);
+            f16(sign | (kept as u16 + up as u16))
         }
-        let exp = exp - (1023 - 15);
-        if exp >= 31 {
-            return f16(sign | 0x7C00);
-        }
-        // The dropped bits of the significand; a subnormal result drops more.
-        let shift = if exp > 0 { 42 } else { 43 - exp };
-        if shift > 53 {
-            return f16(sign);
-        }
-        let significand = if exp > 0 {
-            ((exp as u64) << 52) | frac
-        } else {
-            (1 << 52) | frac
-        };
-        let kept = significand >> shift;
-        let rest = significand & ((1 << shift) - 1);
-        let half = 1 << (shift - 1);
-        let up = rest > half || (rest == half && (kept & 1) == 1);
-        f16(sign | (kept as u16 + up as u16))
     }
 }
 /// A floating-point type that the compiler casts by way of `f64`.
@@ -232,12 +235,12 @@ pub mod __float {
         fn to_f64(self) -> f64;
         fn from_f64(v: f64) -> Self;
     }
-    const impl CastFloat for crate::f16 {
+    const impl CastFloat for f16 {
         fn to_f64(self) -> f64 {
             self.__to_f64()
         }
         fn from_f64(v: f64) -> Self {
-            crate::f16::__from_f64(v)
+            f16::__from_f64(v)
         }
     }
 }
@@ -260,7 +263,6 @@ impl crate::fmt::Display for f16 {
 }
 
 pub mod primitive {
-    pub use crate::f16;
     pub use bool;
     pub use char;
     pub use f32;
@@ -280,3 +282,36 @@ pub mod primitive {
     pub use str;
 }
 
+/// The types of `pattern_type!`.
+mod __pattern {
+    /// The values of `T` whose bits, extended like those of `T`, are from `FIRST` to `LAST`,
+    /// where 0 comes after the largest number.
+    #[repr(transparent)]
+    #[badc_range_arguments]
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub(crate) struct Ranged<T, const FIRST: u128, const LAST: u128>(T);
+
+    pub(crate) const trait Scalar: Copy {
+        const LEAST: u128;
+        const GREATEST: u128;
+        fn bits(self) -> u128;
+    }
+    macro_rules! scalars {
+        ($($t:ident)*) => { $(
+            const impl Scalar for $t {
+                const LEAST: u128 = $t::MIN as u128;
+                const GREATEST: u128 = $t::MAX as u128;
+                fn bits(self) -> u128 { self as u128 }
+            }
+        )* };
+    }
+    scalars!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize char);
+
+    pub(crate) const fn least<T: Scalar>() -> u128 { T::LEAST }
+    pub(crate) const fn greatest<T: Scalar>() -> u128 { T::GREATEST }
+    pub(crate) const fn at<T: [const] Scalar>(value: T) -> u128 { value.bits() }
+    pub(crate) const fn before<T: [const] Scalar>(value: T) -> u128 { value.bits().wrapping_sub(1) }
+    /// The first and the last address of an object.
+    pub(crate) const fn address<P>() -> u128 { 1 }
+    pub(crate) const fn last_address<P>() -> u128 { usize::MAX as u128 }
+}

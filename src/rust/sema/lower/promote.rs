@@ -75,7 +75,7 @@ impl Sema {
                 array_ptr: expr, ..
             }
             | K::ArrayRepeat { value: expr, .. }
-            | K::UnionInit { value: expr, .. }
+            | K::UnionInit(expr)
             | K::Field { base: expr, .. } => self.is_fixed(expr),
             K::Cast { expr } => {
                 let is_exposed = self.is_address(expr.ty) && !self.is_address(e.ty);

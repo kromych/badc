@@ -47,7 +47,7 @@ pub mod panicking {
     #[cold]
     #[inline(never)]
     #[track_caller]
-    pub fn panic_bounds_check(index: usize, len: usize) -> ! {
+    pub(crate) fn panic_bounds_check(index: usize, len: usize) -> ! {
         panic_fmt(format_args!("index out of bounds: the len is {len} but the index is {index}"))
     }
 
@@ -57,7 +57,7 @@ pub mod panicking {
                 #[cold]
                 #[inline(never)]
                 #[track_caller]
-                pub const fn $name() -> ! {
+                pub(crate) const fn $name() -> ! {
                     panic($message)
                 }
             )*

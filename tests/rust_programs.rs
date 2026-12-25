@@ -326,5 +326,5 @@ fn every_file_is_a_topic() {
     assert_eq!(names, TOPICS);
 }
 
-topics!(auto_traits bounds constants crates declarations drops expressions function_types generics impls imports inference layouts library
+topics!(assembly auto_traits bounds constants crates declarations drops expressions function_types generics impls imports inference layouts library
     macros moves names opaque_types panics patterns testing threads trait_objects unsafety well_formed);

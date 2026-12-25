@@ -23,6 +23,10 @@ Procedural macros are built without optimization, as Cargo builds them. In a
 program with thousands of macro calls `--rust-optimize-macros` saves about 40% of
 the time to parse; each crate of macros takes about twice as long to build, once.
 
+On macOS, badc starts itself again with `MallocLargeCache=0` for a program of 32 or
+more crates, unless the variable is set. The system's allocator then returns freed
+memory, which lowers the peak by a third for large programs.
+
 | Variable | Effect |
 | --- | --- |
 | `BADC_RUST_STATS` | Prints the time and the memory of each stage |
@@ -39,7 +43,7 @@ the time to parse; each crate of macros takes about twice as long to build, once
 | Names | `sema/scope.rs`, `sema/collect.rs` | A table for each namespace of each module |
 | Check | `sema/typeck/` | The types of each body, checked once with its parameters left abstract |
 | Lowering | `sema/lower/` | HIR of each instance that the program needs |
-| Layouts | `types/layout.rs`, `sema/declare.rs` | Sizes and the places of fields, computed when something asks for them |
+| Layouts | `types/{layout,enums,niche}.rs`, `sema/declare.rs` | Sizes and the places of fields and of the tags of enums, by the rules of rustc, computed when something asks for them |
 | Constants | `sema/interpret/`, `sema/constant.rs` | Values, computed when something asks for them |
 | Destructors | `sema/drops/` | Drop flags, and the calls of destructors |
 | Coroutines | `sema/async_lower/` | A struct and a function for each `async` body |

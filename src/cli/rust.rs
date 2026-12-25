@@ -91,6 +91,35 @@ pub(crate) fn run_rust(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     std::process::exit(1);
 }
 
+/// The number of crates from which a unit is taken to be large.
+#[cfg(target_os = "macos")]
+const LARGE_UNIT: usize = 32;
+
+/// Starts the compiler again for a large unit, so that freed memory goes back to the system.
+///
+/// The allocator of macOS keeps all of it, each block for requests of about its size, which
+/// can double the peak. Only the environment of a new process turns that off. The unit takes a
+/// few percent longer then.
+#[cfg(target_os = "macos")]
+pub(super) fn return_freed_memory(cli: &Cli) {
+    use std::os::unix::process::CommandExt;
+    const SETTING: &str = "MallocLargeCache";
+    if cli.front.rust.externs.len() < LARGE_UNIT || std::env::var_os(SETTING).is_some() {
+        return;
+    }
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    let mut args = std::env::args_os();
+    let mut command = std::process::Command::new(program);
+    command.env(SETTING, "0");
+    if let Some(name) = args.next() {
+        command.arg0(name);
+    }
+    // This returns only if the program does not start. The unit compiles without it, too.
+    let _ = command.args(args).exec();
+}
+
 pub(crate) fn rust_debug_assertions_enabled(cli: &Cli) -> bool {
     cli.front
         .rust

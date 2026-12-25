@@ -344,14 +344,14 @@ pub mod string {
         pub fn try_reserve(
             &mut self,
             additional: usize,
-        ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
+        ) -> crate::result::Result<(), crate::collections::TryReserveError> {
             self.vec.try_reserve(additional)
         }
 
         pub fn try_reserve_exact(
             &mut self,
             additional: usize,
-        ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
+        ) -> crate::result::Result<(), crate::collections::TryReserveError> {
             self.vec.try_reserve_exact(additional)
         }
 

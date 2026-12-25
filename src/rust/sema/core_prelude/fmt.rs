@@ -218,7 +218,7 @@ pub mod fmt {
     }
 
     /// What the expansion of `format_args!` names.
-    pub mod rt {
+    pub(crate) mod rt {
         use super::*;
 
         #[derive(Copy, Clone)]

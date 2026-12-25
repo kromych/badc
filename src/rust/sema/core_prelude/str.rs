@@ -1,4 +1,4 @@
-/// String slices. A function here whose first parameter is the string is a method of `str`.
+/// String slices.
 pub mod str {
     use self::pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher};
     use crate::iter::FusedIterator;
@@ -438,103 +438,109 @@ pub mod str {
             }
         }
 
-        /// A set of characters, which matches one character at a time.
-        pub trait CharSet {
-            fn has(&mut self, c: char) -> bool;
-        }
+        mod char_set {
+            use super::super::{first_char, last_char, part};
+            use super::{DoubleEndedSearcher, ReverseSearcher, SearchStep, Searcher, step};
 
-        impl<F: FnMut(char) -> bool> CharSet for F {
-            #[inline]
-            fn has(&mut self, c: char) -> bool {
-                self(c)
+            /// A set of characters, which matches one character at a time.
+            pub trait CharSet {
+                fn has(&mut self, c: char) -> bool;
             }
-        }
 
-        impl<const N: usize> CharSet for [char; N] {
-            #[inline]
-            fn has(&mut self, c: char) -> bool {
-                self.contains(&c)
+            impl<F: FnMut(char) -> bool> CharSet for F {
+                #[inline]
+                fn has(&mut self, c: char) -> bool {
+                    self(c)
+                }
             }
-        }
 
-        impl<const N: usize> CharSet for &[char; N] {
-            #[inline]
-            fn has(&mut self, c: char) -> bool {
-                self.contains(&c)
+            impl<const N: usize> CharSet for [char; N] {
+                #[inline]
+                fn has(&mut self, c: char) -> bool {
+                    self.contains(&c)
+                }
             }
-        }
 
-        impl CharSet for &[char] {
-            #[inline]
-            fn has(&mut self, c: char) -> bool {
-                self.contains(&c)
+            impl<const N: usize> CharSet for &[char; N] {
+                #[inline]
+                fn has(&mut self, c: char) -> bool {
+                    self.contains(&c)
+                }
             }
-        }
 
-        #[derive(Clone)]
-        pub struct CharSetSearcher<'a, S> {
-            haystack: &'a str,
-            /// The bounds of the part without a step yet.
-            front: usize,
-            back: usize,
-            set: S,
+            impl CharSet for &[char] {
+                #[inline]
+                fn has(&mut self, c: char) -> bool {
+                    self.contains(&c)
+                }
+            }
+
+            #[derive(Clone)]
+            pub struct CharSetSearcher<'a, S> {
+                pub(super) haystack: &'a str,
+                /// The bounds of the part without a step yet.
+                pub(super) front: usize,
+                pub(super) back: usize,
+                pub(super) set: S,
+            }
+
+            impl<S> crate::fmt::Debug for CharSetSearcher<'_, S> {
+                fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                    f.debug_struct("CharSetSearcher")
+                        .field("haystack", &self.haystack)
+                        .field("front", &self.front)
+                        .field("back", &self.back)
+                        .finish()
+                }
+            }
+
+            unsafe impl<'a, S: CharSet> Searcher<'a> for CharSetSearcher<'a, S> {
+                fn haystack(&self) -> &'a str {
+                    self.haystack
+                }
+
+                #[inline]
+                fn next(&mut self) -> SearchStep {
+                    let start = self.front;
+                    // SAFETY: both bounds are character boundaries.
+                    match first_char(unsafe { part(self.haystack, start, self.back) }) {
+                        Some((c, width)) => {
+                            self.front = start + width;
+                            step(self.set.has(c), start, start + width)
+                        }
+                        None => SearchStep::Done,
+                    }
+                }
+            }
+
+            unsafe impl<'a, S: CharSet> ReverseSearcher<'a> for CharSetSearcher<'a, S> {
+                #[inline]
+                fn next_back(&mut self) -> SearchStep {
+                    let end = self.back;
+                    // SAFETY: both bounds are character boundaries.
+                    match last_char(unsafe { part(self.haystack, self.front, end) }) {
+                        Some((c, width)) => {
+                            self.back = end - width;
+                            step(self.set.has(c), end - width, end)
+                        }
+                        None => SearchStep::Done,
+                    }
+                }
+            }
+
+            impl<'a, S: CharSet> DoubleEndedSearcher<'a> for CharSetSearcher<'a, S> {}
         }
+        use self::char_set::{CharSet, CharSetSearcher};
 
         pub type CharPredicateSearcher<'a, F> = CharSetSearcher<'a, F>;
         pub type CharArraySearcher<'a, const N: usize> = CharSetSearcher<'a, [char; N]>;
         pub type CharArrayRefSearcher<'a, 'b, const N: usize> = CharSetSearcher<'a, &'b [char; N]>;
         pub type CharSliceSearcher<'a, 'b> = CharSetSearcher<'a, &'b [char]>;
 
-        impl<S> crate::fmt::Debug for CharSetSearcher<'_, S> {
-            fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
-                f.debug_struct("CharSetSearcher")
-                    .field("haystack", &self.haystack)
-                    .field("front", &self.front)
-                    .field("back", &self.back)
-                    .finish()
-            }
-        }
-
         #[inline]
         fn step(is_match: bool, start: usize, end: usize) -> SearchStep {
             if is_match { SearchStep::Match(start, end) } else { SearchStep::Reject(start, end) }
         }
-
-        unsafe impl<'a, S: CharSet> Searcher<'a> for CharSetSearcher<'a, S> {
-            fn haystack(&self) -> &'a str {
-                self.haystack
-            }
-
-            #[inline]
-            fn next(&mut self) -> SearchStep {
-                let start = self.front;
-                // SAFETY: both bounds are character boundaries.
-                match first_char(unsafe { part(self.haystack, start, self.back) }) {
-                    Some((c, width)) => {
-                        self.front = start + width;
-                        step(self.set.has(c), start, start + width)
-                    }
-                    None => SearchStep::Done,
-                }
-            }
-        }
-
-        unsafe impl<'a, S: CharSet> ReverseSearcher<'a> for CharSetSearcher<'a, S> {
-            #[inline]
-            fn next_back(&mut self) -> SearchStep {
-                let end = self.back;
-                // SAFETY: both bounds are character boundaries.
-                match last_char(unsafe { part(self.haystack, self.front, end) }) {
-                    Some((c, width)) => {
-                        self.back = end - width;
-                        step(self.set.has(c), end - width, end)
-                    }
-                    None => SearchStep::Done,
-                }
-            }
-        }
-
-        impl<'a, S: CharSet> DoubleEndedSearcher<'a> for CharSetSearcher<'a, S> {}
 
         macro_rules! char_set_pattern {
             () => {
@@ -1441,7 +1447,7 @@ pub mod str {
             }
             impl<'a> $name<'a> {
                 fn new(s: &'a str) -> Self {
-                    $name { inner: split(s, $is_space) }
+                    $name { inner: s.split($is_space) }
                 }
                 pub fn remainder(&self) -> Option<&'a str> {
                     self.inner.remainder()
@@ -1515,7 +1521,7 @@ pub mod str {
             }
             impl<'a> $name<'a> {
                 fn new(s: &'a str) -> Self {
-                    let mut chars = chars(s);
+                    let mut chars = s.chars();
                     $name { current: chars.next().map($escape), chars }
                 }
             }
@@ -1550,374 +1556,6 @@ pub mod str {
         EscapeUnicode, |c| crate::char::EscapeUnicode::__of(c);
     }
 
-    #[rustc_intrinsic = "slice_len"]
-    pub const fn len(s: &str) -> usize;
-    #[rustc_intrinsic = "slice_ptr"]
-    pub const fn as_ptr(s: &str) -> *const u8;
-    #[rustc_intrinsic = "slice_ptr"]
-    pub const fn as_mut_ptr(s: &mut str) -> *mut u8;
-    #[rustc_intrinsic = "transmute"]
-    pub const fn as_bytes(s: &str) -> &[u8];
-    #[rustc_intrinsic = "transmute"]
-    pub const unsafe fn as_bytes_mut(s: &mut str) -> &mut [u8];
-    pub const fn is_empty(s: &str) -> bool {
-        s.len() == 0
-    }
-    #[unstable(feature = "str_as_str")]
-    pub const fn as_str(s: &str) -> &str {
-        s
-    }
-
-    pub const fn is_char_boundary(s: &str, index: usize) -> bool {
-        let v = s.as_bytes();
-        if index == 0 || index == v.len() {
-            return true;
-        }
-        index < v.len() && v[index] & 0xc0 != 0x80
-    }
-
-    pub const fn floor_char_boundary(s: &str, index: usize) -> usize {
-        if index >= s.len() {
-            return s.len();
-        }
-        let mut i = index;
-        while !is_char_boundary(s, i) {
-            i -= 1;
-        }
-        i
-    }
-
-    pub const fn ceil_char_boundary(s: &str, index: usize) -> usize {
-        if index >= s.len() {
-            return s.len();
-        }
-        let mut i = index;
-        while !is_char_boundary(s, i) {
-            i += 1;
-        }
-        i
-    }
-
-    pub const fn get<I: SliceIndex<str>>(s: &str, index: I) -> Option<&I::Output> {
-        index.get(s)
-    }
-    pub const fn get_mut<I: SliceIndex<str>>(s: &mut str, index: I) -> Option<&mut I::Output> {
-        index.get_mut(s)
-    }
-    pub unsafe fn get_unchecked<I: SliceIndex<str>>(s: &str, index: I) -> &I::Output {
-        unsafe { &*index.get_unchecked(s) }
-    }
-    pub unsafe fn get_unchecked_mut<I: SliceIndex<str>>(s: &mut str, index: I) -> &mut I::Output {
-        unsafe { &mut *index.get_unchecked_mut(s) }
-    }
-    pub unsafe fn slice_unchecked(s: &str, begin: usize, end: usize) -> &str {
-        unsafe { part(s, begin, end) }
-    }
-    pub unsafe fn slice_mut_unchecked(s: &mut str, begin: usize, end: usize) -> &mut str {
-        unsafe { from_raw_parts_mut(s.as_mut_ptr().add(begin), end - begin) }
-    }
-
-    pub const fn split_at(s: &str, mid: usize) -> (&str, &str) {
-        match split_at_checked(s, mid) {
-            Some(parts) => parts,
-            None => panic!("failed to slice string"),
-        }
-    }
-    pub const fn split_at_mut(s: &mut str, mid: usize) -> (&mut str, &mut str) {
-        match split_at_mut_checked(s, mid) {
-            Some(parts) => parts,
-            None => panic!("failed to slice string"),
-        }
-    }
-    pub const fn split_at_checked(s: &str, mid: usize) -> Option<(&str, &str)> {
-        if !is_char_boundary(s, mid) {
-            return None;
-        }
-        // SAFETY: `mid` is a character boundary.
-        Some(unsafe { (part(s, 0, mid), part(s, mid, s.len())) })
-    }
-    pub const fn split_at_mut_checked(s: &mut str, mid: usize) -> Option<(&mut str, &mut str)> {
-        if !is_char_boundary(s, mid) {
-            return None;
-        }
-        let (ptr, len) = (s.as_mut_ptr(), s.len());
-        // SAFETY: `mid` is a character boundary, and the parts do not overlap.
-        Some(unsafe { (from_raw_parts_mut(ptr, mid), from_raw_parts_mut(ptr.add(mid), len - mid)) })
-    }
-
-    pub fn chars(s: &str) -> Chars<'_> {
-        Chars { rest: s }
-    }
-    pub fn char_indices(s: &str) -> CharIndices<'_> {
-        CharIndices { front_offset: 0, iter: chars(s) }
-    }
-    pub fn bytes(s: &str) -> Bytes<'_> {
-        Bytes(s.as_bytes().iter().copied())
-    }
-    pub fn split_whitespace(s: &str) -> SplitWhitespace<'_> {
-        SplitWhitespace::new(s)
-    }
-    pub fn split_ascii_whitespace(s: &str) -> SplitAsciiWhitespace<'_> {
-        SplitAsciiWhitespace::new(s)
-    }
-    pub fn lines(s: &str) -> Lines<'_> {
-        Lines(split_inclusive(s, '\n'))
-    }
-    pub fn lines_any(s: &str) -> LinesAny<'_> {
-        LinesAny(lines(s))
-    }
-    pub fn encode_utf16(s: &str) -> EncodeUtf16<'_> {
-        EncodeUtf16 { chars: chars(s), extra: 0 }
-    }
-    pub fn escape_debug(s: &str) -> EscapeDebug<'_> {
-        EscapeDebug::new(s)
-    }
-    pub fn escape_default(s: &str) -> EscapeDefault<'_> {
-        EscapeDefault::new(s)
-    }
-    pub fn escape_unicode(s: &str) -> EscapeUnicode<'_> {
-        EscapeUnicode::new(s)
-    }
-
-    pub fn contains<P: Pattern>(s: &str, pat: P) -> bool {
-        pat.is_contained_in(s)
-    }
-    pub fn starts_with<P: Pattern>(s: &str, pat: P) -> bool {
-        pat.is_prefix_of(s)
-    }
-    pub fn ends_with<P: Pattern>(s: &str, pat: P) -> bool
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        pat.is_suffix_of(s)
-    }
-    pub fn find<P: Pattern>(s: &str, pat: P) -> Option<usize> {
-        pat.into_searcher(s).next_match().map(|(start, _)| start)
-    }
-    pub fn rfind<P: Pattern>(s: &str, pat: P) -> Option<usize>
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        pat.into_searcher(s).next_match_back().map(|(start, _)| start)
-    }
-
-    pub fn split<P: Pattern>(s: &str, pat: P) -> Split<'_, P> {
-        Split(SplitInternal::new(s, pat, true))
-    }
-    pub fn split_inclusive<P: Pattern>(s: &str, pat: P) -> SplitInclusive<'_, P> {
-        SplitInclusive(SplitInternal::new(s, pat, false))
-    }
-    pub fn rsplit<P: Pattern>(s: &str, pat: P) -> RSplit<'_, P>
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        RSplit(SplitInternal::new(s, pat, true))
-    }
-    pub fn split_terminator<P: Pattern>(s: &str, pat: P) -> SplitTerminator<'_, P> {
-        SplitTerminator(SplitInternal::new(s, pat, false))
-    }
-    pub fn rsplit_terminator<P: Pattern>(s: &str, pat: P) -> RSplitTerminator<'_, P>
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        RSplitTerminator(SplitInternal::new(s, pat, false))
-    }
-    pub fn splitn<P: Pattern>(s: &str, n: usize, pat: P) -> SplitN<'_, P> {
-        SplitN(SplitNInternal { iter: SplitInternal::new(s, pat, true), count: n })
-    }
-    pub fn rsplitn<P: Pattern>(s: &str, n: usize, pat: P) -> RSplitN<'_, P>
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        RSplitN(SplitNInternal { iter: SplitInternal::new(s, pat, true), count: n })
-    }
-    pub fn split_once<P: Pattern>(s: &str, delimiter: P) -> Option<(&str, &str)> {
-        let (start, end) = delimiter.into_searcher(s).next_match()?;
-        // SAFETY: a searcher reports character boundaries.
-        Some(unsafe { (part(s, 0, start), part(s, end, s.len())) })
-    }
-    pub fn rsplit_once<P: Pattern>(s: &str, delimiter: P) -> Option<(&str, &str)>
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        let (start, end) = delimiter.into_searcher(s).next_match_back()?;
-        // SAFETY: a searcher reports character boundaries.
-        Some(unsafe { (part(s, 0, start), part(s, end, s.len())) })
-    }
-    pub fn matches<P: Pattern>(s: &str, pat: P) -> Matches<'_, P> {
-        Matches(pat.into_searcher(s))
-    }
-    pub fn rmatches<P: Pattern>(s: &str, pat: P) -> RMatches<'_, P>
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        RMatches(pat.into_searcher(s))
-    }
-    pub fn match_indices<P: Pattern>(s: &str, pat: P) -> MatchIndices<'_, P> {
-        MatchIndices(pat.into_searcher(s))
-    }
-    pub fn rmatch_indices<P: Pattern>(s: &str, pat: P) -> RMatchIndices<'_, P>
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        RMatchIndices(pat.into_searcher(s))
-    }
-
-    pub fn trim_matches<P: Pattern>(s: &str, pat: P) -> &str
-    where
-        for<'a> P::Searcher<'a>: DoubleEndedSearcher<'a>,
-    {
-        let mut matcher = pat.into_searcher(s);
-        let Some((start, first_end)) = matcher.next_reject() else {
-            return unsafe { part(s, 0, 0) };
-        };
-        let end = matcher.next_reject_back().map_or(first_end, |(_, end)| end);
-        // SAFETY: a searcher reports character boundaries.
-        unsafe { part(s, start, end) }
-    }
-    pub fn trim_start_matches<P: Pattern>(s: &str, pat: P) -> &str {
-        let start = pat.into_searcher(s).next_reject().map_or(s.len(), |(start, _)| start);
-        // SAFETY: a searcher reports character boundaries.
-        unsafe { part(s, start, s.len()) }
-    }
-    pub fn trim_end_matches<P: Pattern>(s: &str, pat: P) -> &str
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        let end = pat.into_searcher(s).next_reject_back().map_or(0, |(_, end)| end);
-        // SAFETY: a searcher reports character boundaries.
-        unsafe { part(s, 0, end) }
-    }
-    pub fn trim_left_matches<P: Pattern>(s: &str, pat: P) -> &str {
-        trim_start_matches(s, pat)
-    }
-    pub fn trim_right_matches<P: Pattern>(s: &str, pat: P) -> &str
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        trim_end_matches(s, pat)
-    }
-    pub fn trim(s: &str) -> &str {
-        trim_matches(s, char::is_whitespace)
-    }
-    pub fn trim_start(s: &str) -> &str {
-        trim_start_matches(s, char::is_whitespace)
-    }
-    pub fn trim_end(s: &str) -> &str {
-        trim_end_matches(s, char::is_whitespace)
-    }
-    pub fn trim_left(s: &str) -> &str {
-        trim_start(s)
-    }
-    pub fn trim_right(s: &str) -> &str {
-        trim_end(s)
-    }
-
-    pub fn strip_prefix<P: Pattern>(s: &str, prefix: P) -> Option<&str> {
-        prefix.strip_prefix_of(s)
-    }
-    pub fn strip_suffix<P: Pattern>(s: &str, suffix: P) -> Option<&str>
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        suffix.strip_suffix_of(s)
-    }
-    pub fn strip_circumfix<P: Pattern, S: Pattern>(s: &str, prefix: P, suffix: S) -> Option<&str>
-    where
-        for<'a> S::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        suffix.strip_suffix_of(prefix.strip_prefix_of(s)?)
-    }
-    pub fn trim_prefix<P: Pattern>(s: &str, prefix: P) -> &str {
-        prefix.strip_prefix_of(s).unwrap_or(s)
-    }
-    pub fn trim_suffix<P: Pattern>(s: &str, suffix: P) -> &str
-    where
-        for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
-    {
-        suffix.strip_suffix_of(s).unwrap_or(s)
-    }
-
-    pub const fn trim_ascii_start(s: &str) -> &str {
-        // SAFETY: only ASCII characters are removed.
-        unsafe { from_utf8_unchecked(s.as_bytes().trim_ascii_start()) }
-    }
-    pub const fn trim_ascii_end(s: &str) -> &str {
-        // SAFETY: only ASCII characters are removed.
-        unsafe { from_utf8_unchecked(s.as_bytes().trim_ascii_end()) }
-    }
-    pub const fn trim_ascii(s: &str) -> &str {
-        // SAFETY: only ASCII characters are removed.
-        unsafe { from_utf8_unchecked(s.as_bytes().trim_ascii()) }
-    }
-
-    pub fn parse<F: FromStr>(s: &str) -> Result<F, F::Err> {
-        F::from_str(s)
-    }
-
-    pub const fn is_ascii(s: &str) -> bool {
-        skip_ascii(s.as_bytes(), 0) == s.len()
-    }
-    pub const fn eq_ignore_ascii_case(s: &str, other: &str) -> bool {
-        s.as_bytes().eq_ignore_ascii_case(other.as_bytes())
-    }
-    #[unstable(feature = "casefold")]
-    pub fn eq_ignore_case_unnormalized(s: &str, other: &str) -> bool {
-        let folded = chars(s).flat_map(char::to_casefold_unnormalized);
-        folded.eq(chars(other).flat_map(char::to_casefold_unnormalized))
-    }
-    pub const fn make_ascii_uppercase(s: &mut str) {
-        // SAFETY: ASCII letters replace ASCII letters.
-        unsafe { s.as_bytes_mut() }.make_ascii_uppercase()
-    }
-    pub const fn make_ascii_lowercase(s: &mut str) {
-        // SAFETY: ASCII letters replace ASCII letters.
-        unsafe { s.as_bytes_mut() }.make_ascii_lowercase()
-    }
-    #[unstable(feature = "str_copy_from_str")]
-    pub fn copy_from_str(s: &mut str, src: &str) {
-        // SAFETY: the whole string is replaced.
-        unsafe { s.as_bytes_mut() }.copy_from_slice(src.as_bytes())
-    }
-
-    /// The range of `substr` if it points into the string.
-    pub fn substr_range(s: &str, substr: &str) -> Option<crate::range::Range<usize>> {
-        let start = (substr.as_ptr() as usize).checked_sub(s.as_ptr() as usize)?;
-        let end = start.checked_add(substr.len())?;
-        if end <= s.len() { Some(crate::range::Range { start, end }) } else { None }
-    }
-
-    pub const fn replace<P: Pattern>(s: &str, from: P, to: &str) -> String {
-        replacen(s, from, to, usize::MAX)
-    }
-    pub fn replacen<P: Pattern>(s: &str, pat: P, to: &str, count: usize) -> String {
-        let mut result = String::with_capacity(s.len());
-        let mut rest = 0;
-        for (start, matched) in match_indices(s, pat).take(count) {
-            // SAFETY: a searcher reports character boundaries.
-            result.push_str(unsafe { part(s, rest, start) });
-            result.push_str(to);
-            rest = start + matched.len();
-        }
-        // SAFETY: the end of a match is a character boundary.
-        result.push_str(unsafe { part(s, rest, s.len()) });
-        result
-    }
-    pub fn repeat(s: &str, n: usize) -> String {
-        // SAFETY: the bytes are those of a string, repeated.
-        unsafe { String::from_utf8_unchecked(s.as_bytes().repeat(n)) }
-    }
-    pub fn to_ascii_uppercase(s: &str) -> String {
-        let mut result = String::from(s);
-        result.make_ascii_uppercase();
-        result
-    }
-    pub fn to_ascii_lowercase(s: &str) -> String {
-        let mut result = String::from(s);
-        result.make_ascii_lowercase();
-        result
-    }
-
     /// Whether the characters start with a cased one after any that do not affect case.
     fn is_next_to_cased(mut chars: impl Iterator<Item = char>) -> bool {
         chars.find(|&c| !c.is_case_ignorable()).is_some_and(char::is_cased)
@@ -1925,51 +1563,421 @@ pub mod str {
 
     /// The lowercase of U+03A3 at `i`, which has another form at the end of a word.
     fn lowercase_sigma(s: &str, i: usize) -> char {
-        let (before, after) = split_at(s, i);
+        let (before, after) = s.split_at(i);
         let is_final = is_next_to_cased(before.chars().rev()) && !is_next_to_cased(after.chars().skip(1));
         if is_final { '\u{3c2}' } else { '\u{3c3}' }
     }
 
-    pub fn to_lowercase(s: &str) -> String {
-        let mut result = String::with_capacity(s.len());
-        for (i, c) in char_indices(s) {
-            match c {
-                '\u{3a3}' => result.push(lowercase_sigma(s, i)),
-                _ => result.extend(c.to_lowercase()),
+    impl str {
+        #[rustc_intrinsic = "slice_len"]
+        pub const fn len(&self) -> usize;
+        #[rustc_intrinsic = "slice_ptr"]
+        pub const fn as_ptr(&self) -> *const u8;
+        #[rustc_intrinsic = "slice_ptr"]
+        pub const fn as_mut_ptr(&mut self) -> *mut u8;
+        #[rustc_intrinsic = "transmute"]
+        pub const fn as_bytes(&self) -> &[u8];
+        #[rustc_intrinsic = "transmute"]
+        pub const unsafe fn as_bytes_mut(&mut self) -> &mut [u8];
+        pub const fn is_empty(&self) -> bool {
+            self.len() == 0
+        }
+        #[unstable(feature = "str_as_str")]
+        pub const fn as_str(&self) -> &str {
+            self
+        }
+
+        pub const fn is_char_boundary(&self, index: usize) -> bool {
+            let v = self.as_bytes();
+            if index == 0 || index == v.len() {
+                return true;
+            }
+            index < v.len() && v[index] & 0xc0 != 0x80
+        }
+
+        pub const fn floor_char_boundary(&self, index: usize) -> usize {
+            if index >= self.len() {
+                return self.len();
+            }
+            let mut i = index;
+            while !self.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        }
+
+        pub const fn ceil_char_boundary(&self, index: usize) -> usize {
+            if index >= self.len() {
+                return self.len();
+            }
+            let mut i = index;
+            while !self.is_char_boundary(i) {
+                i += 1;
+            }
+            i
+        }
+
+        pub const fn get<I: SliceIndex<str>>(&self, index: I) -> Option<&I::Output> {
+            index.get(self)
+        }
+        pub const fn get_mut<I: SliceIndex<str>>(&mut self, index: I) -> Option<&mut I::Output> {
+            index.get_mut(self)
+        }
+        pub unsafe fn get_unchecked<I: SliceIndex<str>>(&self, index: I) -> &I::Output {
+            unsafe { &*index.get_unchecked(self) }
+        }
+        pub unsafe fn get_unchecked_mut<I: SliceIndex<str>>(&mut self, index: I) -> &mut I::Output {
+            unsafe { &mut *index.get_unchecked_mut(self) }
+        }
+        pub unsafe fn slice_unchecked(&self, begin: usize, end: usize) -> &str {
+            unsafe { part(self, begin, end) }
+        }
+        pub unsafe fn slice_mut_unchecked(&mut self, begin: usize, end: usize) -> &mut str {
+            unsafe { from_raw_parts_mut(self.as_mut_ptr().add(begin), end - begin) }
+        }
+
+        pub const fn split_at(&self, mid: usize) -> (&str, &str) {
+            match self.split_at_checked(mid) {
+                Some(parts) => parts,
+                None => panic!("failed to slice string"),
             }
         }
-        result
-    }
-    pub fn to_uppercase(s: &str) -> String {
-        let mut result = String::with_capacity(s.len());
-        for c in chars(s) {
-            result.extend(c.to_uppercase());
-        }
-        result
-    }
-    #[unstable(feature = "casefold")]
-    pub fn to_casefold_unnormalized(s: &str) -> String {
-        let mut result = String::with_capacity(s.len());
-        for c in chars(s) {
-            result.extend(c.to_casefold_unnormalized());
-        }
-        result
-    }
-    /// Converts the first cased character to titlecase and those after it to lowercase.
-    #[unstable(feature = "titlecase")]
-    pub fn word_to_titlecase(s: &str) -> String {
-        let mut result = String::with_capacity(s.len());
-        let mut in_word = false;
-        for (i, c) in char_indices(s) {
-            if !in_word {
-                in_word = c.is_cased();
-                result.extend(c.to_titlecase());
-            } else if c == '\u{3a3}' {
-                result.push(lowercase_sigma(s, i));
-            } else {
-                result.extend(c.to_lowercase());
+        pub const fn split_at_mut(&mut self, mid: usize) -> (&mut str, &mut str) {
+            match self.split_at_mut_checked(mid) {
+                Some(parts) => parts,
+                None => panic!("failed to slice string"),
             }
         }
-        result
+        pub const fn split_at_checked(&self, mid: usize) -> Option<(&str, &str)> {
+            if !self.is_char_boundary(mid) {
+                return None;
+            }
+            // SAFETY: `mid` is a character boundary.
+            Some(unsafe { (part(self, 0, mid), part(self, mid, self.len())) })
+        }
+        pub const fn split_at_mut_checked(&mut self, mid: usize) -> Option<(&mut str, &mut str)> {
+            if !self.is_char_boundary(mid) {
+                return None;
+            }
+            let (ptr, len) = (self.as_mut_ptr(), self.len());
+            // SAFETY: `mid` is a character boundary, and the parts do not overlap.
+            Some(unsafe { (from_raw_parts_mut(ptr, mid), from_raw_parts_mut(ptr.add(mid), len - mid)) })
+        }
+
+        pub fn chars(&self) -> Chars<'_> {
+            Chars { rest: self }
+        }
+        pub fn char_indices(&self) -> CharIndices<'_> {
+            CharIndices { front_offset: 0, iter: self.chars() }
+        }
+        pub fn bytes(&self) -> Bytes<'_> {
+            Bytes(self.as_bytes().iter().copied())
+        }
+        pub fn split_whitespace(&self) -> SplitWhitespace<'_> {
+            SplitWhitespace::new(self)
+        }
+        pub fn split_ascii_whitespace(&self) -> SplitAsciiWhitespace<'_> {
+            SplitAsciiWhitespace::new(self)
+        }
+        pub fn lines(&self) -> Lines<'_> {
+            Lines(self.split_inclusive('\n'))
+        }
+        pub fn lines_any(&self) -> LinesAny<'_> {
+            LinesAny(self.lines())
+        }
+        pub fn encode_utf16(&self) -> EncodeUtf16<'_> {
+            EncodeUtf16 { chars: self.chars(), extra: 0 }
+        }
+        pub fn escape_debug(&self) -> EscapeDebug<'_> {
+            EscapeDebug::new(self)
+        }
+        pub fn escape_default(&self) -> EscapeDefault<'_> {
+            EscapeDefault::new(self)
+        }
+        pub fn escape_unicode(&self) -> EscapeUnicode<'_> {
+            EscapeUnicode::new(self)
+        }
+
+        pub fn contains<P: Pattern>(&self, pat: P) -> bool {
+            pat.is_contained_in(self)
+        }
+        pub fn starts_with<P: Pattern>(&self, pat: P) -> bool {
+            pat.is_prefix_of(self)
+        }
+        pub fn ends_with<P: Pattern>(&self, pat: P) -> bool
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            pat.is_suffix_of(self)
+        }
+        pub fn find<P: Pattern>(&self, pat: P) -> Option<usize> {
+            pat.into_searcher(self).next_match().map(|(start, _)| start)
+        }
+        pub fn rfind<P: Pattern>(&self, pat: P) -> Option<usize>
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            pat.into_searcher(self).next_match_back().map(|(start, _)| start)
+        }
+
+        pub fn split<P: Pattern>(&self, pat: P) -> Split<'_, P> {
+            Split(SplitInternal::new(self, pat, true))
+        }
+        pub fn split_inclusive<P: Pattern>(&self, pat: P) -> SplitInclusive<'_, P> {
+            SplitInclusive(SplitInternal::new(self, pat, false))
+        }
+        pub fn rsplit<P: Pattern>(&self, pat: P) -> RSplit<'_, P>
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            RSplit(SplitInternal::new(self, pat, true))
+        }
+        pub fn split_terminator<P: Pattern>(&self, pat: P) -> SplitTerminator<'_, P> {
+            SplitTerminator(SplitInternal::new(self, pat, false))
+        }
+        pub fn rsplit_terminator<P: Pattern>(&self, pat: P) -> RSplitTerminator<'_, P>
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            RSplitTerminator(SplitInternal::new(self, pat, false))
+        }
+        pub fn splitn<P: Pattern>(&self, n: usize, pat: P) -> SplitN<'_, P> {
+            SplitN(SplitNInternal { iter: SplitInternal::new(self, pat, true), count: n })
+        }
+        pub fn rsplitn<P: Pattern>(&self, n: usize, pat: P) -> RSplitN<'_, P>
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            RSplitN(SplitNInternal { iter: SplitInternal::new(self, pat, true), count: n })
+        }
+        pub fn split_once<P: Pattern>(&self, delimiter: P) -> Option<(&str, &str)> {
+            let (start, end) = delimiter.into_searcher(self).next_match()?;
+            // SAFETY: a searcher reports character boundaries.
+            Some(unsafe { (part(self, 0, start), part(self, end, self.len())) })
+        }
+        pub fn rsplit_once<P: Pattern>(&self, delimiter: P) -> Option<(&str, &str)>
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            let (start, end) = delimiter.into_searcher(self).next_match_back()?;
+            // SAFETY: a searcher reports character boundaries.
+            Some(unsafe { (part(self, 0, start), part(self, end, self.len())) })
+        }
+        pub fn matches<P: Pattern>(&self, pat: P) -> Matches<'_, P> {
+            Matches(pat.into_searcher(self))
+        }
+        pub fn rmatches<P: Pattern>(&self, pat: P) -> RMatches<'_, P>
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            RMatches(pat.into_searcher(self))
+        }
+        pub fn match_indices<P: Pattern>(&self, pat: P) -> MatchIndices<'_, P> {
+            MatchIndices(pat.into_searcher(self))
+        }
+        pub fn rmatch_indices<P: Pattern>(&self, pat: P) -> RMatchIndices<'_, P>
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            RMatchIndices(pat.into_searcher(self))
+        }
+
+        pub fn trim_matches<P: Pattern>(&self, pat: P) -> &str
+        where
+            for<'a> P::Searcher<'a>: DoubleEndedSearcher<'a>,
+        {
+            let mut matcher = pat.into_searcher(self);
+            let Some((start, first_end)) = matcher.next_reject() else {
+                return unsafe { part(self, 0, 0) };
+            };
+            let end = matcher.next_reject_back().map_or(first_end, |(_, end)| end);
+            // SAFETY: a searcher reports character boundaries.
+            unsafe { part(self, start, end) }
+        }
+        pub fn trim_start_matches<P: Pattern>(&self, pat: P) -> &str {
+            let start = pat.into_searcher(self).next_reject().map_or(self.len(), |(start, _)| start);
+            // SAFETY: a searcher reports character boundaries.
+            unsafe { part(self, start, self.len()) }
+        }
+        pub fn trim_end_matches<P: Pattern>(&self, pat: P) -> &str
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            let end = pat.into_searcher(self).next_reject_back().map_or(0, |(_, end)| end);
+            // SAFETY: a searcher reports character boundaries.
+            unsafe { part(self, 0, end) }
+        }
+        pub fn trim_left_matches<P: Pattern>(&self, pat: P) -> &str {
+            self.trim_start_matches(pat)
+        }
+        pub fn trim_right_matches<P: Pattern>(&self, pat: P) -> &str
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            self.trim_end_matches(pat)
+        }
+        pub fn trim(&self) -> &str {
+            self.trim_matches(char::is_whitespace)
+        }
+        pub fn trim_start(&self) -> &str {
+            self.trim_start_matches(char::is_whitespace)
+        }
+        pub fn trim_end(&self) -> &str {
+            self.trim_end_matches(char::is_whitespace)
+        }
+        pub fn trim_left(&self) -> &str {
+            self.trim_start()
+        }
+        pub fn trim_right(&self) -> &str {
+            self.trim_end()
+        }
+
+        pub fn strip_prefix<P: Pattern>(&self, prefix: P) -> Option<&str> {
+            prefix.strip_prefix_of(self)
+        }
+        pub fn strip_suffix<P: Pattern>(&self, suffix: P) -> Option<&str>
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            suffix.strip_suffix_of(self)
+        }
+        pub fn strip_circumfix<P: Pattern, S: Pattern>(&self, prefix: P, suffix: S) -> Option<&str>
+        where
+            for<'a> S::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            suffix.strip_suffix_of(prefix.strip_prefix_of(self)?)
+        }
+        pub fn trim_prefix<P: Pattern>(&self, prefix: P) -> &str {
+            prefix.strip_prefix_of(self).unwrap_or(self)
+        }
+        pub fn trim_suffix<P: Pattern>(&self, suffix: P) -> &str
+        where
+            for<'a> P::Searcher<'a>: ReverseSearcher<'a>,
+        {
+            suffix.strip_suffix_of(self).unwrap_or(self)
+        }
+
+        pub const fn trim_ascii_start(&self) -> &str {
+            // SAFETY: only ASCII characters are removed.
+            unsafe { from_utf8_unchecked(self.as_bytes().trim_ascii_start()) }
+        }
+        pub const fn trim_ascii_end(&self) -> &str {
+            // SAFETY: only ASCII characters are removed.
+            unsafe { from_utf8_unchecked(self.as_bytes().trim_ascii_end()) }
+        }
+        pub const fn trim_ascii(&self) -> &str {
+            // SAFETY: only ASCII characters are removed.
+            unsafe { from_utf8_unchecked(self.as_bytes().trim_ascii()) }
+        }
+
+        pub fn parse<F: FromStr>(&self) -> Result<F, F::Err> {
+            F::from_str(self)
+        }
+
+        pub const fn is_ascii(&self) -> bool {
+            skip_ascii(self.as_bytes(), 0) == self.len()
+        }
+        pub const fn eq_ignore_ascii_case(&self, other: &str) -> bool {
+            self.as_bytes().eq_ignore_ascii_case(other.as_bytes())
+        }
+        #[unstable(feature = "casefold")]
+        pub fn eq_ignore_case_unnormalized(&self, other: &str) -> bool {
+            let folded = self.chars().flat_map(char::to_casefold_unnormalized);
+            folded.eq(other.chars().flat_map(char::to_casefold_unnormalized))
+        }
+        pub const fn make_ascii_uppercase(&mut self) {
+            // SAFETY: ASCII letters replace ASCII letters.
+            unsafe { self.as_bytes_mut() }.make_ascii_uppercase()
+        }
+        pub const fn make_ascii_lowercase(&mut self) {
+            // SAFETY: ASCII letters replace ASCII letters.
+            unsafe { self.as_bytes_mut() }.make_ascii_lowercase()
+        }
+        #[unstable(feature = "str_copy_from_str")]
+        pub fn copy_from_str(&mut self, src: &str) {
+            // SAFETY: the whole string is replaced.
+            unsafe { self.as_bytes_mut() }.copy_from_slice(src.as_bytes())
+        }
+
+        /// The range of `substr` if it points into the string.
+        pub fn substr_range(&self, substr: &str) -> Option<crate::range::Range<usize>> {
+            let start = (substr.as_ptr() as usize).checked_sub(self.as_ptr() as usize)?;
+            let end = start.checked_add(substr.len())?;
+            if end <= self.len() { Some(crate::range::Range { start, end }) } else { None }
+        }
+
+        pub const fn replace<P: Pattern>(&self, from: P, to: &str) -> String {
+            self.replacen(from, to, usize::MAX)
+        }
+        pub fn replacen<P: Pattern>(&self, pat: P, to: &str, count: usize) -> String {
+            let mut result = String::with_capacity(self.len());
+            let mut rest = 0;
+            for (start, matched) in self.match_indices(pat).take(count) {
+                // SAFETY: a searcher reports character boundaries.
+                result.push_str(unsafe { part(self, rest, start) });
+                result.push_str(to);
+                rest = start + matched.len();
+            }
+            // SAFETY: the end of a match is a character boundary.
+            result.push_str(unsafe { part(self, rest, self.len()) });
+            result
+        }
+        pub fn repeat(&self, n: usize) -> String {
+            // SAFETY: the bytes are those of a string, repeated.
+            unsafe { String::from_utf8_unchecked(self.as_bytes().repeat(n)) }
+        }
+        pub fn to_ascii_uppercase(&self) -> String {
+            let mut result = String::from(self);
+            result.make_ascii_uppercase();
+            result
+        }
+        pub fn to_ascii_lowercase(&self) -> String {
+            let mut result = String::from(self);
+            result.make_ascii_lowercase();
+            result
+        }
+
+        pub fn to_lowercase(&self) -> String {
+            let mut result = String::with_capacity(self.len());
+            for (i, c) in self.char_indices() {
+                match c {
+                    '\u{3a3}' => result.push(lowercase_sigma(self, i)),
+                    _ => result.extend(c.to_lowercase()),
+                }
+            }
+            result
+        }
+        pub fn to_uppercase(&self) -> String {
+            let mut result = String::with_capacity(self.len());
+            for c in self.chars() {
+                result.extend(c.to_uppercase());
+            }
+            result
+        }
+        #[unstable(feature = "casefold")]
+        pub fn to_casefold_unnormalized(&self) -> String {
+            let mut result = String::with_capacity(self.len());
+            for c in self.chars() {
+                result.extend(c.to_casefold_unnormalized());
+            }
+            result
+        }
+        /// Converts the first cased character to titlecase and those after it to lowercase.
+        #[unstable(feature = "titlecase")]
+        pub fn word_to_titlecase(&self) -> String {
+            let mut result = String::with_capacity(self.len());
+            let mut in_word = false;
+            for (i, c) in self.char_indices() {
+                if !in_word {
+                    in_word = c.is_cased();
+                    result.extend(c.to_titlecase());
+                } else if c == '\u{3a3}' {
+                    result.push(lowercase_sigma(self, i));
+                } else {
+                    result.extend(c.to_lowercase());
+                }
+            }
+            result
+        }
     }
 }

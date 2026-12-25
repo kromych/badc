@@ -164,7 +164,6 @@ pub(super) fn builtin_int(op: BuiltinIntOp, kind: IntKind, a: i128, b: i128) -> 
         BuiltinIntOp::WrappingAdd => a.wrapping_add(b),
         BuiltinIntOp::WrappingSub => a.wrapping_sub(b),
         BuiltinIntOp::WrappingMul => a.wrapping_mul(b),
-        BuiltinIntOp::WrappingNeg => a.wrapping_neg(),
         BuiltinIntOp::SaturatingAdd | BuiltinIntOp::SaturatingSub => {
             return saturate(op == BuiltinIntOp::SaturatingAdd, kind, a, b);
         }
@@ -213,7 +212,7 @@ fn saturate(is_sum: bool, kind: IntKind, a: i128, b: i128) -> i128 {
     }
 }
 
-pub(super) fn builtin_float(op: BuiltinFloatOp, kind: FloatKind, a: f64, b: f64) -> f64 {
+pub(super) fn builtin_float(op: BuiltinFloatOp, kind: FloatKind, a: f64) -> f64 {
     let value = match op {
         BuiltinFloatOp::Abs => a.abs(),
         BuiltinFloatOp::Sqrt if kind == FloatKind::F32 => one_nan((a as f32).sqrt().into()),
@@ -221,9 +220,6 @@ pub(super) fn builtin_float(op: BuiltinFloatOp, kind: FloatKind, a: f64, b: f64)
         BuiltinFloatOp::Floor => one_nan(a.floor()),
         BuiltinFloatOp::Ceil => one_nan(a.ceil()),
         BuiltinFloatOp::Trunc => one_nan(a.trunc()),
-        BuiltinFloatOp::Min if a < b => a,
-        BuiltinFloatOp::Max if a > b => a,
-        BuiltinFloatOp::Min | BuiltinFloatOp::Max => b,
         BuiltinFloatOp::ToBits | BuiltinFloatOp::FromBits => a,
     };
     match kind {

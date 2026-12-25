@@ -1,6 +1,80 @@
+/// The memory of collections.
+mod __raw_vec {
+    use crate::__try_reserve::TryReserveError;
+    use crate::alloc::{self, Layout};
+    use crate::ptr::NonNull;
+
+    /// A number of elements that can be in memory, which is never negative as `isize`.
+    #[repr(transparent)]
+    #[rustc_layout_scalar_valid_range_end(0x7FFF_FFFF_FFFF_FFFF)]
+    struct Cap(usize);
+
+    /// Memory with room for elements, which it does not drop. It has no allocation for 0 of
+    /// them, nor for those without a size, whose `cap` is 0.
+    pub(crate) struct RawVec<T> {
+        ptr: NonNull<T>,
+        cap: Cap,
+    }
+    unsafe impl<T: Send> Send for RawVec<T> {}
+    unsafe impl<T: Sync> Sync for RawVec<T> {}
+
+    impl<T> RawVec<T> {
+        #[inline]
+        pub(crate) const fn new() -> Self {
+            RawVec { ptr: NonNull::dangling(), cap: Cap(0) }
+        }
+        pub(crate) fn with_capacity(capacity: usize) -> Self {
+            let mut buf = Self::new();
+            if size_of::<T>() != 0
+                && let Err(e) = buf.resize(capacity)
+            {
+                alloc::__reserve_failed(e);
+            }
+            buf
+        }
+        /// # Safety
+        /// The global allocator has allocated `ptr` for `capacity` elements.
+        #[inline]
+        pub(crate) const unsafe fn from_parts(ptr: NonNull<T>, capacity: usize) -> Self {
+            let cap = if size_of::<T>() == 0 { Cap(0) } else { Cap(capacity) };
+            RawVec { ptr, cap }
+        }
+        #[inline]
+        pub(crate) const fn ptr(&self) -> NonNull<T> { self.ptr }
+        #[inline]
+        pub(crate) const fn as_ptr(&self) -> *mut T { self.ptr.as_ptr() }
+        #[inline]
+        pub(crate) const fn capacity(&self) -> usize {
+            if size_of::<T>() == 0 { usize::MAX } else { self.cap.0 }
+        }
+        /// Makes room for `capacity` elements, which have a size, and keeps the first ones.
+        pub(crate) fn resize(&mut self, capacity: usize) -> Result<(), TryReserveError> {
+            let ptr = alloc::__try_resize_buffer(self.as_ptr(), self.cap.0, capacity)?;
+            self.ptr = unsafe { NonNull::new_unchecked(ptr) };
+            self.cap = Cap(capacity);
+            Ok(())
+        }
+    }
+
+    impl<T> Drop for RawVec<T> {
+        #[inline]
+        fn drop(&mut self) {
+            if self.cap.0 != 0 {
+                let size = self.cap.0 * size_of::<T>();
+                unsafe {
+                    let layout = Layout::from_size_align_unchecked(size, align_of::<T>());
+                    alloc::dealloc(self.as_ptr().cast(), layout);
+                }
+            }
+        }
+    }
+}
+
 /// Vectors: arrays on the heap that can grow.
 pub mod vec {
-    use crate::alloc::{self, Layout, TryReserveError, TryReserveErrorKind};
+    use crate::__raw_vec::RawVec;
+    use crate::__try_reserve::{TryReserveError, TryReserveErrorKind};
+    use crate::alloc::{self, Layout};
     use crate::boxed::Box;
     use crate::cmp;
     use crate::fmt;
@@ -11,12 +85,10 @@ pub mod vec {
     use crate::slice;
     use crate::string::String;
 
-    /// The buffer has room for `cap` elements, of which the first `len` have values. One of size
-    /// 0 has no allocation.
+    /// The first `len` elements for which `buf` has room have values.
     #[badc_allocator_parameter]
     pub struct Vec<T> {
-        ptr: NonNull<T>,
-        cap: usize,
+        buf: RawVec<T>,
         len: usize,
     }
 
@@ -32,7 +104,7 @@ pub mod vec {
                 let Some(ptr) = NonNull::new(unsafe { alloc::alloc_zeroed(layout) }) else {
                     alloc::handle_alloc_error(layout);
                 };
-                return Vec { ptr: ptr.cast(), cap: n, len: n };
+                return Vec { buf: unsafe { RawVec::from_parts(ptr.cast(), n) }, len: n };
             }
         }
         let mut all = Vec::with_capacity(n);
@@ -46,21 +118,9 @@ pub mod vec {
         elems.into()
     }
 
-    /// The layout of a buffer that exists.
-    const unsafe fn layout_of<T>(cap: usize) -> Layout {
-        unsafe { Layout::from_size_align_unchecked(cap * size_of::<T>(), align_of::<T>()) }
-    }
-
-    /// Frees a buffer without dropping what it holds.
-    unsafe fn free<T>(ptr: NonNull<T>, cap: usize) {
-        if cap != 0 && size_of::<T>() != 0 {
-            unsafe { alloc::dealloc(ptr.as_ptr().cast(), layout_of::<T>(cap)) };
-        }
-    }
-
     impl<T> Vec<T> {
         #[inline]
-        pub const fn new() -> Vec<T> { Vec { ptr: NonNull::dangling(), cap: 0, len: 0 } }
+        pub const fn new() -> Vec<T> { Vec { buf: RawVec::new(), len: 0 } }
 
         pub const fn with_capacity(capacity: usize) -> Vec<T> {
             let mut all = Vec::new();
@@ -75,20 +135,21 @@ pub mod vec {
         }
 
         pub const unsafe fn from_raw_parts(ptr: *mut T, length: usize, capacity: usize) -> Vec<T> {
-            Vec { ptr: unsafe { NonNull::new_unchecked(ptr) }, cap: capacity, len: length }
+            let ptr = unsafe { NonNull::new_unchecked(ptr) };
+            unsafe { Vec::from_parts(ptr, length, capacity) }
         }
         #[unstable(feature = "box_vec_non_null")]
         pub const unsafe fn from_parts(ptr: NonNull<T>, length: usize, capacity: usize) -> Vec<T> {
-            Vec { ptr, cap: capacity, len: length }
+            Vec { buf: unsafe { RawVec::from_parts(ptr, capacity) }, len: length }
         }
         pub const fn into_raw_parts(self) -> (*mut T, usize, usize) {
             let this = ManuallyDrop::new(self);
-            (this.ptr.as_ptr(), this.len, this.capacity())
+            (this.buf.as_ptr(), this.len, this.capacity())
         }
         #[unstable(feature = "box_vec_non_null")]
         pub const fn into_parts(self) -> (NonNull<T>, usize, usize) {
             let this = ManuallyDrop::new(self);
-            (this.ptr, this.len, this.capacity())
+            (this.buf.ptr(), this.len, this.capacity())
         }
         #[unstable(feature = "vec_from_fn")]
         pub fn from_fn<F: FnMut(usize) -> T>(length: usize, f: F) -> Vec<T> {
@@ -100,55 +161,47 @@ pub mod vec {
         #[inline]
         pub const fn is_empty(&self) -> bool { self.len == 0 }
         #[inline]
-        pub const fn capacity(&self) -> usize {
-            if size_of::<T>() == 0 { usize::MAX } else { self.cap }
-        }
+        pub const fn capacity(&self) -> usize { self.buf.capacity() }
         #[inline]
         pub const unsafe fn set_len(&mut self, new_len: usize) { self.len = new_len; }
 
         #[inline]
-        pub const fn as_ptr(&self) -> *const T { self.ptr.as_ptr() }
+        pub const fn as_ptr(&self) -> *const T { self.buf.as_ptr() }
         #[inline]
-        pub const fn as_mut_ptr(&mut self) -> *mut T { self.ptr.as_ptr() }
+        pub const fn as_mut_ptr(&mut self) -> *mut T { self.buf.as_ptr() }
         #[unstable(feature = "box_vec_non_null")]
         #[inline]
-        pub const fn as_non_null(&mut self) -> NonNull<T> { self.ptr }
+        pub const fn as_non_null(&mut self) -> NonNull<T> { self.buf.ptr() }
         #[inline]
         pub const fn as_slice(&self) -> &[T] {
-            unsafe { slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+            unsafe { slice::from_raw_parts(self.buf.as_ptr(), self.len) }
         }
         #[inline]
         pub const fn as_mut_slice(&mut self) -> &mut [T] {
-            unsafe { slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+            unsafe { slice::from_raw_parts_mut(self.buf.as_ptr(), self.len) }
         }
 
         pub const fn spare_capacity_mut(&mut self) -> &mut [MaybeUninit<T>] {
             let room = self.capacity() - self.len;
-            unsafe { slice::from_raw_parts_mut(self.ptr.as_ptr().add(self.len).cast(), room) }
+            unsafe { slice::from_raw_parts_mut(self.buf.as_ptr().add(self.len).cast(), room) }
         }
         #[unstable(feature = "vec_split_at_spare")]
         pub fn split_at_spare_mut(&mut self) -> (&mut [T], &mut [MaybeUninit<T>]) {
-            let (start, len, room) = (self.ptr.as_ptr(), self.len, self.capacity() - self.len);
+            let (start, len, room) = (self.buf.as_ptr(), self.len, self.capacity() - self.len);
             unsafe {
                 let spare = slice::from_raw_parts_mut(start.add(len).cast(), room);
                 (slice::from_raw_parts_mut(start, len), spare)
             }
         }
 
-        fn resize_buffer(&mut self, cap: usize) -> Result<(), TryReserveError> {
-            let ptr = alloc::__try_resize_buffer(self.ptr.as_ptr(), self.cap, cap)?;
-            self.ptr = unsafe { NonNull::new_unchecked(ptr) };
-            self.cap = cap;
-            Ok(())
-        }
         fn grow(&mut self, additional: usize, is_exact: bool) -> Result<(), TryReserveError> {
             if additional <= self.capacity() - self.len {
                 return Ok(());
             }
             match self.len.checked_add(additional) {
-                Some(needed) if size_of::<T>() != 0 => self.resize_buffer(match is_exact {
+                Some(needed) if size_of::<T>() != 0 => self.buf.resize(match is_exact {
                     true => needed,
-                    false => alloc::__grown_capacity::<T>(self.cap, needed),
+                    false => alloc::__grown_capacity::<T>(self.capacity(), needed),
                 }),
                 _ => Err(TryReserveErrorKind::CapacityOverflow.into()),
             }
@@ -173,7 +226,8 @@ pub mod vec {
         #[unstable(feature = "vec_fallible_shrink")]
         pub fn try_shrink_to(&mut self, min_capacity: usize) -> Result<(), TryReserveError> {
             let cap = cmp::max(self.len, min_capacity);
-            if cap < self.cap { self.resize_buffer(cap) } else { Ok(()) }
+            let is_less = size_of::<T>() != 0 && cap < self.capacity();
+            if is_less { self.buf.resize(cap) } else { Ok(()) }
         }
         #[unstable(feature = "vec_fallible_shrink")]
         pub fn try_shrink_to_fit(&mut self) -> Result<(), TryReserveError> { self.try_shrink_to(0) }
@@ -193,13 +247,13 @@ pub mod vec {
             if self.len == self.capacity() {
                 self.grow_for_one();
             }
-            unsafe { self.ptr.as_ptr().add(self.len).write(value) };
+            unsafe { self.buf.as_ptr().add(self.len).write(value) };
             self.len += 1;
         }
         #[inline]
         pub fn push_mut(&mut self, value: T) -> &mut T {
             self.push(value);
-            unsafe { &mut *self.ptr.as_ptr().add(self.len - 1) }
+            unsafe { &mut *self.buf.as_ptr().add(self.len - 1) }
         }
         #[unstable(feature = "vec_push_within_capacity")]
         pub fn push_within_capacity(&mut self, value: T) -> Result<&mut T, T> {
@@ -212,7 +266,7 @@ pub mod vec {
                 return None;
             }
             self.len -= 1;
-            Some(unsafe { self.ptr.as_ptr().add(self.len).read() })
+            Some(unsafe { self.buf.as_ptr().add(self.len).read() })
         }
         pub fn pop_if(&mut self, predicate: impl FnOnce(&mut T) -> bool) -> Option<T> {
             if predicate(self.last_mut()?) { self.pop() } else { None }
@@ -228,7 +282,7 @@ pub mod vec {
                 // An element whose destructor panics is not dropped again.
                 self.len = len;
                 unsafe {
-                    let rest = ptr::slice_from_raw_parts_mut(self.ptr.as_ptr().add(len), rest);
+                    let rest = ptr::slice_from_raw_parts_mut(self.buf.as_ptr().add(len), rest);
                     ptr::drop_in_place(rest);
                 }
             }
@@ -245,7 +299,7 @@ pub mod vec {
             self.reserve(1);
             self.len = len + 1;
             unsafe {
-                let at = self.ptr.as_ptr().add(index);
+                let at = self.buf.as_ptr().add(index);
                 ptr::copy(at, at.add(1), len - index);
                 at.write(element);
                 &mut *at
@@ -267,7 +321,7 @@ pub mod vec {
             }
             self.len -= 1;
             unsafe {
-                let at = self.ptr.as_ptr().add(index);
+                let at = self.buf.as_ptr().add(index);
                 let element = at.read();
                 ptr::copy(at.add(1), at, self.len - index);
                 Some(element)
@@ -279,7 +333,7 @@ pub mod vec {
             assert!(index < len, "swap_remove index (is {index}) should be < len (is {len})");
             self.len = len - 1;
             unsafe {
-                let start = self.ptr.as_ptr();
+                let start = self.buf.as_ptr();
                 let element = start.add(index).read();
                 ptr::copy(start.add(len - 1), start.add(index), 1);
                 element
@@ -290,8 +344,8 @@ pub mod vec {
             let count = mem::take(&mut other.len);
             self.reserve(count);
             unsafe {
-                let end = self.ptr.as_ptr().add(self.len);
-                ptr::copy_nonoverlapping(other.ptr.as_ptr(), end, count);
+                let end = self.buf.as_ptr().add(self.len);
+                ptr::copy_nonoverlapping(other.buf.as_ptr(), end, count);
             }
             self.len += count;
         }
@@ -303,7 +357,7 @@ pub mod vec {
             self.len = at;
             other.len = len - at;
             unsafe {
-                ptr::copy_nonoverlapping(self.ptr.as_ptr().add(at), other.ptr.as_ptr(), len - at);
+                ptr::copy_nonoverlapping(self.buf.as_ptr().add(at), other.buf.as_ptr(), len - at);
             }
             other
         }
@@ -315,12 +369,12 @@ pub mod vec {
         }
         pub fn leak<'a>(self) -> &'a mut [T] {
             let this = ManuallyDrop::new(self);
-            unsafe { slice::from_raw_parts_mut(this.ptr.as_ptr(), this.len) }
+            unsafe { slice::from_raw_parts_mut(this.buf.as_ptr(), this.len) }
         }
         pub fn into_boxed_slice(mut self) -> Box<[T]> {
             self.shrink_to_fit();
             let this = ManuallyDrop::new(self);
-            unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(this.ptr.as_ptr(), this.len)) }
+            unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(this.buf.as_ptr(), this.len)) }
         }
 
         pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) { self.retain_mut(|x| f(x)); }
@@ -328,7 +382,7 @@ pub mod vec {
             let len = mem::take(&mut self.len);
             let mut gap = Gap { vec: self, read: 0, write: 0, len };
             while gap.read < len {
-                let current = unsafe { gap.vec.ptr.as_ptr().add(gap.read) };
+                let current = unsafe { gap.vec.buf.as_ptr().add(gap.read) };
                 if f(unsafe { &mut *current }) {
                     unsafe { gap.keep() };
                 } else {
@@ -344,7 +398,7 @@ pub mod vec {
             let len = mem::take(&mut self.len);
             let mut gap = Gap { vec: self, read: 1, write: 1, len };
             while gap.read < len {
-                let start = gap.vec.ptr.as_ptr();
+                let start = gap.vec.buf.as_ptr();
                 let (current, last) = unsafe { (start.add(gap.read), start.add(gap.write - 1)) };
                 if same_bucket(unsafe { &mut *current }, unsafe { &mut *last }) {
                     gap.read += 1;
@@ -364,7 +418,7 @@ pub mod vec {
             let tail_len = self.len - end;
             // The rest is not a part of the vector if the iterator is leaked.
             self.len = start;
-            let iter = unsafe { slice::from_raw_parts(self.ptr.as_ptr().add(start), end - start) };
+            let iter = unsafe { slice::from_raw_parts(self.buf.as_ptr().add(start), end - start) };
             Drain { tail_start: end, tail_len, iter: iter.iter(), vec: NonNull::from(self) }
         }
         #[track_caller]
@@ -406,7 +460,7 @@ pub mod vec {
             self.reserve(other.len());
             if mem::__clones_trivially::<T>() {
                 unsafe {
-                    let end = self.ptr.as_ptr().add(self.len);
+                    let end = self.buf.as_ptr().add(self.len);
                     ptr::copy_nonoverlapping(other.as_ptr(), end, other.len());
                 }
                 self.len += other.len();
@@ -457,7 +511,7 @@ pub mod vec {
         #[inline]
         unsafe fn keep(&mut self) {
             if self.read != self.write {
-                let start = self.vec.ptr.as_ptr();
+                let start = self.vec.buf.as_ptr();
                 unsafe { ptr::copy_nonoverlapping(start.add(self.read), start.add(self.write), 1) };
             }
             self.read += 1;
@@ -468,7 +522,7 @@ pub mod vec {
         fn drop(&mut self) {
             let rest = self.len - self.read;
             if self.read != self.write {
-                let start = self.vec.ptr.as_ptr();
+                let start = self.vec.buf.as_ptr();
                 unsafe { ptr::copy(start.add(self.read), start.add(self.write), rest) };
             }
             self.vec.len = self.write + rest;
@@ -477,18 +531,12 @@ pub mod vec {
 
     impl<T> Drop for Vec<T> {
         fn drop(&mut self) {
-            /// Frees the buffer, also if a destructor panics.
-            struct Buffer<T>(NonNull<T>, usize);
-            impl<T> Drop for Buffer<T> {
-                fn drop(&mut self) { unsafe { free(self.0, self.1) } }
-            }
-            let _buffer = Buffer(self.ptr, self.cap);
             unsafe { ptr::drop_in_place(self.as_mut_slice()) };
         }
     }
 
     impl<T: Clone> Clone for Vec<T> {
-        fn clone(&self) -> Vec<T> { slice::to_vec(self) }
+        fn clone(&self) -> Vec<T> { self.to_vec() }
         fn clone_from(&mut self, source: &Vec<T>) {
             self.truncate(source.len);
             let (both, more) = source.split_at(self.len);
@@ -528,7 +576,7 @@ pub mod vec {
                 if self.len == self.capacity() {
                     self.reserve(iter.size_hint().0.saturating_add(1));
                 }
-                unsafe { self.ptr.as_ptr().add(self.len).write(element) };
+                unsafe { self.buf.as_ptr().add(self.len).write(element) };
                 self.len += 1;
             }
         }
@@ -575,10 +623,10 @@ pub mod vec {
         fn from(s: String) -> Vec<u8> { s.into_bytes() }
     }
     impl<T: Clone> From<&[T]> for Vec<T> {
-        fn from(s: &[T]) -> Vec<T> { slice::to_vec(s) }
+        fn from(s: &[T]) -> Vec<T> { s.to_vec() }
     }
     impl<T: Clone> From<&mut [T]> for Vec<T> {
-        fn from(s: &mut [T]) -> Vec<T> { slice::to_vec(s) }
+        fn from(s: &mut [T]) -> Vec<T> { s.to_vec() }
     }
     impl<T, const N: usize> From<[T; N]> for Vec<T> {
         fn from(elems: [T; N]) -> Vec<T> {
@@ -596,7 +644,7 @@ pub mod vec {
                 return Err(vec);
             }
             vec.len = 0;
-            Ok(unsafe { vec.ptr.as_ptr().cast::<[T; N]>().read() })
+            Ok(unsafe { vec.buf.as_ptr().cast::<[T; N]>().read() })
         }
     }
 
@@ -606,7 +654,7 @@ pub mod vec {
         #[inline]
         fn into_iter(self) -> IntoIter<T> {
             let this = ManuallyDrop::new(self);
-            IntoIter { ptr: this.ptr, cap: this.cap, start: 0, end: this.len }
+            IntoIter { buf: unsafe { ptr::read(&this.buf) }, start: 0, end: this.len }
         }
     }
     impl<'a, T> IntoIterator for &'a Vec<T> {
@@ -625,19 +673,18 @@ pub mod vec {
     /// The buffer of a vector, of which the elements from `start` to `end` are left.
     #[badc_allocator_parameter]
     pub struct IntoIter<T> {
-        ptr: NonNull<T>,
-        cap: usize,
+        buf: RawVec<T>,
         start: usize,
         end: usize,
     }
     impl<T> IntoIter<T> {
         pub fn as_slice(&self) -> &[T] {
             let len = self.end - self.start;
-            unsafe { slice::from_raw_parts(self.ptr.as_ptr().add(self.start), len) }
+            unsafe { slice::from_raw_parts(self.buf.as_ptr().add(self.start), len) }
         }
         pub fn as_mut_slice(&mut self) -> &mut [T] {
             let len = self.end - self.start;
-            unsafe { slice::from_raw_parts_mut(self.ptr.as_ptr().add(self.start), len) }
+            unsafe { slice::from_raw_parts_mut(self.buf.as_ptr().add(self.start), len) }
         }
     }
     impl<T> Iterator for IntoIter<T> {
@@ -648,7 +695,7 @@ pub mod vec {
                 return None;
             }
             self.start += 1;
-            Some(unsafe { self.ptr.as_ptr().add(self.start - 1).read() })
+            Some(unsafe { self.buf.as_ptr().add(self.start - 1).read() })
         }
         #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
@@ -664,7 +711,7 @@ pub mod vec {
                 return None;
             }
             self.end -= 1;
-            Some(unsafe { self.ptr.as_ptr().add(self.end).read() })
+            Some(unsafe { self.buf.as_ptr().add(self.end).read() })
         }
     }
     impl<T> ExactSizeIterator for IntoIter<T> {}
@@ -672,8 +719,6 @@ pub mod vec {
     unsafe impl<T> TrustedLen for IntoIter<T> {}
     impl<T> Drop for IntoIter<T> {
         fn drop(&mut self) {
-            // A vector without elements frees the buffer, also if a destructor panics.
-            let _buffer = Vec { ptr: self.ptr, cap: self.cap, len: 0 };
             unsafe { ptr::drop_in_place(self.as_mut_slice()) };
         }
     }
@@ -681,7 +726,7 @@ pub mod vec {
         fn as_ref(&self) -> &[T] { self.as_slice() }
     }
     impl<T: Clone> Clone for IntoIter<T> {
-        fn clone(&self) -> IntoIter<T> { slice::to_vec(self.as_slice()).into_iter() }
+        fn clone(&self) -> IntoIter<T> { self.as_slice().to_vec().into_iter() }
     }
     impl<T> Default for IntoIter<T> {
         fn default() -> IntoIter<T> { Vec::new().into_iter() }
@@ -713,9 +758,9 @@ pub mod vec {
             let (rest, count) = (this.iter.as_slice().as_ptr(), this.iter.len());
             unsafe {
                 let vec = this.vec.as_mut();
-                let start = vec.ptr.as_ptr().add(vec.len);
+                let start = vec.buf.as_ptr().add(vec.len);
                 ptr::copy(rest, start, count);
-                ptr::copy(vec.ptr.as_ptr().add(this.tail_start), start.add(count), this.tail_len);
+                ptr::copy(vec.buf.as_ptr().add(this.tail_start), start.add(count), this.tail_len);
                 vec.len += count + this.tail_len;
             }
         }
@@ -739,7 +784,7 @@ pub mod vec {
             vec.reserve(additional);
             vec.len = len;
             unsafe {
-                let tail = vec.ptr.as_ptr().add(self.tail_start);
+                let tail = vec.buf.as_ptr().add(self.tail_start);
                 ptr::copy(tail, tail.add(additional), self.tail_len);
             }
             self.tail_start += additional;
@@ -771,7 +816,7 @@ pub mod vec {
                         let vec = self.0.vec.as_mut();
                         let (from, to) = (self.0.tail_start, vec.len);
                         if from != to {
-                            let start = vec.ptr.as_ptr();
+                            let start = vec.buf.as_ptr();
                             ptr::copy(start.add(from), start.add(to), self.0.tail_len);
                         }
                         vec.len += self.0.tail_len;
@@ -857,7 +902,7 @@ pub mod vec {
         type Item = T;
         fn next(&mut self) -> Option<T> {
             while self.idx < self.end {
-                let current = unsafe { self.vec.ptr.as_ptr().add(self.idx) };
+                let current = unsafe { self.vec.buf.as_ptr().add(self.idx) };
                 let leaves = (self.pred)(unsafe { &mut *current });
                 self.idx += 1;
                 if leaves {
@@ -876,7 +921,7 @@ pub mod vec {
         fn drop(&mut self) {
             if self.del > 0 {
                 unsafe {
-                    let rest = self.vec.ptr.as_ptr().add(self.idx);
+                    let rest = self.vec.buf.as_ptr().add(self.idx);
                     ptr::copy(rest, rest.sub(self.del), self.old_len - self.idx);
                 }
             }
@@ -886,7 +931,7 @@ pub mod vec {
     impl<T: fmt::Debug, F> fmt::Debug for ExtractIf<'_, T, F> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             let part = |from: usize, to: usize| unsafe {
-                slice::from_raw_parts(self.vec.ptr.as_ptr().add(from), to - from)
+                slice::from_raw_parts(self.vec.buf.as_ptr().add(from), to - from)
             };
             f.debug_struct("ExtractIf")
                 .field("retained", &part(0, self.idx - self.del))

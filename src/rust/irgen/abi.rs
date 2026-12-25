@@ -8,7 +8,7 @@ use crate::badc_codegen::abi_classify::{
 };
 use crate::badc_codegen::ir::AggDesc;
 
-use crate::rust::types::{FloatKind, IntKind, TypeId, TypeKind, TypeTable};
+use crate::rust::types::{FloatKind, IntKind, Tag, TypeId, TypeKind, TypeTable, int_type};
 
 #[derive(Debug, Clone)]
 pub(crate) enum RustReturnAbi {
@@ -312,14 +312,10 @@ fn flatten_type_fields(
             push_int_chunks(base_off, u.size as u32, bound(al), out);
         }
         TypeKind::Enum(e) => {
-            if !e.has_payload {
-                flatten_type_fields(types, e.tag_ty, base_off, checked, depth + 1, out);
-            } else if let Some(niche) = e.niche
-                && niche.payload_ty != crate::rust::types::TY_UNIT
-            {
-                flatten_type_fields(types, niche.payload_ty, base_off, checked, depth + 1, out);
-            } else if e.repr.is_transparent && e.variants.len() == 1 && e.payload_offset == 0 {
-                for f in &e.variants[0].fields {
+            if let Some(kind) = e.scalar() {
+                flatten_type_fields(types, int_type(kind), base_off, checked, depth + 1, out);
+            } else if let Tag::Only(Some(only)) = *e.tag {
+                for f in &e.variants[only].fields {
                     if out.len() >= 64 {
                         break;
                     }
@@ -333,7 +329,7 @@ fn flatten_type_fields(
                     );
                 }
             } else {
-                // Classify payload enums via integer eightbytes (safe and uniform across all variants).
+                // Integers hold the parts of every variant.
                 let al = e.align.clamp(1, 8) as u32;
                 push_int_chunks(base_off, e.size as u32, bound(al), out);
             }
@@ -437,10 +433,11 @@ fn collect_hfa(
             }
             true
         }
-        TypeKind::Enum(e)
-            if e.repr.is_transparent && e.variants.len() == 1 && e.payload_offset == 0 =>
-        {
-            for f in &e.variants[0].fields {
+        TypeKind::Enum(e) if matches!(*e.tag, Tag::Only(Some(_))) => {
+            let Tag::Only(Some(only)) = *e.tag else {
+                return false;
+            };
+            for f in &e.variants[only].fields {
                 if !collect_hfa(types, f.ty, base_off + f.offset, base, count, depth + 1) {
                     return false;
                 }

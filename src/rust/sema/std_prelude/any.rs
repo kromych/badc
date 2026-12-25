@@ -2,7 +2,7 @@
 
 pub mod rt {
     /// Run `main`; the result is the exit status of the program.
-    pub fn lang_start<T: crate::process::Termination>(main: fn() -> T) -> i32 {
+    pub(crate) fn lang_start<T: crate::process::Termination>(main: fn() -> T) -> i32 {
         #[cfg(unix)]
         {
             unsafe extern "C" {

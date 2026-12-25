@@ -129,3 +129,392 @@ fn main() {
 -- prints
 1 2 3 4
 0 false
+== variants in the free values of another one
+use std::cmp::Ordering;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Token {
+    End,
+    Flag(bool),
+    Comma,
+    Order(Ordering),
+    Semicolon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shape {
+    Empty,
+    Line { from: u16, to: u16 },
+    Text(&'static str, u32, bool),
+    Dot(u8, u8),
+    Whole,
+}
+
+#[inline(never)]
+fn pass<T>(x: T) -> T {
+    x
+}
+
+fn number(s: &Shape) -> u32 {
+    match s {
+        Shape::Empty => 0,
+        Shape::Line { from, to } => u32::from(from + to),
+        Shape::Text(text, n, flag) => text.len() as u32 + n + u32::from(*flag),
+        Shape::Dot(x, y) => u32::from(*x) * u32::from(*y),
+        Shape::Whole => u32::MAX,
+    }
+}
+
+fn is_mark(t: Token) -> bool {
+    match t {
+        Token::Comma | Token::Semicolon => true,
+        Token::Flag(b) => b,
+        _ => false,
+    }
+}
+
+const TOKENS: [Token; 6] = [
+    Token::End,
+    Token::Flag(true),
+    Token::Comma,
+    Token::Order(Ordering::Less),
+    Token::Order(Ordering::Greater),
+    Token::Semicolon,
+];
+static SHAPES: [Option<Shape>; 6] = [
+    Some(Shape::Empty),
+    Some(Shape::Line { from: 1, to: 65000 }),
+    Some(Shape::Text("four", 5, true)),
+    None,
+    Some(Shape::Dot(7, 8)),
+    Some(Shape::Whole),
+];
+
+fn main() {
+    println!("{} {}", size_of::<Token>(), size_of::<Option<Option<Token>>>());
+    println!("{} {}", size_of::<Shape>(), size_of::<Option<Option<Shape>>>());
+    for t in pass(TOKENS) {
+        println!("{:?} {} {:?}", pass(t), is_mark(pass(t)), pass(Some(Some(t))));
+    }
+    for s in &SHAPES {
+        println!("{:?} {:?}", pass(*s), pass(s.as_ref().map(number)));
+    }
+}
+-- prints
+2 2
+24 24
+End false Some(Some(End))
+Flag(true) true Some(Some(Flag(true)))
+Comma true Some(Some(Comma))
+Order(Less) false Some(Some(Order(Less)))
+Order(Greater) false Some(Some(Order(Greater)))
+Semicolon true Some(Some(Semicolon))
+Some(Empty) Some(0)
+Some(Line { from: 1, to: 65000 }) Some(65001)
+Some(Text("four", 5, true)) Some(10)
+None None
+Some(Dot(7, 8)) Some(56)
+Some(Whole) Some(4294967295)
+== the numbers of variants without a tag of their own
+use std::mem::{Discriminant, discriminant};
+
+#[derive(Clone, Copy)]
+enum Three<T> {
+    First,
+    Held(T),
+    Last,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[repr(i8)]
+enum Signed {
+    Low = -128,
+    Middle = -1,
+    High = 127,
+}
+
+fn all<T: Copy>(held: T) -> [Discriminant<Three<T>>; 3] {
+    [Three::First, Three::Held(held), Three::Last].map(|x| discriminant(&x))
+}
+
+fn main() {
+    let of_char = all('\u{10ffff}');
+    println!("{:?}", of_char.map(|d| of_char.iter().position(|x| *x == d)));
+    println!("{}", of_char == [all('a')[0], all('b')[1], all('c')[2]]);
+    println!("{:?} {:?}", all(&1u8)[0], all(3u64)[2]);
+    for x in [Signed::Low, Signed::Middle, Signed::High] {
+        println!("{} {} {:?}", x as i64, x as u16, Some(x));
+    }
+    println!("{} {}", size_of::<Three<char>>(), size_of::<Three<u64>>());
+    println!("{} {}", size_of::<Three<Signed>>(), size_of::<Three<Three<Signed>>>());
+}
+-- prints
+[Some(0), Some(1), Some(2)]
+true
+Discriminant(0) Discriminant(2)
+-128 65408 Some(Low)
+-1 65535 Some(Middle)
+127 127 Some(High)
+4 16
+1 1
+== variants without values take no room
+use std::convert::Infallible;
+
+enum Never {}
+
+enum Mixed {
+    Number(u32),
+    Impossible(Infallible),
+    AlsoImpossible(!, ()),
+}
+
+fn number(m: Mixed) -> u32 {
+    match m {
+        Mixed::Number(n) => n,
+        Mixed::Impossible(x) => match x {},
+    }
+}
+
+fn main() {
+    println!("{} {}", size_of::<Mixed>(), size_of::<Result<u32, Never>>());
+    println!("{} {}", size_of::<Option<Never>>(), size_of::<Result<(), Infallible>>());
+    println!("{}", size_of::<Result<(u32, Never), u8>>());
+    println!("{}", number(Mixed::Number(7)));
+    let r: Result<u32, Never> = Ok(5);
+    let Ok(n) = r;
+    println!("{n}");
+    let none: Option<Never> = None;
+    println!("{}", none.is_none());
+}
+-- prints
+4 4
+0 0
+8
+7
+5
+true
+== options of library types
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
+use std::mem::MaybeUninit;
+use std::num::{NonZero, NonZeroU128};
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
+
+macro_rules! sizes {
+    ($($t:ty)*) => { $(
+        println!("{}: {} {} {}", stringify!($t), size_of::<$t>(), size_of::<Option<$t>>(),
+            size_of::<Option<Option<$t>>>());
+    )* };
+}
+
+fn main() {
+    sizes!(bool char &u8 &str Box<u8> Box<dyn Fn()> *const dyn Fn() fn());
+    sizes!(Vec<u8> String Rc<u8> Weak<u8> VecDeque<u8> BTreeMap<u8, u8>);
+    sizes!(NonZero<i8> NonZero<char> NonZeroU128 Duration Instant);
+    sizes!(Cell<bool> RefCell<bool> MaybeUninit<bool> [bool; 3] (u8, bool) [Vec<u8>; 0]);
+}
+-- prints
+bool: 1 1 1
+char: 4 4 4
+&u8: 8 8 16
+&str: 16 16 24
+Box<u8>: 8 8 16
+Box<dyn Fn()>: 16 16 24
+*const dyn Fn(): 16 16 24
+fn(): 8 8 16
+Vec<u8>: 24 24 24
+String: 24 24 24
+Rc<u8>: 8 8 16
+Weak<u8>: 8 8 16
+VecDeque<u8>: 32 32 32
+BTreeMap<u8, u8>: 24 32 32
+NonZero<i8>: 1 1 2
+NonZero<char>: 4 4 4
+NonZeroU128: 16 16 32
+Duration: 16 16 16
+Instant: 16 16 16
+Cell<bool>: 1 2 2
+RefCell<bool>: 16 24 24
+MaybeUninit<bool>: 1 2 2
+[bool; 3]: 3 3 3
+(u8, bool): 2 2 2
+[Vec<u8>; 0]: 0 8 8
+== the order of fields
+use std::mem::offset_of;
+
+struct Mixed {
+    a: u8,
+    b: u32,
+    c: u8,
+    d: u16,
+    e: u64,
+}
+
+struct WithNiche {
+    a: u32,
+    b: bool,
+    c: [u8; 3],
+    d: u16,
+}
+
+#[repr(C)]
+struct AsWritten {
+    a: u8,
+    b: u32,
+    c: u8,
+}
+
+#[repr(C, align(16))]
+struct Aligned(u8, u16);
+
+struct Tail<T: ?Sized> {
+    a: u8,
+    b: u32,
+    tail: T,
+}
+
+fn main() {
+    println!("{:?}", [offset_of!(Mixed, a), offset_of!(Mixed, b), offset_of!(Mixed, c),
+        offset_of!(Mixed, d), offset_of!(Mixed, e), size_of::<Mixed>()]);
+    println!("{:?}", [offset_of!(WithNiche, a), offset_of!(WithNiche, b), offset_of!(WithNiche, c),
+        offset_of!(WithNiche, d), size_of::<WithNiche>(), size_of::<Option<WithNiche>>()]);
+    println!("{:?}", [offset_of!(AsWritten, b), offset_of!(AsWritten, c), size_of::<AsWritten>()]);
+    println!("{:?}", [offset_of!(Aligned, 1), size_of::<Aligned>(), align_of::<Aligned>()]);
+    println!("{:?}", [offset_of!(Tail<u16>, a), offset_of!(Tail<u16>, b), offset_of!(Tail<u16>, tail),
+        size_of::<Tail<u16>>()]);
+    println!("{} {}", size_of::<(u8, u32, u8)>(), size_of::<(u8, u16, u8, u32)>());
+    println!("{:?}", [offset_of!((u8, u32, u8), 0), offset_of!((u8, u32, u8), 1), offset_of!((u8, u32, u8), 2)]);
+    let boxed: Box<Tail<[u16]>> = Box::new(Tail { a: 1, b: 2, tail: [3, 4, 5] });
+    println!("{} {} {:?} {}", boxed.a, boxed.b, &boxed.tail, size_of_val(&*boxed));
+}
+-- prints
+[14, 8, 15, 12, 0, 16]
+[0, 9, 6, 4, 12, 12]
+[4, 8, 12]
+[2, 16, 16]
+[4, 0, 6, 8]
+8 8
+[4, 0, 5]
+1 2 [3, 4, 5] 12
+== pattern types
+#![feature(pattern_types, pattern_type_macro)]
+use std::mem::transmute;
+use std::pat::pattern_type;
+
+const LAST: u32 = 0xFFFF_FF00;
+
+#[derive(Clone, Copy)]
+struct Index {
+    number: pattern_type!(u32 is 0..=0xFFFF_FF00),
+}
+
+impl Index {
+    const fn new(number: u32) -> Index {
+        assert!(number <= LAST);
+        Index { number: unsafe { transmute(number) } }
+    }
+    const fn get(self) -> u32 {
+        unsafe { transmute(self.number) }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    At(Index),
+    Start,
+    End,
+}
+
+fn number(p: Place) -> u32 {
+    match p {
+        Place::At(i) => i.get(),
+        Place::Start => 1,
+        Place::End => 2,
+    }
+}
+
+static TABLE: [Option<Option<Index>>; 3] = [None, Some(None), Some(Some(Index::new(LAST)))];
+
+fn main() {
+    println!("{} {}", size_of::<Option<Index>>(), size_of::<Option<Option<Place>>>());
+    for p in [Place::At(Index::new(LAST)), Place::At(Index::new(0)), Place::Start, Place::End] {
+        println!("{}", number(std::hint::black_box(p)));
+    }
+    println!("{:?}", TABLE.map(|x| x.map(|x| x.map(Index::get))));
+    println!("{}", size_of::<Option<pattern_type!(i8 is ..=-1 | 1..)>>());
+    println!("{}", size_of::<Option<Option<pattern_type!(i8 is ..=-1 | 1..)>>>());
+    println!("{}", size_of::<Option<pattern_type!(char is 'a'..)>>());
+    println!("{}", size_of::<Option<pattern_type!(u64 is 1..=9)>>());
+}
+-- prints
+4 4
+4294967040
+0
+1
+2
+[None, Some(None), Some(Some(4294967040))]
+1
+2
+4
+8
+== literals of pattern types
+#![feature(pattern_types, pattern_type_macro)]
+use std::mem::transmute;
+use std::pat::pattern_type;
+
+type Small = pattern_type!(u32 is 0..=255);
+
+fn number(x: Small) -> u32 {
+    unsafe { transmute(x) }
+}
+
+fn main() {
+    let x: Small = 12;
+    println!("{} {}", number(x), number(255));
+}
+-- prints
+12 255
+== literals outside of a pattern type
+#![feature(pattern_types, pattern_type_macro)]
+use std::pat::pattern_type;
+
+fn main() {
+    let x: pattern_type!(u32 is 0..=255) = 256;
+}
+-- error
+5:44 mismatched types
+== generic structs whose last field has a size
+use std::mem::offset_of;
+
+trait Parts {
+    type Small;
+    type Any: ?Sized;
+}
+impl Parts for u8 {
+    type Small = u32;
+    type Any = u32;
+}
+
+struct Sized1<T>(u8, T);
+struct Open<T: ?Sized>(u8, u16, T);
+struct Assoc<P: Parts>(u8, u16, P::Small);
+struct OpenAssoc<P: Parts>(u8, u16, P::Any);
+struct Nested<T: ?Sized>(u8, u16, Open<T>);
+struct Array<T, const N: usize>(u8, u16, [T; N]);
+
+fn main() {
+    println!("{:?}", [offset_of!(Sized1<u32>, 0), offset_of!(Sized1<u32>, 1)]);
+    println!("{:?}", [offset_of!(Open<u32>, 0), offset_of!(Open<u32>, 1), offset_of!(Open<u32>, 2)]);
+    println!("{:?}", [offset_of!(Assoc<u8>, 0), offset_of!(Assoc<u8>, 1), offset_of!(Assoc<u8>, 2)]);
+    println!("{:?}", [offset_of!(OpenAssoc<u8>, 0), offset_of!(OpenAssoc<u8>, 1), offset_of!(OpenAssoc<u8>, 2)]);
+    println!("{:?}", [offset_of!(Nested<u32>, 0), offset_of!(Nested<u32>, 1), offset_of!(Nested<u32>, 2)]);
+    println!("{:?}", [offset_of!(Array<u32, 2>, 0), offset_of!(Array<u32, 2>, 1), offset_of!(Array<u32, 2>, 2)]);
+}
+-- prints
+[4, 0]
+[2, 0, 4]
+[6, 4, 0]
+[2, 0, 4]
+[2, 0, 4]
+[10, 8, 0]

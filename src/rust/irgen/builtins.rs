@@ -157,10 +157,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let v = self.b.binop(BinOp::Mul, l, r.unwrap());
                 self.normalize_int(v, ty)
             }
-            BuiltinIntOp::WrappingNeg => {
-                let v = self.b.neg(l);
-                self.normalize_int(v, ty)
-            }
             BuiltinIntOp::SaturatingAdd | BuiltinIntOp::SaturatingSub => {
                 let r = r.unwrap();
                 let is_add = op == BuiltinIntOp::SaturatingAdd;
@@ -359,7 +355,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let (blo, bhi) = load_rhs128(self);
                 mul128(&mut self.b, alo, ahi, blo, bhi)
             }
-            BuiltinIntOp::WrappingNeg => neg128(&mut self.b, alo, ahi),
             BuiltinIntOp::SaturatingAdd | BuiltinIntOp::SaturatingSub => {
                 let (blo, bhi) = load_rhs128(self);
                 let is_add = op == BuiltinIntOp::SaturatingAdd;
@@ -465,11 +460,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         &mut self,
         op: BuiltinFloatOp,
         lhs: &HirExpr,
-        rhs: Option<&HirExpr>,
         ty: TypeId,
     ) -> IrVal {
         let lv = self.eval_expr(lhs);
-        let rv = rhs.map(|r| self.eval_expr(r));
         if self.terminated {
             return IrVal::Void;
         }
@@ -539,32 +532,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.store_local(slot, l, StoreKind::I64);
                     self.b.load_local(slot, LoadKind::F64)
                 }
-            }
-            BuiltinFloatOp::Min | BuiltinFloatOp::Max => {
-                let r = self.as_scalar(rv.unwrap(), lhs.ty);
-                let bop = if op == BuiltinFloatOp::Min {
-                    BinOp::Flt
-                } else {
-                    BinOp::Fgt
-                };
-                let pick_l = self.b.binop(bop, l, r);
-                let slot = self.b.alloc_synthetic_local();
-                let sk = if is_f32 {
-                    StoreKind::F32
-                } else {
-                    StoreKind::F64
-                };
-                let lk = if is_f32 { LoadKind::F32 } else { LoadKind::F64 };
-                self.b.store_local(slot, r, sk);
-                let bb_l = self.b.new_block();
-                let bb_d = self.b.new_block();
-                self.b.branch_nonzero(pick_l, bb_l, bb_d);
-                self.b.switch_to(bb_l);
-                self.b.store_local(slot, l, sk);
-                self.b.jmp(bb_d);
-                self.b.switch_to(bb_d);
-                let v = self.b.load_local(slot, lk);
-                if is_f32 { self.b.mark_f32(v) } else { v }
             }
         };
         let _ = ty;

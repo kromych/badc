@@ -176,9 +176,9 @@ impl Sema {
             RustError::new(Phase::Sema, span, message)
         };
         let part = |offset: u64, ty: TypeId| self.pat_at(data, at + offset as usize, ty, span);
-        let fields = |of: &[StructFieldInfo], start: u64| {
+        let fields = |of: &[StructFieldInfo]| {
             let of = of.iter().enumerate();
-            let pats = of.map(|(i, f)| Ok((i, part(start + f.offset, f.ty)?)));
+            let pats = of.map(|(i, f)| Ok((i, part(f.offset, f.ty)?)));
             pats.collect::<Res<Vec<_>>>()
         };
         let kind = match types.get(ty) {
@@ -201,15 +201,14 @@ impl Sema {
                 }
             }
             TypeKind::Struct(s) => HirPatKind::Struct {
-                fields: fields(&s.fields, 0)?,
+                fields: fields(&s.fields)?,
             },
             TypeKind::Enum(e) => {
                 let index = self.variant_at(e, data, at).ok_or_else(error)?;
                 let variant = &e.variants[index];
                 HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                     variant_idx: index,
-                    discriminant: variant.discriminant,
-                    fields: fields(&variant.fields, e.payload_offset)?,
+                    fields: fields(&variant.fields)?,
                 }))
             }
             TypeKind::Ref { inner, .. } => {
@@ -260,25 +259,15 @@ impl Sema {
 
     /// The index of the variant that the value of the enum `e` at `at` is.
     fn variant_at(&self, e: &EnumType, data: &Data, at: usize) -> Option<usize> {
-        let number = |offset: u64, ty: TypeId| {
-            let (start, size) = (at + offset as usize, self.types.size_of(ty) as usize);
-            let own = data.bytes.get(start..start + size)?;
-            let is_address = data.has_address(start, size);
-            let number = int_of(self.types.int_kind(ty)?, own);
-            (!is_address).then_some(number)
+        let bits = match e.tag_place() {
+            None => Some(0),
+            Some((offset, kind)) => {
+                let (start, size) = (at + offset as usize, kind.bytes() as usize);
+                let own = data.bytes.get(start..start + size)?;
+                let bits = int_of(IntKind::U128, own) as u128;
+                (!data.has_address(start, size)).then_some(bits)
+            }
         };
-        if let Some(niche) = e.niche {
-            let is_none = number(niche.niche_offset, niche.niche_ty) == Some(niche.niche_val);
-            return Some(if is_none {
-                niche.none_idx
-            } else {
-                niche.some_idx
-            });
-        }
-        if e.tag_ty == TY_UNIT {
-            return (e.variants.len() == 1).then_some(0);
-        }
-        let tag = number(0, e.tag_ty)?;
-        e.variants.iter().position(|v| v.discriminant == tag)
+        e.variant_with(bits)
     }
 }

@@ -1772,6 +1772,23 @@ struct UnwindFunction {
     lsda: Option<u64>,
 }
 
+impl UnwindFunction {
+    /// A function that the FDE at `fde` in `__eh_frame` describes. The encoding
+    /// has 24 bits for the offset. For one past them it holds 0, as those of
+    /// Apple's linker do, and an unwinder searches the section.
+    fn by_fde(fde: u32) -> Self {
+        let hint = if fde > UNWIND_ARM64_DWARF_SECTION_OFFSET {
+            0
+        } else {
+            fde
+        };
+        Self {
+            encoding: UNWIND_ARM64_MODE_DWARF | hint,
+            ..Self::default()
+        }
+    }
+}
+
 /// The image's unwind tables. `__eh_frame` holds the inputs' tables back to
 /// back, each padded to 4 bytes inside its last record. `__unwind_info`
 /// gives each function start an input's own entry, else the FDE an input
@@ -1806,18 +1823,6 @@ impl UnwindTables {
             eh_frame.resize(end + pad, 0);
             super::eh_frame::absorb_padding(&mut eh_frame, start, end, pad);
         }
-        let dwarf = |fde: u32| {
-            if fde > UNWIND_ARM64_DWARF_SECTION_OFFSET {
-                return Err(MachOWriter::internal(format!(
-                    "Mach-O writer: an FDE at `__eh_frame` offset {fde:#x} is past the 24 bits \
-                     a compact encoding holds"
-                )));
-            }
-            Ok(UnwindFunction {
-                encoding: UNWIND_ARM64_MODE_DWARF | fde,
-                ..UnwindFunction::default()
-            })
-        };
         let mut at: BTreeMap<u64, UnwindFunction> = (build.func_ent_pcs.iter())
             .filter_map(|&pc| build.pc_to_native.get(pc).filter(|&&n| n != usize::MAX))
             .map(|&n| (n as u64, UnwindFunction::default()))
@@ -1838,7 +1843,7 @@ impl UnwindTables {
             );
         }
         for (&text, &fde) in &fdes {
-            at.insert(text, dwarf(fde)?);
+            at.insert(text, UnwindFunction::by_fde(fde));
         }
         for e in &build.compact_unwind {
             let function = if e.encoding & UNWIND_ARM64_MODE_MASK == UNWIND_ARM64_MODE_DWARF {
@@ -1849,7 +1854,7 @@ impl UnwindTables {
                         e.text_offset
                     ))
                 })?;
-                dwarf(*fde)?
+                UnwindFunction::by_fde(*fde)
             } else {
                 UnwindFunction {
                     encoding: e.encoding & !(UNWIND_HAS_LSDA | UNWIND_PERSONALITY_MASK),
@@ -2239,6 +2244,15 @@ mod tests {
         );
         assert_eq!(encoding(0x44), Some(UNWIND_ARM64_MODE_FRAMELESS));
         assert_eq!(encoding(0x50), None, "the table ends with the text");
+    }
+
+    /// The offset of an FDE past the 24 bits of an encoding is left out.
+    #[test]
+    fn an_encoding_holds_the_offsets_that_fit() {
+        let encoding = |fde| UnwindFunction::by_fde(fde).encoding;
+        assert_eq!(encoding(0x1c), UNWIND_ARM64_MODE_DWARF | 0x1c);
+        assert_eq!(encoding(0xff_fffc), UNWIND_ARM64_MODE_DWARF | 0xff_fffc);
+        assert_eq!(encoding(0x100_0000), UNWIND_ARM64_MODE_DWARF);
     }
 
     /// An entry's encoding indexes its personality routine's slot, in

@@ -477,7 +477,6 @@ impl Machine<'_> {
                         return self.fail(l.span, "the block after `else` does not leave");
                     }
                 }
-                HirStmt::StorageDead { .. } => {}
             }
         }
         match &b.tail {
@@ -785,17 +784,18 @@ impl Machine<'_> {
                 let offsets = self.field_offsets(e.ty);
                 self.assemble(fields, &offsets, size)?
             }
-            HirExprKind::UnionInit { value, .. } => self.expr(value)?.resized(size),
+            HirExprKind::UnionInit(value) => self.expr(value)?.resized(size),
             HirExprKind::EnumInit(init) => {
                 let TypeKind::Enum(en) = self.sema.types.get(e.ty).clone() else {
                     return self.fail(e.span, "the value is not an enum");
                 };
                 let variant = &en.variants[init.variant_idx];
-                let offset = |f: &StructFieldInfo| en.payload_offset + f.offset;
-                let offsets: Vec<u64> = variant.fields.iter().map(offset).collect();
+                let offsets: Vec<u64> = variant.fields.iter().map(|f| f.offset).collect();
                 let mut value = self.assemble(&init.fields, &offsets, size)?;
-                if let Some((at, tag, kind)) = self.tag_of(&en, init.variant_idx) {
-                    value.put(at, &Image::number(tag as u128, kind));
+                let bits = en.tag_bits(init.variant_idx);
+                if let (Some((offset, kind)), Some(bits)) = (en.tag_place(), bits) {
+                    let tag = Image::number(bits, kind.bytes() as usize);
+                    value.put(offset as usize, &tag);
                 }
                 value
             }
@@ -844,28 +844,26 @@ impl Machine<'_> {
             }
             HirExprKind::SliceLen(pointer) => self.expr(pointer)?.part(WORD, WORD),
             HirExprKind::SlicePtr(pointer) => self.expr(pointer)?.part(0, WORD),
+            HirExprKind::Discriminant(pointer) => {
+                let place = Place::behind(&self.expr(pointer)?);
+                let ty = self.sema.types.deref_inner(pointer.ty);
+                self.discriminant_at(&place, ty.unwrap_or(pointer.ty), size, e.span)?
+            }
             HirExprKind::BuiltinInt { op, lhs, rhs } => {
                 self.builtin_int(*op, lhs, rhs.as_deref(), e)?
             }
-            HirExprKind::BuiltinFloat { op, lhs, rhs } => {
-                let left = self.expr(lhs)?;
+            HirExprKind::BuiltinFloat { op, value } => {
+                let image = self.expr(value)?;
                 if matches!(op, BuiltinFloatOp::ToBits | BuiltinFloatOp::FromBits) {
-                    return Ok(left);
+                    return Ok(image);
                 }
-                let right = match rhs {
-                    Some(rhs) => {
-                        let value = self.expr(rhs)?;
-                        self.float(&value, rhs.span)?
-                    }
-                    None => 0.0,
-                };
                 let kind = if size == 4 {
                     FloatKind::F32
                 } else {
                     FloatKind::F64
                 };
-                let left = self.float(&left, lhs.span)?;
-                Self::of_float(scalar::builtin_float(*op, kind, left, right), size)
+                let x = self.float(&image, value.span)?;
+                Self::of_float(scalar::builtin_float(*op, kind, x), size)
             }
             HirExprKind::DropBoxDyn { ptr, .. } => {
                 self.expr(ptr)?;
@@ -1221,11 +1219,9 @@ impl Machine<'_> {
             return Ok(value.resized(size));
         }
         let types = &self.sema.types;
-        if let TypeKind::Enum(en) = types.get(from).clone() {
+        if matches!(types.get(from), TypeKind::Enum(_)) {
             let place = Place::thin(self.temporary(value, from, false));
-            let variant = self.variant_at(&en, &place, span)?;
-            let discriminant = en.variants[variant].discriminant;
-            return Ok(Image::number(discriminant as u128, size));
+            return self.discriminant_at(&place, from, size, span);
         }
         let (Some(source), Some(target)) = (Scalar::of(types, from), Scalar::of(types, to)) else {
             return Ok(value.resized(size));
@@ -1290,11 +1286,11 @@ impl Machine<'_> {
         if !of_values || of_type {
             return Ok(of_values);
         }
-        let of_fields = |fields: &[StructFieldInfo], start: u64| -> Vec<(u64, TypeId)> {
-            fields.iter().map(|f| (start + f.offset, f.ty)).collect()
+        let of_fields = |fields: &[StructFieldInfo]| -> Vec<(u64, TypeId)> {
+            fields.iter().map(|f| (f.offset, f.ty)).collect()
         };
         let parts = match sema.types.get(ty).clone() {
-            TypeKind::Struct(s) => of_fields(&s.fields, 0),
+            TypeKind::Struct(s) => of_fields(&s.fields),
             TypeKind::Tuple(t) => {
                 let offsets = t.offsets.iter().copied();
                 offsets.zip(t.elems.iter().copied()).collect()
@@ -1305,7 +1301,7 @@ impl Machine<'_> {
             }
             TypeKind::Enum(en) => {
                 let variant = self.variant_at(&en, place, span)?;
-                of_fields(&en.variants[variant].fields, en.payload_offset)
+                of_fields(&en.variants[variant].fields)
             }
             _ => return Ok(true),
         };
@@ -1319,44 +1315,36 @@ impl Machine<'_> {
 
     // Enums and patterns
 
-    /// Where the tag of a variant is, its value, and its size, if the variant has one.
-    fn tag_of(&self, en: &EnumType, variant: usize) -> Option<(usize, i128, usize)> {
-        if let Some(niche) = &en.niche {
-            let size = self.size(niche.niche_ty);
-            let at = niche.niche_offset as usize;
-            return (variant == niche.none_idx).then_some((at, niche.niche_val, size));
-        }
-        let size = self.size(en.tag_ty);
-        let discriminant = en.variants[variant].discriminant;
-        (size > 0 && !en.tagless_zst).then_some((0, discriminant, size))
-    }
-
     fn variant_at(&mut self, en: &EnumType, place: &Place, span: Span) -> Eval<usize> {
-        if let Some(niche) = &en.niche {
-            let size = self.size(niche.niche_ty);
-            let at = place.address.plus(niche.niche_offset);
-            let found = self.load(at, size, span)?;
-            let none = Image::number(niche.niche_val as u128, size);
-            return Ok(match found == none {
-                true => niche.none_idx,
-                false => niche.some_idx,
-            });
-        }
-        let size = self.size(en.tag_ty);
-        if size == 0 || en.tagless_zst {
-            let inhabited = |v: &EnumVariantInfo| {
-                let mut fields = v.fields.iter();
-                !fields.any(|f| self.sema.types.is_uninhabited(f.ty))
-            };
-            let index = en.variants.iter().position(inhabited);
-            return Ok(index.unwrap_or(0));
-        }
-        let tag = self.load(place.address, size, span)?;
-        let is_it = |v: &EnumVariantInfo| Image::number(v.discriminant as u128, size) == tag;
-        match en.variants.iter().position(is_it) {
+        let bits = match en.tag_place() {
+            None => Some(0),
+            Some((offset, kind)) => {
+                let at = place.address.plus(offset);
+                self.load(at, kind.bytes() as usize, span)?.as_number()
+            }
+        };
+        match en.variant_with(bits) {
             Some(index) => Ok(index),
             None => self.fail(span, "a constant has an invalid value of an enum"),
         }
+    }
+
+    /// The discriminant of the enum at `place` as a number of `size` bytes.
+    fn discriminant_at(
+        &mut self,
+        place: &Place,
+        ty: TypeId,
+        size: usize,
+        span: Span,
+    ) -> Eval<Image> {
+        let TypeKind::Enum(en) = self.sema.types.get(ty).clone() else {
+            return self.fail(span, "the value is not an enum");
+        };
+        let variant = self.variant_at(&en, place, span)?;
+        Ok(Image::number(
+            en.variants[variant].discriminant as u128,
+            size,
+        ))
     }
 
     fn match_expr(&mut self, m: &HirMatch, span: Span) -> Eval<Image> {
@@ -1431,8 +1419,7 @@ impl Machine<'_> {
                     return Ok(false);
                 }
                 let fields = &en.variants[variant.variant_idx].fields;
-                let offset = |i: usize| en.payload_offset + fields[i].offset;
-                self.parts_match(&variant.fields, place, offset)?
+                self.parts_match(&variant.fields, place, |i| fields[i].offset)?
             }
             HirPatKind::Struct { fields } => {
                 let offsets = self.field_offsets(pat.ty);

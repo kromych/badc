@@ -45,6 +45,8 @@ pub(crate) struct Lang {
     pub sync: Option<TraitId>,
     phantom_data: Option<AdtId>,
     pub maybe_uninit: Option<AdtId>,
+    /// The type of the values of a scalar in a range, with the range as arguments.
+    pub ranged: Option<AdtId>,
     pub discriminant_kind: Option<TraitId>,
     pub pointee: Option<TraitId>,
     /// The metadata of pointers to objects.
@@ -168,6 +170,7 @@ impl Lang {
             sync: get("marker", "Sync"),
             phantom_data: sema.core_adt("marker", "PhantomData"),
             maybe_uninit: sema.core_adt("mem", "MaybeUninit"),
+            ranged: sema.core_adt("$pattern", "Ranged"),
             discriminant_kind: get("marker", "DiscriminantKind"),
             pointee,
             dyn_metadata: sema.core_adt("ptr", "DynMetadata"),

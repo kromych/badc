@@ -4125,7 +4125,7 @@ fn safe_modes_check_pointer_casts() {
     let aborted = if cfg!(windows) { 3 } else { 134 };
     let program = |body: &str| {
         format!(
-            "const builtin = @import(\"builtin\");\nvar buf: [16]u8 align(8) = .{{0}} ** 16;\nfn g() u8 {{\n    return 5;\n}}\nfn f(k: usize) u8 {{\n    const c: [*c]u8 = if (k == 1) null else &buf[0];\n    _ = &c;\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+            "const builtin = @import(\"builtin\");\nvar buf: [16]u8 align(8) = @splat(0);\nfn g() u8 {{\n    return 5;\n}}\nfn f(k: usize) u8 {{\n    const c: [*c]u8 = if (k == 1) null else &buf[0];\n    _ = &c;\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
         )
     };
     let cases = [
@@ -4475,7 +4475,7 @@ fn usingnamespace_is_an_identifier() {
 fn the_allocator_fills_undefined_as_zig_std_does() {
     let src = r#"
 const std = @import("std");
-var buf: [64]u8 = [_]u8{7} ** 64;
+var buf: [64]u8 = @splat(7);
 var used: usize = 0;
 fn alloc(_: *anyopaque, len: usize, _: std.mem.Alignment, _: usize) ?[*]u8 {
     used += len;
@@ -6388,7 +6388,7 @@ fn tail(h: *H) []u8 {
     return raw[@sizeOf(H)..][0..h.n];
 }
 pub fn main() u8 {
-    var buf align(4) = [_]u8{0} ** 12 ++ [_]u8{ 5, 6, 7, 8 };
+    var buf align(4) = @as([12]u8, @splat(0)) ++ [_]u8{ 5, 6, 7, 8 };
     const h: *H = @ptrCast(&buf);
     h.n = 3;
     var r: u8 = 0;
@@ -8786,7 +8786,7 @@ pub fn main() u8 {
     _ = &a;
     const z = a ++ .{x};
     if (@TypeOf(z) != [3:0]u8 or z[2] != 5 or z[3] != 0) return 104;
-    const m = rt ** 2;
+    const m = rt ++ rt;
     if (@typeInfo(@TypeOf(m)) != .@"struct" or m.len != 4 or m[2] != 5 or m[3] != 3) return 105;
     return s[0] + s[1] + s[2] + s[3] - 19 + t[3] - 4;
 }
@@ -10059,7 +10059,7 @@ fn concatenating_through_a_pointer_yields_a_pointer() {
 const names: []const []const u8 = &.{ "ab", "c" };
 pub fn main() u8 {
     const more = names ++ names;
-    const arr = [_]u8{ 1, 2 } ** 2;
+    const arr = [_]u8{ 1, 2 } ++ [_]u8{ 1, 2 };
     comptime {
         if (@TypeOf(more) != *const [4][]const u8) @compileError("type");
         if (more[2].len != 2 or more[3][0] != 'c') @compileError("value");
@@ -10068,7 +10068,7 @@ pub fn main() u8 {
         if (@TypeOf("ab" ++ [_]u8{1}) != *const [3:0]u8) @compileError("one sentinel");
         if (@TypeOf("ab" ++ [_:1]u8{1}) != *const [3]u8) @compileError("two sentinels");
         if (@TypeOf([_]u8{1} ++ [_]u8{2}) != [2]u8) @compileError("arrays");
-        if (@TypeOf("ab" ** 2) != *const [4:0]u8) @compileError("repeat");
+        if (@TypeOf("ab" ++ "ab") != *const [4:0]u8) @compileError("sentinel");
     }
     return @intCast(more.len + arr[3]);
 }
@@ -14958,7 +14958,7 @@ pub fn main() u8 {
     );
 }
 
-/// `++` and `**` at comptime take an undefined array or tuple as that many
+/// At comptime `++` takes an undefined array or tuple as that many
 /// undefined elements, and a concatenation that cannot be evaluated is an
 /// error rather than a `void` value.
 #[test]
@@ -14980,7 +14980,7 @@ pub fn main() u8 {
         break :blk seq;
     };
     if (@TypeOf(b) != [4]u64 or b[0] != 3 or b[1] != 4 or b[3] != 2) return 2;
-    const c = comptime @as([2]u8, undefined) ** 3;
+    const c = comptime @as([2]u8, undefined) ++ @as([4]u8, undefined);
     if (c.len != 6) return 3;
     return 42;
 }
@@ -15251,7 +15251,7 @@ pub fn main() u8 {
     );
 }
 
-/// At comptime `++` of two tuples and `**` of a tuple give a tuple, whose
+/// At comptime `++` of two tuples gives a tuple, whose
 /// `.len` is its field count.
 #[test]
 fn tuple_concatenation_at_comptime_gives_a_tuple() {
@@ -15267,7 +15267,7 @@ fn f() u8 {
     if ((.{ 0, 1, 2 } ++ .{ u8, 1, noreturn }).len != 6) return 3;
     const t3 = .{u8} ++ .{rt_var} ++ .{true};
     if (t3.len != 3 or !t3[2]) return 4;
-    const t4 = .{ 1, 30 } ** 3;
+    const t4 = .{ 1, 30 } ++ .{ 1, 30 } ++ .{ 1, 30 };
     if (t4.len != 6) return 5;
     return t4[5] + t4[4] + 11;
 }
@@ -15281,20 +15281,19 @@ pub fn main() u8 {
     );
 }
 
-/// `a ** n` with `a` known only at run time repeats its elements, each
-/// read from one evaluation of `a`.
 #[test]
-fn repetition_of_a_run_time_operand_repeats_its_elements() {
+fn concatenating_runtime_tuples_and_arrays_keeps_their_elements() {
     run_zig_both(
         r#"
 pub fn main() u8 {
     var rt_var: u8 = 30;
     _ = &rt_var;
-    const t = .{ 1, rt_var } ** 3;
+    const pair = .{ 1, rt_var };
+    const t = pair ++ pair ++ pair;
     if (t.len != 6) return 1;
     var arr: [2:0]u8 = .{ 4, 1 };
     _ = &arr;
-    const rep = arr ** 2;
+    const rep = arr ++ arr;
     if (@TypeOf(rep) != [4:0]u8 or rep[4] != 0 or rep[2] != 4) return 2;
     return t[5] + t[4] + rep[3] + 10;
 }
@@ -21089,7 +21088,7 @@ inline fn arr(comptime n: usize) *const [three(n):0]u8 {
     }
 }
 fn sized(comptime n: usize) [three(n)]u16 {
-    return [_]u16{7} ** three(n);
+    return @splat(7);
 }
 pub fn main() u8 {
     var r: u8 = 0;
@@ -23625,7 +23624,7 @@ fn a_parameter_types_error_is_reported_once() {
     for head in ["export fn", "fn"] {
         let src = format!(
             "{head} call(p: *const [@as(u8, 300)]u8) u32 {{\n    return p[0];\n}}\n\
-             pub fn main() void {{\n    const a = [_]u8{{1}} ** 44;\n    _ = call(&a);\n}}\n"
+             pub fn main() void {{\n    const a: [44]u8 = @splat(1);\n    _ = call(&a);\n}}\n"
         );
         let errs = compile_errors(&src);
         let msg = "type `u8` cannot represent integer value `300`";

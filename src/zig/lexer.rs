@@ -557,6 +557,10 @@ mod tests {
     /// names the token by it.
     #[test]
     fn each_keyword_and_operator_lexes_to_its_spelling() {
+        assert_eq!(
+            kinds("**"),
+            [TokenKind::Star, TokenKind::Star, TokenKind::Eof]
+        );
         for (spelled, kind) in KEYWORDS.iter().chain(&PUNCTUATION) {
             assert_eq!(kinds(spelled), [kind.clone(), TokenKind::Eof], "{spelled}");
             assert_eq!(kind.to_string(), alloc::format!("'{spelled}'"));

@@ -1236,10 +1236,20 @@ impl Parser {
                 TokenKind::StarPipe => BinaryOp::MulSat,
                 TokenKind::Slash => BinaryOp::Div,
                 TokenKind::Percent => BinaryOp::Rem,
-                TokenKind::StarStar => BinaryOp::ArrayMul,
                 TokenKind::PipePipe => BinaryOp::ErrorMerge,
                 _ => break,
             };
+            if op == BinaryOp::Mul
+                && let Some(next) = self.tokens.get(self.pos + 1)
+            {
+                let left = self.prev_span().end != self.span().start;
+                let right = self.span().end != next.span.start;
+                if left != right {
+                    self.err_here(
+                        "binary operator '*' has whitespace on one side, but not the other",
+                    );
+                }
+            }
             self.bump();
             let rhs = self.parse_prefix(allow_init);
             let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
@@ -1353,26 +1363,6 @@ impl Parser {
             TokenKind::Star => {
                 self.bump();
                 self.parse_ptr_type_rest(start, PtrSize::One, None, allow_init)
-            }
-            TokenKind::StarStar => {
-                // `**T` is `*(*T)`.
-                self.bump();
-                let inner = self.parse_ptr_type_rest(start, PtrSize::One, None, allow_init);
-                let end = self.ast.expr(inner).span;
-                self.alloc_expr(
-                    ExprKind::PtrType(Box::new(PtrType {
-                        size: PtrSize::One,
-                        is_const: false,
-                        is_volatile: false,
-                        is_allowzero: false,
-                        align: None,
-                        align_bit_range: None,
-                        addrspace: None,
-                        sentinel: None,
-                        child: inner,
-                    })),
-                    start.merge(end),
-                )
             }
             TokenKind::LBracket => self.parse_bracket_type(start, allow_init),
             TokenKind::KwAnyframe => {
@@ -1777,7 +1767,6 @@ impl Parser {
                 | TokenKind::Minus
                 | TokenKind::MinusPercent
                 | TokenKind::Star
-                | TokenKind::StarStar
                 | TokenKind::Amp
         )
     }
@@ -2586,6 +2575,18 @@ mod tests {
 
     fn first_error(src: &str) -> alloc::string::String {
         parse(src).unwrap_err()[0].message.clone()
+    }
+
+    #[test]
+    fn two_stars_form_nested_pointers_but_no_repetition_operator() {
+        assert!(parse("const P = **const u8;").is_ok());
+        let src = "const a = [_]u8{1, 2} ** 2;";
+        let errs = parse(src).expect_err(src);
+        assert_eq!(
+            errs[0].message,
+            "binary operator '*' has whitespace on one side, but not the other"
+        );
+        assert_eq!(errs[0].span.start, 22);
     }
 
     #[test]

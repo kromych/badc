@@ -649,6 +649,7 @@ pub enum BinaryOp {
     MulSat,
     Div,
     Rem,
+    /// Retained for callers building an AST directly. The parser does not produce it.
     ArrayMul,
 }
 

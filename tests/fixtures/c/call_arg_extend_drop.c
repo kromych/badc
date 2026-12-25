@@ -22,7 +22,8 @@ static long cell_escapes(int a) {
 static int narrow(signed char c, short s) { return c * 100 + s; }
 
 int main(void) {
-    long big = 0x7fffffff00000005L;
+    // Keep the calls live even when the evaluator folds recursive fib(20).
+    volatile long big = 0x7fffffff00000005L;
     int x = (int)big;
     if (addv(x - 1, x + 1) != 10) return 1;
     if (fib(x + 15) != 6765) return 2;

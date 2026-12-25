@@ -12021,25 +12021,13 @@ fn a_placed_image_lays_out_two_loads_without_page_padding() {
 /// exit status counts the wrong results.
 const ABS_FORMS_MAIN: &str = r#"
 long sys_call3(long nr, long a, long b, long c);
-__asm__(".text
-.globl _start
-_start:
-  xor %ebp, %ebp
-  and $-16, %rsp
-"
-        "  call start_c
-  hlt
-"
-        ".globl sys_call3
-sys_call3:
-  mov %rdi, %rax
-  mov %rsi, %rdi
-"
-        "  mov %rdx, %rsi
-  mov %rcx, %rdx
-  syscall
-  ret
-");
+__asm__(".text\n.globl _start\n_start:\n"
+        "  xor %ebp, %ebp\n  and $-16, %rsp\n"
+        "  call start_c\n  hlt\n"
+        ".globl sys_call3\nsys_call3:\n"
+        "  mov %rdi, %rax\n  mov %rsi, %rdi\n"
+        "  mov %rdx, %rsi\n  mov %rcx, %rdx\n"
+        "  syscall\n  ret\n");
 extern const int squares[];
 static long acc[8];
 static unsigned char seen[8];

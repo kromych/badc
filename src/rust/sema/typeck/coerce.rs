@@ -38,6 +38,35 @@ impl Join {
     }
 }
 
+/// A type and what repeated dereferences of it give, one after the other. What a dereference
+/// requires becomes an obligation when it is taken.
+pub(crate) struct Derefs {
+    first: Ty,
+    seen: Vec<Ty>,
+}
+
+impl Derefs {
+    pub fn new(first: Ty) -> Self {
+        let seen = Vec::new();
+        Self { first, seen }
+    }
+
+    /// The next type and the number of dereferences that lead to it.
+    pub fn next(&mut self, cx: &mut Cx<'_>) -> Option<(u32, Ty)> {
+        let ty = match self.seen.last() {
+            None => self.first,
+            Some(&last) if self.seen.len() < MAX_DEREFS => cx.deref(last)?,
+            Some(_) => return None,
+        };
+        let ty = cx.shallow(ty);
+        if self.seen.contains(&ty) {
+            return None;
+        }
+        self.seen.push(ty);
+        Some((self.seen.len() as u32 - 1, ty))
+    }
+}
+
 impl Cx<'_> {
     /// `ty` as far as the obligations determine it.
     pub fn structural(&mut self, ty: Ty) -> Res<Ty> {
@@ -86,21 +115,6 @@ impl Cx<'_> {
             }
             _ => None,
         }
-    }
-
-    /// `ty` and what repeated dereferences of it give.
-    pub fn derefs(&mut self, ty: Ty) -> Vec<Ty> {
-        let mut steps = alloc::vec![self.shallow(ty)];
-        while steps.len() < MAX_DEREFS
-            && let Some(next) = self.deref(steps[steps.len() - 1])
-        {
-            let next = self.shallow(next);
-            if steps.contains(&next) {
-                break;
-            }
-            steps.push(next);
-        }
-        steps
     }
 
     pub fn is_unsized(&mut self, ty: Ty) -> bool {
@@ -279,8 +293,13 @@ impl Cx<'_> {
                     return true;
                 }
                 self.attempt(|s| {
-                    let steps = s.derefs(a);
-                    steps[1..].iter().any(|&t| s.unify(t, b)).then_some(())
+                    let mut steps = Derefs::new(a);
+                    while let Some((n, t)) = steps.next(s) {
+                        if n > 0 && s.unify(t, b) {
+                            return Some(());
+                        }
+                    }
+                    None
                 })
                 .is_some()
             }

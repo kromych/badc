@@ -7,10 +7,12 @@ pub mod ptr {
     use crate::mem::{self, ManuallyDrop, MaybeUninit};
 
     #[inline(always)]
+    #[rustc_promotable]
     pub const fn null<T>() -> *const T {
         0 as *const T
     }
     #[inline(always)]
+    #[rustc_promotable]
     pub const fn null_mut<T>() -> *mut T {
         0 as *mut T
     }

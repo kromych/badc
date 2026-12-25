@@ -683,6 +683,7 @@ impl Sema {
             "crate" | names::ROOT => self.modules[from].crate_root,
             "self" => self.module_of(from),
             "super" => self.module_of(self.modules[self.module_of(from)].parent?),
+            names::LIBRARY => self.core_mod_id?,
             first => {
                 let key = names::crate_key(first)?;
                 let library = matches!(key, "std" | "core" | "alloc").then_some(self.core_mod_id);

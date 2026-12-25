@@ -11,6 +11,7 @@ use super::defs::*;
 use super::method::Assoc;
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::hir::GlobalId;
 use crate::rust::names;
 use crate::rust::span::Span;
 
@@ -22,6 +23,16 @@ impl Checker<'_> {
         args: &PathArgs,
         span: Span,
     ) -> Res<(Value, Ty)> {
+        let found = self.named_value(segs, args, span)?;
+        if let Value::Fn(def, _) = &found.0
+            && segs.first().is_none_or(|s| s != names::LIBRARY)
+        {
+            self.check_feature(*def)?;
+        }
+        Ok(found)
+    }
+
+    fn named_value(&mut self, segs: &[String], args: &PathArgs, span: Span) -> Res<(Value, Ty)> {
         if let [name] = segs {
             if let Some(id) = self.find_local(name) {
                 let ty = self.out.locals[id.0 as usize].ty;
@@ -40,7 +51,7 @@ impl Checker<'_> {
         }
         match self.item_path(segs)? {
             Some(ValueName::Const(id)) => self.const_item(id),
-            Some(ValueName::Static(id)) => Ok((Value::Static(id), self.sema.static_ty(id)?)),
+            Some(ValueName::Static(id)) => self.static_item(id),
             Some(ValueName::Fn(def)) => {
                 let def = self.sema.def_id(def);
                 let info = self.sema.def_info(def)?;
@@ -57,12 +68,28 @@ impl Checker<'_> {
                     return self.err("an empty path");
                 };
                 if owner.is_empty() {
+                    if self.call.is_some() && self.has_private_ctor(segs) {
+                        let msg = "cannot initialize a tuple struct which contains private fields";
+                        return self.err(msg);
+                    }
                     let (what, name) = (self.sought(name), names::written(name));
                     return self.err(alloc::format!("cannot find {what} `{name}` in this scope"));
                 }
                 self.assoc_path(owner, args.parent_ty_args(), name, args.ty_args(), span)
             }
         }
+    }
+
+    /// Whether the path names a tuple struct whose constructor is not visible.
+    pub(super) fn has_private_ctor(&mut self, segs: &[String]) -> bool {
+        let found = self.sema.name_if_usable::<TypeName>(segs, self.mod_id());
+        let Some(TypeName::Adt(id)) = found else {
+            return false;
+        };
+        let is_tuple = self.sema.adt_info(id).is_ok_and(|info| {
+            info.kind == AdtKind::Struct && info.variants[0].ctor == CtorKind::Tuple
+        });
+        is_tuple && matches!(self.item_path(segs), Ok(None))
     }
 
     /// What messages call the item that the path of an expression should name.
@@ -74,6 +101,11 @@ impl Checker<'_> {
             true => "function",
             false => "value",
         }
+    }
+
+    fn static_item(&mut self, id: GlobalId) -> Res<(Value, Ty)> {
+        let ty = self.sema.static_ty(id)?;
+        Ok((Value::Static(id), self.normalize(ty)))
     }
 
     fn const_item(&mut self, id: ConstId) -> Res<(Value, Ty)> {
@@ -116,6 +148,8 @@ impl Checker<'_> {
             return self.err("the type has no generic parameters");
         };
         let ty = self.lower_with(|l| l.nominal(g, given))?;
+        self.well_formed(ty)?;
+        let ty = self.normalize(ty);
         match self.kind(ty) {
             TyKind::Adt(_, args) => Ok(args.to_vec()),
             _ => self.err("expected a struct or an enum"),
@@ -140,10 +174,7 @@ impl Checker<'_> {
     pub(super) fn value_of_name(&mut self, name: &str) -> Res<Option<(Value, Ty)>> {
         match self.item_path(&[String::from(name)])? {
             Some(ValueName::Const(id)) => self.const_item(id).map(Some),
-            Some(ValueName::Static(id)) => {
-                let ty = self.sema.static_ty(id)?;
-                Ok(Some((Value::Static(id), ty)))
-            }
+            Some(ValueName::Static(id)) => self.static_item(id).map(Some),
             Some(ValueName::Ctor(adt, index)) => {
                 let info = self.sema.adt_info(adt)?;
                 let v = &info.variants[index as usize];
@@ -214,6 +245,9 @@ impl Checker<'_> {
         args: &PathArgs,
         span: Span,
     ) -> Res<(Variant, Vec<Arg>)> {
+        if segs.len() == 1 && self.has_private_ctor(segs) {
+            return self.err("cannot match against a tuple struct which contains private fields");
+        }
         let (value, _) = self.value_path(segs, args, span)?;
         if let Value::Fn(def, args) = &value
             && let Def::Ctor(adt, index) = self.sema.def(*def)
@@ -401,6 +435,14 @@ impl Checker<'_> {
 
     /// `<Type as Trait>::item` or `<Type>::item`.
     pub(super) fn qualified_path(&mut self, q: &QualifiedPathExpr, span: Span) -> Res<(Value, Ty)> {
+        let found = self.qualified_value(q, span)?;
+        if let Value::Fn(def, _) = &found.0 {
+            self.check_feature(*def)?;
+        }
+        Ok(found)
+    }
+
+    fn qualified_value(&mut self, q: &QualifiedPathExpr, span: Span) -> Res<(Value, Ty)> {
         let ty = self.lower_ty(&q.self_ty)?;
         let Some(path) = &q.trait_path else {
             return self.type_assoc(ty, &q.item, &q.ty_args);

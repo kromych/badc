@@ -18,7 +18,7 @@ use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::span::{Edition, Span};
+use crate::rust::span::Span;
 
 /// The address of a node of the syntax tree, which the results are recorded by.
 pub(crate) type Key = usize;
@@ -228,6 +228,8 @@ pub(crate) struct Checker<'a> {
     /// of a called function is checked.
     pub(super) call: Option<Vec<Span>>,
     pub(super) casts: Vec<Cast>,
+    /// The types of the operands of assembly.
+    pub(super) registers: Vec<(Ty, Span)>,
     pub(super) out: BodyTypes,
 }
 
@@ -276,6 +278,7 @@ impl Sema {
             diverges: false,
             call: None,
             casts: Vec::new(),
+            registers: Vec::new(),
             out: BodyTypes::default(),
         };
         c.run(decl)
@@ -445,16 +448,11 @@ impl Checker<'_> {
 
     fn finish(mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
         self.solve()?;
-        let krate = self.cx.krate.as_ref();
-        let diverging = match krate.map_or(Edition::default(), |krate| krate.edition) {
-            Edition::E2024 => self.sema.tys.never,
-            _ => self.sema.tys.unit,
-        };
-        self.cx
-            .infer
-            .apply_defaults(&mut self.cx.sema.tys, diverging);
+        let never = self.sema.tys.never;
+        self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
         self.solve()?;
         self.check_casts()?;
+        self.check_registers()?;
         self.solve()?;
         if let Some(o) = self.pending.first().cloned() {
             let goal = self.show_pred(&o.pred);

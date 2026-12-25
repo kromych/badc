@@ -198,3 +198,171 @@ drop argument
 made
 drop not polled
 drop captured
+== iterators of arrays by value came with the edition 2021, edition 2018
+fn main() {
+    let a = [String::from("a"), String::from("b")];
+    let refs: Vec<&String> = a.into_iter().collect();
+    let boxed: Box<[u8]> = Box::new([1, 2]);
+    let more: Vec<&u8> = boxed.into_iter().collect();
+    println!("{:?} {:?} {:?}", refs, more, IntoIterator::into_iter([1, 2]).map(|x: i32| x + 1).collect::<Vec<_>>());
+}
+-- prints
+["a", "b"] [1, 2] [2, 3]
+== iterators of boxed slices by value came with the edition 2024, edition 2021
+fn main() {
+    let a = [String::from("a")];
+    let own: Vec<String> = a.into_iter().collect();
+    let boxed: Box<[u8]> = Box::new([1, 2]);
+    let more: Vec<&u8> = boxed.into_iter().collect();
+    println!("{own:?} {more:?}");
+}
+-- prints
+["a"] [1, 2]
+== what nothing determines is the type without values, edition 2021
+fn parse<T>() -> Result<T, String> {
+    println!("{}", std::any::type_name::<T>());
+    Err(String::from("no"))
+}
+fn all() -> Result<(), String> {
+    parse()?;
+    Ok(())
+}
+fn main() {
+    println!("{:?}", all());
+}
+-- prints
+!
+Err("no")
+== the operand of a prefix operator can be a range without a start
+fn count(r: &std::ops::RangeTo<i32>) -> i32 {
+    r.end
+}
+fn main() {
+    let all = &..;
+    println!("{} {:?} {:?} {:?}", count(&..5), &..=2 + 1, all, "abc".get(..2));
+}
+-- prints
+5 ..=3 .. Some("ab")
+== the value of an operand of assembly that is dropped is no assignment
+use std::arch::asm;
+
+#[repr(transparent)]
+struct Wrapper(u64);
+
+fn twice(a: u64, b: u64) -> u64 {
+    let r;
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("add {a}, {a}, {b}", a = inlateout(reg) a => r, b = inlateout(reg) b => _)
+    };
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("add {a}, {b}", a = inlateout(reg) a => r, b = inlateout(reg) b => _)
+    };
+    r
+}
+fn main() {
+    println!("{}", twice(20, 22) + Wrapper(0).0);
+}
+-- prints
+42
+== an operand of assembly is a number or a pointer
+use std::arch::asm;
+
+struct Wrapper(u64);
+
+fn main() {
+    unsafe { asm!("/* {} */", in(reg) Wrapper(1)) };
+}
+-- error
+6:39 cannot use value of type `Wrapper` for inline assembly
+== a constant behind a reference lives as long as the program
+use std::cell::Cell;
+use std::ops::RangeInclusive;
+
+struct Droppy(i32);
+impl Drop for Droppy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+struct Table {
+    size: fn() -> usize,
+    name: &'static str,
+}
+struct Pair {
+    x: i32,
+    y: Option<u8>,
+}
+const PAIRS: [Pair; 2] = [Pair { x: 1, y: None }, Pair { x: 2, y: Some(3) }];
+const DROPPY: Droppy = Droppy(7);
+const NO_CELL: Option<Cell<i32>> = None;
+
+fn size<T>() -> usize {
+    size_of::<T>()
+}
+fn table<T: 'static>() -> &'static Table {
+    let t = &Table { size: size::<Option<T>>, name: "t" };
+    t
+}
+fn pair(i: usize) -> &'static i32 {
+    &PAIRS[i].x
+}
+fn part() -> &'static Option<u8> {
+    let y = &Pair { x: 1, y: Some(9) }.y;
+    y
+}
+fn nested() -> &'static (i32, &'static [i32; 2]) {
+    let t = &(1, &[2, 3]);
+    t
+}
+fn range() -> &'static RangeInclusive<i32> {
+    &(1..=5)
+}
+fn none() -> &'static Option<Cell<i32>> {
+    let c = &NO_CELL;
+    c
+}
+fn no_droppy() -> &'static Option<Droppy> {
+    &None
+}
+fn empty() -> &'static mut [i32] {
+    &mut []
+}
+fn closure() -> &'static dyn Fn(i32) -> i32 {
+    &|x| x + 1
+}
+fn smallest() -> &'static i8 {
+    let x = &i8::min_value();
+    x
+}
+fn overwrite(n: u64) -> u64 {
+    std::hint::black_box([n; 64]).iter().sum()
+}
+fn counter() -> i32 {
+    let c = &Cell::new(1);
+    c.set(c.get() + 1);
+    c.get()
+}
+
+fn main() {
+    let t = table::<u32>();
+    let (p, y, n, r) = (pair(1), part(), nested(), range());
+    let (c, d, e, f, m) = (none(), no_droppy(), empty(), closure(), smallest());
+    overwrite(1);
+    println!("{} {} {p} {y:?} {n:?} {r:?}", (t.size)(), t.name);
+    println!("{c:?} {} {e:?} {} {m}", d.is_none(), f(1));
+    {
+        let x = &DROPPY;
+        println!("have {}", x.0);
+    }
+    let x = &Droppy(8).0;
+    println!("{x} {} {}", counter(), counter());
+}
+-- prints
+8 t 2 Some(9) (1, [2, 3]) 1..=5
+None true [] 2 -128
+have 7
+drop 7
+8 2 2
+drop 8

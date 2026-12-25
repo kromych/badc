@@ -41,7 +41,7 @@ use crate::c5::codegen::Target;
 use super::ast::*;
 use super::diag::{Phase, RustError};
 use super::hir::*;
-use super::span::{Edition, Origin, SourceMap, Span};
+use super::span::{Origin, SourceMap, Span};
 use super::types::*;
 use super::{CfgContext, CrateGraph, MacroNames, ParseEnv};
 
@@ -138,7 +138,6 @@ pub(crate) struct CrateInfo {
     pub dependencies: BTreeSet<usize>,
     /// The unstable features that it turns on.
     pub features: BTreeSet<String>,
-    pub edition: Edition,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1350,7 +1349,6 @@ impl Sema {
             let info = CrateInfo {
                 dependencies: reached,
                 features: resolve::features_of(&krate.attrs),
-                edition: krate.edition,
             };
             self.crates.insert(*root, Rc::new(info));
         }
@@ -2614,7 +2612,11 @@ fn parse_library(sources: &SourceMap, target: Target) -> Result<Vec<Crate>, Vec<
     let names = RefCell::new(MacroNames::new(sources)?);
     let cfg = CfgContext::for_target(target);
     let mut texts = Vec::new();
-    for name in [SourceMap::CORE, SourceMap::ARCH, SourceMap::STD] {
+    let names_of_texts: &[&str] = match crate::rust::next() {
+        true => &[SourceMap::CORE, SourceMap::STD],
+        false => &[SourceMap::CORE, SourceMap::ARCH, SourceMap::STD],
+    };
+    for name in names_of_texts {
         let Some(source) = sources.named(name) else {
             continue;
         };

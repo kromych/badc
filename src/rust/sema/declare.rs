@@ -255,7 +255,7 @@ impl Sema {
                 return Err(RustError::new(Phase::Sema, span, message));
             }
         }
-        let mut start = path_expr(&["", "core", "rt", "lang_start"]);
+        let mut start = path_expr(&["core", "rt", "lang_start"]);
         let mut argument = path_expr(&["self", &name]);
         (start.span, argument.span) = (span, span);
         let mut call = call_expr(start, vec![argument]);

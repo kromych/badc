@@ -293,96 +293,35 @@ impl Sema {
         {
             return None;
         }
-        let init = if crate::rust::next() {
-            if !self.is_promotable(expr) {
-                return None;
-            }
-            // An expression that fails is evaluated at run time.
-            let (bytes, relocs) = self.interpret_data(&[], expr).ok()?;
-            HirGlobalInit::of(bytes, relocs)
-        } else {
-            if self.types.size_of(expr.ty) > (1 << 20) {
-                return None;
-            }
-            let cv = self.eval_hir(expr, true)?;
-            let sz = self.types.size_of(expr.ty) as usize;
-            let mut bytes = vec![0u8; sz.max(1)];
-            let mut relocs = Vec::new();
-            cv.encode(&self.types, expr.ty, 0, &mut bytes, &mut relocs);
-            HirGlobalInit::Bytes { bytes, relocs }
-        };
-        let (size, align) = (self.types.size_of(expr.ty), self.types.align_of(expr.ty));
-        let key = (size, align, init);
+        if self.types.size_of(expr.ty) > (1 << 20) {
+            return None;
+        }
+        let cv = self.eval_hir(expr, true)?;
+        let sz = self.types.size_of(expr.ty) as usize;
+        let mut bytes = vec![0u8; sz.max(1)];
+        let mut relocs = Vec::new();
+        cv.encode(&self.types, expr.ty, 0, &mut bytes, &mut relocs);
+        let init = HirGlobalInit::Bytes { bytes, relocs };
+        Some(self.promoted_global(expr.ty, init, span))
+    }
+
+    /// The static with the value `init`, which is one for all equal values.
+    pub(super) fn promoted_global(
+        &mut self,
+        ty: TypeId,
+        init: HirGlobalInit,
+        span: Span,
+    ) -> GlobalId {
+        let key = (self.types.size_of(ty), self.types.align_of(ty), init);
         if let Some(&id) = self.constants.promoted.get(&key) {
-            return Some(id);
+            return id;
         }
         let id = GlobalId(self.globals.len() as u32);
         let init = key.2.clone();
         self.constants.promoted.insert(key, id);
         self.globals
-            .push(HirGlobal::constant(id, "promoted", expr.ty, init, span));
-        Some(id)
-    }
-
-    /// Whether the value of `e` is the same each time, so that a reference to it can point to
-    /// one static. No function is called.
-    fn is_promotable(&mut self, e: &HirExpr) -> bool {
-        match &e.kind {
-            HirExprKind::Unit
-            | HirExprKind::IntLit(_)
-            | HirExprKind::FloatLit(_)
-            | HirExprKind::BoolLit(_)
-            | HirExprKind::CharLit(_)
-            | HirExprKind::StrLit(_)
-            | HirExprKind::ByteStrLit(_)
-            | HirExprKind::FnRef(_)
-            | HirExprKind::ExternFnRef(_)
-            | HirExprKind::ConstBytes(_) => true,
-            HirExprKind::SizeOf(ty) | HirExprKind::AlignOf(ty) => {
-                self.async_layouts_finalized || !self.type_contains_async_future(*ty)
-            }
-            HirExprKind::Unary {
-                op: UnaryOp::AddrOf,
-                expr,
-            } => {
-                matches!(expr.kind, HirExprKind::Global(_))
-                    || !self.hir_expr_value_needs_drop(expr)
-                        && !self.types.has_interior_mutability(expr.ty)
-                        && self.is_promotable(expr)
-            }
-            HirExprKind::Unary {
-                op: UnaryOp::Neg | UnaryOp::Not | UnaryOp::Deref,
-                expr,
-            }
-            | HirExprKind::Cast { expr }
-            | HirExprKind::Transmute(expr)
-            | HirExprKind::UnsizeToDyn { expr, .. }
-            | HirExprKind::DynUpcast { expr, .. }
-            | HirExprKind::SliceLen(expr)
-            | HirExprKind::SlicePtr(expr)
-            | HirExprKind::Field { base: expr, .. }
-            | HirExprKind::UnionField { base: expr, .. }
-            | HirExprKind::UnionInit { value: expr, .. }
-            | HirExprKind::ArrayRepeat { value: expr, .. }
-            | HirExprKind::ArrayToSlice {
-                array_ptr: expr, ..
-            } => self.is_promotable(expr),
-            HirExprKind::Binary { lhs: a, rhs: b, .. }
-            | HirExprKind::Index { base: a, index: b }
-            | HirExprKind::MakeSlice { ptr: a, len: b } => {
-                self.is_promotable(a) && self.is_promotable(b)
-            }
-            HirExprKind::TupleInit(es) | HirExprKind::ArrayInit(es) => {
-                es.iter().all(|e| self.is_promotable(e))
-            }
-            HirExprKind::StructInit { fields } => fields.iter().all(|(_, e)| self.is_promotable(e)),
-            HirExprKind::EnumInit(init) => init.fields.iter().all(|(_, e)| self.is_promotable(e)),
-            HirExprKind::Block { block, .. } => {
-                let tail = block.tail.as_deref().filter(|_| block.stmts.is_empty());
-                tail.is_some_and(|e| self.is_promotable(e))
-            }
-            _ => false,
-        }
+            .push(HirGlobal::constant(id, "promoted", ty, init, span));
+        id
     }
 
     /// The value of a constant expression.

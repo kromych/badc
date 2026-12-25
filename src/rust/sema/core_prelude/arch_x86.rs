@@ -2941,3 +2941,5 @@ pub mod __arch_x86 {
         __m256i(out)
     }
 }
+#[cfg(badc_next)]
+pub use self::__arch_x86::*;

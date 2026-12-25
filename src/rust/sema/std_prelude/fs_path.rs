@@ -835,7 +835,7 @@ pub mod fs {
     #[cfg(unix)]
     pub(crate) use self::sys::c_path as __c_path;
     #[cfg(windows)]
-    pub(crate) use self::sys::{full_path as __full_path, symlink as __symlink};
+    pub(crate) use self::sys::{full_path as __full_path, symlink as __symlink, w_path as __long_path};
 
     const NOT_A_FILE: &str =
         "the source path is neither a regular file nor a symlink to a regular file";
@@ -867,10 +867,10 @@ pub mod fs {
             self.set_times(FileTimes::new().set_modified(time))
         }
         /// The number of bytes from the current position to the end, if known.
-        fn remaining(&self) -> usize {
-            let Ok(metadata) = self.metadata() else { return 0 };
-            let Ok(position) = self.__seek(SeekFrom::Current(0)) else { return 0 };
-            metadata.len().saturating_sub(position) as usize
+        fn remaining(&self) -> Option<usize> {
+            let len = self.metadata().ok()?.len();
+            let position = self.__seek(SeekFrom::Current(0)).ok()?;
+            Some(len.saturating_sub(position) as usize)
         }
     }
 
@@ -881,13 +881,21 @@ pub mod fs {
                 fn read_vectored(&mut self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
                     self.__read_vectored(bufs)
                 }
+                #[cfg(badc_next)]
+                fn read_buf(&mut self, cursor: io::BorrowedCursor<'_, u8>) -> io::Result<()> {
+                    io::__read_into(cursor, |buf| self.__read(buf))
+                }
+                #[cfg(badc_next)]
+                fn is_read_vectored(&self) -> bool { cfg!(unix) }
                 fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
-                    buf.try_reserve(self.remaining())?;
-                    io::__read_to_end(self, buf)
+                    let size = self.remaining();
+                    buf.try_reserve(size.unwrap_or(0))?;
+                    io::__read_all(self, buf, size)
                 }
                 fn read_to_string(&mut self, buf: &mut String) -> io::Result<usize> {
-                    buf.try_reserve(self.remaining())?;
-                    io::__read_to_string(self, buf)
+                    let size = self.remaining();
+                    buf.try_reserve(size.unwrap_or(0))?;
+                    io::__read_all_text(self, buf, size)
                 }
             }
             impl Write for $file {
@@ -895,6 +903,8 @@ pub mod fs {
                 fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
                     self.__write_vectored(bufs)
                 }
+                #[cfg(badc_next)]
+                fn is_write_vectored(&self) -> bool { cfg!(unix) }
                 fn flush(&mut self) -> io::Result<()> { Ok(()) }
             }
             impl Seek for $file {
@@ -2336,7 +2346,7 @@ pub mod fs {
         }
         /// The path as a wide C string. Paths too long for the traditional limit get the
         /// `\\?\` form, which has no limit.
-        fn w_path<P: AsRef<Path> + ?Sized>(path: &P) -> io::Result<Vec<u16>> {
+        pub fn w_path<P: AsRef<Path> + ?Sized>(path: &P) -> io::Result<Vec<u16>> {
             const TRADITIONAL_MAX: usize = 248;
             let path = path.as_ref();
             let units = wide(path.as_os_str())?;

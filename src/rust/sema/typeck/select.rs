@@ -8,6 +8,7 @@ use hashbrown::HashMap;
 
 use super::super::generics::{GenericTypeId, GenericTypeKind};
 use super::super::{CrateInfo, Sema, TraitId};
+use super::body::RevealOpaque;
 use super::defs::*;
 use super::infer::{Infer, VarKind, all_parts, is_instance};
 use super::opaque::Defining;
@@ -41,6 +42,7 @@ pub(crate) struct Lang {
     unpin: Option<TraitId>,
     pub sync: Option<TraitId>,
     phantom_data: Option<AdtId>,
+    pub maybe_uninit: Option<AdtId>,
     pub discriminant_kind: Option<TraitId>,
     /// `Fn`, `FnMut`, and `FnOnce`.
     callable: [(FnKind, Option<TraitId>); 3],
@@ -141,6 +143,7 @@ impl Lang {
             unpin: get("marker", "Unpin"),
             sync: get("marker", "Sync"),
             phantom_data: sema.core_adt("marker", "PhantomData"),
+            maybe_uninit: sema.core_adt("mem", "MaybeUninit"),
             discriminant_kind: get("marker", "DiscriminantKind"),
             callable: FnKind::ALL.map(|k| (k, get("ops", k.trait_name()))),
             always: always.into_iter().flatten().collect(),
@@ -1177,10 +1180,66 @@ impl<'a> Cx<'a> {
         }))))
     }
 
+    /// The type that an impl gives the `impl Trait` type `i` in the signature of a method of its
+    /// trait.
+    fn trait_opaque(&mut self, def: DefId, i: u32, args: &Args, depth: u32) -> Projected {
+        let Def::Trait(trait_id, item) = self.sema.def(def) else {
+            return Projected::Rigid;
+        };
+        let Ok(info) = self.sema.trait_info(trait_id) else {
+            return Projected::No;
+        };
+        let own = info.generics.params.len();
+        let tr = TraitRef {
+            trait_id,
+            args: args[..own].into(),
+        };
+        if depth > MAX_DEPTH || self.is_var(tr.self_ty()) {
+            return Projected::Maybe;
+        }
+        let idx = match self.select(&tr, depth + 1) {
+            Answer::Yes(Selection::Impl(idx)) => idx,
+            Answer::Maybe => return Projected::Maybe,
+            _ => return Projected::Rigid,
+        };
+        let name = self.sema.trait_item_name(trait_id, item);
+        // Without a method in the impl, the one of the trait keeps its type to itself.
+        let Some(given) = self.sema.impl_item(idx, &name) else {
+            return Projected::Rigid;
+        };
+        let Some(mut impl_args) = self.match_impl(idx, &tr) else {
+            return Projected::No;
+        };
+        for p in self.impl_bounds(idx, &impl_args) {
+            self.require(p, depth + 1);
+        }
+        impl_args.extend(args[own..].iter().copied());
+        let given = self.sema.def_id(Def::ImplItem(idx, given));
+        let (declared, given) = (self.sema.def_info(def), self.sema.def_info(given));
+        let (Ok(declared), Ok(given)) = (declared, given) else {
+            return Projected::No;
+        };
+        let vars: Vec<Ty> = declared.opaques.iter().map(|_| self.fresh()).collect();
+        let ret = self.sema.tys.subst(declared.sig.ret, args);
+        let mut reveal = RevealOpaque::new(def, vars.clone());
+        let ret = self.sema.tys.fold(ret, &mut reveal);
+        let given = self.sema.tys.subst(given.sig.ret, &impl_args);
+        let (ret, given) = (
+            self.normalize_at(ret, depth + 1),
+            self.normalize_at(given, depth + 1),
+        );
+        match self.unify(ret, given) {
+            true => Projected::Ty(self.shallow(vars[i as usize])),
+            false => Projected::No,
+        }
+    }
+
     /// What the projection `proj` stands for.
     pub fn project(&mut self, proj: Ty, depth: u32) -> Projected {
-        let TyKind::Proj(trait_id, name, args) = self.kind(proj) else {
-            return Projected::Ty(proj);
+        let (trait_id, name, args) = match self.kind(proj) {
+            TyKind::Proj(trait_id, name, args) => (trait_id, name, args),
+            TyKind::Opaque(def, i, args) => return self.trait_opaque(def, i, &args, depth),
+            _ => return Projected::Ty(proj),
         };
         let Some(self_ty) = args[0].ty() else {
             return Projected::No;
@@ -1307,9 +1366,7 @@ impl<'a> Cx<'a> {
     /// `ty` with each projection replaced by its type, by a variable for one that is still
     /// open, or by itself if only an instance decides it.
     fn normalize_at(&mut self, ty: Ty, depth: u32) -> Ty {
-        let knows_opaque = self.reveals || !self.defining.is_empty();
-        let opaque = if knows_opaque { HAS_OPAQUE } else { 0 };
-        if !self.sema.tys.has(ty, HAS_PROJ | opaque) {
+        if !self.sema.tys.has(ty, HAS_PROJ | HAS_OPAQUE) {
             return ty;
         }
         let ty = self.normalize_parts(ty, depth);
@@ -1324,6 +1381,7 @@ impl<'a> Cx<'a> {
                     Err(_) => ty,
                 };
             }
+            TyKind::Opaque(def, ..) if matches!(self.sema.def(def), Def::Trait(..)) => {}
             _ => return ty,
         }
         let key = self.resolve(ty);

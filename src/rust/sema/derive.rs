@@ -12,6 +12,7 @@ use super::generics::TraitImplTemplate;
 use super::{Sema, has_derive, has_derive_const};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::types::TypeId;
 
@@ -73,12 +74,16 @@ const DERIVABLE: [(&str, &str, Option<&str>); 9] = [
 
 const D: Span = Span::DUMMY;
 
-pub(super) fn path_expr(segs: &[&str]) -> Expr {
-    let mut full = Vec::with_capacity(segs.len() + 1);
-    if segs.first() == Some(&"core") {
-        full.push(String::new());
+/// The segments of a path, which begins with `core` if it is one into the library.
+fn full_path(segs: &[&str]) -> Vec<String> {
+    match segs {
+        ["core", path @ ..] => names::library(path),
+        _ => segs.iter().map(|&s| String::from(s)).collect(),
     }
-    full.extend(segs.iter().map(|&s| String::from(s)));
+}
+
+pub(super) fn path_expr(segs: &[&str]) -> Expr {
+    let full = full_path(segs);
     Expr {
         kind: ExprKind::Path {
             segs: full,
@@ -89,11 +94,7 @@ pub(super) fn path_expr(segs: &[&str]) -> Expr {
 }
 
 pub(super) fn path_ty(segs: &[&str]) -> TypeExpr {
-    let mut full = Vec::with_capacity(segs.len() + 1);
-    if segs.first() == Some(&"core") {
-        full.push(String::new());
-    }
-    full.extend(segs.iter().map(|&s| String::from(s)));
+    let full = full_path(segs);
     TypeExpr {
         kind: TypeExprKind::Path {
             segs: full,
@@ -837,41 +838,19 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
     } else {
         path_expr(&["core", "cmp", "Ordering", "Equal"])
     };
-    let eq_pat = if is_partial {
-        Pat {
-            kind: PatKind::tuple_struct(
-                vec![
-                    String::new(),
-                    String::from("core"),
-                    String::from("option"),
-                    String::from("Option"),
-                    String::from("Some"),
-                ],
-                vec![Pat {
-                    kind: PatKind::path(vec![
-                        String::new(),
-                        String::from("core"),
-                        String::from("cmp"),
-                        String::from("Ordering"),
-                        String::from("Equal"),
-                    ]),
-                    span: D,
-                }],
-                None,
-            ),
-            span: D,
+    let equal = Pat {
+        kind: PatKind::path(full_path(&["core", "cmp", "Ordering", "Equal"])),
+        span: D,
+    };
+    let eq_pat = match is_partial {
+        true => {
+            let some = full_path(&["core", "option", "Option", "Some"]);
+            Pat {
+                kind: PatKind::tuple_struct(some, vec![equal], None),
+                span: D,
+            }
         }
-    } else {
-        Pat {
-            kind: PatKind::path(vec![
-                String::new(),
-                String::from("core"),
-                String::from("cmp"),
-                String::from("Ordering"),
-                String::from("Equal"),
-            ]),
-            span: D,
-        }
+        false => equal,
     };
     for (a, b) in pairs.into_iter().rev() {
         let cmp_call = if is_partial {
@@ -1281,10 +1260,7 @@ impl Sema {
             "Ord" => Some(build_ord_body(decl, &pd.attrs, false)),
             _ => Some(build_hash_body(decl)),
         };
-        let path = |module: &str, name: &str| -> Vec<String> {
-            let segs = ["", "core", module, name];
-            segs.iter().map(|&s| String::from(s)).collect()
-        };
+        let path = |module: &str, name: &str| -> Vec<String> { names::library(&[module, name]) };
         let own = path(module, name);
         let header = match name {
             // The default variant of an enum has no fields.

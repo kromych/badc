@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use super::super::TraitId;
 use super::body::*;
+use super::coerce::Derefs;
 use super::defs::*;
 use super::infer::VarKind;
 use super::select::Holds;
@@ -256,14 +257,15 @@ impl Checker<'_> {
         let is_int =
             i == usize_ty || self.cx.infer.var_kind(&self.cx.sema.tys, i) == Some(VarKind::Int);
         let trait_id = self.core_trait("ops", "Index")?;
-        for (n, t) in self.derefs(b).into_iter().enumerate() {
+        let mut steps = Derefs::new(b);
+        while let Some((n, t)) = steps.next(self) {
             let elem = match self.kind(t) {
                 TyKind::Array(t, _) | TyKind::Slice(t) => Some(t),
                 _ => None,
             };
             if let (Some(elem), true) = (elem, is_int) {
                 self.equate(usize_ty, i)?;
-                self.out.fields.insert(expr_key(e), (0, n as u32));
+                self.out.fields.insert(expr_key(e), (0, n));
                 return Ok(elem);
             }
             let mut forms = alloc::vec![t];
@@ -279,7 +281,7 @@ impl Checker<'_> {
                 self.require(goal, 0);
                 self.solve()?;
                 self.coerce(i, arg)?;
-                self.out.fields.insert(expr_key(e), (1, n as u32));
+                self.out.fields.insert(expr_key(e), (1, n));
                 self.call_method(expr_key(e), trait_id, "index", &[t, arg])?;
                 let out = self.assoc_type(trait_id, "Output", alloc::vec![t, arg]);
                 return Ok(out);

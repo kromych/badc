@@ -876,6 +876,7 @@ impl MacroNames {
                 self.child_scope(self.root(at), name, at, search)
                     .or_else(|| self.krate(at, name))?
             }
+            names::LIBRARY => Scope::Std(alloc::vec![String::from("core")]),
             first if let Some(key) = names::crate_key(first) => self.crate_scope(key)?,
             "crate" => Scope::Module(self.root(at)),
             "self" => Scope::Module(at),

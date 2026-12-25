@@ -51,6 +51,7 @@ pub mod thread {
         MAIN.store(current_id().as_u64().get(), Relaxed);
         __at_exit::expect();
         let result = main();
+        crate::io::__finish_output();
         __at_exit::run();
         result
     }

@@ -162,3 +162,15 @@ fn main() {
 }
 -- prints
 root::error config::error root::error root::error Ok(5) 5
+== a private constructor that a glob import leaves out
+mod m { pub struct P(u8); impl P { pub const fn new() -> P { P(1) } } }
+use m::*;
+fn main() { let x = P(2); }
+-- error
+3:21 cannot initialize a tuple struct which contains private fields
+== a pattern with a private constructor that a glob import leaves out
+mod m { pub struct P(u8); impl P { pub const fn new() -> P { P(1) } } }
+use m::*;
+fn main() { let P(x) = P::new(); }
+-- error
+3:17 cannot match against a tuple struct which contains private fields

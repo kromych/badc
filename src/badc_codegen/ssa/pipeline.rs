@@ -62,6 +62,8 @@ pub(crate) struct Cx<'a> {
     /// Emitted sizes after the first inline round, so the late round runs
     /// whenever subsequent folds shrank a caller or callee.
     pub post_inline_sizes: BTreeMap<usize, usize>,
+    /// Self-recursive bodies before target-dependent recursive expansion.
+    recursive_bodies: BTreeMap<usize, FunctionSsa>,
     /// The data liveness a probe stops at.
     pub liveness: Option<LiveSets>,
     /// True when the early devirtualization sweep rewrote at least one indirect call.
@@ -99,6 +101,7 @@ impl<'a> Cx<'a> {
             param_ranges: ParamRanges::new(),
             inline_baseline: BTreeMap::new(),
             post_inline_sizes: BTreeMap::new(),
+            recursive_bodies: BTreeMap::new(),
             liveness: None,
             devirtualized: false,
             syms: OnceCell::new(),
@@ -793,13 +796,12 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::inline::inline_self",
         when: walked,
         run: |cx, funcs| {
-            // TODO(#3075): ipsccp's evaluation charges every level spliced
-            // here, so a constant call it folds at fewer levels stays a call.
             let callee_gprs = match cx.target.is_wasm() {
                 true => super::reg_alloc::WASM_BANKS.callee[0] as usize,
                 false => (super::reg_alloc::RegBanks::for_target(cx.target).callee_gprs).len(),
             };
-            inline::inline_self(funcs, cx.limits(true), cx.target.abi(), callee_gprs);
+            cx.recursive_bodies =
+                inline::inline_self(funcs, cx.limits(true), cx.target.abi(), callee_gprs);
         },
     },
     // A function no path of which returns ends the blocks of the calls
@@ -1308,7 +1310,14 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         })
         .map(|f| f.ent_pc)
         .collect();
-    let res = passes::ipsccp::run(cx.evaluate, funcs, cx.program, cx.target, &hooked);
+    let res = passes::ipsccp::run(
+        cx.evaluate,
+        funcs,
+        cx.program,
+        cx.target,
+        &hooked,
+        core::mem::take(&mut cx.recursive_bodies),
+    );
     let mut touched = res.touched;
     for (pc, ranges) in res.param_ranges {
         match cx.param_ranges.get_mut(&pc) {

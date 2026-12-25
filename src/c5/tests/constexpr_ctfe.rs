@@ -303,6 +303,7 @@ fn compile_and_ipsccp(
         &prog,
         Target::host(),
         &Default::default(),
+        Default::default(),
     );
     for f in &funcs {
         crate::badc_codegen::ssa::verify::check(f)
@@ -926,6 +927,7 @@ fn ipsccp_keeps_the_calls_of_a_hooked_entry() {
         &prog,
         Target::host(),
         &hooked,
+        Default::default(),
     );
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let calls: Vec<usize> = (main_fn.insts.iter())

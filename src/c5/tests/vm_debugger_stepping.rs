@@ -995,6 +995,7 @@ int main(void) { big[0] = 1; return sq(7) + big[0]; }
             &prog,
             target,
             &Default::default(),
+            Default::default(),
         );
         let sq = funcs.iter().find(|f| f.name == "sq").expect("sq").ent_pc;
         let main = funcs.iter().find(|f| f.name == "main").expect("main");

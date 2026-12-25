@@ -12173,6 +12173,44 @@ fn x64_a_bitwise_accumulating_recursion_is_a_loop() {
     assert!(!insns.iter().any(|i| i.op == 0xE8), "{insns:x?}");
 }
 
+/// A constant call fits the memoized evaluator's budget independently of
+/// the number of self-inline rounds the target register bank permits.
+#[test]
+fn ipsccp_memoizes_self_calls_before_target_dependent_expansion() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_reporting};
+    let src = "static long fib(int n) { if (n < 2) return (long)n;
+                   return fib(n - 1) + fib(n - 2); }
+               int main(void) { return fib(20) != 6765; }";
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsAarch64,
+        #[cfg(feature = "target-wasm")]
+        Target::Wasm32,
+    ] {
+        let opts = CompileOptions::default().with_optimize(true);
+        let program = Compiler::with_options(src.to_string(), target, opts)
+            .compile()
+            .unwrap();
+        let native = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new()
+                .with_optimize()
+                .with_dump_ssa()
+                .with_verify_ssa()
+        };
+        let dump = emit_native_reporting(program, target, native, None)
+            .unwrap()
+            .ssa_dump;
+        let body = dump.split_once("; name=main\n").expect("main").1;
+        let main = body.split("\n; ").next().unwrap();
+        assert!(
+            !main.contains("Call {") && main.contains("Imm(0)"),
+            "{target:?}: {main}"
+        );
+    }
+}
+
 /// A small self-recursive function goes into its own recursive call a few
 /// levels deep, its tail calls loops by then: `fib`'s spliced levels are
 /// nested loops around the one call left. One with more values live across

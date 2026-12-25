@@ -418,6 +418,7 @@ struct Solver<'a> {
     /// Wide phis whose inputs or executable edges changed this round.
     pending_phis: BTreeSet<(u32, ValueId)>,
     ctfe_cache: BTreeMap<(usize, Vec<i64>), Option<i64>>,
+    recursive_bodies: BTreeMap<usize, FunctionSsa>,
     ctfe_calls_used: usize,
     data: &'a [u8],
     const_data: ConstData<'a>,
@@ -505,6 +506,7 @@ impl<'a> Solver<'a> {
             ssa_worklist: Vec::new(),
             pending_phis: BTreeSet::new(),
             ctfe_cache: BTreeMap::new(),
+            recursive_bodies: BTreeMap::new(),
             ctfe_calls_used: 0,
             data: &program.data,
             const_data: ConstData::build(program),
@@ -656,15 +658,13 @@ impl<'a> Solver<'a> {
             static_end: self.static_end,
             undefined_callees: &alloc::collections::BTreeSet::new(),
         };
-        let res = (self.evaluate)(
-            self.funcs,
-            self.data,
-            callee.ent_pc,
-            args,
-            self.target,
-            &cfg,
-        )
-        .ok();
+        // Keep recursive calls as memoization boundaries. Charging every
+        // spliced copy makes the step limit depend on the register bank.
+        let bodies = self
+            .recursive_bodies
+            .get(&callee.ent_pc)
+            .map_or(self.funcs, core::slice::from_ref);
+        let res = (self.evaluate)(bodies, self.data, callee.ent_pc, args, self.target, &cfg).ok();
         self.ctfe_cache.insert(key, res);
         res
     }
@@ -1321,9 +1321,11 @@ pub(crate) fn run(
     program: &Program,
     target: Target,
     hooked: &BTreeSet<usize>,
+    recursive_bodies: BTreeMap<usize, FunctionSsa>,
 ) -> IpsccpResult {
     let states = {
         let mut solver = Solver::new(evaluate, funcs, program, target, hooked);
+        solver.recursive_bodies = recursive_bodies;
         solver.run();
         solver.states
     };

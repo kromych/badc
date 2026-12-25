@@ -358,8 +358,8 @@ pub mod ops {
         type TryType: Try<Output = O, Residual = Self>;
     }
 
-    /// The traits of functions that return futures. A bound `AsyncFn(..) -> T` is one of the
-    /// function trait with a future of `T` as its output, for which these need no impls.
+    /// Calls that give futures. The compiler implements the three traits for async closures, and
+    /// for functions, closures, and pointers to them whose result is a future.
     pub trait AsyncFnOnce<Args> {
         type CallOnceFuture: crate::future::Future<Output = Self::Output>;
         type Output;

@@ -13,7 +13,7 @@ use super::super::TraitId;
 use super::super::constant::ExprId;
 use super::super::generics::GenericTypeId;
 use super::defs::DefId;
-use crate::rust::ast::FnKind;
+use crate::rust::ast::{Family, FnKind};
 use crate::rust::call_kind::CallKind;
 use crate::rust::types::{FloatKind, IntKind, TypeId};
 
@@ -494,9 +494,11 @@ pub(crate) enum Pred {
     Fn(Box<FnPred>),
 }
 
-/// `callee: Fn(params) -> ret`, or one of the other function traits.
+/// `callee: Fn(params) -> ret`, or one of the other traits of the two families. Of an async one,
+/// `ret` is the output of the futures.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct FnPred {
+    pub family: Family,
     pub kind: FnKind,
     pub callee: Ty,
     pub params: Vec<Ty>,
@@ -523,6 +525,7 @@ impl Pred {
             }),
             Pred::Proj(p, t) => Pred::Proj(table.fold(*p, f), table.fold(*t, f)),
             Pred::Fn(p) => Pred::Fn(Box::new(FnPred {
+                family: p.family,
                 kind: p.kind,
                 callee: table.fold(p.callee, f),
                 params: table.fold_list(&p.params, f),
@@ -590,8 +593,7 @@ impl TyTable {
             TyKind::FnDef(d, a) => {
                 alloc::format!("{}{}}}", names(Name::Fn(*d)), self.show_args(a, names))
             }
-            TyKind::Closure(i, _) => alloc::format!("{{closure#{i}}}"),
-            TyKind::Coroutine(i, _) => alloc::format!("{{async block#{i}}}"),
+            TyKind::Closure(i, _) | TyKind::Coroutine(i, _) => names(Name::Unnamed(*i)),
             TyKind::Opaque(d, i, _) => names(Name::Opaque(*d, *i)),
             TyKind::Dyn(d) => {
                 let principal = match &d.principal {
@@ -650,5 +652,7 @@ pub(crate) enum Name {
     Fn(DefId),
     /// The `impl Trait` type of this number in the declaration of the function.
     Opaque(DefId, u32),
+    /// The type of a closure or a coroutine.
+    Unnamed(u32),
     Var(u32),
 }

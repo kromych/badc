@@ -69,8 +69,7 @@ impl Sema {
         self.check_nesting(ty)?;
         let name = match self.tys.kind(ty) {
             TyKind::FnDef(..) => self.show_ty(ty),
-            TyKind::Closure(id, _) => format!("{{closure#{id}}}"),
-            TyKind::Coroutine(id, _) => format!("{{async block#{id}}}"),
+            TyKind::Closure(id, _) | TyKind::Coroutine(id, _) => self.unnamed_name(*id),
             _ => return Err(self.type_error("the type is not concrete", ty)),
         };
         // The poll function finds the captures at the places that they have in this order.

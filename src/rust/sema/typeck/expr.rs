@@ -12,7 +12,7 @@ use super::fields::OwnField;
 use super::fields::Rest;
 use super::infer::VarKind;
 use super::method::first_param;
-use super::select::{Answer, Callable};
+use super::select::{Answer, Callable, ClosureSig};
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -285,7 +285,7 @@ impl Checker<'_> {
             ExprKind::StructLit(s) => self.struct_literal(e, s, exp),
             ExprKind::Closure {
                 params, ret, body, ..
-            } => self.closure(key, params, ret.as_deref(), body, exp),
+            } => self.closure(e, params, ret.as_deref(), body, exp),
             ExprKind::Async(a) => self.coroutine(e, a, exp),
             ExprKind::Range {
                 start,
@@ -453,7 +453,8 @@ impl Checker<'_> {
                 None => Some(s.sema.tys.unit),
             };
             if let Some(ty) = ty {
-                s.join_exit(None, ty)?;
+                let innermost = s.frames.last().map_or(0, |f| f.exits.len() - 1);
+                s.join_exit(innermost, b.tail.as_deref(), ty)?;
             }
             Ok(())
         })?;
@@ -636,12 +637,14 @@ impl Checker<'_> {
         }
     }
 
-    /// Adds a value to those of the loop or block at `at`, by default the innermost.
-    fn join_exit(&mut self, at: Option<usize>, ty: Ty) -> Res<()> {
+    /// Adds the value of `e`, or `()`, to those of the loop or block at `at`.
+    fn join_exit(&mut self, at: usize, e: Option<&Expr>, ty: Ty) -> Res<()> {
         let last = self.frames.len() - 1;
-        let at = at.unwrap_or(self.frames[last].exits.len() - 1);
         if let Some(mut join) = self.frames[last].exits[at].join.take() {
-            self.join(&mut join, ty)?;
+            match e {
+                Some(e) => self.join_expr(&mut join, e, ty)?,
+                None => self.join(&mut join, ty)?,
+            }
             self.frames[last].exits[at].join = Some(join);
         }
         Ok(())
@@ -659,7 +662,7 @@ impl Checker<'_> {
             None => self.sema.tys.unit,
         };
         self.frames[last].exits[at].is_used |= !self.diverges;
-        self.join_exit(Some(at), ty)?;
+        self.join_exit(at, value, ty)?;
         Ok(self.sema.tys.never)
     }
 
@@ -693,12 +696,20 @@ impl Checker<'_> {
         while let Some((n, t)) = steps.next(self) {
             let t = self.shallow(t);
             let (is_variadic, found) = match self.function(t) {
-                Some((call, sig)) => (call.is_variadic, Answer::Yes(sig)),
-                None => (false, self.callable(t, None, 0)),
+                Some((call, sig)) => {
+                    let by = CallBy::Trait(Family::Plain);
+                    (call.is_variadic, Answer::Yes((by, sig)))
+                }
+                None => (false, self.called(t)),
             };
             match found {
-                Answer::Yes(c) => {
-                    self.out.calls.insert(expr_key(callee), (n, c.kind));
+                Answer::Yes((by, c)) => {
+                    let call = ValueCall {
+                        derefs: n,
+                        by,
+                        kind: c.kind,
+                    };
+                    self.out.calls.insert(expr_key(callee), call);
                     self.const_args(callee, t, args)?;
                     let values = self.out.values_of(callee, args);
                     if !matches!(self.kind(t), TyKind::FnDef(..)) {
@@ -717,6 +728,52 @@ impl Checker<'_> {
         }
         let ty = self.show(ty);
         self.err(alloc::format!("expected function, found `{ty}`"))
+    }
+
+    /// How `f(..)` calls a value of type `ty`, and the type of the result.
+    fn called(&mut self, ty: Ty) -> Answer<(CallBy, Callable)> {
+        // A reference to an async closure, or a box, is dereferenced.
+        let mut target = ty;
+        loop {
+            target = match self.kind(target) {
+                TyKind::Ref(_, t) => self.shallow(t),
+                TyKind::Adt(AdtId::Generic(g), args) if Some(g) == self.lang.boxed => {
+                    match args[0].ty() {
+                        Some(t) => self.shallow(t),
+                        None => break,
+                    }
+                }
+                _ => break,
+            };
+        }
+        if let TyKind::Closure(id, args) = self.kind(target)
+            && let Some(c) = self.async_closure(id, &args)
+        {
+            if target != ty {
+                return Answer::No;
+            }
+            // The call takes the closure if its context demands no more.
+            let info = self.out.closures.get(&id);
+            let is_once = info.is_some_and(|c| c.demanded == Some(FnKind::FnOnce));
+            let (by, ret) = match is_once {
+                true => (CallBy::Trait(Family::Plain), c.owned),
+                false => (CallBy::Closure, c.lent),
+            };
+            let (kind, params) = (c.kind, c.params);
+            return Answer::Yes((by, Callable { kind, params, ret }));
+        }
+        match self.callable(ty, None, 0) {
+            Answer::No => {}
+            found => return found.map(|c| (CallBy::Trait(Family::Plain), c)),
+        }
+        self.async_callable(ty, None, 0).map(|c| {
+            let ret = match c.kind {
+                FnKind::Fn | FnKind::FnMut => c.lent,
+                FnKind::FnOnce => c.owned,
+            };
+            let (kind, params) = (c.kind, c.params);
+            (CallBy::Trait(Family::Async), Callable { kind, params, ret })
+        })
     }
 
     /// `rustc_legacy_const_generics`: a call can give the const arguments of the function `ty`
@@ -1006,22 +1063,30 @@ impl Checker<'_> {
 
     fn closure(
         &mut self,
-        key: Key,
+        e: &Expr,
         params: &[ClosureParam],
         ret: Option<&TypeExpr>,
         body: &Expr,
         exp: Expect,
     ) -> Res<Ty> {
-        let mut expected = None;
+        let mut demand = None;
         if let Some(t) = exp.any() {
             let t = self.structural(t)?;
-            expected = self.expected_callable(t);
+            demand = self.demanded(t);
         }
-        let expected = expected.filter(|c| c.params.len() == params.len());
-        let id = self.next_local_type();
+        let demand = demand.filter(|(_, c)| c.params.len() == params.len());
+        let future = match &body.kind {
+            ExprKind::Async(a) if a.of == AsyncOf::Closure => Some(&**a),
+            _ => None,
+        };
+        let kind = match future {
+            Some(_) => UnnamedKind::AsyncClosure,
+            None => UnnamedKind::Closure,
+        };
+        let id = self.new_unnamed(kind, e.span);
         let mut types = Vec::with_capacity(params.len());
         for (i, p) in params.iter().enumerate() {
-            let want = expected.as_ref().map(|c| c.params[i]);
+            let want = demand.as_ref().map(|(_, c)| c.params[i]);
             let given = match &p.ty {
                 Some(te) => Some(self.lower_ty(te)?),
                 None => None,
@@ -1034,78 +1099,109 @@ impl Checker<'_> {
                 None => self.fresh(),
             });
         }
-        let ret = match (ret, &expected) {
-            (Some(te), Some(c)) => {
+        // The result, or the output of the future.
+        let declared = future.map_or(ret, |a| a.ret.as_deref());
+        let want = match (&demand, future) {
+            (Some((Family::Plain, c)), None) | (Some((Family::Async, c)), Some(_)) => Some(c.ret),
+            (Some((Family::Plain, c)), Some(_)) => {
+                let t = self.structural(c.ret)?;
+                self.expected_output(t)
+            }
+            _ => None,
+        };
+        let ret = match (declared, want) {
+            (Some(te), want) => {
                 let ret = self.lower_ty(te)?;
-                // If they differ, the bound that has the expected type reports it.
-                self.unify(c.ret, ret);
+                if let Some(w) = want {
+                    // If they differ, the bound that has the expected type reports it.
+                    self.unify(w, ret);
+                }
                 ret
             }
-            (Some(te), None) => self.lower_ty(te)?,
-            (None, Some(c)) => c.ret,
+            (None, Some(w)) => w,
             (None, None) => self.fresh(),
         };
-        let kind = expected.as_ref().map(|c| c.kind);
-        self.out.nested.insert(key, id);
+        let futures = future.map(|_| Futures {
+            lent: self.new_unnamed(UnnamedKind::AsyncBody, body.span),
+            owned: self.new_unnamed(UnnamedKind::AsyncBody, body.span),
+        });
+        self.out.nested.insert(expr_key(e), id);
         let args = self.own_args();
-        let ty = self.sema.tys.mk(TyKind::Closure(id, args));
-        self.cx.closures.insert(
-            id,
-            Callable {
-                kind: FnKind::Fn,
-                params: types.clone(),
-                ret,
-            },
-        );
+        let ty = TyKind::Closure(id, Rc::clone(&args));
+        let ty = self.sema.tys.mk(ty);
+        let sig = ClosureSig {
+            params: types.clone(),
+            ret,
+            futures,
+        };
+        self.cx.closures.insert(id, sig);
         self.out.closures.insert(
             id,
             ClosureInfo {
                 params: types.clone(),
                 ret,
-                kind,
-                captures: false,
+                futures,
+                demanded: demand.map(|(_, c)| c.kind),
+                names: Vec::new(),
                 locals: 0..0,
             },
         );
         let names = self.names.len();
         self.cx.sized.push((ret, body.span));
-        self.nested_body(Some(id), ret, |s| {
+        let given = match futures {
+            Some(f) => {
+                let sig = ClosureSig {
+                    params: Vec::new(),
+                    ret,
+                    futures: None,
+                };
+                self.cx.closures.insert(f.owned, sig);
+                self.sema.tys.mk(TyKind::Coroutine(f.lent, args))
+            }
+            None => ret,
+        };
+        self.nested_body(Some(id), given, |s| {
             for (p, t) in params.iter().zip(types) {
                 s.param(&p.pat, t)?;
             }
-            s.expr(body, Expect::Has(ret))
+            match (future, futures) {
+                (Some(a), Some(f)) => s.future(body, a, f.lent, ret),
+                _ => s.expr(body, Expect::Has(ret)),
+            }
         })?;
         self.names.truncate(names);
         Ok(ty)
     }
 
-    /// The signature that the expected type demands of a closure.
-    fn expected_callable(&mut self, ty: Ty) -> Option<Callable> {
+    /// The signature that the expected type demands of a closure, and the family of the trait.
+    fn demanded(&mut self, ty: Ty) -> Option<(Family, Callable)> {
         let preds: Vec<Pred> = match self.kind(ty) {
             TyKind::Var(_) => self.pending_bounds(ty),
             TyKind::Dyn(_) | TyKind::Opaque(..) => self.bounds_of(ty).to_vec(),
             TyKind::FnPtr(f) => {
-                return Some(Callable {
+                let c = Callable {
                     kind: FnKind::Fn,
                     params: f.params.clone(),
                     ret: f.ret,
-                });
+                };
+                return Some((Family::Plain, c));
             }
             _ => return None,
         };
-        let mut found: Option<Callable> = None;
+        let mut found: Option<(Family, Callable)> = None;
         for p in preds {
             let Pred::Fn(f) = p else {
                 continue;
             };
             match &mut found {
-                Some(c) => c.kind = c.kind.min(f.kind),
+                Some((_, c)) => c.kind = c.kind.min(f.kind),
                 None => {
-                    found = Some(Callable {
+                    let c = Callable {
                         kind: f.kind,
                         params: f.params,
                         ret: f.ret,
-                    });
+                    };
+                    found = Some((f.family, c));
                 }
             }
         }
@@ -1143,11 +1239,21 @@ impl Checker<'_> {
             }
             (None, None) => self.fresh(),
         };
-        let id = self.next_local_type();
-        let sig = Callable {
-            kind: FnKind::FnOnce,
+        let kind = match a.of {
+            AsyncOf::Block { .. } => UnnamedKind::AsyncBlock,
+            AsyncOf::Fn => UnnamedKind::AsyncFn(self.def),
+            AsyncOf::Closure => UnnamedKind::AsyncBody,
+        };
+        let id = self.new_unnamed(kind, e.span);
+        self.future(e, a, id, output)
+    }
+
+    /// Checks the body of the future `e`, whose type is the coroutine `id`.
+    fn future(&mut self, e: &Expr, a: &AsyncExpr, id: u32, output: Ty) -> Res<Ty> {
+        let sig = ClosureSig {
             params: Vec::new(),
             ret: output,
+            futures: None,
         };
         self.cx.closures.insert(id, sig);
         self.out.nested.insert(expr_key(e), id);
@@ -1156,14 +1262,17 @@ impl Checker<'_> {
             ClosureInfo {
                 params: Vec::new(),
                 ret: output,
-                kind: Some(FnKind::FnOnce),
-                captures: false,
+                futures: None,
+                demanded: None,
+                names: Vec::new(),
                 locals: 0..0,
             },
         );
         self.nested_body(Some(id), output, |s| s.block(&a.body, Expect::Has(output)))?;
         let args = self.own_args();
-        Ok(self.sema.tys.mk(TyKind::Coroutine(id, args)))
+        let ty = self.sema.tys.mk(TyKind::Coroutine(id, args));
+        self.out.exprs.insert(expr_key(e), ty);
+        Ok(ty)
     }
 
     /// The output that the expected type demands of an `async` block.

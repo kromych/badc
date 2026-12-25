@@ -483,12 +483,41 @@ impl FnKind {
     }
 }
 
+/// The two families of traits by which values are called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Family {
+    /// `Fn`, `FnMut`, and `FnOnce`.
+    Plain,
+    /// `AsyncFn`, `AsyncFnMut`, and `AsyncFnOnce`. The calls give futures.
+    Async,
+}
+
+impl Family {
+    pub fn trait_name(self, kind: FnKind) -> &'static str {
+        match (self, kind) {
+            (Family::Plain, _) => kind.trait_name(),
+            (Family::Async, FnKind::Fn) => "AsyncFn",
+            (Family::Async, FnKind::FnMut) => "AsyncFnMut",
+            (Family::Async, FnKind::FnOnce) => "AsyncFnOnce",
+        }
+    }
+
+    /// The trait with this name.
+    pub fn named(name: &str) -> Option<(Self, FnKind)> {
+        let mut all = [Family::Plain, Family::Async]
+            .into_iter()
+            .flat_map(|f| FnKind::ALL.map(|k| (f, k)));
+        all.find(|(f, k)| f.trait_name(*k) == name)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FnBound {
+    pub family: Family,
     pub kind: FnKind,
     pub params: Vec<TypeExpr>,
+    /// The result, or the output of the future that a call gives.
     pub ret: Option<Box<TypeExpr>>,
-    pub is_async: bool,
     pub span: Span,
 }
 
@@ -1322,13 +1351,24 @@ pub struct StructLitExpr {
     pub has_rest: bool,
 }
 
+/// What an `async` body belongs to. That decides what its future captures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsyncOf {
+    Block {
+        is_move: bool,
+    },
+    /// The future owns the parameters.
+    Fn,
+    /// The future owns the parameters. From the closure it captures what the body uses, or all
+    /// that the closure has captured if the call consumes the closure.
+    Closure,
+}
+
 #[derive(Debug, Clone)]
 pub struct AsyncExpr {
-    pub is_move: bool,
+    pub of: AsyncOf,
     pub ret: Option<Box<TypeExpr>>,
     pub body: Block,
-    /// It is the body of an `async` function or closure, whose parameters belong to the future.
-    pub capture_all_locals: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -665,14 +665,8 @@ impl<'a> Parser<'a> {
         path: &[String],
         span: Span,
     ) -> Result<Option<FnBound>, RustError> {
-        let (kind, is_async) = match path.last().map_or("", String::as_str) {
-            "Fn" => (FnKind::Fn, false),
-            "FnMut" => (FnKind::FnMut, false),
-            "FnOnce" => (FnKind::FnOnce, false),
-            "AsyncFn" => (FnKind::Fn, true),
-            "AsyncFnMut" => (FnKind::FnMut, true),
-            "AsyncFnOnce" => (FnKind::FnOnce, true),
-            _ => return Ok(None),
+        let Some((family, kind)) = path.last().and_then(|name| Family::named(name)) else {
+            return Ok(None);
         };
         if self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::LParen {
             self.advance();
@@ -694,10 +688,10 @@ impl<'a> Parser<'a> {
             None
         };
         Ok(Some(FnBound {
+            family,
             kind,
             params,
             ret,
-            is_async,
             span,
         }))
     }

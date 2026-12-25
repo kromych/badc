@@ -417,9 +417,11 @@ impl Cx<'_> {
             }
             (TyKind::Closure(id, args), TyKind::FnPtr(f)) => {
                 let is_rust = f.call.abi == Abi::RUST && !f.call.is_variadic;
-                let Some(c) = self.closure_sig(id, &args).filter(|_| is_rust) else {
+                let sig = self.closure_sig(id, &args);
+                let Some(c) = sig.filter(|c| is_rust && c.futures.is_none()) else {
                     return false;
                 };
+                self.pointers.push((id, self.span));
                 let tys = &mut self.sema.tys;
                 self.infer.unify_list(tys, &c.params, &f.params)
                     && self.infer.unify(tys, c.ret, f.ret)
@@ -489,15 +491,16 @@ impl Checker<'_> {
         self.coerce(from, to)
     }
 
-    /// Notes that `e` is reborrowed if it is a `&mut` and the expected type is known to be a
-    /// reference, before anything is inferred from `e`.
+    /// Notes that `e` is reborrowed if it is a reference and the expected type is known to be a
+    /// reference or a raw pointer, before anything is inferred from `e`.
     pub(super) fn reborrow(&mut self, e: &Expr, from: Ty, to: Ty) {
         self.reborrow_at(expr_key(e), from, to);
     }
 
     fn reborrow_at(&mut self, e: Key, from: Ty, to: Ty) {
-        if let (TyKind::Ref(true, _), TyKind::Ref(m, _) | TyKind::Ptr(m, _)) =
+        if let (TyKind::Ref(of, _), TyKind::Ref(m, _) | TyKind::Ptr(m, _)) =
             (self.kind(from), self.kind(to))
+            && of >= m
         {
             self.out.reborrows.insert(e, m);
         }
@@ -537,6 +540,12 @@ impl Checker<'_> {
                 return Ok(());
             }
             self.equate(a, b)?;
+            for ty in [prev, new] {
+                if let TyKind::Closure(id, _) = self.kind(ty) {
+                    let at = self.span;
+                    self.cx.pointers.push((id, at));
+                }
+            }
             join.merged = Some(a);
             return Ok(());
         }
@@ -565,12 +574,15 @@ impl Checker<'_> {
         self.resolve(a) == self.resolve(b)
     }
 
-    /// The pointer type of a function item or of a closure without captures.
+    /// The pointer type of a function item, or of a closure in case it captures nothing.
     fn fn_item_sig(&mut self, ty: Ty) -> Option<Ty> {
         match self.kind(ty) {
             TyKind::FnDef(..) => self.fn_ptr_of(ty),
-            TyKind::Closure(id, _) if !self.out.closures.get(&id)?.captures => {
-                let c = self.closures.get(&id)?.clone();
+            TyKind::Closure(id, args) => {
+                let c = self.closure_sig(id, &args)?;
+                if c.futures.is_some() {
+                    return None;
+                }
                 Some(self.sema.tys.mk(TyKind::FnPtr(Rc::new(FnPtrTy {
                     params: c.params,
                     ret: c.ret,
@@ -664,8 +676,13 @@ impl Checker<'_> {
             (Ptr(..), k) if int_like(&k) => true,
             (Int(_) | Var(_), Ptr(..)) => true,
             (FnDef(..) | FnPtr(_), Int(_) | Ptr(..)) => true,
-            (Closure(id, _), Int(_) | Ptr(..)) => {
-                self.out.closures.get(&id).is_some_and(|c| !c.captures)
+            (Closure(id, args), Int(_) | Ptr(..)) => {
+                let is_plain = self
+                    .closure_sig(id, &args)
+                    .is_some_and(|c| c.futures.is_none());
+                let at = self.span;
+                self.cx.pointers.push((id, at));
+                is_plain
             }
             _ => false,
         }

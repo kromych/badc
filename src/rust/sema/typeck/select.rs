@@ -13,7 +13,7 @@ use super::defs::*;
 use super::infer::{Infer, Snapshot, VarKind, all_parts, is_instance, parts};
 use super::opaque::Defining;
 use super::ty::*;
-use crate::rust::ast::{AdtBody, FnKind, GenericParam};
+use crate::rust::ast::{AdtBody, Family, FnKind, GenericParam};
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
@@ -25,6 +25,15 @@ const MAX_DEPTH: u32 = 48;
 /// Stands for `FnOnce` in the projection `<F as FnOnce<Args>>::Output`, which has only `F` as
 /// its argument: a type has one signature.
 pub(crate) const FN_ONCE: TraitId = TraitId(u32::MAX);
+/// Stand for the traits in `<F as AsyncFnMut<Args>>::CallRefFuture` and
+/// `<F as AsyncFnOnce<Args>>::CallOnceFuture`.
+pub(crate) const ASYNC_FN_MUT: TraitId = TraitId(u32::MAX - 1);
+pub(crate) const ASYNC_FN_ONCE: TraitId = TraitId(u32::MAX - 2);
+
+/// Whether projections of the trait say what a call gives.
+fn is_call(trait_id: TraitId) -> bool {
+    matches!(trait_id, FN_ONCE | ASYNC_FN_MUT | ASYNC_FN_ONCE)
+}
 
 /// The traits with rules of their own.
 #[derive(Clone)]
@@ -82,6 +91,16 @@ pub(crate) enum Answer<T> {
     No,
 }
 
+impl<T> Answer<T> {
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Answer<U> {
+        match self {
+            Answer::Yes(t) => Answer::Yes(f(t)),
+            Answer::Maybe => Answer::Maybe,
+            Answer::No => Answer::No,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Holds {
     No,
@@ -97,11 +116,33 @@ pub(crate) enum Projected {
     No,
 }
 
+/// How a value is called.
 #[derive(Debug, Clone)]
 pub(crate) struct Callable {
     pub kind: FnKind,
     pub params: Vec<Ty>,
     pub ret: Ty,
+}
+
+/// How a value is called by the `AsyncFn` traits.
+#[derive(Debug, Clone)]
+pub(crate) struct AsyncCallable {
+    pub kind: FnKind,
+    pub params: Vec<Ty>,
+    pub output: Ty,
+    /// The future of a call by reference, which can borrow from the callee.
+    pub lent: Ty,
+    /// The future of a call by value.
+    pub owned: Ty,
+}
+
+/// The types of a closure or a coroutine.
+#[derive(Debug, Clone)]
+pub(crate) struct ClosureSig {
+    pub params: Vec<Ty>,
+    /// The result, or the output of the future that is one or that a call gives.
+    pub ret: Ty,
+    pub futures: Option<Futures>,
 }
 
 /// The state to which `Cx::undo` returns.
@@ -110,6 +151,7 @@ pub(super) struct Mark {
     pending: Vec<Obligation>,
     waiting: usize,
     sized: usize,
+    pointers: usize,
 }
 
 /// The inference state of one body.
@@ -124,6 +166,8 @@ pub(crate) struct Cx<'a> {
     /// The types that have to be `Sized`, and the places that demand it. That guides no
     /// inference, so it is checked when the types are known.
     pub sized: Vec<(Ty, Span)>,
+    /// The closures that become function pointers, and where. They must not capture anything.
+    pub pointers: Vec<(u32, Span)>,
     pub lang: Rc<Lang>,
     /// The crate whose code is checked. Only the impls of its dependencies count there; for a
     /// type of an instance, all do.
@@ -131,8 +175,9 @@ pub(crate) struct Cx<'a> {
     /// Whether `impl Trait` types are replaced by what they stand for.
     pub reveals: bool,
     pub defining: Vec<Defining>,
-    /// The signatures of the closures and coroutines of the body, by their ids.
-    pub closures: HashMap<u32, Callable>,
+    /// The signatures of the closures and coroutines of the body, by their ids. Which traits a
+    /// closure implements is not known before the end of the body.
+    pub closures: HashMap<u32, ClosureSig>,
     pub span: Span,
     /// The canonical trait goals whose evaluation has started, outermost first.
     open: Vec<TraitRef>,
@@ -191,6 +236,7 @@ impl<'a> Cx<'a> {
             pending: Vec::new(),
             waiting: Vec::new(),
             sized: Vec::new(),
+            pointers: Vec::new(),
             lang,
             krate: None,
             reveals: false,
@@ -331,7 +377,7 @@ impl<'a> Cx<'a> {
                 let params = self.sema.tys.tuple(f.params.clone());
                 let (of, params) = (self.sema.show_ty(f.callee), self.sema.show_ty(params));
                 let ret = self.sema.show_ty(f.ret);
-                alloc::format!("{of}: {}{params} -> {ret}", f.kind.trait_name())
+                alloc::format!("{of}: {}{params} -> {ret}", f.family.trait_name(f.kind))
             }
         }
     }
@@ -350,6 +396,7 @@ impl<'a> Cx<'a> {
             pending: core::mem::take(&mut self.pending),
             waiting: self.waiting.len(),
             sized: self.sized.len(),
+            pointers: self.pointers.len(),
         }
     }
 
@@ -357,6 +404,7 @@ impl<'a> Cx<'a> {
         self.pending = mark.pending;
         self.waiting.truncate(mark.waiting);
         self.sized.truncate(mark.sized);
+        self.pointers.truncate(mark.pointers);
         self.infer.rollback(mark.infer);
     }
 
@@ -423,16 +471,19 @@ impl<'a> Cx<'a> {
         }
         let mut out = match self.kind(ty) {
             TyKind::Proj(t, n, args) => {
-                let declared = match t {
-                    FN_ONCE => Default::default(),
-                    _ => self.sema.assoc_bounds(t, n).unwrap_or_default(),
+                let declared = match is_call(t) {
+                    true => Default::default(),
+                    false => self.sema.assoc_bounds(t, n).unwrap_or_default(),
                 };
                 let declared = declared.iter();
                 let mut out: Vec<Pred> = declared
                     .map(|p| p.subst(&mut self.sema.tys, &args))
                     .collect();
-                if t == FN_ONCE {
+                if is_call(t) {
                     out.extend(self.sema.sized_bound(ty));
+                }
+                if t != FN_ONCE && is_call(t) {
+                    out.extend(self.future_bounds(ty, &args));
                 }
                 // A bound `Trait<Name: ..>` of the type that has this one.
                 let of = args[0].ty().map(|of| self.bounds_of(of));
@@ -488,6 +539,7 @@ impl<'a> Cx<'a> {
             }
             Principal::Fn(kind, params, ret) => out.push(
                 FnPred {
+                    family: Family::Plain,
                     kind: *kind,
                     callee: ty,
                     params: params.clone(),
@@ -504,6 +556,28 @@ impl<'a> Cx<'a> {
             })
         }));
         out
+    }
+
+    /// What a bound of an `AsyncFn` trait says about the future `ty`, the projection for the
+    /// callee and the arguments `args`.
+    fn future_bounds(&mut self, ty: Ty, args: &[Arg]) -> Vec<Pred> {
+        let (Some(callee), Some(tuple)) = (args[0].ty(), args[1].ty()) else {
+            return Vec::new();
+        };
+        let (Some(trait_id), TyKind::Tuple(params)) = (self.lang.future, self.kind(tuple)) else {
+            return Vec::new();
+        };
+        let Some(c) = self.bound_callable(callee, Family::Async, Some(&params), 0) else {
+            return Vec::new();
+        };
+        let args: Args = Rc::new([Arg::Ty(ty)]);
+        let name = self.sema.tys.symbol("Output");
+        let output = TyKind::Proj(trait_id, name, Rc::clone(&args));
+        let output = self.sema.tys.mk(output);
+        alloc::vec![
+            Pred::Trait(TraitRef { trait_id, args }),
+            Pred::Proj(output, c.ret)
+        ]
     }
 
     /// The bounds in scope and those of `ty` itself.
@@ -702,6 +776,40 @@ impl<'a> Cx<'a> {
         RustError::new(Phase::Sema, self.span, msg)
     }
 
+    /// The error if `p` is a bound at `span` for a closure that only implements a less general
+    /// trait.
+    fn unmet_kind(&mut self, p: &Pred, span: Span) -> Option<RustError> {
+        let Pred::Fn(f) = p else {
+            return None;
+        };
+        let mut callee = self.shallow(f.callee);
+        while let TyKind::Ref(_, t) = self.kind(callee) {
+            callee = self.shallow(t);
+        }
+        let TyKind::Closure(id, _) = self.kind(callee) else {
+            return None;
+        };
+        let c = self.sema.defs.closures.get(&id)?;
+        let wanted = f.family.trait_name(f.kind);
+        let (at, message) = if c.kind > f.kind {
+            let has = f.family.trait_name(c.kind);
+            let message = alloc::format!(
+                "expected a closure that implements the `{wanted}` trait, but this closure only \
+                 implements `{has}`"
+            );
+            (self.sema.defs.unnamed[id as usize].span, message)
+        } else if f.family == Family::Plain && c.is_lending && f.kind < FnKind::FnOnce {
+            let message = alloc::format!(
+                "async closure does not implement `{wanted}` because it captures state from its \
+                 environment"
+            );
+            (span, message)
+        } else {
+            return None;
+        };
+        Some(RustError::new(Phase::Sema, at, message))
+    }
+
     /// The message for a bound that does not hold.
     fn unmet(&mut self, p: &Pred) -> String {
         let p = self.infer.resolve_pred(&mut self.sema.tys, p);
@@ -713,7 +821,7 @@ impl<'a> Cx<'a> {
             Pred::Fn(f) => {
                 let params: Vec<String> = f.params.iter().map(|&p| self.sema.show_ty(p)).collect();
                 let (params, of) = (params.join(", "), self.sema.show_ty(f.callee));
-                let kind = f.kind.trait_name();
+                let kind = f.family.trait_name(f.kind);
                 return alloc::format!("expected an `{kind}({params})` closure, found `{of}`");
             }
         };
@@ -1022,20 +1130,33 @@ impl<'a> Cx<'a> {
                 Projected::Maybe => Answer::Maybe,
                 Projected::No => Answer::No,
             },
-            Pred::Fn(f) => match self.callable(f.callee, Some(&f.params), depth) {
-                Answer::Yes(c) => {
-                    let tys = &mut self.sema.tys;
-                    let ok = c.kind <= f.kind
-                        && self.infer.unify_list(tys, &c.params, &f.params)
-                        && self.infer.unify(tys, c.ret, f.ret);
-                    match ok {
-                        true => Answer::Yes(Vec::new()),
-                        false => Answer::No,
+            Pred::Fn(f) => {
+                let found = match f.family {
+                    Family::Plain => self.callable(f.callee, Some(&f.params), depth),
+                    Family::Async => {
+                        let found = self.async_callable(f.callee, Some(&f.params), depth);
+                        found.map(|c| Callable {
+                            kind: c.kind,
+                            params: c.params,
+                            ret: c.output,
+                        })
                     }
+                };
+                match found {
+                    Answer::Yes(c) => {
+                        let tys = &mut self.sema.tys;
+                        let ok = c.kind <= f.kind
+                            && self.infer.unify_list(tys, &c.params, &f.params)
+                            && self.infer.unify(tys, c.ret, f.ret);
+                        match ok {
+                            true => Answer::Yes(Vec::new()),
+                            false => Answer::No,
+                        }
+                    }
+                    Answer::Maybe => Answer::Maybe,
+                    Answer::No => Answer::No,
                 }
-                Answer::Maybe => Answer::Maybe,
-                Answer::No => Answer::No,
-            },
+            }
         }
     }
 
@@ -1061,7 +1182,7 @@ impl<'a> Cx<'a> {
         let ty = self.shallow(ty);
         match self.kind(ty) {
             TyKind::Var(_) => Answer::Maybe,
-            TyKind::Closure(id, args) => match self.closure_sig(id, &args) {
+            TyKind::Closure(id, args) => match self.closure_callable(id, &args) {
                 Some(c) => Answer::Yes(c),
                 None => Answer::Maybe,
             },
@@ -1082,34 +1203,8 @@ impl<'a> Cx<'a> {
                 }
             }
             kind => {
-                for p in self.bounds_for(ty) {
-                    let Pred::Fn(f) = p else {
-                        continue;
-                    };
-                    if f.callee != ty && !self.probe(|s| s.unify(f.callee, ty)) {
-                        continue;
-                    }
-                    let normal = |&p| self.normalize_at(p, depth + 1);
-                    let own: Vec<Ty> = f.params.iter().map(normal).collect();
-                    let fits = params.is_none_or(|ps| {
-                        self.probe(|s| s.infer.unify_list(&mut s.sema.tys, &own, ps))
-                    });
-                    if fits {
-                        // The bound of an async function type only says what the output does.
-                        let is_own = matches!(
-                            self.sema.tys.kind(f.ret),
-                            TyKind::Proj(FN_ONCE, _, args) if args[0] == Arg::Ty(f.callee)
-                        );
-                        let ret = match is_own {
-                            true => f.ret,
-                            false => self.normalize_at(f.ret, depth + 1),
-                        };
-                        return Answer::Yes(Callable {
-                            kind: f.kind,
-                            params: own,
-                            ret,
-                        });
-                    }
+                if let Some(c) = self.bound_callable(ty, Family::Plain, params, depth) {
+                    return Answer::Yes(c);
                 }
                 match kind {
                     TyKind::Adt(..) => self.callable_impl(ty, depth),
@@ -1117,6 +1212,122 @@ impl<'a> Cx<'a> {
                 }
             }
         }
+    }
+
+    /// The signature that a bound of `ty` gives for the traits of `family`.
+    fn bound_callable(
+        &mut self,
+        ty: Ty,
+        family: Family,
+        params: Option<&[Ty]>,
+        depth: u32,
+    ) -> Option<Callable> {
+        for p in self.bounds_for(ty) {
+            let Pred::Fn(f) = p else {
+                continue;
+            };
+            if f.family != family || f.callee != ty && !self.probe(|s| s.unify(f.callee, ty)) {
+                continue;
+            }
+            let normal = |&p| self.normalize_at(p, depth + 1);
+            let own: Vec<Ty> = f.params.iter().map(normal).collect();
+            let fits = |ps: &[Ty]| self.probe(|s| s.infer.unify_list(&mut s.sema.tys, &own, ps));
+            if params.is_none_or(fits) {
+                return Some(Callable {
+                    kind: f.kind,
+                    ret: self.normalize_at(f.ret, depth + 1),
+                    params: own,
+                });
+            }
+        }
+        None
+    }
+
+    /// The signature that the `AsyncFn` traits give `ty`. They hold for async closures, and for
+    /// functions and other closures whose result is a future.
+    pub fn async_callable(
+        &mut self,
+        ty: Ty,
+        params: Option<&[Ty]>,
+        depth: u32,
+    ) -> Answer<AsyncCallable> {
+        if depth > MAX_DEPTH {
+            return Answer::Maybe;
+        }
+        let ty = self.shallow(ty);
+        match self.kind(ty) {
+            TyKind::Var(_) => return Answer::Maybe,
+            TyKind::Closure(id, args) => {
+                if let Some(c) = self.async_closure(id, &args) {
+                    return Answer::Yes(c);
+                }
+            }
+            TyKind::Ref(mutable, inner) => {
+                return match self.async_callable(inner, params, depth + 1) {
+                    Answer::Yes(c)
+                        if c.kind == FnKind::Fn || mutable && c.kind == FnKind::FnMut =>
+                    {
+                        Answer::Yes(AsyncCallable { owned: c.lent, ..c })
+                    }
+                    Answer::Maybe => Answer::Maybe,
+                    _ => Answer::No,
+                };
+            }
+            TyKind::Adt(AdtId::Generic(g), args) if Some(g) == self.lang.boxed => {
+                return match args[0].ty() {
+                    Some(inner) => self.async_callable(inner, params, depth + 1),
+                    None => Answer::No,
+                };
+            }
+            _ => {}
+        }
+        if let Some(c) = self.bound_callable(ty, Family::Async, params, depth) {
+            let tuple = self.sema.tys.tuple(c.params.clone());
+            let args: Args = Rc::new([Arg::Ty(ty), Arg::Ty(tuple)]);
+            let mut future = |trait_id, name: &str| {
+                let name = self.sema.tys.symbol(name);
+                let proj = TyKind::Proj(trait_id, name, Rc::clone(&args));
+                self.sema.tys.mk(proj)
+            };
+            return Answer::Yes(AsyncCallable {
+                lent: future(ASYNC_FN_MUT, "CallRefFuture"),
+                owned: future(ASYNC_FN_ONCE, "CallOnceFuture"),
+                kind: c.kind,
+                params: c.params,
+                output: c.ret,
+            });
+        }
+        if !matches!(
+            self.kind(ty),
+            TyKind::FnDef(..) | TyKind::FnPtr(_) | TyKind::Closure(..)
+        ) {
+            return Answer::No;
+        }
+        let c = match self.callable(ty, params, depth) {
+            Answer::Yes(c) => c,
+            Answer::Maybe => return Answer::Maybe,
+            Answer::No => return Answer::No,
+        };
+        let Some(trait_id) = self.lang.future else {
+            return Answer::No;
+        };
+        let args: Args = Rc::new([Arg::Ty(c.ret)]);
+        let goal = TraitRef {
+            trait_id,
+            args: Rc::clone(&args),
+        };
+        if self.holds(&Pred::Trait(goal), depth + 1) == Holds::No {
+            return Answer::No;
+        }
+        let name = self.sema.tys.symbol("Output");
+        let output = self.sema.tys.mk(TyKind::Proj(trait_id, name, args));
+        Answer::Yes(AsyncCallable {
+            kind: c.kind,
+            params: c.params,
+            output: self.normalize_at(output, depth + 1),
+            lent: c.ret,
+            owned: c.ret,
+        })
     }
 
     /// The signature of a type with an impl of a function trait.
@@ -1156,8 +1367,59 @@ impl<'a> Cx<'a> {
         Answer::No
     }
 
+    /// The most general trait of `family` that the closure implements. Before the end of the
+    /// body that makes the closure, it can be each of them.
+    fn closure_kind(&self, id: u32, family: Family) -> FnKind {
+        match self.sema.defs.closures.get(&id) {
+            Some(c) if family == Family::Plain && c.is_lending => FnKind::FnOnce,
+            Some(c) => c.kind,
+            None => FnKind::Fn,
+        }
+    }
+
+    fn closure_callable(&mut self, id: u32, args: &Args) -> Option<Callable> {
+        let c = self.closure_sig(id, args)?;
+        Some(Callable {
+            kind: self.closure_kind(id, Family::Plain),
+            params: c.params,
+            ret: match c.futures {
+                Some(f) => self
+                    .sema
+                    .tys
+                    .mk(TyKind::Coroutine(f.owned, Rc::clone(args))),
+                None => c.ret,
+            },
+        })
+    }
+
+    /// How the closure is called if it is an async one.
+    pub fn async_closure(&mut self, id: u32, args: &Args) -> Option<AsyncCallable> {
+        let c = self.closure_sig(id, args)?;
+        let f = c.futures?;
+        let mut future = |id| self.sema.tys.mk(TyKind::Coroutine(id, Rc::clone(args)));
+        Some(AsyncCallable {
+            lent: future(f.lent),
+            owned: future(f.owned),
+            kind: self.closure_kind(id, Family::Async),
+            params: c.params,
+            output: c.ret,
+        })
+    }
+
+    /// Whether the callee is a closure of this body, or a pointer to one.
+    fn is_open_closure(&self, callee: Ty) -> bool {
+        match self.kind(self.shallow(callee)) {
+            TyKind::Closure(id, _) => self.closures.contains_key(&id),
+            TyKind::Ref(_, t) => self.is_open_closure(t),
+            TyKind::Adt(AdtId::Generic(g), args) if Some(g) == self.lang.boxed => {
+                args[0].ty().is_some_and(|t| self.is_open_closure(t))
+            }
+            _ => false,
+        }
+    }
+
     /// The signature of a closure of this body, or of one that is checked already.
-    pub fn closure_sig(&mut self, id: u32, args: &[Arg]) -> Option<Callable> {
+    pub fn closure_sig(&mut self, id: u32, args: &[Arg]) -> Option<ClosureSig> {
         if let Some(c) = self.closures.get(&id) {
             return Some(c.clone());
         }
@@ -1166,10 +1428,10 @@ impl<'a> Cx<'a> {
             let t = self.sema.tys.subst(t, args);
             self.normalize(t)
         };
-        Some(Callable {
-            kind: c.kind,
+        Some(ClosureSig {
             params: c.params.iter().map(|&p| subst(p)).collect(),
             ret: subst(c.ret),
+            futures: c.futures,
         })
     }
 
@@ -1368,10 +1630,25 @@ impl<'a> Cx<'a> {
         if self.is_var(self_ty) || depth > MAX_DEPTH {
             return Projected::Maybe;
         }
-        if trait_id == FN_ONCE {
-            return match self.callable(self_ty, None, depth + 1) {
-                Answer::Yes(c) if self.shallow(c.ret) == self.shallow(proj) => Projected::Rigid,
-                Answer::Yes(c) => Projected::Ty(c.ret),
+        if is_call(trait_id) {
+            let result = match trait_id {
+                FN_ONCE => self.callable(self_ty, None, depth + 1).map(|c| c.ret),
+                _ => {
+                    let params = args.get(1).and_then(Arg::ty).map(|t| self.kind(t));
+                    let params = match &params {
+                        Some(TyKind::Tuple(ts)) => Some(&ts[..]),
+                        _ => None,
+                    };
+                    let found = self.async_callable(self_ty, params, depth + 1);
+                    found.map(|c| match trait_id {
+                        ASYNC_FN_MUT => c.lent,
+                        _ => c.owned,
+                    })
+                }
+            };
+            return match result {
+                Answer::Yes(t) if self.shallow(t) == self.shallow(proj) => Projected::Rigid,
+                Answer::Yes(t) => Projected::Ty(t),
                 Answer::Maybe => Projected::Maybe,
                 Answer::No => Projected::No,
             };
@@ -1580,6 +1857,7 @@ impl<'a> Cx<'a> {
             }),
             Pred::Proj(p, t) => Pred::Proj(self.normalize(*p), self.normalize(*t)),
             Pred::Fn(f) => FnPred {
+                family: f.family,
                 kind: f.kind,
                 callee: self.normalize(f.callee),
                 params: f.params.iter().map(|&p| self.normalize(p)).collect(),
@@ -1612,7 +1890,7 @@ impl<'a> Cx<'a> {
                 self.require_all(&preds, args);
             }
             TyKind::Array(t, _) | TyKind::Slice(t) => self.require_sized(*t),
-            TyKind::Proj(trait_id, _, args) if *trait_id != FN_ONCE => {
+            TyKind::Proj(trait_id, _, args) if !is_call(*trait_id) => {
                 let count = self.sema.trait_info(*trait_id)?.generics.params.len();
                 let tr = TraitRef {
                     trait_id: *trait_id,
@@ -1655,6 +1933,12 @@ impl<'a> Cx<'a> {
                 match answer {
                     Answer::Yes(nested) => {
                         progress = true;
+                        if let Pred::Fn(f) = &o.pred
+                            && self.is_open_closure(f.callee)
+                        {
+                            // What the closure does with its captures decides.
+                            self.waiting.push(o.clone());
+                        }
                         for n in &mut self.pending[before..] {
                             n.depth = n.depth.max(o.depth + 1);
                             n.span = o.span;
@@ -1673,6 +1957,9 @@ impl<'a> Cx<'a> {
                         }
                     }
                     Answer::No => {
+                        if let Some(e) = self.unmet_kind(&o.pred, o.span) {
+                            return Err(e);
+                        }
                         let msg = self.unmet(&o.pred);
                         return Err(RustError::new(Phase::Sema, o.span, msg));
                     }

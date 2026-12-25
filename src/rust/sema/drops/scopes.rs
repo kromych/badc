@@ -1050,7 +1050,7 @@ impl Drops<'_> {
         match &mut e.kind {
             HirExprKind::Local(_) | HirExprKind::Global(_) => Ok(()),
             HirExprKind::Field { base, field_idx } => {
-                let step = Step::Field(*field_idx);
+                let step = Step::field(&self.sema.types, base.ty, *field_idx);
                 self.root(base, use_.within(step), out)
             }
             HirExprKind::UnionField { base, .. } => self.root(base, use_.of_part(), out),

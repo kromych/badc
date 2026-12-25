@@ -177,14 +177,13 @@ impl Sema {
 
     /// Declares a type that differs from all others.
     fn declare_nominal(&mut self, decl: Rc<GenericTypeTemplate>, attrs: Vec<Attr>, vis: Vis) {
-        let (id, target) = if decl.generics.is_empty() {
+        let id = if decl.generics.is_empty() {
             let ty = self.types.declare(decl.named_type(decl.name.clone()));
             self.plain_types.insert(ty, Rc::clone(&decl));
-            (AdtId::Plain(ty), Some(ty))
+            AdtId::Plain(ty)
         } else {
             self.generic_types.push(Rc::clone(&decl));
-            let id = GenericTypeId(self.generic_types.len() as u32 - 1);
-            (AdtId::Generic(id), None)
+            AdtId::Generic(GenericTypeId(self.generic_types.len() as u32 - 1))
         };
         if let AdtId::Generic(id) = id
             && has_attr(&attrs, "badc_allocator_parameter")
@@ -195,7 +194,7 @@ impl Sema {
             self.non_exhaustive.insert(id);
         }
         self.declare_adt_name(decl.mod_id, &decl.name, id, vis);
-        self.queue_derives(decl, attrs, target);
+        self.queue_derives(decl, attrs);
     }
 
     /// The declaration of the type `ty`, if it is a struct, union, or enum of the source.

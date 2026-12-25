@@ -17,14 +17,12 @@ use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
 use crate::rust::span::Span;
-use crate::rust::types::TypeId;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingDerive {
     pub mod_id: usize,
     pub attrs: Vec<Attr>,
     pub decl: Rc<GenericTypeTemplate>,
-    pub resolved_target: Option<TypeId>,
 }
 
 impl AdtBody {
@@ -1064,21 +1062,14 @@ fn signature(name: &str) -> (Vec<FnParam>, Option<TypeExpr>) {
 }
 
 impl Sema {
-    /// Records the traits to derive for the type of the declaration `decl`, which is `target`
-    /// unless it has generics.
-    pub(super) fn queue_derives(
-        &mut self,
-        decl: Rc<GenericTypeTemplate>,
-        attrs: Vec<Attr>,
-        target: Option<TypeId>,
-    ) {
+    /// Records the traits to derive for the type of the declaration `decl`.
+    pub(super) fn queue_derives(&mut self, decl: Rc<GenericTypeTemplate>, attrs: Vec<Attr>) {
         let mut traits = DERIVABLE.iter();
         if traits.any(|(_, name, _)| has_derive(&attrs, name)) {
             self.pending_derives.push(PendingDerive {
                 mod_id: decl.mod_id,
                 attrs,
                 decl,
-                resolved_target: target,
             });
         }
     }
@@ -1205,7 +1196,6 @@ impl Sema {
         self.trait_impls.push(TraitImplTemplate {
             mod_id: pd.mod_id,
             trait_id: Some(trait_id),
-            resolved_target: pd.resolved_target,
             block: alloc::rc::Rc::new(ImplBlock {
                 is_negative: false,
                 is_default: false,

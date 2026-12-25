@@ -1,6 +1,7 @@
 //! Trait objects: the order of the functions in their vtables, and the vtables.
 
 use super::super::generics::MonoArg;
+use super::super::typeck::body::CallBy;
 use super::super::typeck::defs::Def;
 use super::super::typeck::ty::{Arg, DynTy, Pred, Principal, TraitRef, TyKind};
 use super::*;
@@ -128,7 +129,7 @@ impl Sema {
         let id = self.shim("call_object", types, ret, |l, mut values| {
             let args = values.split_off(1);
             let callee = l.hir_step(values.remove(0), Step::Deref)?;
-            l.call_value(callee, kind, args, ret)
+            l.call_value(callee, (CallBy::Trait(Family::Plain), kind), args, ret)
         })?;
         let slots = &mut self.defs.instances.call_slots;
         slots.insert((ty, consumes), id);

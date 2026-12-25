@@ -10,7 +10,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::rust::ast::*;
-use crate::rust::hir::*;
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
@@ -37,7 +36,6 @@ pub(crate) struct TraitTemplate {
 pub(crate) struct TraitImplTemplate {
     pub mod_id: usize,
     pub trait_id: Option<TraitId>,
-    pub resolved_target: Option<TypeId>,
     pub block: Rc<ImplBlock>,
 }
 
@@ -92,12 +90,6 @@ pub(crate) struct GenericFnTemplate {
 pub(crate) struct GenericImplTemplate {
     pub mod_id: usize,
     pub block: Rc<ImplBlock>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ClosureInfo {
-    pub call_fn: FnId,
-    pub plain_fn: Option<FnId>,
 }
 
 pub(super) const MAX_MONO_INSTANCES: usize = 4_194_304;

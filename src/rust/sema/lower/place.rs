@@ -89,6 +89,10 @@ impl Sema {
                 Ok(field(base, index, f.ty))
             }
             TypeKind::Tuple(t) if index < t.elems.len() => Ok(field(base, index, t.elems[index])),
+            TypeKind::Enum(e) if e.variants.len() == 1 && index < e.variants[0].fields.len() => {
+                let f = &e.variants[0].fields[index];
+                Ok(field(base, index, f.ty))
+            }
             TypeKind::Union(u) if index < u.fields.len() => {
                 let kind = HirExprKind::UnionField {
                     base: Box::new(base),

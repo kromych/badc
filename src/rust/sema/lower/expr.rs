@@ -200,7 +200,7 @@ impl Lowerer<'_> {
                 body,
                 ..
             } => return self.closure(e, attrs, params, body, ty),
-            ExprKind::Async(a) => return self.coroutine(e, a, ty),
+            ExprKind::Async(a) => return self.coroutine(e, a),
             ExprKind::Range { start, end, .. } => {
                 let tys = self.field_tys(ty, 0);
                 let mut fields = Vec::new();
@@ -624,9 +624,11 @@ impl Lowerer<'_> {
 
     fn compound_assign(&mut self, e: &Expr, op: BinOpKind, lhs: &Expr, rhs: &Expr) -> Res<HirExpr> {
         let tys = self.operator_types(e)?;
+        // Builtin operators evaluate the right side first, the methods of traits the left one.
+        let is_builtin = self.types.are_primitive(&self.sema.tys, [lhs, rhs]);
         let lhs = self.hir_place(lhs, true)?;
         let rhs = self.expr_to(rhs, tys[1])?;
-        if tys.iter().all(|&t| self.is_scalar(t)) {
+        if is_builtin {
             let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
             let kind = HirExprKind::CompoundAssign { op, lhs, rhs };
             return Ok(hir(kind, TY_UNIT, e.span));

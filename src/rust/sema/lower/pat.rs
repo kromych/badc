@@ -231,7 +231,8 @@ impl Lowerer<'_> {
         }
         let types = Rc::clone(&self.types);
         let fields: Vec<(usize, &Pat)> = match &p.kind {
-            PatKind::Wildcard => Vec::new(),
+            // A closure captures an array or a slice as a whole.
+            PatKind::Wildcard | PatKind::Slice(_) => Vec::new(),
             PatKind::Or(alts) => {
                 let mut rows = Vec::new();
                 for p in alts {

@@ -804,10 +804,9 @@ impl<'a> Parser<'a> {
                 let bsp = blk.span;
                 let async_expr = Expr {
                     kind: ExprKind::Async(Box::new(AsyncExpr {
-                        is_move: true,
+                        of: AsyncOf::Fn,
                         ret: None,
                         body: async_body(moved, blk),
-                        capture_all_locals: true,
                     })),
                     span: start.merge(bsp),
                 };

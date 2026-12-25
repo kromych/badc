@@ -172,8 +172,9 @@ impl Check<'_, '_> {
                 let access = taken(self.cx, *access, place.ty());
                 out.push((Cow::Borrowed(place), access));
             }
-            Event::Call(_, place) => {
-                out.push((Cow::Borrowed(place), call_access(self.cx, place.ty())));
+            Event::Call(call) => {
+                let access = call_access(self.cx, self.out, call);
+                out.push((Cow::Borrowed(&call.place), access));
             }
             Event::Capture(id) => {
                 for c in captures_of(self.cx, *id).iter() {
@@ -182,7 +183,7 @@ impl Check<'_, '_> {
                         Mode::Mut => Access::BorrowMut,
                         Mode::Value => taken(self.cx, Access::Take, c.place.ty()),
                     };
-                    out.push((Cow::Owned(c.place.used()), access));
+                    out.push((Cow::Owned(c.place.used(self.cx)), access));
                 }
             }
             Event::None | Event::Declare(_) => {}
@@ -265,10 +266,7 @@ impl Check<'_, '_> {
     /// The state before each point that control reaches.
     fn states(&self, uses: &Uses<'_>) -> Vec<Option<State>> {
         let count = self.flow.nodes.len();
-        let mut next: Vec<Vec<u32>> = alloc::vec![Vec::new(); count];
-        for (from, to) in &self.flow.edges {
-            next[from.0 as usize].push(to.0);
-        }
+        let next = self.flow.next();
         let mut states: Vec<Option<State>> = alloc::vec![None; count];
         let empty = Bits::new(self.paths.len());
         let mut set = empty.clone();
@@ -347,7 +345,8 @@ impl Check<'_, '_> {
 
     fn check(&mut self, place: &Place, access: Access, at: u32, state: &State) {
         let span = self.flow.nodes[at as usize].span;
-        // What an inner closure does is checked in its body.
+        // What an inner closure does is checked in its body, except for what that means for the
+        // closures around it.
         let is_capture = matches!(self.flow.nodes[at as usize].event, Event::Capture(_));
         match access {
             Access::Init => {}
@@ -364,10 +363,12 @@ impl Check<'_, '_> {
                     return;
                 }
                 match access {
-                    Access::BorrowMut if !is_capture => {
-                        self.check_mutable(place, false, span, at);
+                    Access::BorrowMut if is_capture => {
+                        self.check_captured_mut(place, false, span, at);
                     }
-                    Access::Move if !is_capture => self.check_move(place, span, at),
+                    Access::BorrowMut => self.check_mutable(place, false, span, at),
+                    Access::Move if is_capture => self.check_captured_move(place, span, at),
+                    Access::Move => self.check_move(place, span, at),
                     _ => {}
                 }
             }
@@ -489,12 +490,25 @@ impl Check<'_, '_> {
         region.is_none_or(|r| self.out.closures[&r].locals.contains(&id.0))
     }
 
+    /// Checks that the closure around the point `at` can change `place` if it captures it.
+    fn check_captured_mut(&mut self, place: &Place, is_write: bool, span: Span, at: u32) {
+        let Root::Local(id) = place.root else {
+            return;
+        };
+        if self.owner_of(id, at) || self.demanded_at(at) != Some(FnKind::Fn) {
+            return;
+        }
+        let name = self.describe(place).unwrap_or_default();
+        let why = match place.steps.is_empty() {
+            false => ", as `Fn` closures cannot mutate their captured variables",
+            true => ", as it is a captured variable in a `Fn` closure",
+        };
+        self.error(span, cannot_change(&format!("`{name}`"), why, is_write));
+    }
+
     /// Checks that `place` can be written, or borrowed mutably.
     fn check_mutable(&mut self, place: &Place, is_write: bool, span: Span, at: u32) {
-        let action = |what: &str, why: &str| match is_write {
-            true => format!("cannot assign to {what}{why}"),
-            false => format!("cannot borrow {what} as mutable{why}"),
-        };
+        let action = |what: &str, why: &str| cannot_change(what, why, is_write);
         let name = self.describe(place);
         for i in (0..place.steps.len()).rev() {
             if place.steps[i].0 != Step::Deref {
@@ -542,13 +556,7 @@ impl Check<'_, '_> {
                     };
                     return self.error(span, action(&format!("`{name}`"), &why));
                 }
-                if !self.owner_of(id, at) && self.kind_at(at) == Some(FnKind::Fn) {
-                    let why = match is_part {
-                        true => ", as `Fn` closures cannot mutate their captured variables",
-                        false => ", as it is a captured variable in a `Fn` closure",
-                    };
-                    self.error(span, action(&format!("`{name}`"), why));
-                }
+                self.check_captured_mut(place, is_write, span, at);
             }
             Root::Static(id) if !self.cx.sema.globals[id.0 as usize].is_mut => {
                 let message = match is_part {
@@ -567,8 +575,23 @@ impl Check<'_, '_> {
     }
 
     /// The function trait that the context demands of the closure around the point `at`.
-    fn kind_at(&self, at: u32) -> Option<FnKind> {
-        self.out.closures.get(&self.region(at)?)?.kind
+    fn demanded_at(&self, at: u32) -> Option<FnKind> {
+        self.out.closures.get(&self.region(at)?)?.demanded
+    }
+
+    /// Checks that the closure around the point `at` can give away `place` if it captures it.
+    fn check_captured_move(&mut self, place: &Place, span: Span, at: u32) {
+        let Root::Local(id) = place.root else {
+            return;
+        };
+        if !self.owner_of(id, at)
+            && let Some(kind @ (FnKind::Fn | FnKind::FnMut)) = self.demanded_at(at)
+        {
+            let (name, kind) = (self.describe(place).unwrap_or_default(), kind.trait_name());
+            let message =
+                format!("cannot move out of `{name}`, a captured variable in an `{kind}` closure");
+            self.error(span, message);
+        }
     }
 
     /// Checks that the body owns the value in `place`, which moves.
@@ -604,17 +627,7 @@ impl Check<'_, '_> {
                 let of = of.unwrap_or_default();
                 self.error(span, format!("cannot move out of static item `{of}`"));
             }
-            Root::Local(id) if !self.owner_of(id, at) => {
-                if let Some(kind @ (FnKind::Fn | FnKind::FnMut)) = self.kind_at(at) {
-                    let (name, kind) =
-                        (self.describe(place).unwrap_or_default(), kind.trait_name());
-                    let message = format!(
-                        "cannot move out of `{name}`, a captured variable in an `{kind}` closure"
-                    );
-                    self.error(span, message);
-                }
-            }
-            _ => {}
+            _ => self.check_captured_move(place, span, at),
         }
     }
 
@@ -737,5 +750,12 @@ impl Check<'_, '_> {
             return self.cx.sema.tys.name(f.name).into();
         }
         format!("{n}")
+    }
+}
+
+fn cannot_change(what: &str, why: &str, is_write: bool) -> String {
+    match is_write {
+        true => format!("cannot assign to {what}{why}"),
+        false => format!("cannot borrow {what} as mutable{why}"),
     }
 }

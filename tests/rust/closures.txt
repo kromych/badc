@@ -1,0 +1,832 @@
+== a closure that passes a reference on can outlive the variable with it
+struct App {
+    on: Vec<bool>,
+}
+
+struct Handle(usize);
+
+impl Handle {
+    fn read<'a>(&self, app: &'a App) -> &'a bool {
+        &app.on[self.0]
+    }
+}
+
+struct Store {
+    all: Vec<Handle>,
+}
+
+impl Store {
+    fn visible<'a>(&'a self, app: &'a App) -> impl DoubleEndedIterator<Item = &'a Handle> + 'a {
+        self.all.iter().filter(|h| *h.read(app))
+    }
+}
+
+struct Holder<'a> {
+    app: &'a App,
+}
+
+type Get<'a> = Box<dyn Fn() -> usize + 'a>;
+
+fn count(app: &App) -> usize {
+    app.on.len()
+}
+
+fn address(app: *const App) -> bool {
+    app.is_null()
+}
+
+/// The coercion sites: each closure captures `*app`, not the parameter.
+fn closures<'a>(app: &'a App, pair: &'a (App, u8), other: &'a App) -> Vec<Get<'a>> {
+    let one = std::hint::black_box(1);
+    vec![
+        Box::new(|| count(app)),
+        Box::new(|| count(&pair.0)),
+        Box::new(|| app.on.len()),
+        Box::new(|| {
+            let typed: &App = app;
+            typed.on.len()
+        }),
+        Box::new(|| Holder { app }.app.on.len()),
+        Box::new(|| {
+            let some: Option<&App> = Some(app);
+            some.map_or(0, count)
+        }),
+        Box::new(|| {
+            let list: [&App; 2] = [app, other];
+            list[0].on.len() + list[1].on.len()
+        }),
+        Box::new(|| {
+            let (a, b): (&App, u8) = (app, 1);
+            a.on.len() + b as usize
+        }),
+        Box::new(move || count(if one == 1 { app } else { other })),
+        Box::new(|| {
+            count(match app.on[0] {
+                true => app,
+                false => other,
+            })
+        }),
+        Box::new(|| {
+            count(loop {
+                break app;
+            })
+        }),
+        Box::new(|| {
+            count('found: {
+                if other.on.is_empty() {
+                    break 'found other;
+                }
+                app
+            })
+        }),
+        Box::new(|| {
+            let mut to: &App = other;
+            if to.on.is_empty() {
+                to = app;
+            }
+            to.on.len()
+        }),
+        Box::new(|| usize::from(address(app)) + usize::from((app as *const App).is_null())),
+        Box::new(|| {
+            let inner = || count(app);
+            inner()
+        }),
+    ]
+}
+
+fn compare<'a>(a: &'a str, b: &'a str) -> impl Fn() -> bool + 'a {
+    move || a < b && b >= a
+}
+
+fn overwrite(n: usize) -> usize {
+    std::hint::black_box([n; 128]).iter().sum()
+}
+
+fn main() {
+    let app = App { on: vec![true, false, true] };
+    let empty = App { on: Vec::new() };
+    let pair = (App { on: vec![true; 7] }, 1);
+    let store = Store { all: vec![Handle(0), Handle(1), Handle(2)] };
+    let visible = store.visible(&app);
+    let all = closures(&app, &pair, &empty);
+    let less = compare("a", "b");
+    println!("{}", overwrite(3));
+    println!("{} {:?} {}", visible.count(), all.iter().map(|f| f()).collect::<Vec<_>>(), less());
+}
+-- prints
+384
+2 [3, 7, 3, 3, 3, 3, 3, 4, 3, 3, 3, 0, 3, 0, 3] true
+== what closures capture, and how
+use std::hint::black_box;
+use std::rc::Rc;
+
+/// Prints the number of words of a closure. If all captures are shared references or copies,
+/// the closure is `Copy`.
+macro_rules! captures {
+    ($name:literal, $closure:expr) => {{
+        let closure = $closure;
+        println!("{}: {}", $name, size_of_val(&closure) / size_of::<usize>());
+    }};
+    ($name:literal, Copy, $closure:expr) => {{
+        fn copy<T: Copy>(value: T) -> [T; 2] {
+            [value; 2]
+        }
+        captures!($name, copy($closure)[0])
+    }};
+}
+
+struct S(String);
+struct Int(#[allow(dead_code)] i32);
+struct Point {
+    x: i64,
+    y: i64,
+    z: i64,
+}
+#[repr(packed)]
+struct Packed(i32, i32, i64, i64);
+#[derive(Clone, Copy)]
+union Either {
+    a: (i64, i64, i64),
+    b: bool,
+}
+enum One<T> {
+    V(T, T, T),
+}
+#[non_exhaustive]
+enum Open<T> {
+    V(T),
+}
+fn take<T>(_: T) {}
+
+fn main() {
+    let array = [0usize; 1024];
+    captures!("a copied value", Copy, || {
+        let y = array;
+        y[0]
+    });
+    let mut p = Point { x: 1, y: 2, z: 3 };
+    captures!("two fields", Copy, || p.x + p.y);
+    captures!("a field and the whole", Copy, || {
+        let q = &p;
+        p.x + q.z
+    });
+    captures!("a changed field", || p.y += 1);
+    captures!("moved fields", Copy, move || p.x + p.z);
+
+    let s = String::from("S");
+    let mut u = ((s, String::from("T")), String::from("U"));
+    captures!("the ancestor of a moved field", || {
+        black_box(&u);
+        u.1.truncate(0);
+        take(u.0.0);
+    });
+
+    let int = Int(7);
+    let nested = (&int, 5usize);
+    let by_ref = &nested;
+    captures!("the rightmost shared reference", Copy, || take(&by_ref.0.0));
+    captures!("the reference itself", Copy, move || take(&by_ref.0.0));
+
+    let x = (S(String::new()), S(String::new()));
+    captures!("a wildcard", Copy, || {
+        let _ = x;
+    });
+    captures!("the fields of a pattern", Copy, || {
+        let (a, ..) = &x;
+        a.0.len()
+    });
+    captures!("one moved field", || {
+        let (a, ..) = x;
+        a.0
+    });
+    let one = One::V(1usize, 2, 3);
+    captures!("the only variant", Copy, || {
+        let One::V(..) = one;
+    });
+    captures!("fields of the only variant", Copy, || {
+        let One::V(a, _, c) = one;
+        a + c
+    });
+    let open = Open::V(1u8);
+    captures!("a variant that may get others", Copy, || match open {
+        Open::V(_) => (),
+        #[allow(unreachable_patterns)]
+        _ => (),
+    });
+    let some = (Some(S(String::new())), S(String::new()));
+    captures!("a discriminant", Copy, || match some {
+        (None, _) => (),
+        _ => (),
+    });
+    let byte = 0u8;
+    captures!("a range", Copy, || {
+        let 0..=u8::MAX = byte;
+    });
+    let slice: &mut [u8] = &mut [];
+    captures!("the length of a slice", Copy, || match slice {
+        &mut [] => (),
+        _ => (),
+    });
+    captures!("no length", Copy, || match slice {
+        [..] => (),
+    });
+    let list = [1usize, 2, 3];
+    captures!("a part of an array", Copy, || {
+        let [a, _, _] = list;
+        a
+    });
+
+    let mut pair = (String::from("foo"), String::from("bar"));
+    let through = &mut pair;
+    captures!("a field behind a mutable reference", || through.0.push('1'));
+    captures!("a moved mutable reference", move || through.0.push('2'));
+    let raw = &raw const pair;
+    captures!("a raw pointer", Copy, || unsafe { (&raw const (*raw).0).is_null() });
+    let mut either = Either { a: (1, 2, 3) };
+    captures!("a union", Copy, move || unsafe { either.a.0 });
+    captures!("a write to a union", || either.b = true);
+    let packed = Packed(1, 2, 3, 4);
+    captures!("a packed struct", Copy, || {
+        let a = packed.0;
+        a + { packed.1 }
+    });
+
+    let b = Box::new((S(String::new()), 1usize, 2usize));
+    captures!("parts of a box", Copy, || b.0.0.len() + b.2);
+    captures!("a moved part of a box", || take(b.0));
+    let numbers = Box::new((1usize, 2usize));
+    captures!("a box in a move closure", move || numbers.0 + numbers.1);
+    let rc = Rc::new((1usize, 2usize));
+    captures!("parts of an `Rc`", Copy, || rc.0 + rc.1);
+}
+-- prints
+a copied value: 1
+two fields: 2
+a field and the whole: 1
+a changed field: 1
+moved fields: 2
+the ancestor of a moved field: 9
+the rightmost shared reference: 1
+the reference itself: 1
+a wildcard: 0
+the fields of a pattern: 1
+one moved field: 3
+the only variant: 0
+fields of the only variant: 2
+a variant that may get others: 1
+a discriminant: 1
+a range: 1
+the length of a slice: 2
+no length: 0
+a part of an array: 1
+a field behind a mutable reference: 1
+a moved mutable reference: 1
+a raw pointer: 1
+a union: 3
+a write to a union: 1
+a packed struct: 1
+parts of a box: 2
+a moved part of a box: 1
+a box in a move closure: 1
+parts of an `Rc`: 1
+== parts of variables that closures own are dropped with them
+struct Loud(&'static str);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+enum One {
+    V(Loud, Loud),
+}
+
+struct Pair {
+    a: Loud,
+    b: Loud,
+}
+
+fn field() {
+    let pair = Pair { a: Loud("field a"), b: Loud("field b") };
+    {
+        let closure = || drop(pair.a);
+        println!("{}", size_of_val(&closure) / size_of::<Loud>());
+    }
+    println!("after the closure");
+}
+
+fn variant() {
+    let one = One::V(Loud("variant 0"), Loud("variant 1"));
+    {
+        let closure = || {
+            let One::V(first, _) = one;
+            println!("in the closure {}", first.0);
+        };
+        closure();
+    }
+    println!("after the closure");
+}
+
+fn boxed() {
+    let pair = Box::new((Loud("box 0"), Loud("box 1")));
+    {
+        let _closure = || drop(pair.1);
+    }
+    println!("after the closure");
+}
+
+fn unused() {
+    let pair = (Loud("unused 0"), Loud("unused 1"));
+    {
+        let _closure = move || {
+            let (_, _) = pair;
+        };
+    }
+    println!("after the closure");
+}
+
+fn main() {
+    field();
+    variant();
+    boxed();
+    unused();
+}
+-- prints
+1
+drop field a
+after the closure
+drop field b
+in the closure variant 0
+drop variant 0
+after the closure
+drop variant 1
+drop box 0
+drop box 1
+after the closure
+after the closure
+drop unused 0
+drop unused 1
+== before edition 2021 closures own whole variables, edition 2018
+struct Loud(&'static str);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    let pair = (Loud("a"), Loud("b"));
+    {
+        let closure = || drop(pair.0);
+        println!("{}", std::mem::size_of_val(&closure) / std::mem::size_of::<Loud>());
+    }
+    println!("after the first closure");
+    let pair = (Loud("c"), Loud("d"));
+    {
+        let closure = move || {
+            let _ = pair;
+        };
+        println!("{}", std::mem::size_of_val(&closure) / std::mem::size_of::<Loud>());
+    }
+    println!("after the second closure");
+    let numbers = (1usize, 2usize, 3usize);
+    let closure = || numbers.0 + numbers.2;
+    println!("{} {}", closure(), std::mem::size_of_val(&closure) / std::mem::size_of::<usize>());
+    let closure = move || numbers.0 + numbers.2;
+    println!("{} {}", closure(), std::mem::size_of_val(&closure) / std::mem::size_of::<usize>());
+}
+-- prints
+2
+drop a
+drop b
+after the first closure
+2
+drop c
+drop d
+after the second closure
+4 1
+4 3
+== async closures lend what they own to their futures, or give it to them
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn block<T>(f: impl Future<Output = T>) -> T {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(value) = f.as_mut().poll(&mut cx) {
+            return value;
+        }
+    }
+}
+
+/// Is ready the second time.
+struct Twice(bool);
+impl Future for Twice {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        cx.waker().wake_by_ref();
+        match std::mem::replace(&mut self.0, true) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    }
+}
+
+struct Loud(&'static str);
+impl Loud {
+    fn touch(&self) -> usize {
+        self.0.len()
+    }
+}
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+    }
+}
+
+async fn by_ref(f: impl AsyncFn(usize) -> usize) -> usize {
+    let a = f(1).await;
+    println!("  between");
+    a + f(2).await
+}
+
+async fn by_mut(mut f: impl AsyncFnMut(usize) -> usize) -> usize {
+    let a = f(1).await;
+    println!("  between");
+    a + f(2).await
+}
+
+async fn by_value(f: impl AsyncFnOnce(usize) -> usize) -> usize {
+    let future = f(1);
+    println!("  called");
+    let a = future.await;
+    println!("  ready");
+    a
+}
+
+async fn plain<F: Future<Output = usize>>(f: impl Fn(usize) -> F) -> usize {
+    let (a, b) = (f(1), f(2));
+    a.await + b.await
+}
+
+async fn plain_once<F: Future<Output = usize>>(f: impl FnOnce(usize) -> F) -> usize {
+    let future = f(1);
+    println!("  called");
+    future.await
+}
+
+async fn double(x: usize) -> usize {
+    x * 2
+}
+
+fn main() {
+    println!("moved, called by reference");
+    let v = Loud("a");
+    println!("{}", block(by_ref(async move |x| v.touch() + x)));
+    println!("moved, called by mutable reference");
+    let (v, mut n) = (Loud("b"), 0);
+    println!("{}", block(by_mut(async move |x| {
+        n += x;
+        Twice(false).await;
+        v.touch() + n
+    })));
+    println!("moved, called by value");
+    let v = Loud("c");
+    println!("{}", block(by_value(async move |x| {
+        Twice(false).await;
+        v.touch() + x
+    })));
+    println!("consumed");
+    let v = Loud("d");
+    println!("{}", block(by_value(async |x| {
+        let w = v;
+        w.touch() + x
+    })));
+    println!("consumed and borrowed");
+    let (v, w) = (Loud("e"), Loud("f"));
+    println!("{}", block(by_value(async move |x| {
+        drop(v);
+        Twice(false).await;
+        w.touch() + x
+    })));
+    println!("lent by the caller");
+    let (v, count) = (Loud("g"), Cell::new(0));
+    println!("{}", block(by_ref(async |x| {
+        count.set(count.get() + x);
+        v.touch() + count.get()
+    })));
+    println!("changes a variable of the caller");
+    let mut log = Vec::new();
+    println!("{}", block(by_mut(async |x| {
+        log.push(x);
+        Twice(false).await;
+        log.len()
+    })));
+    println!("{log:?}");
+    println!("as `Fn`");
+    let (text, numbers) = ("text", RefCell::new(vec![1, 2, 3]));
+    println!("{}", block(plain(async |x| text.len() + numbers.borrow()[x])));
+    println!("as `FnOnce`");
+    let v = Loud("h");
+    println!("{}", block(plain_once(async move |x| v.touch() + x)));
+    println!("functions and closures whose result is a future");
+    println!("{}", block(by_ref(double)));
+    println!("{}", block(by_ref(|x| double(x + 1))));
+    println!("{}", block(by_mut(|x| async move { x + 10 })));
+    println!("{}", block(by_value(double as fn(usize) -> _)));
+    println!("through references and boxes");
+    let v = Loud("i");
+    let f = async move |x: usize| v.touch() + x;
+    println!("{}", block(by_ref(&f)));
+    println!("{}", block(by_value(&f)));
+    println!("{}", block(async { (&f)(5).await + f(6).await }));
+    println!("{}", block(by_ref(Box::new(f))));
+    println!("not started");
+    let v = Loud("j");
+    let f = async move |w: Loud| v.touch() + w.touch();
+    drop(f(Loud("k")));
+    println!("  dropped");
+    drop(block(async { f(Loud("l")).await }));
+    println!("arguments that are not used");
+    println!("{}", block((async |_: Loud, _x: Loud| 1)(Loud("m"), Loud("n"))));
+    println!("end");
+}
+-- prints
+moved, called by reference
+  between
+  drop a
+5
+moved, called by mutable reference
+  between
+  drop b
+6
+moved, called by value
+  called
+  drop c
+  ready
+2
+consumed
+  called
+  drop d
+  ready
+2
+consumed and borrowed
+  called
+  drop e
+  drop f
+  ready
+2
+lent by the caller
+  between
+6
+changes a variable of the caller
+  between
+3
+[1, 2]
+as `Fn`
+13
+as `FnOnce`
+  called
+  drop h
+2
+functions and closures whose result is a future
+  between
+6
+  between
+10
+  between
+23
+  called
+  ready
+2
+through references and boxes
+  between
+5
+  called
+  ready
+2
+13
+  between
+  drop i
+5
+not started
+  drop k
+  dropped
+  drop l
+arguments that are not used
+  drop n
+  drop m
+1
+end
+  drop j
+  drop g
+== a closure in a variable does not implement a more general trait than its body allows
+fn call(f: impl Fn()) {
+    f()
+}
+
+fn main() {
+    let s = String::from("x");
+    let f = move || drop(s);
+    call(f);
+}
+-- error
+7:13 expected a closure that implements the `Fn` trait, but this closure only implements `FnOnce`
+== a future inside of a closure takes a value that the closure has to keep
+use std::future::Future;
+
+fn call<F: Future>(f: impl Fn() -> F) {
+    f();
+}
+
+fn main() {
+    let s = String::from("x");
+    call(move || async move { println!("{s}") });
+}
+-- error
+9:18 cannot move out of `s`, a captured variable in an `Fn` closure
+== a closure inside of a closure changes a variable that is only lent
+fn call(f: impl Fn()) {
+    f()
+}
+
+fn main() {
+    let mut n = 0;
+    call(|| {
+        let mut inner = || n += 1;
+        inner()
+    });
+    println!("{n}");
+}
+-- error
+8:25 cannot borrow `n` as mutable, as it is a captured variable in a `Fn` closure
+== an async closure that lends does not implement the traits of other closures
+use std::future::Future;
+
+fn call<F: Future>(f: impl Fn() -> F) {
+    f();
+}
+
+fn main() {
+    let b = Box::new(5);
+    call(async move || println!("{}", *b));
+}
+-- error
+9:10 async closure does not implement `Fn` because it captures state from its environment
+== an async closure is no function pointer
+fn main() {
+    let f: fn() -> _ = async || ();
+    let _ = f();
+}
+-- error
+2:24 mismatched types
+== a closure that reads a variable is no function pointer
+fn main() {
+    let x = 5;
+    let f: fn() -> i32 = || x;
+    println!("{}", f());
+}
+-- error
+3:26 mismatched types
+== the traits of a closure follow from its body, whatever the context asks for
+/// The bound says nothing about the other traits of `F`.
+fn pass<F: FnOnce() -> usize>(f: F) -> F {
+    f
+}
+
+fn main() {
+    let s = String::from("abc");
+    let c = pass(move || s.len());
+    println!("{} {}", c(), c());
+    let mut n = 0;
+    let mut add = pass(|| {
+        n += 1;
+        n
+    });
+    println!("{} {}", add(), add());
+}
+-- prints
+3 3
+1 2
+== an async closure that reads through a shared reference does not lend its captures
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn call<F: Future<Output = i32>>(f: impl Fn() -> F) -> i32 {
+    let (first, second) = (f(), f());
+    let mut sum = 0;
+    for mut future in [Box::pin(first), Box::pin(second)] {
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(value) = pin!(&mut future).poll(&mut cx) else {
+            panic!("not ready");
+        };
+        sum += value;
+    }
+    sum
+}
+
+struct Loud<'a>(&'a i32);
+
+impl Drop for Loud<'_> {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    let x = 5;
+    let b = Box::new(&x);
+    println!("{}", call(async move || **b + 1));
+    let b = Box::new(Loud(&x));
+    println!("{}", call(async move || *b.0 + 2));
+}
+-- prints
+12
+drop 5
+14
+== a closure that names a variable and does not read it is a function pointer
+fn main() {
+    let text = String::from("not read");
+    let f: fn() -> usize = || {
+        let _ = text;
+        7
+    };
+    println!("{}", f());
+}
+-- prints
+7
+== a call takes a closure that its context wants to call once
+use std::sync::mpsc::channel;
+
+struct Loud(&'static str);
+
+impl Loud {
+    fn touch(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+    }
+}
+
+fn once<R, F: FnOnce() -> R>(f: F) -> F {
+    f
+}
+
+fn main() {
+    let v = Loud("read");
+    let c = once(move || v.touch());
+    println!("{}", c());
+    println!("after read");
+    let (v, mut n) = (Loud("changed"), 0);
+    let c = once(move || {
+        n += v.touch();
+        n
+    });
+    println!("{}", c());
+    println!("after changed");
+    let (tx, rx) = channel();
+    let send = once(move || (0..3).for_each(|i| tx.send(i).unwrap()));
+    send();
+    println!("{:?}", rx.iter().collect::<Vec<i32>>());
+    let v = Loud("behind");
+    let pair = (once(move || v.touch()), 1);
+    println!("{}", (pair.0)());
+    println!("after behind");
+    let v = Loud("not called");
+    let c = once(move || v.touch());
+    if std::hint::black_box(false) {
+        c();
+    }
+    println!("after not called");
+    let v = Loud("inner");
+    let c = once(move || v.touch());
+    let outer = || c() + 1;
+    println!("{}", outer());
+    println!("after inner");
+}
+-- prints
+  drop read
+4
+after read
+  drop changed
+7
+after changed
+[0, 1, 2]
+  drop behind
+6
+after behind
+after not called
+  drop inner
+6
+after inner
+  drop not called

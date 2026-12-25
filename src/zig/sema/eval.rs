@@ -1195,6 +1195,11 @@ impl Sema {
         }
     }
 
+    pub(super) fn report_slice_base(&mut self, file: FileId, span: Span, ty: TypeId) {
+        let name = self.types.type_name(ty);
+        self.err(file, span, format!("slice of non-array type `{name}`"));
+    }
+
     /// `base[start..end :sentinel]`, sliced through the place `base` names when it
     /// is an array.
     fn eval_slice_expr(
@@ -1247,6 +1252,13 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
+        if !matches!(
+            self.types.get(base_val.ty),
+            TypeKind::Array(_) | TypeKind::Pointer(_)
+        ) {
+            self.report_slice_base(file, site.span, base_val.ty);
+            return EvalFlow::Err;
+        }
         let place = (self.in_runtime_local(file, frame, base))
             .then(|| self.runtime_place_attrs(file, cid, frame, base));
         self.eval_comptime_slice(base_val, lo_known, hi, sent, place)

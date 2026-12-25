@@ -38,6 +38,20 @@ fn config() -> SemaConfig {
     }
 }
 
+#[test]
+fn slicing_a_non_array_names_the_operand_type() {
+    for (src, ty) in [
+        (
+            "comptime { const t = .{ 1, true }; _ = t[0..1]; }",
+            "struct { comptime comptime_int, comptime bool }",
+        ),
+        ("export fn f(x: u32) void { _ = x[0..]; }", "u32"),
+    ] {
+        let errs = analyze_source(src).expect_err(src);
+        assert_eq!(errs[0].message, format!("slice of non-array type `{ty}`"));
+    }
+}
+
 /// A program analyzes into its functions: an exported one under its own
 /// name, an internal one under a name of the unit's own.
 #[test]

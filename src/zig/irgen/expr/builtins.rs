@@ -543,13 +543,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.jmp(bb_done);
                     self.b.switch_to(bb_next);
                 }
-                let empty_off = self.m.intern_bytes(b"", true);
-                let eptr = self.b.imm_data(empty_off);
-                let elen = self.b.imm(0);
-                self.b.store(dst, eptr, ptr_sk);
-                let laddr = self.b.binop_imm(BinOp::Add, dst, psz);
-                self.b.store(laddr, elen, ptr_sk);
-                self.b.jmp(bb_done);
+                // A tag obtained by reinterpreting memory can have no name
+                // even when its enum is exhaustive.
+                if self.safety {
+                    self.raise(PanicFn::InvalidEnumValue);
+                } else {
+                    self.b.unreachable();
+                }
                 self.b.switch_to(bb_done);
                 IrVal::Addr(dst)
             }

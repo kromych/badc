@@ -3237,6 +3237,34 @@ fn an_enum_value_is_checked_at_the_tag_type_width() {
     }
 }
 
+/// The low word alone cannot identify a tag wider than a register.
+#[test]
+fn tag_name_checks_the_full_enum_value() {
+    for (ty, raw) in [
+        ("u8", "3"),
+        ("i64", "-1"),
+        ("u65", "1 << 64"),
+        ("u257", "1 << 256"),
+    ] {
+        let src = format!(
+            r#"
+const std = @import("std");
+fn onPanic(msg: []const u8, _: ?usize) noreturn {{
+    std.process.exit(if (std.mem.eql(u8, msg, "invalid enum value")) 42 else 1);
+}}
+pub const panic = std.debug.FullPanic(onPanic);
+const E = enum({ty}) {{ a = 0, b = 9 }};
+var raw: {ty} = {raw};
+pub fn main() u8 {{
+    const p: *E = @ptrCast(&raw);
+    return @intCast(@tagName(p.*).len);
+}}
+"#
+        );
+        run_zig_both(&src, 42);
+    }
+}
+
 /// The safety check of a union field compares the tags at their full width
 /// and passes the active and the accessed tags to the panic handler by
 /// value when the tag is wider than 64 bits, as for a narrower one.

@@ -564,28 +564,51 @@ fn classify_file(name: &str, single_file_asm_override: Option<bool>) -> UnitKind
             UnitKind::Asm
         };
     }
-    if name.ends_with(".S") || name.ends_with(".sx") {
-        return UnitKind::AsmWithCpp;
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return UnitKind::HeaderOrData;
+    };
+    let table = include_str!("../../site/extensions.js")
+        .split('`')
+        .nth(1)
+        .expect("source extension table");
+    let mut kind = UnitKind::HeaderOrData;
+    for row in table.trim().lines() {
+        let mut fields = row.split_ascii_whitespace();
+        let language = fields.next().unwrap();
+        if language == "asm_cpp" {
+            if fields.any(|suffix| ext == suffix) {
+                return UnitKind::AsmWithCpp;
+            }
+        } else if fields.any(|suffix| ext.eq_ignore_ascii_case(suffix)) {
+            kind = match language {
+                "c" => UnitKind::C,
+                "modula2" => UnitKind::Modula2,
+                "hare" => UnitKind::Hare,
+                "c3" => UnitKind::C3,
+                "zig" => UnitKind::Zig,
+                "fortran" => UnitKind::Fortran,
+                "asm" => UnitKind::Asm,
+                _ => unreachable!(),
+            };
+        }
     }
-    let lower = name.to_ascii_lowercase();
-    let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
-    if matches!(ext, "mod" | "m2" | "mi" | "def") {
-        UnitKind::Modula2
-    } else if ext == "ha" {
-        UnitKind::Hare
-    } else if matches!(ext, "c3" | "c3i") {
-        UnitKind::C3
-    } else if ext == "zig" {
-        UnitKind::Zig
-    } else if badc::fortran::SourceForm::for_extension(ext).is_some() {
-        UnitKind::Fortran
-    } else if lower.ends_with(".c") {
-        UnitKind::C
-    } else if lower.ends_with(".s") || lower.ends_with(".asm") {
-        UnitKind::Asm
-    } else {
-        UnitKind::HeaderOrData
+    kind
+}
+
+#[test]
+fn project_extensions() {
+    for ext in ["mod", "def", "m2", "mi", "M2", "MI"] {
+        assert_eq!(classify_file(&format!("P.{ext}"), None), UnitKind::Modula2);
     }
+    for ext in badc::fortran::SourceForm::extensions() {
+        assert_eq!(classify_file(&format!("p.{ext}"), None), UnitKind::Fortran);
+    }
+    assert_eq!(classify_file("p.S", None), UnitKind::AsmWithCpp);
+    assert_eq!(classify_file("p.sx", None), UnitKind::AsmWithCpp);
+    assert_eq!(classify_file("p.SX", None), UnitKind::HeaderOrData);
+    assert_eq!(classify_file("p.s", None), UnitKind::Asm);
+    assert_eq!(classify_file("p.h", None), UnitKind::HeaderOrData);
+    assert_eq!(classify_file("p.c", Some(false)), UnitKind::Asm);
 }
 
 fn render_string_array_json(items: &[&str]) -> String {

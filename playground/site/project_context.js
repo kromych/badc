@@ -1,3 +1,4 @@
+import { sourceKind } from "./extensions.js";
 import { LANGUAGES } from "./highlight.js";
 import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import { isCompilableFilename, fileBytes, fitsSavedProject } from "./projects.js";
@@ -61,9 +62,7 @@ export function createProjectContext(host) {
   function projectHasAsmUnits() {
     const proj = currentProject();
     if (proj.files.length > 1) {
-      return proj.files.some(
-        (f) => f.name.endsWith(".S") || f.name.endsWith(".sx") || /\.(?:s|asm)$/i.test(f.name)
-      );
+      return proj.files.some((f) => ["asm", "asm_cpp"].includes(sourceKind(f.name)));
     }
     return host.activeLang === "asm";
   }
@@ -75,7 +74,7 @@ export function createProjectContext(host) {
     const compilerPart = raw.split(/(?:^|\s)--(?:\s|$)/)[0];
     if (host.activeLang === "asm" && !/(?:^|\s)-x(?:\s|$)/.test(compilerPart)) {
       const file = currentFile();
-      const xFlag = file.name.endsWith(".S") || file.name.endsWith(".sx") ? "-x assembler-with-cpp" : "-x assembler";
+      const xFlag = sourceKind(file.name) === "asm_cpp" ? "-x assembler-with-cpp" : "-x assembler";
       return raw ? `${xFlag} ${raw}` : xFlag;
     }
     return raw;

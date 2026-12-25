@@ -2,6 +2,7 @@
 // origin; a save past the origin's quota fails and is reported).
 // Automatically migrates legacy single-file storage entries (v1..v3).
 
+import { sourceKind } from "./extensions.js";
 import { LANGUAGES, langForFilename } from "./highlight.js";
 import { MAX_PROJECT_FILES, MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import {
@@ -69,31 +70,32 @@ export function getStarterSourceForLang(lang, binaryKind = "exe", target = "linu
 }
 
 export function defaultContentForNewFile(name, existingFiles = []) {
+  const kind = sourceKind(name);
   const lower = String(name || "").toLowerCase();
   if (lower.endsWith(".h") || lower.endsWith(".hpp")) {
     return `#pragma once\n\n`;
   }
-  if (name.endsWith(".S") || name.endsWith(".sx")) {
+  if (kind === "asm_cpp") {
     return `#if defined(__APPLE__)\n#  define SYM(x) _##x\n#else\n#  define SYM(x) x\n#endif\n\n.text\n.globl SYM(helper_asm)\nSYM(helper_asm):\n    ret\n`;
   }
-  if (lower.endsWith(".s") || lower.endsWith(".asm")) {
+  if (kind === "asm") {
     return `.text\n.globl helper_asm\nhelper_asm:\n    ret\n`;
   }
-  if (lower.endsWith(".c")) {
+  if (kind === "c") {
     const firstHeader = existingFiles.find((f) => f.name.toLowerCase().endsWith(".h"));
     return firstHeader ? `#include "${firstHeader.name}"\n\n` : `/* ${name} */\n`;
   }
-  if (lower.endsWith(".zig") || lower.endsWith(".ha")) {
+  if (kind === "zig" || kind === "hare") {
     return `// ${name}\n`;
   }
-  if (lower.endsWith(".c3") || lower.endsWith(".c3i")) {
+  if (kind === "c3") {
     const mod = name.replace(/^.*\//, "").replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]/g, "_") || "helper";
     return `module ${mod};\n\n`;
   }
-  if (lower.endsWith(".mod") || lower.endsWith(".def") || lower.endsWith(".m2") || lower.endsWith(".mi")) {
+  if (kind === "modula2") {
     const mod = name.replace(/^.*\//, "").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_]/g, "") || "Helper";
-    const kind = lower.endsWith(".def") || lower.endsWith(".mi") ? "DEFINITION" : "IMPLEMENTATION";
-    return `${kind} MODULE ${mod};\n\nEND ${mod}.\n`;
+    const moduleKind = lower.endsWith(".def") || lower.endsWith(".mi") ? "DEFINITION" : "IMPLEMENTATION";
+    return `${moduleKind} MODULE ${mod};\n\nEND ${mod}.\n`;
   }
   return "";
 }
@@ -140,10 +142,7 @@ export function sanitizeProjectName(raw, fallback = "Untitled") {
 
 
 export function isCompilableFilename(filename) {
-  if (typeof filename !== "string") return false;
-  if (filename.endsWith(".S") || filename.endsWith(".sx")) return true;
-  const lower = filename.toLowerCase();
-  return /\.(?:c|s|asm|mod|m2|mi|def|ha|c3|c3i|zig|f90|f95|f03|f08|f|for|f77|ftn)$/.test(lower);
+  return sourceKind(filename) !== null;
 }
 
 export function defaultFilenameForLang(lang) {

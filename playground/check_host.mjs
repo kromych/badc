@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { callExport, decodeRunReply, encodeRunRequest } from "./site/protocol.js";
 import { ProgramHost } from "./site/program.js";
 import * as hl from "./site/highlight.js";
+import { isCompilableFilename } from "./site/projects.js";
 import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES } from "./site/limits.js";
 import { Playground, assertSameRun } from "./engines.mjs";
 import { startSiteWorker } from "./worker_thread.mjs";
@@ -37,6 +38,18 @@ function request({ mode = "run", flags = "", files, activeFile = files[0].name }
   const { meta } = decodeRunReply(callExport(wasm, wasm.wasm_run, req));
   return { meta, stdout };
 }
+
+for (const ext of ["mod", "def", "m2", "mi", "M2", "MI"]) {
+  const name = `Main.${ext}`;
+  assert.equal(hl.langForFilename(name), "modula2");
+  assert.equal(isCompilableFilename(name), true);
+  const { meta } = request({ mode: "check", files: [{ name, content: "MODULE Main; BEGIN END Main." }] });
+  assert.equal(meta.ok, true, `${name}: ${meta.error}`);
+}
+assert.equal(hl.langForFilename("p.h", "zig"), "c");
+assert.equal(isCompilableFilename("p.h"), false);
+assert.equal(isCompilableFilename("p.sx"), true);
+assert.equal(isCompilableFilename("p.SX"), false);
 
 const RETURN_7 = "int main(void) { return 7; }\n";
 

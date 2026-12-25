@@ -14,7 +14,9 @@ mod __impls {
     use crate::ops::{ControlFlow, Deref, DerefMut};
     use crate::pin::Pin;
     use crate::rc::Rc;
-    use crate::string::{self, FromUtf8Error, String};
+    use crate::ffi::{CStr, CString, IntoStringError, NulError};
+    use crate::iter::{FusedIterator, StepBy, TrustedLen};
+    use crate::string::{self, FromUtf8Error, FromUtf16Error, String};
     use crate::sync::Arc;
     use crate::sync::atomic::{self, AtomicPtr};
     use crate::task::{Context, Poll};
@@ -53,6 +55,188 @@ mod __impls {
             Self::from_utf8(bytes)
         }
     }
+    impl TryFrom<CString> for String {
+        type Error = IntoStringError;
+        fn try_from(text: CString) -> Result<Self, IntoStringError> {
+            text.into_string()
+        }
+    }
+    impl crate::str::FromStr for CString {
+        type Err = NulError;
+        fn from_str(text: &str) -> Result<Self, NulError> {
+            Self::new(text)
+        }
+    }
+    impl crate::ops::Index<crate::range::RangeFrom<usize>> for CStr {
+        type Output = CStr;
+        fn index(&self, range: crate::range::RangeFrom<usize>) -> &CStr {
+            &self[range.start..]
+        }
+    }
+    impl<I: FusedIterator> FusedIterator for StepBy<I> {}
+    impl FusedIterator for crate::ascii::EscapeDefault {}
+    impl fmt::Debug for string::Drain<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("Drain").field(&self.as_str()).finish()
+        }
+    }
+
+    /// The units of a text in UTF-16 with this order of bytes, and whether a byte is left over.
+    fn units(
+        bytes: &[u8],
+        unit: fn([u8; 2]) -> u16,
+    ) -> (impl Iterator<Item = u16> + '_, bool) {
+        let (pairs, rest) = bytes.as_chunks::<2>();
+        (pairs.iter().map(move |pair| unit(*pair)), !rest.is_empty())
+    }
+    macro_rules! utf16 {
+        ($($name:ident $lossy:ident $unit:ident;)*) => {
+            impl String {
+                $(
+                    pub fn $name(v: &[u8]) -> Result<String, FromUtf16Error> {
+                        let (units, is_odd) = units(v, u16::$unit);
+                        let text = char::decode_utf16(units).collect::<Result<String, _>>();
+                        match text {
+                            Ok(text) if !is_odd => Ok(text),
+                            _ => Err(FromUtf16Error::__new()),
+                        }
+                    }
+                    pub fn $lossy(v: &[u8]) -> String {
+                        let (units, is_odd) = units(v, u16::$unit);
+                        let chars = char::decode_utf16(units);
+                        let chars = chars.map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+                        let mut text: String = chars.collect();
+                        if is_odd {
+                            text.push(char::REPLACEMENT_CHARACTER);
+                        }
+                        text
+                    }
+                )*
+            }
+        };
+    }
+    utf16! {
+        from_utf16le from_utf16le_lossy from_le_bytes;
+        from_utf16be from_utf16be_lossy from_be_bytes;
+    }
+    impl FromUtf8Error {
+        pub fn into_utf8_lossy(self) -> String {
+            String::from_utf8_lossy(&self.into_bytes()).into_owned()
+        }
+    }
+
+    impl<T> Vec<T> {
+        pub fn insert_mut(&mut self, index: usize, element: T) -> &mut T {
+            self.insert(index, element);
+            &mut self[index]
+        }
+    }
+    impl<T, const N: usize> Vec<[T; N]> {
+        pub fn into_flattened(self) -> Vec<T> {
+            let (start, len, capacity) = self.into_raw_parts();
+            let len = match size_of::<T>() {
+                0 => {
+                    len.checked_mul(N).expect("the product of vec len and N shouldn't overflow")
+                }
+                _ => len * N,
+            };
+            let capacity = if size_of::<T>() == 0 { usize::MAX } else { capacity * N };
+            // SAFETY: the memory has the same size and alignment for the elements of the arrays.
+            unsafe { Vec::from_raw_parts(start.cast(), len, capacity) }
+        }
+    }
+    impl fmt::Debug for crate::alloc::Layout {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let align = self.align();
+            let align = fmt::from_fn(|f| write!(f, "{align} (1 << {})", align.trailing_zeros()));
+            f.debug_struct("Layout").field("size", &self.size()).field("align", &align).finish()
+        }
+    }
+    impl crate::alloc::Layout {
+        pub const fn repeat_packed(&self, n: usize) -> Result<Self, crate::alloc::LayoutError> {
+            // More than any layout can have, if the product overflows.
+            let size = match self.size().checked_mul(n) {
+                Some(size) => size,
+                None => usize::MAX,
+            };
+            Self::from_size_align(size, self.align())
+        }
+    }
+
+    /// The elements of an array in a box.
+    pub struct BoxedArrayIntoIter<T, const N: usize> {
+        inner: crate::vec::IntoIter<T>,
+    }
+    impl<T, const N: usize> BoxedArrayIntoIter<T, N> {
+        pub fn as_slice(&self) -> &[T] {
+            self.inner.as_slice()
+        }
+        pub fn as_mut_slice(&mut self) -> &mut [T] {
+            self.inner.as_mut_slice()
+        }
+    }
+    impl<T, const N: usize> Iterator for BoxedArrayIntoIter<T, N> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> {
+            self.inner.next()
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.inner.size_hint()
+        }
+        fn count(self) -> usize {
+            self.inner.len()
+        }
+        fn last(mut self) -> Option<T> {
+            self.next_back()
+        }
+    }
+    impl<T, const N: usize> DoubleEndedIterator for BoxedArrayIntoIter<T, N> {
+        fn next_back(&mut self) -> Option<T> {
+            self.inner.next_back()
+        }
+    }
+    impl<T, const N: usize> ExactSizeIterator for BoxedArrayIntoIter<T, N> {
+        fn len(&self) -> usize {
+            self.inner.len()
+        }
+    }
+    impl<T, const N: usize> FusedIterator for BoxedArrayIntoIter<T, N> {}
+    unsafe impl<T, const N: usize> TrustedLen for BoxedArrayIntoIter<T, N> {}
+    impl<T: Clone, const N: usize> Clone for BoxedArrayIntoIter<T, N> {
+        fn clone(&self) -> Self {
+            Self { inner: self.inner.clone() }
+        }
+    }
+    impl<T: fmt::Debug, const N: usize> fmt::Debug for BoxedArrayIntoIter<T, N> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("BoxedArrayIntoIter").field(&self.as_slice()).finish()
+        }
+    }
+    impl<T, const N: usize> !Iterator for Box<[T; N]> {}
+    impl<'a, T, const N: usize> !Iterator for &'a Box<[T; N]> {}
+    impl<'a, T, const N: usize> !Iterator for &'a mut Box<[T; N]> {}
+    impl<T, const N: usize> IntoIterator for Box<[T; N]> {
+        type Item = T;
+        type IntoIter = BoxedArrayIntoIter<T, N>;
+        fn into_iter(self) -> BoxedArrayIntoIter<T, N> {
+            BoxedArrayIntoIter { inner: (self as Box<[T]>).into_vec().into_iter() }
+        }
+    }
+    impl<'a, T, const N: usize> IntoIterator for &'a Box<[T; N]> {
+        type Item = &'a T;
+        type IntoIter = crate::slice::Iter<'a, T>;
+        fn into_iter(self) -> crate::slice::Iter<'a, T> {
+            self.iter()
+        }
+    }
+    impl<'a, T, const N: usize> IntoIterator for &'a mut Box<[T; N]> {
+        type Item = &'a mut T;
+        type IntoIter = crate::slice::IterMut<'a, T>;
+        fn into_iter(self) -> crate::slice::IterMut<'a, T> {
+            self.iter_mut()
+        }
+    }
+
     impl AsMut<str> for String {
         fn as_mut(&mut self) -> &mut str {
             self
@@ -171,7 +355,7 @@ mod __impls {
     impl Hash for crate::alloc::Layout {
         fn hash<H: Hasher>(&self, state: &mut H) {
             self.size().hash(state);
-            crate::mem::Alignment::new(self.align()).hash(state);
+            self.align().hash(state);
         }
     }
     impl<B: Hash, C: Hash> Hash for ControlFlow<B, C> {

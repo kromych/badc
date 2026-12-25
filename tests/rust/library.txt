@@ -235,3 +235,389 @@ fn main() {
 None
 Err(SystemTimeError(31536000s))
 2.500011999s Err("cannot convert float seconds to Duration: value is negative")
+== readers and writers with buffers
+use std::io::{self, prelude::*, BufReader, BufWriter, Cursor, ErrorKind, IoSlice, LineWriter, SeekFrom};
+
+/// Reads two bytes at most, and is interrupted every third time.
+struct Slow<'a>(&'a [u8], u32);
+impl Read for Slow<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.1 += 1;
+        if self.1 % 3 == 0 {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        let n = buf.len().min(2);
+        self.0.read(&mut buf[..n])
+    }
+}
+/// Keeps the parts that were written.
+#[derive(Default, Debug)]
+struct Parts(Vec<String>);
+impl Write for Parts {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.push(String::from_utf8_lossy(buf).into_owned());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.push("flush".into());
+        Ok(())
+    }
+}
+
+fn main() -> io::Result<()> {
+    let text = b"one\r\ntwo\nthree";
+    let lines: Vec<String> = BufReader::with_capacity(4, Slow(text, 0)).lines().collect::<Result<_, _>>()?;
+    println!("{lines:?}");
+    let mut all = String::new();
+    Slow(text, 0).chain(&b"!?"[..]).take(15).read_to_string(&mut all)?;
+    println!("{all:?} {:?}", Slow(text, 0).take(4).bytes().size_hint());
+    println!("{:?}", Slow(text, 0).read_exact(&mut [0; 20]).map_err(|e| e.to_string()));
+    println!("{:?}", (&b"\xff"[..]).read_to_string(&mut all).map_err(|e| e.kind()));
+    println!("{:?}", io::copy(&mut Slow(text, 0), &mut all_of(&mut Vec::new()))?);
+
+    let mut lines = LineWriter::with_capacity(8, Parts::default());
+    for part in ["a", "b\nc", "d", "efghijkl", "m\n", "n"] {
+        write!(lines, "{part}")?;
+    }
+    println!("{:?}", lines.into_inner()?);
+    let mut buffered = BufWriter::with_capacity(4, Parts::default());
+    buffered.write_vectored(&[IoSlice::new(b"ab"), IoSlice::new(b"c"), IoSlice::new(b"de")])?;
+    println!("{buffered:?}");
+    buffered.flush()?;
+    println!("{:?}", buffered.get_ref());
+
+    let mut cursor = Cursor::new(vec![1, 2, 3]);
+    cursor.seek(SeekFrom::End(2))?;
+    cursor.write_all(&[9])?;
+    println!("{cursor:?} {:?}", cursor.seek(SeekFrom::Current(-7)).map_err(|e| e.kind()));
+    let mut reader = BufReader::with_capacity(4, Cursor::new(b"0123456789"));
+    reader.read_exact(&mut [0; 3])?;
+    reader.seek_relative(-2)?;
+    let mut rest = [0; 3];
+    reader.read_exact(&mut rest)?;
+    println!("{rest:?} {} {}", reader.stream_position()?, reader.get_ref().position());
+    let (mut from, mut to) = io::pipe()?;
+    to.write_all(b"through a pipe")?;
+    drop(to);
+    println!("{}", io::read_to_string(&mut from)?);
+    Ok(())
+}
+fn all_of(v: &mut Vec<u8>) -> impl Write {
+    v
+}
+-- prints
+["one", "two", "three"]
+"one\r\ntwo\nthree!" (0, Some(4))
+Err("failed to fill whole buffer")
+Err(InvalidData)
+14
+Parts(["ab\n", "cd", "efghijkl", "m\n", "n"])
+BufWriter { writer: Parts([]), buffer: 3/4 }
+Parts(["abc", "flush"])
+Cursor { inner: [1, 2, 3, 0, 0, 9], pos: 6 } Err(InvalidInput)
+[49, 50, 51] 4 4
+through a pipe
+== a process, its arguments, its environment, and its streams
+use std::env;
+use std::io::{self, prelude::*, ErrorKind};
+use std::process::{Command, ExitCode, Stdio};
+
+fn child(mut args: env::Args) -> ExitCode {
+    match args.next().as_deref() {
+        Some("show") => {
+            let args: Vec<_> = args.map(|a| a.escape_default().to_string()).collect();
+            println!("{args:?} {:?} {:?}", env::var("SET_FOR_CHILD"), env::var("GONE"));
+            ExitCode::SUCCESS
+        }
+        Some("upper") => {
+            for line in io::stdin().lines() {
+                println!("{}", line.unwrap().to_uppercase());
+            }
+            ExitCode::from(3)
+        }
+        Some("both") => {
+            // More than a pipe holds.
+            for _ in 0..3000 {
+                eprintln!("{}", "e".repeat(99));
+                println!("{}", "o".repeat(99));
+            }
+            ExitCode::SUCCESS
+        }
+        _ => std::process::exit(77),
+    }
+}
+
+fn main() -> ExitCode {
+    let mut args = env::args();
+    args.next();
+    if args.len() > 0 {
+        return child(args);
+    }
+    let this = env::current_exe().unwrap();
+    let command = || {
+        let mut c = Command::new(&this);
+        c.env("SET_FOR_CHILD", "yes no").env_remove("GONE");
+        c
+    };
+    unsafe { env::set_var("GONE", "still here") };
+    let tricky = ["", "a b", "\"", "\\", "c\\\"d", "e\\\\", "f \\", "%PATH%", "tab\tend", "\u{fc}"];
+    let out = command().arg("show").args(tricky).output().unwrap();
+    println!("{:?} {} {}", out.status.code(), out.status.success(), out.stderr.len());
+    print!("{}", String::from_utf8(out.stdout).unwrap());
+
+    let mut c = command().arg("upper").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(b"one\ntwo\n").unwrap();
+    let mut text = String::new();
+    c.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+    println!("{text:?} {:?} {:?}", c.wait().unwrap().code(), c.try_wait().unwrap().is_some());
+
+    let out = command().arg("both").output().unwrap();
+    println!("{} {} {}", out.status.success(), out.stdout.len() / 3000, out.stderr.len() / 3000);
+    println!("{:?}", command().arg("fail").status().unwrap().code());
+    let missing = Command::new("a program that does not exist").spawn();
+    println!("{:?}", missing.map(drop).map_err(|e| e.kind() == ErrorKind::NotFound));
+    let mut c = command().arg("upper").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    c.kill().unwrap();
+    println!("{} {:?}", c.wait().unwrap().success(), c.stdin.is_none());
+    ExitCode::SUCCESS
+}
+-- prints
+Some(0) true 0
+["", "a b", "\\\"", "\\\\", "c\\\\\\\"d", "e\\\\\\\\", "f \\\\", "%PATH%", "tab\\tend", "\\u{fc}"] Ok("yes no") Err(NotPresent)
+"ONE\nTWO\n" Some(3) true
+true 100 100
+Some(77)
+Err(true)
+false true
+== the environment and lists of paths
+use std::env;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+fn main() {
+    let name = "BADC_TEST_VARIABLE";
+    println!("{:?} {:?}", env::var(name), env::var_os(name));
+    unsafe { env::set_var(name, "a=b c") };
+    println!("{:?} {}", env::var(name), env::vars().any(|(k, v)| k == name && v == "a=b c"));
+    unsafe { env::remove_var(name) };
+    println!("{:?} {}", env::var_os(name), env::vars_os().any(|(k, _)| k == name));
+    let paths = [PathBuf::from("one"), PathBuf::from("two three")];
+    let joined: OsString = env::join_paths(&paths).unwrap();
+    println!("{}", env::split_paths(&joined).eq(paths));
+    println!("{} {}", env::args().count(), env::args_os().len());
+    println!("{}", env::current_exe().unwrap().is_absolute());
+    let before = env::current_dir().unwrap();
+    env::set_current_dir("..").unwrap();
+    println!("{}", before.starts_with(env::current_dir().unwrap()));
+}
+-- prints
+Err(NotPresent) None
+Ok("a=b c") true
+None false
+true
+1 1
+true
+true
+== ordered maps behave like sorted lists
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % n
+    }
+}
+type List = Vec<(u32, Rc<u32>)>;
+
+fn check(map: &BTreeMap<u32, Rc<u32>>, list: &List) {
+    assert_eq!(map.len(), list.len());
+    assert!(map.iter().eq(list.iter().map(|(k, v)| (k, v))));
+    assert!(map.values().rev().eq(list.iter().map(|(_, v)| v).rev()));
+}
+fn step(map: &mut BTreeMap<u32, Rc<u32>>, list: &mut List, r: &mut Rng, all: &Rc<u32>) {
+    let key = r.below(400) as u32;
+    let at = list.binary_search_by_key(&key, |e| e.0);
+    match r.below(12) {
+        0..=4 => {
+            let old = map.insert(key, all.clone());
+            assert_eq!(old.is_some(), at.is_ok());
+            if let Err(at) = at {
+                list.insert(at, (key, all.clone()));
+            }
+        }
+        5..=7 => {
+            assert_eq!(map.remove(&key).is_some(), at.is_ok());
+            if let Ok(at) = at {
+                list.remove(at);
+            }
+        }
+        8 => {
+            let high = map.split_off(&key);
+            let at = at.unwrap_or_else(|at| at);
+            check(&high, &list[at..].to_vec());
+            assert_eq!(map.len(), at);
+            map.extend(high);
+        }
+        9 => {
+            let (from, to) = (key.min(200), key.max(200));
+            let taken: Vec<_> = map.extract_if(from..to, |k, _| k % 5 == 0).collect();
+            let is_taken = |k: &u32| (from..to).contains(k) && k % 5 == 0;
+            assert!(taken.iter().eq(list.iter().filter(|e| is_taken(&e.0))));
+            list.retain(|e| !is_taken(&e.0));
+        }
+        10 => {
+            assert!(map.range(key..).map(|e| *e.0).eq(list.iter().map(|e| e.0).filter(|k| *k >= key)));
+            let copy: BTreeMap<_, _> = list.iter().rev().cloned().collect();
+            assert!(copy == *map);
+            let mut rest = copy.into_iter();
+            assert_eq!(rest.nth(3), list.get(3).cloned());
+            assert_eq!(rest.next_back(), list[list.len().min(4)..].last().cloned());
+        }
+        _ => {
+            assert_eq!(map.pop_first(), (!list.is_empty()).then(|| list.remove(0)));
+            assert_eq!(map.pop_last(), list.pop());
+        }
+    }
+    check(map, list);
+}
+fn main() {
+    let all = Rc::new(0);
+    let mut r = Rng(1);
+    for _ in 0..20 {
+        let (mut map, mut list) = (BTreeMap::new(), Vec::new());
+        for _ in 0..500 {
+            step(&mut map, &mut list, &mut r, &all);
+        }
+    }
+    println!("{} left", Rc::strong_count(&all) - 1);
+    let mut map = BTreeMap::from([(3, 'c'), (1, 'a'), (3, 'd')]);
+    println!("{map:?} {:?} {:?} {:?}", map.keys(), map.range(2..), map.first_key_value());
+    println!("{:?}", map.entry(1));
+    println!("{:?}", map.entry(2));
+    *map.entry(2).or_insert('x') = 'y';
+    println!("{:?}", map.into_values());
+    let empty = std::panic::catch_unwind(|| BTreeMap::from([(1, 1)]).range(3..2).count());
+    println!("{}", empty.is_err());
+}
+-- prints
+0 left
+{1: 'a', 3: 'd'} [1, 3] [(3, 'd')] Some((1, 'a'))
+Entry(OccupiedEntry { key: 1, value: 'a' })
+Entry(VacantEntry(2))
+['a', 'y', 'd']
+true
+== operations on ordered sets
+use std::collections::BTreeSet;
+
+fn main() {
+    let a = BTreeSet::from([1, 2, 3, 5, 8, 13]);
+    let b: BTreeSet<_> = (0..40).filter(|n| n % 2 == 1).collect();
+    println!("{:?} {:?}", a.difference(&b).collect::<Vec<_>>(), a.intersection(&b));
+    println!("{:?} {:?}", &a & &b, a.union(&b).count());
+    println!("{:?} {:?}", (&a ^ &b).len(), (&a - &b).is_subset(&a));
+    println!("{:?} {:?}", a.is_subset(&b), a.is_disjoint(&BTreeSet::from([4, 6])));
+    let far = BTreeSet::from([13, 20]);
+    println!("{:?} {:?}", a.intersection(&far), a.difference(&far));
+    println!("{:?} {:?}", a.range(3..=8), a.iter().rev().max());
+    let mut c = a.clone();
+    println!("{} {:?} {:?} {:?}", c.insert(4), c.replace(4), c.take(&5), c.pop_last());
+    c.retain(|n| n % 2 == 0);
+    println!("{c:?}");
+    println!("{:?}", c.into_iter());
+}
+-- prints
+[2, 8] Intersection(Stitch { a: Iter([1, 2, 3, 5, 8, 13]), b: Iter([1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39]) })
+{1, 3, 5, 13} 22
+18 true
+false true
+Intersection(Answer(Some(13))) Difference(Iterate(Iter([1, 2, 3, 5, 8])))
+Range { iter: [(3, SetValZST), (5, SetValZST), (8, SetValZST)] } Some(13)
+true Some(4) Some(5) Some(13)
+{2, 4, 8}
+IntoIter { iter: [(2, SetValZST), (4, SetValZST), (8, SetValZST)] }
+== small conversions of the library
+use std::ffi::CString;
+use std::fmt::NumBuffer;
+
+fn main() {
+    println!("{} {}", i64::MIN.format_into(&mut NumBuffer::new()), 0u8.format_into(&mut NumBuffer::new()));
+    println!("{:?} {}", "ab".parse::<CString>(), "a\0b".parse::<CString>().is_err());
+    let units = [0x34, 0xD8, 0x1E, 0xDD, 0x6d, 0x00, 0x00, 0xD8];
+    println!("{} {}", String::from_utf16le(&units[..6]).unwrap().escape_unicode(), String::from_utf16le(&units).is_err());
+    println!("{}", String::from_utf16be_lossy(&units[..7]).escape_unicode());
+    println!("{}", String::from_utf8(b"a\xffb".to_vec()).unwrap_err().into_utf8_lossy().escape_unicode());
+    println!("{:?} {:?}", vec![[1, 2], [3, 4]].into_flattened(), std::alloc::Layout::new::<(u8, u16)>());
+    let mut boxed = Box::new([1, 2, 3]).into_iter();
+    println!("{:?} {boxed:?}", boxed.next_back());
+    println!("{:?}", u128::MAX.carrying_mul_add(u128::MAX, u128::MAX, u128::MAX));
+}
+-- prints
+-9223372036854775808 0
+Ok("ab") true
+\u{1d11e}\u{6d} true
+\u{34d8}\u{1edd}\u{6d00}\u{fffd}
+\u{61}\u{fffd}\u{62}
+[1, 2, 3, 4] Layout { size: 4, align: 2 (1 << 1) }
+Some(3) BoxedArrayIntoIter([1, 2])
+(340282366920938463463374607431768211455, 340282366920938463463374607431768211455)
+== derived hashes take the discriminant in its type
+use std::hash::{Hash, Hasher};
+
+struct Log;
+macro_rules! log {
+    ($($name:ident $t:ty;)*) => {
+        impl Hasher for Log {
+            fn finish(&self) -> u64 {
+                0
+            }
+            fn write(&mut self, bytes: &[u8]) {
+                print!(" {bytes:?}");
+            }
+            $(fn $name(&mut self, n: $t) {
+                print!(" {n}{}", stringify!($t));
+            })*
+        }
+    };
+}
+log! {
+    write_u8 u8; write_u16 u16; write_u32 u32; write_u64 u64; write_usize usize;
+    write_i8 i8; write_i16 i16; write_i32 i32; write_i64 i64; write_isize isize;
+}
+#[derive(Hash)]
+enum Plain { A, B(u8), C { x: u16, y: () } }
+#[derive(Hash)]
+enum Numbered { A = 5, B = -3 }
+#[derive(Hash)]
+#[repr(u8)]
+enum Small { A(u32) = 200, B }
+#[derive(Hash)]
+#[repr(i64)]
+enum Wide { A = 1 << 40, B = -1 }
+#[derive(Hash)]
+enum One { A(u32) }
+#[derive(Hash)]
+struct Pair<'a>(&'a str, Option<bool>);
+
+fn show(value: impl Hash) {
+    value.hash(&mut Log);
+    println!();
+}
+fn main() {
+    show((Plain::A, Plain::B(1), Plain::C { x: 2, y: () }));
+    show((Numbered::A, Numbered::B));
+    show((Small::A(7), Small::B));
+    show((Wide::A, Wide::B));
+    show((One::A(4), Pair("a", Some(true)), Pair("", None)));
+    show((std::cmp::Ordering::Less, std::alloc::Layout::new::<(u64, u8)>()));
+    show((vec![1u8, 2], [3u16, 4], "x".to_string(), 'c', ()));
+}
+-- prints
+ 0isize 1isize 1u8 2isize 2u16
+ 5isize -3isize
+ 200u8 7u32 201u8
+ 1099511627776i64 -1i64
+ 4u32 [97] 255u8 1isize 1u8 [] 255u8 0isize
+ -1i8 16usize 8usize
+ 2usize [1, 2] 2usize [3, 0, 4, 0] [120] 255u8 99u32

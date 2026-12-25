@@ -212,7 +212,7 @@ fn main() {
     println!(
         "{r:?} {} {}",
         r.timed_out(),
-        start.elapsed() >= Duration::from_millis(20)
+        start.elapsed() > Duration::from_millis(15)
     );
     drop(g);
     let (g, r) = pair

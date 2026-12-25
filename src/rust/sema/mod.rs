@@ -424,6 +424,43 @@ pub(crate) struct CoreIds {
     pub(crate) from_str: Option<TraitId>,
 }
 
+/// The functions whose bodies are lowered. None is there twice.
+#[derive(Default)]
+pub(crate) struct Completed {
+    fns: Vec<HirFn>,
+    ids: HashSet<FnId>,
+}
+
+impl Completed {
+    pub fn push(&mut self, f: HirFn) {
+        let is_new = self.ids.insert(f.id);
+        assert!(is_new, "`{}` is lowered twice", f.symbol());
+        self.fns.push(f);
+    }
+    pub fn has(&self, id: FnId) -> bool {
+        self.ids.contains(&id)
+    }
+    fn retain(&mut self, keep: impl Fn(&HirFn) -> bool) {
+        self.fns.retain(keep);
+        self.ids = self.fns.iter().map(|f| f.id).collect();
+    }
+    fn take(&mut self) -> Vec<HirFn> {
+        core::mem::take(self).fns
+    }
+}
+
+impl core::ops::Deref for Completed {
+    type Target = [HirFn];
+    fn deref(&self) -> &[HirFn] {
+        &self.fns
+    }
+}
+impl core::ops::DerefMut for Completed {
+    fn deref_mut(&mut self) -> &mut [HirFn] {
+        &mut self.fns
+    }
+}
+
 pub(crate) struct Sema {
     pub(crate) sources: Rc<SourceMap>,
     pub(crate) config: SemaConfig,
@@ -530,7 +567,7 @@ pub(crate) struct Sema {
     pub(crate) mono_worklist: VecDeque<PendingFn>,
     pub(crate) discarded_pending_fns: BTreeMap<FnId, PendingFn>,
     pub(crate) pending_rpit_fns: BTreeMap<FnId, PendingFn>,
-    pub(crate) completed_hir_fns: Vec<HirFn>,
+    pub(crate) completed_hir_fns: Completed,
     pub(crate) closures: BTreeMap<TypeId, ClosureInfo>,
     pub(crate) fn_def_zst_types: BTreeMap<FnId, TypeId>,
     /// The types and items of the body checker.
@@ -720,7 +757,7 @@ impl Sema {
             mono_worklist: VecDeque::new(),
             discarded_pending_fns: BTreeMap::new(),
             pending_rpit_fns: BTreeMap::new(),
-            completed_hir_fns: Vec::new(),
+            completed_hir_fns: Completed::default(),
             closures: BTreeMap::new(),
             fn_def_zst_types: BTreeMap::new(),
             tys: typeck::ty::TyTable::new(),
@@ -1213,7 +1250,7 @@ impl Sema {
 
         self.flush_discarded_pending_fns();
         self.log_phase("post_async_drops");
-        let mut hir_fns = core::mem::take(&mut self.completed_hir_fns);
+        let mut hir_fns = self.completed_hir_fns.take();
         hir_fns.sort_unstable_by_key(|f| f.id.0);
         if hir_fns.len() < self.fn_sigs.len() {
             let mut present = vec![false; self.fn_sigs.len()];
@@ -1225,16 +1262,14 @@ impl Sema {
                     self.push_discarded_hir_fn(FnId(idx as u32), Span::DUMMY);
                 }
             }
-            hir_fns.extend(core::mem::take(&mut self.completed_hir_fns));
+            hir_fns.extend(self.completed_hir_fns.take());
             hir_fns.sort_unstable_by_key(|f| f.id.0);
         }
-        debug_assert!(
-            hir_fns
-                .iter()
-                .enumerate()
-                .all(|(i, f)| f.id.0 as usize == i),
-            "HirFn IDs must form a dense 0..N sequence"
-        );
+        // The number of a function is its index.
+        let misplaced = (hir_fns.iter().enumerate()).find(|(i, f)| f.id.0 as usize != *i);
+        if let Some((i, f)) = misplaced {
+            panic!("`{}` ({}) is in place {i}", f.symbol(), f.id.0);
+        }
 
         let mut tracked = BTreeSet::new();
         if crate::rust::next() {
@@ -1867,14 +1902,21 @@ impl Sema {
         let (visited_fns, visited_vtables, visited_globals) = final_reach;
         let total_fns = self.completed_hir_fns.len();
         let mut kept_fns = 0usize;
-        for hf in &mut self.completed_hir_fns {
-            if visited_fns.get(hf.id.0 as usize).copied().unwrap_or(false) {
-                kept_fns += 1;
-            } else {
-                hf.body.stmts = Vec::new();
-                hf.body.tail = None;
-                hf.locals = Vec::new();
-                hf.async_meta = None;
+        let is_visited = |f: &HirFn| visited_fns.get(f.id.0 as usize) == Some(&true);
+        if crate::rust::next() {
+            // A constant that is evaluated again can call one of them, which is lowered again.
+            self.completed_hir_fns.retain(is_visited);
+            kept_fns = self.completed_hir_fns.len();
+        } else {
+            for hf in self.completed_hir_fns.iter_mut() {
+                if is_visited(hf) {
+                    kept_fns += 1;
+                } else {
+                    hf.body.stmts = Vec::new();
+                    hf.body.tail = None;
+                    hf.locals = Vec::new();
+                    hf.async_meta = None;
+                }
             }
         }
         // A constant that is evaluated again can read data that only constants use.
@@ -2158,7 +2200,7 @@ impl Sema {
                 tail.into_iter().for_each(|e| r.visit_expr(e));
             } else {
                 if include_all_completed {
-                    for hf in &self.completed_hir_fns {
+                    for hf in self.completed_hir_fns.iter() {
                         if !hf.locals.is_empty()
                             || !hf.body.stmts.is_empty()
                             || hf.body.tail.is_some()
@@ -2167,7 +2209,7 @@ impl Sema {
                         }
                     }
                 } else {
-                    for hf in &self.completed_hir_fns {
+                    for hf in self.completed_hir_fns.iter() {
                         let is_builtin = || self.sources.origin(hf.span) == Origin::Library;
                         if hf.head.link_name.is_exported() || is_builtin() {
                             r.enqueue_fn(hf.id);

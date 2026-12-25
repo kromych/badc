@@ -471,6 +471,13 @@ impl Checker<'_> {
         }
         let last = steps[steps.len() - 1];
         let last = self.known(last)?;
+        // The target of a raw pointer decides about methods too. The edition 2015 only warns.
+        if self.sema.sources.edition(self.span) > Edition::E2015 {
+            let mut target = last;
+            while let TyKind::Ptr(_, t) = self.kind(target) {
+                target = self.known(t)?;
+            }
+        }
         let is_array = matches!(self.kind(last), TyKind::Array(..));
         let mut adjusts = Vec::new();
         for (i, &t) in steps.iter().enumerate() {

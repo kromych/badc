@@ -530,6 +530,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     ) -> IrVal {
         let (has_payload, tag_ty, payload_off, disc, size, align, niche) =
             match self.types().get(poll_ty).clone() {
+                // The only possible variant needs no tag.
+                TypeKind::Enum(e) if e.tagless_zst => return IrVal::Void,
                 TypeKind::Enum(e) => {
                     let var = &e.variants[variant_idx as usize];
                     let foff = var.fields.first().map_or(0, |f| f.offset);
@@ -1484,7 +1486,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 HirExprKind::CallDirect { callee, args } => {
                     if let AggDst::FreshSlot(slot) = d {
-                        let pc = self.m.fn_ent_pcs[callee];
+                        let pc = self.m.entry_of(*callee);
                         let abi = self.m.fn_abis[callee].clone();
                         let param_tys: Vec<TypeId> = self.m.hir.fns[callee.0 as usize]
                             .params
@@ -1975,7 +1977,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::Cast { expr: inner } => self.eval_cast(inner, ty),
             HirExprKind::CallDirect { callee, args } => {
-                let pc = self.m.fn_ent_pcs[callee];
+                let pc = self.m.entry_of(*callee);
                 let abi = self.m.fn_abis[callee].clone();
                 let param_tys: Vec<TypeId> = self.m.hir.fns[callee.0 as usize]
                     .params
@@ -2751,6 +2753,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 // 4. Inspect `Poll<T>` (handling fieldless, null-pointer niche, and tagged layouts).
                 let (has_payload, tag_ty, payload_off, pending_idx, pending_disc, niche) =
                     match self.types().get(*poll_ret_ty).clone() {
+                        // A future that never ends is only ever pending.
+                        TypeKind::Enum(e) if e.tagless_zst => {
+                            self.emit_async_pending_return();
+                            return IrVal::Void;
+                        }
                         TypeKind::Enum(e) => {
                             let ri = e
                                 .variants

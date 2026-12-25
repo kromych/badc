@@ -95,6 +95,10 @@ CHECKS += tuple((f"{name}{GM2_LIBS}", kind, dialect, rel, ("m2/gm2-libs",))
                 for name, kind, dialect, rel, _ in CHECKS
                 if dialect == "gm2-pim" and rel.startswith("testsuite/") and kind != "refuse")
 
+# libgm2 builds libm2iso with the implementations of opaque types visible.
+# Keep the plain ISO and bundled-library checks on their default rules.
+EXTRA_FLAGS = {"gm2-libs-iso@gm2": ("-fextended-opaque",)}
+
 # Keys not run, with the reason.
 SKIP = {
     # TODO(#3165): settle the out-of-range IN rule against the texts.
@@ -159,9 +163,9 @@ NO_LINK = "does not link with the libgm2 helpers"
 
 def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path],
         tmp: Path, data: list[Path], objects: list[Path],
-        forwards: bool = False) -> tuple[bool, float, str]:
+        forwards: bool = False, flags: tuple[str, ...] = ()) -> tuple[bool, float, str]:
     """Whether `path` does what its suite expects, the time it took, and why not."""
-    cmd = [str(badc), f"--m2-dialect={dialect}"]
+    cmd = [str(badc), f"--m2-dialect={dialect}", *flags]
     for d in [path.parent, *includes]:
         cmd += ["-I", str(d)]
     if kind == "lib":
@@ -269,7 +273,7 @@ def main() -> int:
                 objects = c_objects(badc, c_files, tmp) + (helpers if forwards else [])
                 results = list(pool.map(lambda f: one(
                     badc, "lib" if f in compiled else kind, dialect, f, includes, tmp, data,
-                    objects, forwards), files))
+                    objects, forwards, EXTRA_FLAGS.get(name, ())), files))
                 for f, (ok, took, why) in zip(files, results):
                     key = f"{name} {f.relative_to(root).as_posix()}"
                     verdicts.add(key, ok, took, TIMEOUT, why)

@@ -37,8 +37,10 @@ checks `HIGH` of a 20-element array for 20, where its `pim/run/pass` copy
 checks for 19. badc gives 27 and 19, and both miss.
 
 The gm2 libraries are compiled in the plain dialects and in the gm2
-dialects (`--m2-dialect=gm2-iso`, `gm2-pim`); the testsuite runs in the
-gm2 dialect of its directory, and ACK's sources in PIM. Each file's key
+dialects (`--m2-dialect=gm2-iso`, `gm2-pim`). The `gm2-libs-iso@gm2` check
+also passes `-fextended-opaque`, as libgm2 does when building `libm2iso`.
+The testsuite runs in the gm2 dialect of its directory, and ACK's
+sources in PIM. Each file's key
 is its check's name and its path under the check's directory, and
 `expected/<host>.txt`, `<host>` the badc target of the machine, lists the
 keys that pass there, one per line, sorted. A listed file that misses fails
@@ -79,16 +81,17 @@ module undefined fails the smoke. `$BADC_M2_REQUIRE_LIBGM2=1` makes helpers
 that are not built a failure; the gate's lanes (Apple clang on macOS, g++
 on Linux, cl on Windows) and CI's frontends runners set it.
 
-The ISO checks keep the bundled modules. Over gm2's ISO library, 21 of
-the ISO programs that pass with them stop:
+## gm2's ISO library
 
-- 13 reach `RTco`, whose libgm2 implementation includes libgcc's
-  `gthr.h`, which the libgm2 archive does not hold: `iso/run/pass`
-  `except2`, `except4`, `except5`, `except7`, `except8`; `isolib/run/pass`
-  `arraycons`, `arraycons2`, `exceptiontest`, `intconv`, `raise`, `raise2`,
-  `tiny2`, `tiny3`;
-- 8 reach `IOLink.mod`, which gm2 compiles only under
-  `-fextended-opaque`, the option libgm2 builds `libm2iso` with, and badc
-  refuses at its line 238: `iso/run/pass` `adraddress`, `hello`,
-  `int8field`, `simplelarge`, `testclock`, `testclock2`; `isolib/run/pass`
-  `hello`, `insert`.
+The ISO run checks keep the bundled modules. With gm2's ISO library,
+13 programs reach `RTco`, whose libgm2 implementation includes libgcc's
+`gthr.h`, absent from the archive. They are `except2`, `except4`, `except5`,
+`except7` and `except8` in `iso/run/pass`, and `arraycons`, `arraycons2`,
+`exceptiontest`, `intconv`, `raise`, `raise2`, `tiny2` and `tiny3` in
+`isolib/run/pass`.
+
+The eight programs that reached the opaque channel types in `IOLink.mod`
+pass `-fsyntax-only` with `--m2-dialect=gm2-iso -fextended-opaque` over
+gm2's ISO library. They are `adraddress`, `hello`, `int8field`, `simplelarge`,
+`testclock` and `testclock2` in `iso/run/pass`, and `hello` and `insert`
+in `isolib/run/pass`.

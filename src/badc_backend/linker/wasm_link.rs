@@ -39,7 +39,8 @@ use crate::badc_codegen::wasm::encode::{
 use crate::badc_codegen::wasm::reloc::{WasmReloc, reloc_type, sym_flag, sym_kind};
 use crate::badc_codegen::wasm::{
     DEFAULT_STACK_SIZE, GLOBAL_STACK_POINTER, GLOBAL_TLS_ALIGN, GLOBAL_TLS_BASE, GLOBAL_TLS_SIZE,
-    WASM_PAGE_SIZE, WasmBuild, WasmDataSeg, WasmExport, WasmFunc, WasmImport, encode_init_tls_body,
+    WASM_PAGE_SIZE, WasmBuild, WasmDataSeg, WasmExport, WasmFunc, WasmImport, compact_active_data,
+    encode_init_tls_body,
 };
 use crate::badc_codegen::{NativeOptions, OutputKind};
 
@@ -1586,7 +1587,7 @@ fn layout_memory(
                 }
                 continue;
             }
-            let effective_bss = seg.is_bss && seg.relocs.is_empty();
+            let effective_bss = !options.import_memory && seg.is_bss && seg.relocs.is_empty();
             seg_is_bss.insert((oi, si), effective_bss);
             if shared_memory && seg.is_tls {
                 if effective_bss {
@@ -2151,6 +2152,9 @@ fn patch_and_emit(
         });
     }
     final_data.sort_by_key(|s| s.offset);
+    if !options.import_memory {
+        compact_active_data(&mut final_data);
+    }
     let passive_tls_seg = if shared_memory && mem.tls_init_len > 0 {
         let idx = final_data.len() as u32;
         final_data.push(WasmDataSeg {

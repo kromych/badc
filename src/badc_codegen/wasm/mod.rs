@@ -362,13 +362,16 @@ fn emit_unit_data_segments<'a>(
                 tls_template[dst_start..dst_end].copy_from_slice(&bytes);
             }
         }
-        let passive_tls_seg = if !tls_template.is_empty() {
+        if !tls_template.is_empty() {
             data_segments.push(WasmDataSeg {
                 offset: main_tls_base,
                 bytes: tls_template.clone(),
                 passive: false,
                 relocs: Vec::new(),
             });
+        }
+        compact_active_data(&mut data_segments);
+        let passive_tls_seg = if !tls_template.is_empty() {
             let idx = data_segments.len() as u32;
             data_segments.push(WasmDataSeg {
                 offset: 0,
@@ -397,7 +400,60 @@ fn emit_unit_data_segments<'a>(
             build_data_segments(ctx, uid, u.program, &u.funcs, u.data_base, u.tls_base, true)?;
         data_segments.extend(segs);
     }
+    compact_active_data(&mut data_segments);
     Ok((data_segments, None))
+}
+
+/// Fresh memory starts at zero. Split after relocation and before assigning
+/// the passive TLS segment its index in `memory.init`.
+pub(crate) fn compact_active_data(segments: &mut Vec<WasmDataSeg>) {
+    // An active segment needs at most 13 bytes of framing for a u32 offset.
+    const MIN_GAP: usize = 16;
+    if segments.iter().all(|s| s.bytes.len() < MIN_GAP)
+        || segments.iter().any(|s| s.passive || !s.relocs.is_empty())
+        || segments.windows(2).any(|pair| {
+            u64::from(pair[0].offset) + pair[0].bytes.len() as u64 > u64::from(pair[1].offset)
+        })
+    {
+        return;
+    }
+
+    // Bound the number of segments even for a repeated sparse record.
+    let mut splits = 65_536usize.saturating_sub(segments.len());
+    let mut out = Vec::with_capacity(segments.len());
+    for mut seg in core::mem::take(segments) {
+        let mut start = 0;
+        let mut end = 0;
+        for (i, &byte) in seg.bytes.iter().enumerate() {
+            if byte == 0 {
+                continue;
+            }
+            if i - end >= MIN_GAP && splits != 0 {
+                if start < end {
+                    out.push(WasmDataSeg {
+                        offset: seg.offset + start as u32,
+                        bytes: seg.bytes[start..end].to_vec(),
+                        passive: false,
+                        relocs: Vec::new(),
+                    });
+                    splits -= 1;
+                }
+                start = i;
+            }
+            end = i + 1;
+        }
+        if seg.bytes.len() - end >= MIN_GAP {
+            seg.bytes.truncate(end);
+        }
+        if !seg.bytes.is_empty() {
+            if start != 0 {
+                seg.offset += start as u32;
+                seg.bytes = seg.bytes[start..].to_vec();
+            }
+            out.push(seg);
+        }
+    }
+    *segments = out;
 }
 
 /// Lower one compiled `Program` for `Target::Wasm32` / `Target::Wasm32Wasi`

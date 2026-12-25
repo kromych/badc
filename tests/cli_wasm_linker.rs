@@ -514,7 +514,7 @@ fn a_link_collects_unreached_code_and_data_unless_told_not_to() {
         &dir,
         "dead.c",
         r#"
-        unsigned char dead_blob[8192] = { [0] = 1, [4096] = 2, [8191] = 3 };
+        unsigned char dead_blob[8192] = { [0 ... 8191] = 1 };
         int dead_fn(int i) { return dead_blob[i & 8191] + 99; }
         "#,
     );

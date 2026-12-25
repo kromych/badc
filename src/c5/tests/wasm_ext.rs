@@ -125,6 +125,74 @@ fn wasm_object_checks_local_indices_before_tracing_relocations() {
     }
 }
 
+#[test]
+fn wasm_omits_zero_runs_only_in_fresh_memory() {
+    let src = "
+        static volatile unsigned char a[131072] = { [16384] = 17, [98304] = 25 };
+        static volatile unsigned char b[8192];
+        int main(void) {
+            return a[0] || a[16384] != 17 || a[65536] || a[98304] != 25 || a[131071] || b[8191];
+        }";
+    let mut runner = NodeWorker::spawn();
+    for target in [Target::Wasm32, Target::Wasm64] {
+        let emit = |kind| {
+            compile_emit_wasm(src, target, kind, WasmExtFlags::default())
+                .unwrap()
+                .image
+        };
+        let standalone = emit(OutputKind::Executable);
+        let object = emit(OutputKind::Relocatable);
+        let link = |import_memory| {
+            let obj = parse_wasm_object(&object, "sparse.o").unwrap();
+            link_wasm_objects(
+                vec![obj],
+                &WasmLinkOptions {
+                    target,
+                    import_memory,
+                    no_entry: true,
+                    exports: vec!["main".to_string()],
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        assert!(
+            link(true).len() >= 131072 + 8192,
+            "imported memory needs explicit zeros"
+        );
+        for module in [standalone, link(false)] {
+            assert!(module.len() < 4096, "{target:?}: {} bytes", module.len());
+            if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&module)) {
+                assert_eq!(
+                    runner.call_main(&module, target.is_wasm64(), &["sparse"]),
+                    CallResult::Ok(0)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn wasm_overlapping_segments_still_clear_previous_bytes() {
+    use crate::badc_codegen::wasm::{WasmDataSeg, compact_active_data};
+
+    let segment = |offset, value| WasmDataSeg {
+        offset,
+        bytes: vec![value; 32],
+        passive: false,
+        relocs: Vec::new(),
+    };
+    let mut segments = vec![segment(0, 1), segment(16, 0)];
+    compact_active_data(&mut segments);
+    assert_eq!(segments[1].bytes, [0; 32]);
+
+    let mut segments = vec![segment(0, 0), segment(32, 1), segment(64, 0)];
+    compact_active_data(&mut segments);
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].offset, 32);
+    assert_eq!(segments[0].bytes, [1; 32]);
+}
+
 /// Modules that declare one 64-bit memory, and one 64-bit funcref table, as
 /// wasm64 output does: limits flag 0x04 of the memory64 proposal, minimum 0.
 const MEMORY64_MODULE: [u8; 13] = [0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 5, 3, 1, 4, 0];

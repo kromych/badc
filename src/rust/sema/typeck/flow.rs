@@ -12,7 +12,7 @@ use super::body::*;
 use super::capture::{binds_mut, positions};
 use super::defs::*;
 use super::expr::{is_rest, takes_apart};
-use super::select::{Answer, Cx};
+use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -106,9 +106,18 @@ pub(super) enum Event {
     Use(Place, Access),
     /// The closure or coroutine takes what it captures.
     Capture(u32),
-    /// The callee, a closure of the body in this place, is called. The analysis of what it
-    /// captures tells by which trait.
-    Call(Key, Place),
+    /// A closure of the body is called.
+    Call(ClosureCall),
+}
+
+/// The call of a closure of the body. What that captures tells how it is accessed.
+#[derive(Debug, Clone)]
+pub(super) struct ClosureCall {
+    pub callee: Key,
+    pub place: Place,
+    /// Whether the call takes the closure even if that implements a more general trait than
+    /// `FnOnce`: its context demands no other one, and nothing uses the closure later.
+    pub is_last: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -125,6 +134,9 @@ pub(super) struct Node {
 pub(super) struct Region {
     pub id: u32,
     pub is_move: bool,
+    /// Since edition 2021 it captures the parts of variables that it uses. Before that, it
+    /// captures each variable that it names in its entirety.
+    pub is_precise: bool,
     /// The variables that it owns whether it uses them or not: the parameters of the function
     /// or closure whose body it is.
     pub owned: core::ops::Range<u32>,
@@ -138,10 +150,19 @@ pub(super) struct Flow {
     pub edges: Vec<(Point, Point)>,
     /// The inner ones come before those around them.
     pub regions: Vec<Region>,
-    /// The traits by which callees are called that are not closures of the body.
-    pub calls: Vec<(Key, FnKind)>,
     /// The unsafe operations that are neither in an unsafe function nor in an unsafe block.
     pub unsafe_operations: Vec<RustError>,
+}
+
+impl Flow {
+    /// The points that directly follow each point.
+    pub fn next(&self) -> Vec<Vec<u32>> {
+        let mut next = alloc::vec![Vec::new(); self.nodes.len()];
+        for (from, to) in &self.edges {
+            next[from.0 as usize].push(to.0);
+        }
+        next
+    }
 }
 
 struct Exit {
@@ -188,6 +209,7 @@ pub(super) fn build(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
         Body::Block(block) => b.block(block)?,
         Body::Value(e) => b.consume(e)?,
     }
+    b.mark_last_calls();
     Ok(b.flow)
 }
 
@@ -333,8 +355,8 @@ impl Builder<'_, '_> {
             return Ok(());
         };
         let place = self.scrutinee(init, &[&l.pat])?;
+        self.tests(&l.pat, &place, init.span)?;
         if let Some(b) = &l.else_blk {
-            self.tests(&l.pat, &place, init.span)?;
             let tested = self.at;
             self.at = self.after(tested);
             self.block(b)?;
@@ -361,6 +383,9 @@ impl Builder<'_, '_> {
     }
 
     fn borrow(&mut self, e: &Expr, mutable: bool) -> Res<()> {
+        if self.out.reborrows.contains_key(&expr_key(e)) {
+            return self.consume(e);
+        }
         let place = self.place_or_value(e, mutable)?;
         if place.root != Root::Temp || !place.steps.is_empty() {
             self.borrowed(place, mutable, e.span);
@@ -645,6 +670,7 @@ impl Builder<'_, '_> {
     fn tests(&mut self, pat: &Pat, place: &Place, span: Span) -> Res<()> {
         let (place, _) = self.look_through(pat, place.clone(), None, span);
         let key = pat_key(pat);
+        // What reads the place by itself, by the rules for capturing discriminants and lengths.
         let is_test = match &pat.kind {
             PatKind::Wildcard | PatKind::Or(_) | PatKind::Tuple { .. } | PatKind::Ref { .. } => {
                 false
@@ -655,10 +681,16 @@ impl Builder<'_, '_> {
             | PatKind::QualifiedPath(_)
             | PatKind::TupleStruct(_)
             | PatKind::Struct(_) => match self.out.variants.get(&key).copied() {
-                Some(v) => self.cx.sema.adt_info(v.adt)?.variants.len() > 1,
+                Some(v) => {
+                    let info = self.cx.sema.adt_info(v.adt)?;
+                    info.kind == AdtKind::Enum && (info.variants.len() > 1 || info.is_open)
+                }
                 None => true,
             },
-            PatKind::Slice(_) => matches!(self.cx.kind(place.ty()), TyKind::Slice(_)),
+            PatKind::Slice(s) => {
+                let is_whole = s.prefix.is_empty() && s.suffix.is_empty() && s.rest.is_some();
+                !is_whole && matches!(self.cx.kind(place.ty()), TyKind::Slice(_))
+            }
         };
         if is_test {
             self.used(place.clone(), Access::Read, span);
@@ -1028,7 +1060,12 @@ impl Builder<'_, '_> {
                 s.consume(body)
             })?,
             ExprKind::Async(a) => {
-                self.region(e, a.is_move, a.capture_all_locals, |s| s.block(&a.body))?;
+                let (is_move, owns_params) = match a.of {
+                    AsyncOf::Block { is_move } => (is_move, false),
+                    AsyncOf::Fn => (true, true),
+                    AsyncOf::Closure => (false, true),
+                };
+                self.region(e, is_move, owns_params, |s| s.block(&a.body))?;
             }
             ExprKind::Range { start, end, .. } => {
                 let mut ends = [start, end].into_iter().flatten();
@@ -1060,13 +1097,7 @@ impl Builder<'_, '_> {
 
     /// Whether an operator with these operands takes their values.
     fn is_builtin_op(&mut self, lhs: &Expr, rhs: &Expr) -> bool {
-        let is_scalar = |s: &Self, e: &Expr| {
-            matches!(
-                s.cx.kind(s.ty(e)),
-                TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Float(_) | TyKind::Never
-            )
-        };
-        is_scalar(self, lhs) && is_scalar(self, rhs)
+        self.out.are_primitive(&self.cx.sema.tys, [lhs, rhs])
     }
 
     /// Uses the parts of `place` that a destructuring assignment to `lhs` stores.
@@ -1194,7 +1225,7 @@ impl Builder<'_, '_> {
     /// If the callee is an unsafe function, its name for messages.
     fn unsafe_callee(&mut self, callee: &Expr) -> Option<String> {
         let calls = self.out.calls.get(&expr_key(callee));
-        let derefs = calls.map_or(0, |&(derefs, _)| derefs);
+        let derefs = calls.map_or(0, |c| c.derefs);
         let ty = self.ty(callee);
         let called = (0..derefs).fold(ty, |t, _| self.target(t));
         let (call, _) = self.cx.function(called)?;
@@ -1217,18 +1248,11 @@ impl Builder<'_, '_> {
 
     /// The callee, which the call takes by the kind of its function trait.
     fn callee(&mut self, callee: &Expr) -> Res<()> {
-        let Some(&(derefs, _)) = self.out.calls.get(&expr_key(callee)) else {
+        let Some(&ValueCall { derefs, kind, .. }) = self.out.calls.get(&expr_key(callee)) else {
             return self.consume(callee);
         };
         let ty = self.ty(callee);
         let called = (0..derefs).fold(ty, |t, _| self.target(t));
-        let c = match self.cx.function(called) {
-            Some((_, sig)) => sig,
-            None => match self.cx.callable(called, None, 0) {
-                Answer::Yes(sig) => sig,
-                _ => return self.consume(callee),
-            },
-        };
         // A reference to a callable value is used as the value is.
         let (mut target, mut inner) = (called, 0);
         while let TyKind::Ref(_, t) = self.cx.kind(target) {
@@ -1239,15 +1263,19 @@ impl Builder<'_, '_> {
         {
             let place = self.place_or_value(callee, false)?;
             let place = self.derefs(place, derefs + inner, false, callee.span);
-            self.event(Event::Call(expr_key(callee), place), callee.span);
+            let call = ClosureCall {
+                callee: expr_key(callee),
+                place,
+                is_last: false,
+            };
+            self.event(Event::Call(call), callee.span);
             return Ok(());
         }
-        self.flow.calls.push((expr_key(callee), c.kind));
-        let mutable = c.kind == FnKind::FnMut;
+        let mutable = kind == FnKind::FnMut;
         let place = self.place_or_value(callee, mutable)?;
         let is_value = place.root == Root::Temp && place.steps.is_empty();
         let place = self.derefs(place, derefs + inner, mutable, callee.span);
-        match c.kind {
+        match kind {
             _ if is_value && derefs + inner == 0 => {}
             FnKind::Fn => self.borrowed(place, false, callee.span),
             FnKind::FnMut => self.borrowed(place, true, callee.span),
@@ -1345,6 +1373,86 @@ impl Builder<'_, '_> {
         written.into_iter().try_for_each(|e| self.assign(e, e.span))
     }
 
+    /// Finds the calls that take the closure.
+    fn mark_last_calls(&mut self) {
+        let mut next = None;
+        for at in 0..self.flow.nodes.len() {
+            let Event::Call(call) = &self.flow.nodes[at].event else {
+                continue;
+            };
+            let place = call.place.clone();
+            if !self.can_take(&place, at as u32) {
+                continue;
+            }
+            let next = next.get_or_insert_with(|| self.flow.next());
+            let is_last = !self.is_used_after(&place, at, next);
+            if let Event::Call(call) = &mut self.flow.nodes[at].event {
+                call.is_last = is_last;
+            }
+        }
+    }
+
+    /// Whether a call at the point `at` can take the closure in `place` that its context
+    /// demands as `FnOnce`.
+    fn can_take(&mut self, place: &Place, at: u32) -> bool {
+        let TyKind::Closure(id, _) = self.cx.kind(place.ty()) else {
+            return false;
+        };
+        let is_own = |i: usize| match place.steps[i].0 {
+            Step::Deref => matches!(self.cx.kind(place.before(i)), TyKind::Adt(..)),
+            Step::Field(_) | Step::Variant(_) | Step::Element(_) => true,
+            Step::Overlap(_) | Step::Index => false,
+        };
+        let once = Some(FnKind::FnOnce);
+        if self.out.closures[&id].demanded != once || !(0..place.steps.len()).all(is_own) {
+            return false;
+        }
+        let local = match place.root {
+            Root::Local(local) => local,
+            root => return root == Root::Temp,
+        };
+        // A closure around the call that others can call again keeps what it calls.
+        let mut around = self.flow.regions.iter().filter(|r| r.points.contains(&at));
+        around.all(|r| {
+            let of = &self.out.closures[&r.id];
+            of.locals.contains(&local.0) || matches!(of.demanded, None | Some(FnKind::FnOnce))
+        })
+    }
+
+    /// Whether something after the point `at` can use the value that is in `place` there.
+    fn is_used_after(&self, place: &Place, at: usize, next: &[Vec<u32>]) -> bool {
+        let Root::Local(local) = place.root else {
+            return false;
+        };
+        let is_part = |a: &Place, b: &Place| {
+            let steps = b.steps.iter().zip(&a.steps);
+            a.root == b.root && a.steps.len() <= b.steps.len() && steps.clone().all(|(x, y)| x == y)
+        };
+        let mut seen = alloc::vec![false; next.len()];
+        let mut open = next[at].clone();
+        while let Some(i) = open.pop() {
+            if core::mem::replace(&mut seen[i as usize], true) {
+                continue;
+            }
+            let used = match &self.flow.nodes[i as usize].event {
+                Event::Declare(id) if *id == local => continue,
+                Event::Use(p, Access::Assign | Access::Init) if is_part(p, place) => continue,
+                Event::Use(p, _) => p,
+                Event::Call(call) => &call.place,
+                Event::Capture(id) if self.out.closures[id].names.contains(&local) => return true,
+                Event::Capture(_) | Event::Declare(_) | Event::None => {
+                    open.extend(&next[i as usize]);
+                    continue;
+                }
+            };
+            if is_part(used, place) || is_part(place, used) {
+                return true;
+            }
+            open.extend(&next[i as usize]);
+        }
+        false
+    }
+
     /// The body of the closure or coroutine `e`, and then the captures that it takes.
     fn region(
         &mut self,
@@ -1366,9 +1474,11 @@ impl Builder<'_, '_> {
         let start = self.at.0;
         body(self)?;
         let points = start..self.flow.nodes.len() as u32;
+        let is_precise = self.cx.sema.sources.edition(e.span) >= Edition::E2021;
         self.flow.regions.push(Region {
             id,
             is_move,
+            is_precise,
             owned,
             points,
         });

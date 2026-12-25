@@ -9,7 +9,7 @@ use super::super::scope::{Space, TypeName};
 use super::super::{Sema, TraitId};
 use super::defs::*;
 use super::infer::Infer;
-use super::select::FN_ONCE;
+use super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE, FN_ONCE};
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -46,6 +46,8 @@ impl Sema {
             Name::Adt(AdtId::Plain(id)) => self.types.type_name(id),
             Name::Adt(AdtId::Generic(g)) => self.generic_types[g.0 as usize].name.clone(),
             Name::Trait(FN_ONCE) => String::from("FnOnce"),
+            Name::Trait(ASYNC_FN_MUT) => String::from("AsyncFnMut"),
+            Name::Trait(ASYNC_FN_ONCE) => String::from("AsyncFnOnce"),
             Name::Trait(t) => self.traits[t.0 as usize].decl.name.clone(),
             Name::Fn(d) => {
                 let sig = self.defs.known_info(d).map(|info| &info.sig);
@@ -56,6 +58,7 @@ impl Sema {
                 });
                 alloc::format!("{sig} {{{}", self.item_name(self.def(d)).0)
             }
+            Name::Unnamed(id) => self.unnamed_name(id),
             Name::Opaque(d, i) => {
                 let info = self.defs.known_info(d);
                 info.map_or_else(
@@ -65,6 +68,27 @@ impl Sema {
             }
             Name::Var(_) => String::from("_"),
         }
+    }
+
+    /// The name of the type of a closure or a coroutine: what it is, and where.
+    pub(crate) fn unnamed_name(&self, id: u32) -> String {
+        let Unnamed { kind, span } = self.defs.unnamed[id as usize];
+        let what = match kind {
+            UnnamedKind::AsyncFn(Some(def)) => {
+                return alloc::format!(
+                    "{{async fn body of {}()}}",
+                    self.item_name(self.def(def)).0
+                );
+            }
+            UnnamedKind::AsyncFn(None) => "async fn body",
+            UnnamedKind::Closure => "closure",
+            UnnamedKind::AsyncClosure => "async closure",
+            UnnamedKind::AsyncBlock => "async block",
+            UnnamedKind::AsyncBody => "async closure body",
+        };
+        let place = self.sources.place(span).unwrap_or_default();
+        let name = place.rsplit(['/', '\\']).next().unwrap_or_default();
+        alloc::format!("{{{what}@{name}}}")
     }
 
     /// The `impl Trait` type with these bounds.
@@ -85,7 +109,7 @@ impl Sema {
                     };
                     shown.push(alloc::format!(
                         "{}({}){ret}",
-                        f.kind.trait_name(),
+                        f.family.trait_name(f.kind),
                         params.join(", ")
                     ));
                 }
@@ -269,6 +293,11 @@ impl<'a> Lower<'a> {
         }
         let (principal, mut assocs) = match principal {
             Some(Bound::Fn(fb)) => {
+                if fb.family == Family::Async {
+                    let name = fb.family.trait_name(fb.kind);
+                    let msg = alloc::format!("the trait `{name}` is not dyn compatible");
+                    return self.err(fb.span, msg);
+                }
                 let params = self.list(&fb.params)?;
                 let ret = self.ret(fb.ret.as_deref())?;
                 (Principal::Fn(fb.kind, params, ret), Vec::new())
@@ -767,24 +796,11 @@ impl<'a> Lower<'a> {
 
     fn fn_bound(&mut self, callee: Ty, fb: &FnBound, out: &mut Vec<Pred>) -> Res<()> {
         let params = self.list(&fb.params)?;
-        let mut ret = self.ret(fb.ret.as_deref())?;
-        if fb.is_async {
-            // The call returns a future of the callee's own, whose output is the return type.
-            let Some(trait_id) = self.sema.core_trait_id("future", "Future") else {
-                return self.err(Span::DUMMY, String::from("cannot find trait `Future`"));
-            };
-            let output = self.sema.tys.symbol("Output");
-            let args: Args = Rc::new([Arg::Ty(callee)]);
-            let future = self.sema.tys.mk(TyKind::Proj(FN_ONCE, output, args));
-            let args: Args = Rc::new([Arg::Ty(future)]);
-            let proj = TyKind::Proj(trait_id, output, Rc::clone(&args));
-            out.push(Pred::Trait(TraitRef { trait_id, args }));
-            out.push(Pred::Proj(self.sema.tys.mk(proj), ret));
-            ret = future;
-        }
-        let kind = fb.kind;
+        let ret = self.ret(fb.ret.as_deref())?;
+        let (family, kind) = (fb.family, fb.kind);
         out.push(
             FnPred {
+                family,
                 kind,
                 callee,
                 params,

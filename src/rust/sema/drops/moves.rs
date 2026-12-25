@@ -20,6 +20,16 @@ pub(super) enum Step {
     Boxed,
 }
 
+impl Step {
+    /// From a value of the type `of` to the field that `HirExprKind::Field` names.
+    pub fn field(types: &TypeTable, of: TypeId, index: usize) -> Self {
+        match types.get(of) {
+            TypeKind::Enum(_) => Step::Payload(0, index),
+            _ => Step::Field(index),
+        }
+    }
+}
+
 /// A variable or a part of it.
 pub(super) type Path = (LocalId, Vec<Step>);
 
@@ -90,7 +100,7 @@ pub(super) fn path(sema: &Sema, e: &HirExpr) -> Option<Path> {
                 return Some((*id, steps));
             }
             HirExprKind::Field { base, field_idx } => {
-                steps.push(Step::Field(*field_idx));
+                steps.push(Step::field(&sema.types, base.ty, *field_idx));
                 base
             }
             _ => {

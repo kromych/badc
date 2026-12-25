@@ -198,14 +198,49 @@ pub(crate) struct ImplInfo {
     pub scope: Rc<Scope>,
 }
 
+/// What a closure or a coroutine is in the source. Messages name its type by that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnnamedKind {
+    Closure,
+    AsyncClosure,
+    AsyncBlock,
+    /// The body of an async function.
+    AsyncFn(Option<DefId>),
+    /// The body of an async closure.
+    AsyncBody,
+}
+
+/// A type without a name in the source, and where it is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Unnamed {
+    pub kind: UnnamedKind,
+    pub span: Span,
+}
+
+/// The futures that calls of an async closure give, by their ids. Both own the arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Futures {
+    /// That of a call of the closure itself, and of `AsyncFn` and `AsyncFnMut`. From a closure
+    /// that stays, it borrows what the body uses.
+    pub lent: u32,
+    /// That of the other traits, which never borrows from the closure.
+    pub owned: u32,
+}
+
 /// A closure or an `async` block of a checked body, in the parameters of its function.
 #[derive(Debug, Clone)]
 pub(crate) struct ClosureDef {
     pub params: Vec<Ty>,
-    /// The result, or the output of an `async` block.
+    /// The result, or the output of the future that is one or that a call gives.
     pub ret: Ty,
+    /// The most general trait that the use of the captures allows.
     pub kind: FnKind,
     pub captures: Rc<[Capture]>,
+    /// Those of an async closure.
+    pub futures: Option<Futures>,
+    /// Whether an async closure is lending: a future can borrow from it. Then it implements
+    /// neither `Fn` nor `FnMut`.
+    pub is_lending: bool,
     /// The function whose body contains the closure.
     pub owner: Option<DefId>,
 }
@@ -267,8 +302,8 @@ pub(crate) struct DefTable {
     pub(crate) to_ids: HashMap<Ty, TypeId>,
     /// The closures and coroutines, by their ids.
     pub(crate) closures: HashMap<u32, Rc<ClosureDef>>,
-    /// The next id of a closure or a coroutine.
-    pub(super) next_local: u32,
+    /// What the closures and coroutines are in the source, by their ids.
+    pub(super) unnamed: Vec<Unnamed>,
     /// The types that the `impl Trait` types of signatures stand for.
     pub(super) hidden: HashMap<DefId, Rc<[Ty]>>,
     pub(super) definers: Option<Rc<Definers>>,
@@ -1140,13 +1175,11 @@ impl Sema {
         while self.defs.by_trait_len < self.trait_impls.len() {
             let idx = self.defs.by_trait_len;
             self.defs.by_trait_len += 1;
-            let is_closure = |t: &TypeId| self.closures.contains_key(t);
             let tpl = &self.trait_impls[idx];
             // A negative impl counts for an auto trait, which holds without an impl.
             let is_left_out = |tid: TraitId| {
                 let is_auto = self.traits[tid.0 as usize].decl.is_auto;
                 tpl.block.is_negative && !is_auto
-                    || tpl.resolved_target.as_ref().is_some_and(is_closure)
             };
             let Some(tid) = tpl.trait_id.filter(|&t| !is_left_out(t)) else {
                 continue;

@@ -9,7 +9,7 @@ use crate::hash::HashMap;
 
 use super::super::lower::ObjectLayout;
 use super::super::{FnId, Sema, TraitId};
-use super::body::RevealOpaque;
+use super::body::{CallBy, RevealOpaque};
 use super::defs::*;
 use super::select::*;
 use super::ty::*;
@@ -41,6 +41,38 @@ pub(crate) enum Resolved {
     Builtin(TraitRef, u32),
 }
 
+/// A function of a closure or a coroutine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Entry {
+    /// Calls the closure, which it takes by the trait that the use of the captures allows. The
+    /// result of an async closure is the future that can borrow from it.
+    Call,
+    /// Calls the closure, which it takes by value. The result of an async closure is the future
+    /// that never borrows from it, as it is of the next one.
+    Once,
+    /// Calls an async closure for `Fn` and `FnMut`.
+    Shared,
+    /// Calls a closure that captures nothing without taking it.
+    Pointer,
+    /// Polls the future.
+    Poll,
+    /// Drops the state of the future.
+    Drop,
+}
+
+impl Entry {
+    /// The one that `by` calls for a closure, which is accessed as the trait of `kind` does.
+    pub fn of(closure: &ClosureDef, by: CallBy, kind: FnKind) -> Self {
+        let is_once = kind == FnKind::FnOnce;
+        match by {
+            CallBy::Trait(_) if is_once && closure.futures.is_some() => Entry::Once,
+            CallBy::Trait(Family::Plain) if closure.futures.is_some() => Entry::Shared,
+            _ if is_once && closure.kind != FnKind::FnOnce => Entry::Once,
+            _ => Entry::Call,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Instances {
     types: HashMap<Ty, Ty>,
@@ -50,11 +82,8 @@ pub(crate) struct Instances {
     pub(crate) fns: HashMap<(DefId, Args), FnId>,
     /// What the functions in `fns` are.
     pub(crate) keys: HashMap<FnId, (DefId, Args)>,
-    /// The functions of closures; those that consume the closure although its body does not;
-    /// and those that pointers to closures without captures point to.
-    pub(crate) closures: HashMap<Ty, FnId>,
-    pub(crate) closures_once: HashMap<Ty, FnId>,
-    pub(crate) closure_pointers: HashMap<Ty, FnId>,
+    /// The functions of closures and coroutines.
+    pub(crate) closures: HashMap<(Ty, Entry), FnId>,
     /// The functions that coerce a struct to another.
     pub(crate) coercions: HashMap<(TypeId, TypeId), FnId>,
     /// The methods that the compiler implements.

@@ -336,34 +336,46 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Res<(Vec<LocalId>, Vec<HirStmt>)> {
         let mut ids = Vec::with_capacity(tys.len());
-        let mut parts = Vec::new();
+        let mut stmts = Vec::new();
+        // A parameter is dropped after the variables of its pattern, and before the parameters
+        // that come before it. Statements declare those after such variables once more.
+        let mut is_after_parts = false;
         for (p, &ty) in pats.iter().zip(tys) {
             let var = match p {
                 None => Some((Var(0), false)),
                 Some(p) => self.plain_binding(p),
             };
-            let id = match var {
-                Some((var, is_mut)) => {
-                    let id = self.declare(var, is_mut)?;
-                    self.frame().locals.0[id.0 as usize].is_param = true;
-                    id
-                }
-                None => self
-                    .frame()
-                    .locals
-                    .param(LocalName::temp("arg"), ty, false, span),
-            };
-            ids.push(id);
-            if let (None, Some(p)) = (var, p) {
-                parts.push((*p, local(id, ty, p.span)));
+            let needs_drop = self.sema.type_needs_drop(ty);
+            let moves = is_after_parts && needs_drop;
+            if let (Some((var, is_mut)), false) = (var, moves) {
+                let id = self.declare(var, is_mut)?;
+                self.frame().locals.0[id.0 as usize].is_param = true;
+                ids.push(id);
+                continue;
             }
-        }
-        let mut stmts = Vec::with_capacity(parts.len());
-        for (p, init) in parts {
+            let locals = &mut self.frame().locals;
+            let mut id = locals.param(LocalName::temp("arg"), ty, false, span);
+            ids.push(id);
+            if moves {
+                let given = local(id, ty, span);
+                id = match var {
+                    Some((var, is_mut)) => self.declare(var, is_mut)?,
+                    None => self.temp("arg", ty, span),
+                };
+                let pat = Box::new(binding(id, false, ty, span));
+                let init = Some(Box::new(given));
+                stmts.push(HirStmt::Let { pat, init, span });
+            }
+            let Some(p) = p.filter(|_| var.is_none()) else {
+                continue;
+            };
             let span = p.span;
-            let pat = Box::new(self.pattern(p, init.ty)?);
-            let init = Some(Box::new(init));
+            let pat = Box::new(self.pattern(p, ty)?);
+            let init = Some(Box::new(local(id, ty, span)));
             stmts.push(HirStmt::Let { pat, init, span });
+            let types = Rc::clone(&self.types);
+            let has_variables = p.any(&mut |p| types.bindings.contains_key(&pat_key(p)));
+            is_after_parts |= needs_drop && has_variables;
         }
         Ok((ids, stmts))
     }

@@ -1244,6 +1244,7 @@ pub enum HirExprKind {
         value: Box<HirExpr>,
         len: u64,
     },
+    /// The field of a struct, a tuple, or an enum with one variant.
     Field {
         base: Box<HirExpr>,
         field_idx: usize,

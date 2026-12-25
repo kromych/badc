@@ -79,10 +79,6 @@ impl Walk<'_> {
             return;
         }
         let sema = self.sema;
-        if let Some(closure) = sema.closures.get(&ty) {
-            self.function(closure.call_fn);
-            closure.plain_fn.into_iter().for_each(|f| self.function(f));
-        }
         if let Some(future) = sema.async_futures.get(&ty) {
             self.function(future.poll);
             self.function(future.drop);

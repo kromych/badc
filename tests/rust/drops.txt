@@ -542,3 +542,95 @@ Pending
 reaped 2
 Pending
 103
+== a parameter is dropped after the variables of its pattern and before the one before it
+struct Loud(&'static str);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn patterns((_x, _): (Loud, Loud), (_, _y): (Loud, Loud)) {
+    println!("patterns");
+}
+
+fn mixed(_a: Loud, (_x, _): (Loud, Loud), _b: Loud, _: Loud, mut _c: Loud) {
+    println!("mixed");
+    _c = Loud("f");
+}
+
+fn numbers(_a: Loud, (x, y): (u8, u8), _b: Loud) {
+    println!("numbers {x} {y}");
+}
+
+fn main() {
+    patterns((Loud("0"), Loud("1")), (Loud("2"), Loud("3")));
+    mixed(Loud("a"), (Loud("x"), Loud("rest")), Loud("b"), Loud("unnamed"), Loud("c"));
+    numbers(Loud("a"), (1, 2), Loud("b"));
+    let kept = Loud("kept");
+    let closure = move |(_x, _): (Loud, Loud), _y: Loud| println!("closure {}", kept.0);
+    closure((Loud("4"), Loud("5")), Loud("6"));
+    println!("end");
+}
+-- prints
+patterns
+drop 3
+drop 2
+drop 0
+drop 1
+mixed
+drop c
+drop f
+drop unnamed
+drop b
+drop x
+drop rest
+drop a
+numbers 1 2
+drop b
+drop a
+closure kept
+drop 6
+drop 4
+drop 5
+end
+drop kept
+== a compound assignment evaluates the operands by their types in the source
+use std::num::Wrapping;
+use std::ops::AddAssign;
+
+fn show<T>(order: &mut Vec<u8>, i: u8, value: T) -> T {
+    order.push(i);
+    value
+}
+
+fn primitive(mut x: [u8; 2]) {
+    let mut order = Vec::new();
+    x[show(&mut order, 1, 1)] += show(&mut order, 2, 3);
+    println!("{order:?} {x:?}");
+}
+
+fn wrapping(mut x: [Wrapping<u8>; 2]) {
+    let mut order = Vec::new();
+    x[show(&mut order, 1, 1)] += show(&mut order, 2, 255);
+    println!("{order:?} {x:?}");
+}
+
+fn generic<T: AddAssign + Copy + std::fmt::Debug>(mut x: [T; 2], y: T) {
+    let mut order = Vec::new();
+    x[show(&mut order, 1, 1)] += show(&mut order, 2, y);
+    println!("{order:?} {x:?}");
+}
+
+fn main() {
+    primitive([1, 2]);
+    wrapping([Wrapping(1), Wrapping(2)]);
+    generic([1u8, 2], 3);
+    generic([0.5, 1.5], 0.25);
+}
+-- prints
+[2, 1] [1, 5]
+[1, 2] [1, 1]
+[1, 2] [1, 5]
+[1, 2] [0.5, 1.75]

@@ -634,7 +634,8 @@ impl TypeTable {
         match self.laid_out(id) {
             TypeKind::Struct(s) => s.fields[index].offset,
             TypeKind::Tuple(t) => t.offsets[index],
-            _ => unreachable!("only structs and tuples have such fields"),
+            TypeKind::Enum(e) if e.variants.len() == 1 => e.variants[0].fields[index].offset,
+            _ => unreachable!("only structs, tuples, and enums with one variant have such fields"),
         }
     }
 

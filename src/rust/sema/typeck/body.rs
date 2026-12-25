@@ -94,14 +94,34 @@ pub(crate) struct Variant {
     pub index: u32,
 }
 
+/// What calls a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallBy {
+    /// The async closure that is the value.
+    Closure,
+    /// One of the traits of the family.
+    Trait(Family),
+}
+
+/// The call of a value after this many dereferences.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ValueCall {
+    pub derefs: u32,
+    pub by: CallBy,
+    /// How the callee is accessed.
+    pub kind: FnKind,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ClosureInfo {
     pub params: Vec<Ty>,
     pub ret: Ty,
-    /// The kind that the context demands.
-    pub kind: Option<FnKind>,
-    /// Whether the body names a local variable of the enclosing body.
-    pub captures: bool,
+    pub futures: Option<Futures>,
+    /// The trait that the context demands. It does not decide which ones the closure
+    /// implements.
+    pub demanded: Option<FnKind>,
+    /// The variables of the bodies around it that the body names.
+    pub names: Vec<LocalId>,
     /// The variables that the closure declares.
     pub locals: core::ops::Range<u32>,
 }
@@ -114,9 +134,8 @@ pub(crate) struct BodyTypes {
     pub values: HashMap<Key, Value>,
     /// The functions of method calls, and of the traits that operators stand for.
     pub callees: HashMap<Key, Callee>,
-    /// How called values that are not functions are called: after this many dereferences, by
-    /// this trait.
-    pub calls: HashMap<Key, (u32, FnKind)>,
+    /// How called values are called, by the callee.
+    pub calls: HashMap<Key, ValueCall>,
     /// The positions of those arguments of a call, by its callee, that are const arguments.
     pub const_args: HashMap<Key, Vec<usize>>,
     /// The type of the values that each outermost pattern takes apart.
@@ -132,7 +151,7 @@ pub(crate) struct BodyTypes {
     pub closures: HashMap<u32, ClosureInfo>,
     /// The ids of the closures and coroutines that expressions make.
     pub nested: HashMap<Key, u32>,
-    /// The `&mut` expressions that a coercion reborrows, by `&mut` or `&`.
+    /// The references that a coercion reborrows, by `&mut` or `&`.
     pub reborrows: HashMap<Key, bool>,
     /// The types that `offset_of!` expressions name.
     /// The type of `offset_of!` and the indices of the fields.
@@ -144,6 +163,20 @@ pub(crate) struct BodyTypes {
 }
 
 impl BodyTypes {
+    /// Whether the types of both operands are primitive, whatever the arguments of the function
+    /// are. Such an operator does not call the method of its trait.
+    pub fn are_primitive(&self, tys: &TyTable, operands: [&Expr; 2]) -> bool {
+        operands.iter().all(|e| {
+            let ty = self.exprs.get(&expr_key(e)).map(|&t| tys.kind(t));
+            matches!(
+                ty,
+                Some(
+                    TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Float(_) | TyKind::Never
+                )
+            )
+        })
+    }
+
     /// The values that a call passes.
     pub fn values_of<'a>(&self, callee: &Expr, args: &'a [Expr]) -> Vec<&'a Expr> {
         let consts = self.const_args.get(&expr_key(callee));
@@ -220,6 +253,8 @@ pub(super) struct Cast {
 
 pub(crate) struct Checker<'a> {
     pub cx: Cx<'a>,
+    /// The item whose body it is.
+    pub(super) def: Option<DefId>,
     pub(super) scope: Rc<Scope>,
     pub(super) names: Vec<InScope>,
     pub(super) frames: Vec<Frame>,
@@ -272,6 +307,7 @@ impl Sema {
         cx.krate = Some(krate);
         let c = Checker {
             cx,
+            def: decl.def,
             scope: Rc::clone(&decl.scope),
             names: Vec::new(),
             frames: Vec::new(),
@@ -512,6 +548,13 @@ impl Checker<'_> {
             return Err(first);
         }
         let calls = super::capture::analyze(&mut self.cx, &out, decl.def, &flow);
+        for (id, span) in core::mem::take(&mut self.cx.pointers) {
+            if !super::capture::captures_of(&self.cx, id).is_empty() {
+                let msg = "mismatched types: closures can only be coerced to `fn` types if they do not capture any \
+                           variables";
+                return Err(RustError::new(Phase::Sema, span, msg));
+            }
+        }
         let mut errors = super::moves::check(&mut self.cx, &out, &flow).into_iter();
         // TODO: report all errors of a body.
         if let Some(first) = errors.next() {
@@ -519,7 +562,7 @@ impl Checker<'_> {
         }
         for (callee, kind) in calls {
             if let Some(c) = out.calls.get_mut(&callee) {
-                c.1 = kind;
+                c.kind = kind;
             }
         }
         self.cx.pending = core::mem::take(&mut self.cx.waiting);
@@ -556,8 +599,9 @@ impl Checker<'_> {
                         if let Some(c) = f.closure
                             && id.0 < f.first_local
                             && let Some(c) = self.out.closures.get_mut(&c)
+                            && !c.names.contains(&id)
                         {
-                            c.captures = true;
+                            c.names.push(id);
                         }
                     }
                     return Some(id);
@@ -590,10 +634,11 @@ impl Checker<'_> {
         Ok(r)
     }
 
-    pub(super) fn next_local_type(&mut self) -> u32 {
-        let n = &mut self.sema.defs.next_local;
-        *n += 1;
-        *n - 1
+    /// The id for the type of a closure or a coroutine.
+    pub(super) fn new_unnamed(&mut self, kind: UnnamedKind, span: Span) -> u32 {
+        let unnamed = &mut self.sema.defs.unnamed;
+        unnamed.push(Unnamed { kind, span });
+        unnamed.len() as u32 - 1
     }
 
     pub(super) fn trait_goal(&self, trait_id: TraitId, args: Vec<Ty>) -> Pred {

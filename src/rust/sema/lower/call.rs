@@ -2,9 +2,9 @@
 
 use core::borrow::Borrow;
 
-use super::super::typeck::body::Value;
+use super::super::typeck::body::{CallBy, Value, ValueCall};
 use super::super::typeck::defs::*;
-use super::super::typeck::instance::Resolved;
+use super::super::typeck::instance::{Entry, Resolved};
 use super::super::typeck::select::Answer;
 use super::super::typeck::ty::{Arg, TraitRef, TyKind};
 use super::vtable::Slot;
@@ -12,12 +12,21 @@ use super::*;
 use crate::rust::call_kind::Abi;
 
 impl Sema {
-    /// The parameters and the result of a call of a value of type `ty`.
-    pub(super) fn callable_types(&mut self, ty: Ty) -> Res<(Vec<TypeId>, TypeId)> {
+    /// The parameters and the result of a call of a value of type `ty` as [`Lowerer::call_value`]
+    /// does it.
+    pub(super) fn callable_types(
+        &mut self,
+        ty: Ty,
+        by: CallBy,
+        kind: FnKind,
+    ) -> Res<(Vec<TypeId>, TypeId)> {
         match self.tys.kind(ty).clone() {
             TyKind::FnDef(def, args) => self.fn_types(def, &args),
-            TyKind::Closure(id, args) => self.closure_types(id, &args),
-            TyKind::Ref(_, t) => self.callable_types(t),
+            TyKind::Closure(id, args) => {
+                let entry = Entry::of(&self.defs.closures[&id], by, kind);
+                self.entry_types(id, &args, entry)
+            }
+            TyKind::Ref(mutable, t) => self.callable_types(t, by, behind(mutable)),
             TyKind::FnPtr(f) => {
                 let params = f.params.iter().map(|&p| self.type_id_of(p));
                 Ok((params.collect::<Res<_>>()?, self.type_id_of(f.ret)?))
@@ -36,7 +45,7 @@ impl Sema {
             TyKind::Adt(_, args) => {
                 let id = self.type_id_of(ty)?;
                 match args.first().and_then(Arg::ty) {
-                    Some(t) if self.box_inner_ty(id).is_some() => self.callable_types(t),
+                    Some(t) if self.box_inner_ty(id).is_some() => self.callable_types(t, by, kind),
                     _ => self.implemented_call(ty),
                 }
             }
@@ -75,6 +84,14 @@ impl Sema {
     }
 }
 
+/// How a call through a reference accesses the callee.
+fn behind(mutable: bool) -> FnKind {
+    match mutable {
+        true => FnKind::FnMut,
+        false => FnKind::Fn,
+    }
+}
+
 impl Lowerer<'_> {
     /// The arguments of an item for this instance.
     pub(super) fn concrete(&mut self, args: &Args) -> Res<Args> {
@@ -105,15 +122,15 @@ impl Lowerer<'_> {
             let values = self.arguments(&types.values_of(callee, args), &params)?;
             return self.call_fn(*def, &given, values, e.span);
         }
-        let Some(&(derefs, kind)) = types.calls.get(&expr_key(callee)) else {
+        let Some(&ValueCall { derefs, by, kind }) = types.calls.get(&expr_key(callee)) else {
             return self.err(e.span, "the callee was not checked");
         };
         let callee = self.derefs(callee, derefs, kind == FnKind::FnMut)?;
         let callee = self.reached(callee)?;
         let ty = self.sema.ty_of(callee.ty);
-        let (params, ret) = self.sema.callable_types(ty)?;
+        let (params, ret) = self.sema.callable_types(ty, by, kind)?;
         let values = self.arguments(args, &params)?;
-        let call = self.call_value(callee, kind, values, ret)?;
+        let call = self.call_value(callee, (by, kind), values, ret)?;
         Ok(HirExpr {
             span: e.span,
             ..call
@@ -270,11 +287,11 @@ impl Lowerer<'_> {
         Ok(hir(kind, ret_ty, span))
     }
 
-    /// Calls the value `callee` as the trait of `kind` does.
+    /// Calls the value `callee` by `by`, which accesses it as the trait of `kind` does.
     pub(super) fn call_value(
         &mut self,
         callee: HirExpr,
-        kind: FnKind,
+        (by, kind): (CallBy, FnKind),
         mut args: Vec<HirExpr>,
         ret: TypeId,
     ) -> Res<HirExpr> {
@@ -296,18 +313,15 @@ impl Lowerer<'_> {
             }
             TyKind::Ref(mutable, _) => {
                 let target = self.hir_step(callee, Step::Deref)?;
-                let kind = if mutable { FnKind::FnMut } else { FnKind::Fn };
-                self.call_value(target, kind, args, ret)
+                self.call_value(target, (by, behind(mutable)), args, ret)
             }
             TyKind::Closure(id, _) => {
-                let own = self.sema.defs.closures[&id].kind;
-                let (callee, f) = match (own, kind) {
-                    (FnKind::FnOnce, _) => (callee, self.sema.closure_fn(ty)?),
-                    (_, FnKind::FnOnce) => (callee, self.sema.closure_once(ty)?),
-                    _ => {
-                        let env = self.addr_of(callee, own == FnKind::FnMut);
-                        (env, self.sema.closure_fn(ty)?)
-                    }
+                let def = &self.sema.defs.closures[&id];
+                let (own, entry) = (def.kind, Entry::of(def, by, kind));
+                let f = self.sema.closure_fn(ty, entry)?;
+                let callee = match entry == Entry::Once || own == FnKind::FnOnce {
+                    true => callee,
+                    false => self.addr_of(callee, own == FnKind::FnMut),
                 };
                 args.insert(0, callee);
                 Ok(hir(HirExprKind::CallDirect { callee: f, args }, ret, span))
@@ -327,7 +341,7 @@ impl Lowerer<'_> {
                 }
                 Some(_) => {
                     let target = self.hir_step(callee, Step::Deref)?;
-                    self.call_value(target, kind, args, ret)
+                    self.call_value(target, (by, kind), args, ret)
                 }
                 None => {
                     let types: Vec<TypeId> = args.iter().map(|a| a.ty).collect();

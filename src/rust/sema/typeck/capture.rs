@@ -8,7 +8,7 @@ use crate::hash::HashMap;
 
 use super::body::*;
 use super::defs::*;
-use super::flow::{self, Access, Event, Flow, Region, Root};
+use super::flow::{self, Access, ClosureCall, Event, Flow, Region, Root};
 use super::select::{Cx, Holds};
 use super::ty::*;
 use crate::rust::ast::*;
@@ -47,21 +47,36 @@ impl Place {
         self.types[self.types.len() - 1]
     }
 
+    /// Whether `part` is the place or a part of it.
+    fn contains(&self, part: &Place) -> bool {
+        self.local == part.local && part.steps.starts_with(&self.steps)
+    }
+
     fn truncate(&mut self, len: usize) {
         self.steps.truncate(len);
         self.types.truncate(len + 1);
     }
 
     /// The place for the flow of the body around the closure.
-    pub(super) fn used(&self) -> flow::Place {
-        let steps = self.steps.iter().map(|s| match s {
-            Step::Deref => flow::Step::Deref,
-            Step::Field(i) => flow::Step::Field(*i),
-        });
+    pub(super) fn used(&self, cx: &mut Cx<'_>) -> flow::Place {
+        let mut steps = Vec::with_capacity(self.steps.len());
+        for (i, s) in self.steps.iter().enumerate() {
+            let step = match s {
+                Step::Deref => flow::Step::Deref,
+                Step::Field(n) => {
+                    let of = self.types[i];
+                    if has_only_variant(cx, of) {
+                        steps.push((flow::Step::Variant(0), of));
+                    }
+                    flow::Step::Field(*n)
+                }
+            };
+            steps.push((step, self.types[i + 1]));
+        }
         flow::Place {
             root: Root::Local(self.local),
             of: self.types[0],
-            steps: steps.zip(self.types[1..].iter().copied()).collect(),
+            steps,
         }
     }
 }
@@ -87,8 +102,8 @@ struct Uses<'u, 'a> {
     kind: FnKind,
 }
 
-/// Records the captures of every closure in the body of `owner`. The result is how the callees
-/// of the body are called.
+/// Records the captures of every closure in the body of `owner`. The result is how those that
+/// the body calls are called.
 pub(super) fn analyze(
     cx: &mut Cx<'_>,
     out: &BodyTypes,
@@ -111,6 +126,12 @@ pub(super) fn analyze(
             let (root, ty) = (Root::Local(LocalId(i)), out.locals[i as usize].ty);
             uses.record(&flow::Place::new(root, ty), Mode::Value);
         }
+        if !region.is_precise {
+            for &id in &info.names {
+                let ty = out.locals[id.0 as usize].ty;
+                uses.record(&flow::Place::new(Root::Local(id), ty), Mode::Ref);
+            }
+        }
         let mut i = region.points.start;
         while i < region.points.end {
             // What an inner closure captures counts where the closure is made.
@@ -120,9 +141,9 @@ pub(super) fn analyze(
             }
             match &flow.nodes[i as usize].event {
                 Event::Use(place, access) => uses.used(place, *access),
-                Event::Call(_, place) => {
-                    let access = call_access(uses.cx, place.ty());
-                    uses.used(place, access);
+                Event::Call(call) => {
+                    let access = call_access(uses.cx, out, call);
+                    uses.used(&call.place, access);
                 }
                 Event::Capture(id) => uses.capture(*id),
                 Event::None | Event::Declare(_) => {}
@@ -130,39 +151,96 @@ pub(super) fn analyze(
             i += 1;
         }
         inner.insert(region.points.start, region.points.end);
-        let def = ClosureDef {
+        let (kind, captures) = (uses.kind, shortest(uses.uses).into());
+        let mut def = ClosureDef {
             params: info.params.clone(),
             ret: info.ret,
-            kind: info.kind.unwrap_or(uses.kind),
-            captures: shortest(uses.uses).into(),
+            kind,
+            captures,
+            futures: info.futures,
+            is_lending: false,
             owner,
         };
+        if let Some(f) = info.futures {
+            def.is_lending = futures(cx, f, &info.locals, &def);
+        }
         cx.sema.defs.closures.insert(region.id, Rc::new(def));
     }
-    let mut calls = flow.calls.clone();
+    let mut calls = Vec::new();
     for node in &flow.nodes {
-        if let Event::Call(key, place) = &node.event {
-            calls.push((*key, kind_of(cx, place.ty())));
+        if let Event::Call(call) = &node.event {
+            calls.push((call.callee, call_kind(cx, out, call)));
         }
     }
     calls
 }
 
-/// The trait by which a closure, whose analysis is over, is called.
-fn kind_of(cx: &Cx<'_>, ty: Ty) -> FnKind {
-    let def = match cx.kind(ty) {
+/// Records what the futures of the async closure `def` capture. That is what the body uses, or
+/// all that the closure has captured if the call consumes the closure and a future could not
+/// borrow from it otherwise. The variables of the closure are `own`. The result is whether the
+/// closure is lending.
+fn futures(cx: &mut Cx<'_>, ids: Futures, own: &core::ops::Range<u32>, def: &ClosureDef) -> bool {
+    let Some(body) = cx.sema.defs.closures.get(&ids.lent).cloned() else {
+        return false;
+    };
+    let is_argument = |c: &&Capture| own.contains(&c.place.local.0);
+    let mut used = body.captures.iter().filter(|c| !is_argument(c));
+    let is_lending = used.any(|u| lends(cx, &def.captures, u));
+    let arguments = body.captures.iter().filter(is_argument);
+    let all: Rc<[Capture]> = arguments.chain(def.captures.iter()).cloned().collect();
+    let is_consumed = def.kind == FnKind::FnOnce;
+    for (id, owns) in [
+        (ids.lent, is_consumed),
+        (ids.owned, is_consumed || is_lending),
+    ] {
+        let captures = Rc::clone(if owns { &all } else { &body.captures });
+        let future = ClosureDef {
+            captures,
+            ..ClosureDef::clone(&body)
+        };
+        cx.sema.defs.closures.insert(id, Rc::new(future));
+    }
+    is_lending
+}
+
+/// Whether the future that captures `used` borrows it from the closure with the captures `of`.
+/// It does not if a shared reference leads there, of which the future gets a copy.
+fn lends(cx: &Cx<'_>, of: &[Capture], used: &Capture) -> bool {
+    let (place, mode) = (&used.place, used.mode);
+    let holds = |c: &&Capture| c.place.contains(place);
+    let Some(holder) = of.iter().find(holds) else {
+        return false;
+    };
+    let is_shared = |i: usize| {
+        place.steps[i] == Step::Deref && matches!(cx.kind(place.types[i]), TyKind::Ref(false, _))
+    };
+    let mut rest = holder.place.steps.len()..place.steps.len();
+    mode == Mode::Mut || holder.mode == Mode::Value && !rest.any(is_shared)
+}
+
+/// The trait by which `call` calls a closure, whose analysis is over.
+fn call_kind(cx: &Cx<'_>, out: &BodyTypes, call: &ClosureCall) -> FnKind {
+    let def = match cx.kind(call.place.ty()) {
         TyKind::Closure(id, _) => cx.sema.defs.closures.get(&id),
         _ => None,
     };
-    def.map_or(FnKind::Fn, |d| d.kind)
+    let Some(def) = def else {
+        return FnKind::Fn;
+    };
+    let by = out.calls.get(&call.callee).map(|c| c.by);
+    let has_only_once = def.is_lending && by == Some(CallBy::Trait(Family::Plain));
+    match call.is_last || has_only_once {
+        true => FnKind::FnOnce,
+        false => def.kind,
+    }
 }
 
-/// How a call uses the closure of type `ty`.
-pub(super) fn call_access(cx: &mut Cx<'_>, ty: Ty) -> Access {
-    match kind_of(cx, ty) {
+/// How `call` uses the closure.
+pub(super) fn call_access(cx: &mut Cx<'_>, out: &BodyTypes, call: &ClosureCall) -> Access {
+    match call_kind(cx, out, call) {
         FnKind::Fn => Access::Borrow,
         FnKind::FnMut => Access::BorrowMut,
-        FnKind::FnOnce => taken(cx, Access::Take, ty),
+        FnKind::FnOnce => taken(cx, Access::Take, call.place.ty()),
     }
 }
 
@@ -189,6 +267,17 @@ fn is_copy(cx: &mut Cx<'_>, ty: Ty) -> bool {
     cx.holds(&Pred::Trait(TraitRef { trait_id, args }), 0) == Holds::Yes
 }
 
+/// Whether the type is an enum with one variant.
+fn has_only_variant(cx: &mut Cx<'_>, ty: Ty) -> bool {
+    match cx.kind(ty) {
+        TyKind::Adt(id, _) => {
+            let info = cx.sema.adt_info(id);
+            info.is_ok_and(|i| i.kind == AdtKind::Enum && i.variants.len() == 1)
+        }
+        _ => false,
+    }
+}
+
 /// Whether the type has a destructor of its own.
 pub(super) fn has_destructor(cx: &mut Cx<'_>, ty: Ty) -> bool {
     match (cx.kind(ty), cx.lang.drop) {
@@ -208,7 +297,8 @@ impl Uses<'_, '_> {
                 Mode::Value if is_copy(self.cx, c.place.ty()) => Mode::Ref,
                 mode => mode,
             };
-            self.record(&c.place.used(), mode);
+            let used = c.place.used(self.cx);
+            self.record(&used, mode);
         }
     }
 
@@ -243,6 +333,9 @@ impl Uses<'_, '_> {
             Mode::Mut => FnKind::FnMut,
             Mode::Value => FnKind::FnOnce,
         };
+        if !self.region.is_precise {
+            place.truncate(0);
+        }
         if self.region.is_move || mode == Mode::Value {
             if let Some(i) = place.steps.iter().position(|s| *s == Step::Deref) {
                 place.truncate(i);
@@ -260,7 +353,7 @@ impl Uses<'_, '_> {
 
     /// The part of `used` that a closure can capture on its own, and whether the place is
     /// behind a raw pointer.
-    fn captured(&self, used: &flow::Place) -> Option<(Place, bool)> {
+    fn captured(&mut self, used: &flow::Place) -> Option<(Place, bool)> {
         let Root::Local(local) = used.root else {
             return None;
         };
@@ -282,6 +375,8 @@ impl Uses<'_, '_> {
                 }
                 flow::Step::Deref => Some(Step::Deref),
                 flow::Step::Field(n) => Some(Step::Field(*n)),
+                // The fields of the only variant are those of the enum.
+                flow::Step::Variant(_) if has_only_variant(self.cx, *ty) => continue,
                 _ => None,
             };
             is_cut |= step.is_none();
@@ -344,17 +439,14 @@ pub(crate) fn positions(
 fn shortest(uses: Vec<Capture>) -> Vec<Capture> {
     let mut out: Vec<Capture> = Vec::new();
     for mut new in uses {
-        let is_prefix = |a: &Place, b: &Place| {
-            a.local == b.local && b.steps.starts_with(&a.steps) && a.steps.len() <= b.steps.len()
-        };
-        if let Some(c) = out.iter_mut().find(|c| is_prefix(&c.place, &new.place)) {
+        if let Some(c) = out.iter_mut().find(|c| c.place.contains(&new.place)) {
             c.mode = c.mode.max(new.mode);
             continue;
         }
         let mut at = None;
         let mut i = 0;
         while i < out.len() {
-            if is_prefix(&new.place, &out[i].place) {
+            if new.place.contains(&out[i].place) {
                 new.mode = new.mode.max(out[i].mode);
                 at.get_or_insert(i);
                 out.remove(i);

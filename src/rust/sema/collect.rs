@@ -287,7 +287,6 @@ impl Sema {
             self.trait_impls.push(TraitImplTemplate {
                 mod_id,
                 trait_id,
-                resolved_target: None,
                 block: Rc::new(block),
             });
         }

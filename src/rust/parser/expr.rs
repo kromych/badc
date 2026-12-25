@@ -980,10 +980,9 @@ impl<'a> Parser<'a> {
             let sp = start.merge(blk.span);
             return Ok(Expr {
                 kind: ExprKind::Async(Box::new(AsyncExpr {
-                    is_move,
+                    of: AsyncOf::Block { is_move },
                     ret: None,
                     body: blk,
-                    capture_all_locals: false,
                 })),
                 span: sp,
             });
@@ -1010,7 +1009,11 @@ impl<'a> Parser<'a> {
                     move_param(i, &mut p.pat, p.span, &mut moved);
                 }
                 let async_body = match body.kind {
-                    ExprKind::Block { block, .. } => *block,
+                    ExprKind::Block {
+                        label: None,
+                        is_unsafe: false,
+                        block,
+                    } => *block,
                     _ => Block {
                         items: None,
                         stmts: Vec::new(),
@@ -1020,10 +1023,9 @@ impl<'a> Parser<'a> {
                 };
                 let async_expr = Expr {
                     kind: ExprKind::Async(Box::new(AsyncExpr {
-                        is_move: cl_move,
+                        of: AsyncOf::Closure,
                         ret,
                         body: item::async_body(moved, async_body),
-                        capture_all_locals: true,
                     })),
                     span: bspan,
                 };

@@ -242,7 +242,6 @@ pub(crate) struct Sema {
     pub(crate) mono_type_origin: HashMap<TypeId, (GenericTypeId, Vec<MonoArg>)>,
     pub(crate) requests: requests::Requests,
     pub(crate) completed_hir_fns: Completed,
-    pub(crate) closures: BTreeMap<TypeId, ClosureInfo>,
     /// The types and items of the body checker.
     pub(crate) tys: typeck::ty::TyTable,
     pub(crate) defs: typeck::defs::DefTable,
@@ -344,7 +343,6 @@ impl Sema {
             mono_type_origin: HashMap::default(),
             requests: requests::Requests::default(),
             completed_hir_fns: Completed::default(),
-            closures: BTreeMap::new(),
             tys: typeck::ty::TyTable::new(),
             defs: typeck::defs::DefTable::default(),
             bodies: typeck::owner::Bodies::default(),

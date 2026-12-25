@@ -123,6 +123,55 @@ impl Sema {
         Some(ty)
     }
 
+    pub(super) fn check_cast_types(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        dst: TypeId,
+        at: Span,
+        src: TypeId,
+    ) -> bool {
+        let int = |s: &mut Self, loc, ty| {
+            ty == TypeId::COMPTIME_INT || s.check_int_or_vector(file, loc, ty)
+        };
+        let float = |s: &mut Self, loc, ty| s.check_float_math_operand(file, loc, ty, true);
+        let valid = match name {
+            "intCast" | "truncate" => int(self, span, dst) && int(self, at, src),
+            "floatCast" => {
+                float(self, span, dst) && (src == TypeId::COMPTIME_INT || float(self, at, src))
+            }
+            "floatFromInt" | "intToFloat" => float(self, span, dst) && int(self, at, src),
+            "intFromFloat" => int(self, span, dst) && self.check_float_operand(file, at, src),
+            "enumFromInt" => {
+                if !matches!(self.types.get(dst), TypeKind::Enum(_)) {
+                    let tn = self.types.type_name(dst);
+                    self.err(file, span, format!("expected enum, found `{tn}`"));
+                    return false;
+                }
+                if !self.types.is_int(src) {
+                    let tn = self.types.type_name(src);
+                    self.err(file, at, format!("expected integer type, found `{tn}`"));
+                    return false;
+                }
+                return true;
+            }
+            _ => return true,
+        };
+        if !valid {
+            return false;
+        }
+        let lanes = |ty| match self.types.get(ty) {
+            TypeKind::Vector(v) => Some(v.len),
+            _ => None,
+        };
+        if lanes(dst) != lanes(src) {
+            self.err(file, at, "vector length mismatch in cast");
+            return false;
+        }
+        true
+    }
+
     /// A known integer must fit the tag type and name a field of an exhaustive enum.
     pub(crate) fn enum_from_int(
         &mut self,
@@ -852,21 +901,11 @@ impl Sema {
                     _ => TypeId::F64,
                 });
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                // A vector converts lane by lane.
-                let (TypeKind::Vector(d), TypeKind::Vector(s)) =
-                    (self.types.get(dst).clone(), self.types.get(val.ty).clone())
-                else {
-                    return self.numeric_cast(name, file, span, val, dst);
-                };
-                let ComptimeVal::Vector(elems) = val.val else {
-                    return Some(TypedComptime::new(dst, ComptimeVal::RuntimeValue));
-                };
-                let lanes = elems.into_iter().map(|e| {
-                    let lane = TypedComptime::new(s.child, e);
-                    Some(self.numeric_cast(name, file, span, lane, d.child)?.val)
-                });
-                let lanes = lanes.collect::<Option<Vec<_>>>()?;
-                Some(TypedComptime::new(dst, ComptimeVal::Vector(lanes)))
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                if !self.check_cast_types(file, span, name, dst, at, val.ty) {
+                    return None;
+                }
+                self.numeric_cast(name, file, span, val, dst)
             }
             "intFromBool" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -922,21 +961,21 @@ impl Sema {
                     _ => Some(v),
                 }
             }
-            "enumFromInt"
-                if target_ty.is_some_and(|t| matches!(self.types.get(t), TypeKind::Enum(_))) =>
-            {
+            "enumFromInt" => {
                 let dst = target_ty?;
                 self.ensure_type_laid_out(dst);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                if !self.check_cast_types(file, span, name, dst, at, val.ty) {
+                    return None;
+                }
                 self.enum_from_int(file, span, dst, val)
             }
-            "enumFromInt" | "fromBackingInt" => {
+            "fromBackingInt" => {
                 if let Some(t) = target_ty {
                     self.ensure_type_laid_out(t);
                 }
-                let backing = (name == "fromBackingInt")
-                    .then(|| target_ty.and_then(|t| self.types.backing_int_of(t)))
-                    .flatten();
+                let backing = target_ty.and_then(|t| self.types.backing_int_of(t));
                 let val = self.arg_val(file, cid, frame, *args.first()?, backing)?;
                 let val = match backing {
                     Some(b) => self.coerce_comptime(file, span, val, b),
@@ -1842,8 +1881,38 @@ impl Sema {
         }
     }
 
+    pub(super) fn numeric_cast(
+        &mut self,
+        name: &str,
+        file: FileId,
+        span: Span,
+        val: TypedComptime,
+        dst: TypeId,
+    ) -> Option<TypedComptime> {
+        if val.val.holds_runtime() {
+            return Some(TypedComptime::new(dst, ComptimeVal::RuntimeValue));
+        }
+        let (TypeKind::Vector(d), TypeKind::Vector(s)) =
+            (self.types.get(dst), self.types.get(val.ty))
+        else {
+            return self.scalar_cast(name, file, span, val, dst);
+        };
+        let (src_elem, dst_elem) = (s.child, d.child);
+        let ComptimeVal::Vector(elems) = val.val else {
+            return None;
+        };
+        let lanes = elems.into_iter().map(|e| {
+            let lane = TypedComptime::new(src_elem, e);
+            Some(self.scalar_cast(name, file, span, lane, dst_elem)?.val)
+        });
+        Some(TypedComptime::new(
+            dst,
+            ComptimeVal::Vector(lanes.collect::<Option<Vec<_>>>()?),
+        ))
+    }
+
     /// The scalar `val` converted to `dst` by the numeric cast builtin `name`.
-    fn numeric_cast(
+    fn scalar_cast(
         &mut self,
         name: &str,
         file: FileId,
@@ -1861,9 +1930,6 @@ impl Sema {
                 Some(TypedComptime::new(dst, cv))
             }
             "intFromFloat" => {
-                if !self.check_float_operand(file, span, val.ty) {
-                    return None;
-                }
                 if val.ty == TypeId::COMPTIME_INT && self.types.is_int(dst) {
                     let v = int_value(&self.types, &val.val, val.ty)?;
                     return self.exact_int(file, span, v, dst);

@@ -636,3 +636,56 @@ fn numeric_builtins_check_both_known_and_runtime_operands() {
         }
     }
 }
+
+#[test]
+fn cast_builtins_check_both_known_and_runtime_types() {
+    for (ty, val, dst, call, want) in [
+        (
+            "u8",
+            "1",
+            "f32",
+            "@floatCast(x)",
+            "expected float or vector type",
+        ),
+        (
+            "f32",
+            "1.0",
+            "u8",
+            "@floatCast(x)",
+            "expected float or vector type",
+        ),
+        (
+            "f32",
+            "1.0",
+            "u8",
+            "@intCast(x)",
+            "expected integer or vector",
+        ),
+        (
+            "u8",
+            "1",
+            "f32",
+            "@intCast(x)",
+            "expected integer or vector",
+        ),
+        ("u8", "1", "u8", "@enumFromInt(x)", "expected enum"),
+        (
+            "bool",
+            "true",
+            "enum { a, b }",
+            "@enumFromInt(x)",
+            "expected integer type",
+        ),
+    ] {
+        for src in [
+            format!("comptime {{ const x: {ty} = {val}; _ = @as({dst}, {call}); }}"),
+            format!("export fn f(x: {ty}) void {{ _ = @as({dst}, {call}); }}"),
+        ] {
+            let errs = analyze_source(&src).expect_err(&src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(want)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+}

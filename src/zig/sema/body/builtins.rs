@@ -1173,8 +1173,17 @@ impl<'a> FnAnalyzer<'a> {
                 let dst = self
                     .comptime_var_dest(args[0])
                     .unwrap_or_else(|| unreachable!());
-                let elem_ty = self.sema.types.memory_elem(dst.ty);
-                let src_target = if name == "memset" { elem_ty } else { None };
+                let src_target = if name == "memset" {
+                    let Some(elem) =
+                        self.sema
+                            .memset_element(self.file, self.expr_span(args[0]), dst.ty)
+                    else {
+                        return self.void_expr(span);
+                    };
+                    Some(elem)
+                } else {
+                    None
+                };
                 if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
                     if name == "memset" {
                         self.sema.exec_comptime_memset(&dst, &src);
@@ -1196,12 +1205,9 @@ impl<'a> FnAnalyzer<'a> {
             }
             "memset" => {
                 let dst = self.check_expr(args[0], None);
-                if matches!(self.sema.types.get(dst.ty), TypeKind::Pointer(p) if p.is_const) {
-                    self.sema
-                        .err(self.file, dst.span, "cannot memset constant pointer");
+                let Some(elem_ty) = self.sema.memset_element(self.file, dst.span, dst.ty) else {
                     return self.void_expr(span);
-                }
-                let elem_ty = self.sema.types.memory_elem(dst.ty).unwrap_or(TypeId::U8);
+                };
                 let v0 = self.check_expr(args[1], Some(elem_ty));
                 let val = self.coerce_value(args[1], v0, elem_ty);
                 (HirBuiltinOp::Memset, TypeId::VOID, vec![dst, val])

@@ -689,3 +689,28 @@ fn cast_builtins_check_both_known_and_runtime_types() {
         }
     }
 }
+
+#[test]
+fn memset_needs_a_writable_sequence_of_known_length() {
+    for src in [
+        "comptime { var x: u32 = undefined; @memset(&x, 0); }",
+        "export fn f() void { var x: u32 = undefined; @memset(&x, 0); }",
+        "export fn f() void { comptime var x: u32 = undefined; @memset(&x, 0); }",
+    ] {
+        let errs = analyze_source(src).expect_err(src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("not an indexable pointer")),
+            "{src}: {errs:?}"
+        );
+    }
+    let errs =
+        analyze_source("export fn f(p: [*]u8) void { @memset(p, 0); }").expect_err("no length");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("unknown @memset length")),
+        "{errs:?}"
+    );
+    analyze_source("export fn f(p: *[4]u8) void { @memset(p, 1); @memset(p[1..], 0); }")
+        .expect("array and slice");
+}

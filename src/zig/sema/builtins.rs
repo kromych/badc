@@ -102,6 +102,27 @@ impl Sema {
         false
     }
 
+    pub(super) fn memset_element(&mut self, file: FileId, at: Span, ty: TypeId) -> Option<TypeId> {
+        let types = &self.types;
+        let message = match types.get(ty) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One && !types.is_array_ptr(ty) => None,
+            TypeKind::Pointer(p) if p.is_const => Some("cannot memset constant pointer"),
+            TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C) => {
+                Some("unknown @memset length")
+            }
+            TypeKind::Pointer(_) => return types.memory_elem(ty),
+            _ => None,
+        };
+        match message {
+            Some(msg) => self.err(file, at, msg),
+            None => {
+                let ty = types.type_name(ty);
+                self.err(file, at, format!("type `{ty}` is not an indexable pointer"));
+            }
+        }
+        None
+    }
+
     /// The destination the cast builtin `name` takes from its result type
     /// `ty`, as Zig's `resolveDestType`: an error union gives its payload
     /// and an optional its child, as far as the builtin's rule removes them.
@@ -647,7 +668,8 @@ impl Sema {
             }
             "memset" => {
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let elem = self.types.memory_elem(dst.ty)?;
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let elem = self.memset_element(file, at, dst.ty)?;
                 let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(elem))?;
                 let val = self.coerce_comptime(file, span, val, elem);
                 self.exec_comptime_memset(&dst, &val);

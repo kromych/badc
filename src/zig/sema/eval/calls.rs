@@ -233,18 +233,6 @@ impl Sema {
             self.exec_comptime_memcpy(&dst, &src);
             return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
         }
-        if name == "memset" && args.len() >= 2 {
-            let dst = match self.eval_expr_flow(file, cid, frame, args[0], None) {
-                EvalFlow::Value(v) => v,
-                other => return other,
-            };
-            let val = match self.eval_expr_flow(file, cid, frame, args[1], None) {
-                EvalFlow::Value(v) => v,
-                other => return other,
-            };
-            self.exec_comptime_memset(&dst, &val);
-            return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
-        }
         let res =
             self.eval_comptime_builtin(EvalSite { file, cid, span }, frame, name, args, target_ty);
         match (frame.arg_flow.take(), res) {

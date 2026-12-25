@@ -44,3 +44,32 @@ fn is<T: std::fmt::Debug + Clone + PartialEq + PartialOrd + std::hash::Hash>(x: 
 fn main() { println!("{} {} {:?}", is::<Void>(None), is::<Never2>(None), Or::Value(3).clone()); }
 -- prints
 true true Value(3)
+== comparisons and discriminants of enums by their representation
+#![feature(core_intrinsics, discriminant_kind)]
+#![allow(internal_features)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(i128)] enum A { X(u8) = -5, Y(u8) = 0x1_0000_0000_0000_0000, Z = 3 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(u128)] enum U { X = u128::MAX, Y = 0, Z = 1 << 100 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(i8)] enum I { X = -1, Y = 0, Z = 1 }
+fn d<T: std::marker::DiscriminantKind>(t: &T) -> T::Discriminant { std::intrinsics::discriminant_value(t) }
+fn main() {
+    let (x, y, z) = (A::X(1), A::Y(2), A::Z);
+    println!("{} {} {}", d(&x), d(&y), d(&z));
+    println!("{} {} {} {} {}", x == x.clone(), x == y, x < y, y < z, x != y);
+    println!("{:?} {:?} {:?}", x.cmp(&y), y.cmp(&z), z.partial_cmp(&x));
+    println!("{} {} {}", d(&U::X), d(&U::Y), d(&U::Z));
+    println!("{} {} {} {}", U::X == U::X, U::X == U::Y, U::X < U::Y, U::Z > U::Y);
+    println!("{} {} {}", U::X as u128, U::Z as u128 >> 90, matches!(y, A::Y(2)));
+    println!("{} {} {} {:?}", d(&I::X), I::X < I::Y, I::Z > I::X, I::X.cmp(&I::Z));
+    println!("{} {}", std::mem::size_of::<A>(), std::mem::size_of::<U>());
+    println!("{}", std::mem::discriminant(&x) == std::mem::discriminant(&A::X(9)));
+}
+-- prints
+-5 18446744073709551616 3
+true false true false true
+Less Greater Some(Greater)
+340282366920938463463374607431768211455 0 1267650600228229401496703205376
+true false false true
+340282366920938463463374607431768211455 1024 true
+-1 true true Less
+32 16
+true

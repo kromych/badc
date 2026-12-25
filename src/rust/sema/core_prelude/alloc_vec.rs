@@ -426,6 +426,11 @@ pub mod alloc {
         }
     }
 
+    /// An allocator whose clones can free what it allocated.
+    pub unsafe trait AllocatorClone: Allocator + Clone {}
+    unsafe impl<A: Allocator + ?Sized> AllocatorClone for &A {}
+    unsafe impl AllocatorClone for Global {}
+
     const unsafe impl<A: Allocator + ?Sized> Allocator for &A {
         fn allocate(
             &self,
@@ -547,7 +552,7 @@ pub mod boxed {
         }
 
         pub fn pin(x: T) -> crate::pin::Pin<Box<T>> {
-            crate::pin::Pin::new(Box::new(x))
+            unsafe { crate::pin::Pin::new_unchecked(Box::new(x)) }
         }
 
         pub const fn new_uninit() -> Box<crate::mem::MaybeUninit<T>> {
@@ -687,6 +692,43 @@ pub mod boxed {
 
         pub fn into_pin(boxed: Box<T>) -> crate::pin::Pin<Box<T>> {
             unsafe { crate::pin::Pin::new_unchecked(boxed) }
+        }
+    }
+
+    #[cfg(badc_next)]
+    impl<T> Box<T> {
+        pub fn into_boxed_slice(boxed: Self) -> Box<[T]> {
+            unsafe { Box::from_raw(Box::into_raw(boxed) as *mut [T; 1]) }
+        }
+        pub fn take(boxed: Self) -> (T, Box<crate::mem::MaybeUninit<T>>) {
+            let raw = Box::into_non_null(boxed);
+            unsafe { (raw.read(), Box::from_non_null(raw.cast_uninit())) }
+        }
+        /// The result takes the allocation of the argument if its value fits.
+        pub fn map<U>(this: Self, f: impl FnOnce(T) -> U) -> Box<U> {
+            let layout = crate::alloc::Layout::new::<T>();
+            if layout != crate::alloc::Layout::new::<U>() {
+                return Box::new(f(*this));
+            }
+            let (value, allocation) = Box::take(this);
+            let raw = Box::into_non_null(allocation);
+            Box::write(unsafe { Box::from_non_null(raw.cast()) }, f(value))
+        }
+    }
+
+    #[cfg(badc_next)]
+    impl<T: ?Sized> Box<T> {
+        #[inline]
+        pub fn as_ptr(b: &Self) -> *const T {
+            b.__ptr
+        }
+        #[inline]
+        pub fn as_mut_ptr(b: &mut Self) -> *mut T {
+            b.__ptr
+        }
+        #[inline]
+        pub fn as_non_null(b: &mut Self) -> crate::ptr::NonNull<T> {
+            unsafe { crate::ptr::NonNull::new_unchecked(b.__ptr) }
         }
     }
 

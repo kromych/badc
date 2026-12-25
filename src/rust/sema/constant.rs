@@ -5,7 +5,8 @@ use core::hash::Hash;
 use hashbrown::{HashMap, HashSet};
 
 use super::const_eval::ConstVal;
-use super::typeck::body::{Body, BodyDecl};
+use super::lower::Closures;
+use super::typeck::body::{Body, BodyDecl, BodyTypes};
 use super::typeck::defs::{Def, DefId, Res, Scope, Sig};
 use super::typeck::instance::Resolved;
 use super::typeck::ty::{Args, Const, Pred, TraitRef, Ty, TyKind};
@@ -41,6 +42,15 @@ struct TypeExprConst {
     scope: Rc<Scope>,
 }
 
+/// The value of a constant for concrete arguments: what the lowering needs.
+pub(crate) struct ValueBody {
+    pub mod_id: usize,
+    pub value: Rc<Expr>,
+    pub types: Rc<BodyTypes>,
+    pub args: Args,
+    pub ty: TypeId,
+}
+
 /// A declaration, and the module that it is in.
 type Declared<D> = (usize, Rc<D>);
 
@@ -56,6 +66,9 @@ pub(crate) struct Constants {
     waiting: Vec<GlobalId>,
     /// The functions that constants call.
     functions: HashMap<FnId, Rc<HirFn>>,
+    /// The closures in values whose bodies are not lowered. A body can need the constant itself,
+    /// so it waits until something calls the closure.
+    pub closures: HashMap<FnId, Rc<ValueBody>>,
     /// What has the values of constants that need the layouts of `async` blocks, and the
     /// constants, which are evaluated again when the layouts are known.
     late: Vec<(GlobalId, (DefId, Args))>,
@@ -187,12 +200,33 @@ impl Sema {
             return Err(self.type_error("the constant has no value for the type", ty));
         };
         let types = self.body_types(def)?;
-        let mod_id = info.scope.mod_id;
-        let value = self.in_constant(e.span, |s| {
-            let (locals, value) = s.lower_value(mod_id, &e, types, args, id)?;
+        self.compute(ValueBody {
+            mod_id: info.scope.mod_id,
+            value: e,
+            types,
+            args: Rc::clone(args),
+            ty: id,
+        })
+    }
+
+    fn compute(&mut self, body: ValueBody) -> Res<Constant> {
+        let (span, ty) = (body.value.span, body.ty);
+        let value = self.in_constant(span, |s| {
+            let (locals, value) = s.lower_value(&Rc::new(body), Closures::Later)?;
             s.interpret(&locals, &value)
         });
-        value.map(|v| (v, id)).map_err(|e2| e2.or_at(e.span))
+        value.map(|v| (v, ty)).map_err(|e| e.or_at(span))
+    }
+
+    /// Lowers the bodies of the closures in the value that contains the closure `f`, if they
+    /// wait for that.
+    pub(super) fn lower_waiting_closures(&mut self, f: FnId) -> Res<()> {
+        let Some(body) = self.constants.closures.get(&f).cloned() else {
+            return Ok(());
+        };
+        let closures = &mut self.constants.closures;
+        closures.retain(|_, b| !Rc::ptr_eq(b, &body));
+        self.lower_value(&body, Closures::Now).map(|_| ())
     }
 
     /// Runs `f`, which evaluates a constant.
@@ -307,12 +341,13 @@ impl Sema {
         })?;
         let ty = self.instance_ty(ty, &args)?;
         let id = self.type_id_of(ty)?;
-        let value = self.in_constant(e.span, |s| {
-            let types = Rc::new(types);
-            let (locals, value) = s.lower_value(mod_id, &value, types, &args, id)?;
-            s.interpret(&locals, &value)
-        });
-        value.map(|v| (v, id)).map_err(|e2| e2.or_at(e.span))
+        self.compute(ValueBody {
+            mod_id,
+            value,
+            types: Rc::new(types),
+            args,
+            ty: id,
+        })
     }
 
     /// Whether the first value of the static `id` is being computed.
@@ -400,6 +435,10 @@ impl Sema {
         id
     }
 
+    pub(crate) fn has_late_constants(&self) -> bool {
+        !self.constants.late.is_empty()
+    }
+
     /// Evaluates the constants again that needed the layouts of `async` blocks.
     pub(crate) fn evaluate_late_constants(&mut self) -> Res<()> {
         let late = core::mem::take(&mut self.constants.late);
@@ -456,6 +495,7 @@ impl Sema {
             Some(key) => Some(self.lower_fn(id, &key)?),
             // A closure, or a function that the compiler makes.
             None => {
+                self.lower_waiting_closures(id)?;
                 let mut made = self.completed_hir_fns.iter().rev();
                 made.find(|f| f.id == id).cloned()
             }

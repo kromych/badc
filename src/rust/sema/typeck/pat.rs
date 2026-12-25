@@ -14,8 +14,15 @@ use crate::rust::ast::*;
 use crate::rust::names;
 use crate::rust::types::{FloatKind, IntKind};
 
-/// The variables that a pattern binds, with the nodes that bind them.
-pub(super) type Bindings = Vec<(String, LocalId, Key)>;
+/// A variable that a pattern declares.
+pub(super) struct Binding {
+    name: String,
+    local: LocalId,
+    /// The patterns that name the variable, one in each alternative.
+    keys: Vec<Key>,
+}
+
+pub(super) type Bindings = Vec<Binding>;
 
 /// What a path or an identifier in a pattern names.
 enum PatPath {
@@ -35,7 +42,7 @@ impl Checker<'_> {
     pub(super) fn bind(&mut self, bindings: Bindings) {
         let names = bindings.into_iter();
         self.names
-            .extend(names.map(|(n, id, _)| InScope::Local(n, id)));
+            .extend(names.map(|b| InScope::Local(b.name, b.local)));
     }
 
     pub(super) fn param(&mut self, pat: &Pat, ty: Ty) -> Res<()> {
@@ -110,7 +117,8 @@ impl Checker<'_> {
                     (false, Some(m)) if !is_mut => self.sema.tys.reference(m, ty),
                     _ => ty,
                 };
-                self.bind_name(name, bound, key, out);
+                let id = self.bind_name(name, bound, key, out);
+                self.out.locals[id.0 as usize].is_mut = *is_mut && !by_ref;
                 match subpat {
                     Some(p) => self.pat(p, ty, mode, out),
                     None => Ok(()),
@@ -241,19 +249,32 @@ impl Checker<'_> {
                 for p in alts {
                     let mut own = Vec::new();
                     self.pat(p, ty, mode, &mut own)?;
-                    let Some(first) = &first else {
+                    let Some(first) = &mut first else {
                         first = Some(own);
                         continue;
                     };
-                    for (name, id, key) in own {
-                        let Some((_, same, _)) = first.iter().find(|(n, ..)| *n == name) else {
-                            let msg = "is not bound in all patterns";
-                            return self.err(alloc::format!("variable `{name}` {msg}"));
+                    let lacks =
+                        |list: &Bindings, b: &Binding| list.iter().all(|x| x.name != b.name);
+                    let missing = [
+                        (own.iter().find(|b| lacks(first, b)), alts[0].span),
+                        (first.iter().find(|b| lacks(&own, b)), p.span),
+                    ];
+                    if let Some((Some(b), span)) = missing.iter().find(|(b, _)| b.is_some()) {
+                        self.span = *span;
+                        let msg = "is not bound in all patterns";
+                        return self.err(alloc::format!("variable `{}` {msg}", b.name));
+                    }
+                    for b in own {
+                        let Some(same) = first.iter_mut().find(|x| x.name == b.name) else {
+                            continue;
                         };
                         let of = |s: &Self, id: LocalId| s.out.locals[id.0 as usize].ty;
-                        let (a, b) = (of(self, *same), of(self, id));
-                        self.equate(a, b)?;
-                        self.out.bindings.insert(key, *same);
+                        let (known, new) = (of(self, same.local), of(self, b.local));
+                        self.equate(known, new)?;
+                        for &key in &b.keys {
+                            self.out.bindings.insert(key, same.local);
+                        }
+                        same.keys.extend(b.keys);
                     }
                 }
                 out.extend(first.unwrap_or_default());
@@ -262,11 +283,16 @@ impl Checker<'_> {
         }
     }
 
-    fn bind_name(&mut self, name: &str, ty: Ty, key: Key, out: &mut Bindings) {
+    fn bind_name(&mut self, name: &str, ty: Ty, key: Key, out: &mut Bindings) -> LocalId {
         let span = self.span;
         let id = self.new_local(name, ty, span);
         self.out.bindings.insert(key, id);
-        out.push((String::from(name), id, key));
+        out.push(Binding {
+            name: String::from(name),
+            local: id,
+            keys: alloc::vec![key],
+        });
+        id
     }
 
     /// The type and the mode under the references, with the type made that of the variant.

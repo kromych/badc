@@ -349,3 +349,18 @@ fn f(x: [u8; [1, 2][2]]) {}
 fn main() {}
 -- error
 1:14 index out of bounds: the length is 2 but the index is 2
+== constants that hold functions whose bodies name them
+struct R { f: fn(u8) -> &'static R, n: u8 }
+impl R { const NOOP: R = R { f: |_| &R::NOOP, n: 1 }; }
+struct V { f: fn(u8) -> R2 } struct R2 { v: &'static V, n: u8 }
+impl R2 { const NOOP: R2 = { const VT: V = V { f: |_| R2::NOOP }; R2 { v: &VT, n: 2 } }; }
+const A: fn() -> u8 = || B; const B: u8 = { let _f = A; 3 };
+fn named() -> &'static R3 { &R3::K } struct R3(fn() -> &'static R3, u8); impl R3 { const K: R3 = R3(named, 4); }
+static S: (fn() -> u8, u8) = (|| S.1, 5);
+fn main() { println!("{} {}", (R::NOOP.f)(0).n, R::NOOP.n); println!("{} {}", (R2::NOOP.v.f)(0).n, R2::NOOP.n); println!("{} {}", A(), B); println!("{}", (R3::K.0)().1); println!("{}", (S.0)()); }
+-- prints
+1 1
+2 2
+3 3
+4
+5

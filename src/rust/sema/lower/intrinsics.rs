@@ -67,11 +67,7 @@ impl Lowerer<'_> {
                 return self.align_of_val(values.remove(0), span);
             }
             "discriminant_value" => {
-                let tag = self.tag(values.remove(0), ty)?;
-                return Ok(match tag.ty == ret {
-                    true => tag,
-                    false => cast(tag, ret),
-                });
+                return self.discriminant(values.remove(0), ty, ret);
             }
             "drop_in_place" => match self.sema.get_or_create_drop_glue(ty, span)? {
                 Some(callee) => HirExprKind::CallDirect {
@@ -295,10 +291,11 @@ impl Lowerer<'_> {
         Ok(block(stmts, round(add(start, size), whole)))
     }
 
-    /// The discriminant of the value of type `ty` that `ptr` points to.
-    fn tag(&mut self, ptr: HirExpr, ty: TypeId) -> Res<HirExpr> {
+    /// The discriminant, as a number of type `of`, of the value of type `ty` that `ptr` points
+    /// to.
+    fn discriminant(&mut self, ptr: HirExpr, ty: TypeId, of: TypeId) -> Res<HirExpr> {
         let span = ptr.span;
-        let int = |v: i128| hir(HirExprKind::IntLit(v), TY_ISIZE, span);
+        let int = |v: i128| hir(HirExprKind::IntLit(v), of, span);
         let TypeKind::Enum(e) = self.laid_out(ty, span)? else {
             return Ok(block(alloc::vec![stmt(ptr)], int(0)));
         };
@@ -314,7 +311,11 @@ impl Lowerer<'_> {
                 let only = e.variants.first().map_or(0, |v| v.discriminant);
                 return Ok(block(alloc::vec![stmt(ptr.clone())], int(only)));
             }
-            return Ok(cast(load(self, 0, e.tag_ty), TY_ISIZE));
+            let tag = load(self, 0, e.tag_ty);
+            return Ok(match tag.ty == of {
+                true => tag,
+                false => cast(tag, of),
+            });
         };
         let found = load(self, u64::from(n.niche_offset), n.niche_ty);
         let none = hir(HirExprKind::IntLit(n.niche_val), n.niche_ty, span);
@@ -327,20 +328,20 @@ impl Lowerer<'_> {
             TY_BOOL,
             span,
         ));
-        let of = |i: usize| int(e.variants[i].discriminant);
+        let known = |i: usize| int(e.variants[i].discriminant);
         let then_blk = Box::new(HirBlock {
             stmts: Vec::new(),
-            tail: Some(Box::new(of(n.none_idx))),
-            ty: TY_ISIZE,
+            tail: Some(Box::new(known(n.none_idx))),
+            ty: of,
             span,
         });
-        let else_expr = Some(Box::new(of(n.some_idx)));
+        let else_expr = Some(Box::new(known(n.some_idx)));
         let kind = HirExprKind::If {
             cond,
             then_blk,
             else_expr,
         };
-        Ok(hir(kind, TY_ISIZE, span))
+        Ok(hir(kind, of, span))
     }
 }
 

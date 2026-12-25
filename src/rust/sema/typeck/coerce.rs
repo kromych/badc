@@ -344,13 +344,12 @@ impl Checker<'_> {
     /// Coerces `e` of type `from`.
     pub(super) fn coerce_expr(&mut self, e: &Expr, from: Ty, to: Ty) -> Res<()> {
         self.span = e.span;
-        self.coerce(from, to)?;
         self.reborrow(e, from, to);
-        Ok(())
+        self.coerce(from, to)
     }
 
-    /// Notes that `e` is reborrowed if it is a `&mut` where the expected type is a reference
-    /// before anything is inferred from `e`.
+    /// Notes that `e` is reborrowed if it is a `&mut` and the expected type is known to be a
+    /// reference, before anything is inferred from `e`.
     pub(super) fn reborrow(&mut self, e: &Expr, from: Ty, to: Ty) {
         if let (TyKind::Ref(true, _), TyKind::Ref(m, _) | TyKind::Ptr(m, _)) =
             (self.kind(from), self.kind(to))

@@ -382,9 +382,11 @@ pub struct HirExternFn {
     pub is_variadic: bool,
     pub link_lib: Option<String>,
     pub link_kind: Option<String>,
+    /// Declared by the bundled library, whose functions the system provides.
+    pub is_system: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HirReloc {
     Global {
         offset: usize,

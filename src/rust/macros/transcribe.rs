@@ -370,7 +370,10 @@ impl<'a> Transcriber<'a> {
             match (i, segment.as_str()) {
                 (0, "") => {}
                 (0, "crate") => self.push(TokenKind::Kw(Kw::DollarCrate)),
-                _ if i + 1 == path.len() => self.push(TokenKind::Ident(names::item(segment))),
+                // The old checker knows the mark of a plain name only.
+                _ if i + 1 == path.len() && (i == 0 || crate::rust::next()) => {
+                    self.push(TokenKind::Ident(names::item(segment)));
+                }
                 _ => self.push(TokenKind::Ident(segment.clone())),
             }
         }

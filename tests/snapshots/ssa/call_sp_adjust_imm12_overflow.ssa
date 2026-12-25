@@ -3205,10 +3205,10 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v558 Load { addr=v28, disp=64, kind=I64 pc_rel }      -> x14
     v559 Load { addr=v28, disp=72, kind=I64 pc_rel }      -> x15
     v560 AggParts { desc=0, parts=[v550, v551], fp_mask=0x0 } -> -
-    v561 AggParts { desc=1, parts=[v552, v553], fp_mask=0x0 } -> -
-    v562 AggParts { desc=2, parts=[v554, v555], fp_mask=0x0 } -> -
-    v563 AggParts { desc=3, parts=[v556, v557], fp_mask=0x0 } -> -
-    v564 AggParts { desc=4, parts=[v558, v559], fp_mask=0x0 } -> -
+    v561 AggParts { desc=0, parts=[v552, v553], fp_mask=0x0 } -> -
+    v562 AggParts { desc=0, parts=[v554, v555], fp_mask=0x0 } -> -
+    v563 AggParts { desc=0, parts=[v556, v557], fp_mask=0x0 } -> -
+    v564 AggParts { desc=0, parts=[v558, v559], fp_mask=0x0 } -> -
     v565 Call { target_pc=0, args=[v560, v561, v562, v563, v564, v39, v41, v43, v45, v47, v49, v51, v53, v55, v57, v59, v61, v63, v65, v67, v69, v71, v73, v75, v77, v79, v81, v83, v85, v87, v89, v91, v93, v95, v97, v99, v101, v103, v105, v107, v109, v111, v113, v115, v117, v119, v121, v123, v125, v127, v129, v131, v133, v135, v137, v139, v141, v143, v145, v147, v149, v151, v153, v155, v157, v159, v161, v163, v165, v167, v169, v171, v173, v175, v177, v179, v181, v183, v185, v187, v189, v191, v193, v195, v197, v199, v201, v203, v205, v207, v209, v211, v213, v215, v217, v219, v221, v223, v225, v227, v229, v231, v233, v235, v237, v239, v241, v243, v245, v247, v249, v251, v253, v255, v257, v259, v261, v263, v265, v267, v269, v271, v273, v275, v277, v279, v281, v283, v285, v287, v289, v291, v293, v295, v297, v299, v301, v303, v305, v307, v309, v311, v313, v315, v317, v319, v321, v323, v325, v327, v329, v331, v333, v335, v337, v339, v341, v343, v345, v347, v349, v351, v353, v355, v357, v359, v361, v363, v365, v367, v369, v371, v373, v375, v377, v379, v381, v383, v385, v387, v389, v391, v393, v395, v397, v399, v401, v403, v405, v407, v409, v411, v413, v415, v417, v419, v421, v423, v425, v427, v429, v431, v433, v435, v437, v439, v441, v443, v445, v447, v449, v451, v453, v455, v457, v459, v461, v463, v465, v467, v469, v471, v473, v475, v477, v479, v481, v483, v485, v487, v489, v491, v493, v495, v497, v499, v501, v503, v505, v507, v509, v511, v513, v515, v517, v519, v521, v523, v525, v527, v529, v531, v533, v535, v537, v539, v541, v543, v545, v547, v549], fixed_args=261, fp_return=false, fp_arg_mask=0x0 } -> x0
     v566 BinopI { op=ne, lhs=v565, rhs_imm=101790 }       -> x0
     terminator Bz { cond=v566, target=b5, fall=b4 }
@@ -4012,11 +4012,11 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v1361 Load { addr=v831, disp=56, kind=I64 pc_rel }     -> x3
     v1362 Load { addr=v831, disp=64, kind=I64 pc_rel }     -> x14
     v1363 Load { addr=v831, disp=72, kind=I64 pc_rel }     -> x15
-    v1364 AggParts { desc=261, parts=[v1354, v1355], fp_mask=0x0 } -> -
-    v1365 AggParts { desc=262, parts=[v1356, v1357], fp_mask=0x0 } -> -
-    v1366 AggParts { desc=263, parts=[v1358, v1359], fp_mask=0x0 } -> -
-    v1367 AggParts { desc=264, parts=[v1360, v1361], fp_mask=0x0 } -> -
-    v1368 AggParts { desc=265, parts=[v1362, v1363], fp_mask=0x0 } -> -
+    v1364 AggParts { desc=0, parts=[v1354, v1355], fp_mask=0x0 } -> -
+    v1365 AggParts { desc=0, parts=[v1356, v1357], fp_mask=0x0 } -> -
+    v1366 AggParts { desc=0, parts=[v1358, v1359], fp_mask=0x0 } -> -
+    v1367 AggParts { desc=0, parts=[v1360, v1361], fp_mask=0x0 } -> -
+    v1368 AggParts { desc=0, parts=[v1362, v1363], fp_mask=0x0 } -> -
     v1369 Call { target_pc=0, args=[v1364, v1365, v1366, v1367, v1368, v842, v844, v846, v848, v850, v852, v854, v856, v858, v860, v862, v864, v866, v868, v870, v872, v874, v876, v878, v880, v882, v884, v886, v888, v890, v892, v894, v896, v898, v900, v902, v904, v906, v908, v910, v912, v914, v916, v918, v920, v922, v924, v926, v928, v930, v932, v934, v936, v938, v940, v942, v944, v946, v948, v950, v952, v954, v956, v958, v960, v962, v964, v966, v968, v970, v972, v974, v976, v978, v980, v982, v984, v986, v988, v990, v992, v994, v996, v998, v1000, v1002, v1004, v1006, v1008, v1010, v1012, v1014, v1016, v1018, v1020, v1022, v1024, v1026, v1028, v1030, v1032, v1034, v1036, v1038, v1040, v1042, v1044, v1046, v1048, v1050, v1052, v1054, v1056, v1058, v1060, v1062, v1064, v1066, v1068, v1070, v1072, v1074, v1076, v1078, v1080, v1082, v1084, v1086, v1088, v1090, v1092, v1094, v1096, v1098, v1100, v1102, v1104, v1106, v1108, v1110, v1112, v1114, v1116, v1118, v1120, v1122, v1124, v1126, v1128, v1130, v1132, v1134, v1136, v1138, v1140, v1142, v1144, v1146, v1148, v1150, v1152, v1154, v1156, v1158, v1160, v1162, v1164, v1166, v1168, v1170, v1172, v1174, v1176, v1178, v1180, v1182, v1184, v1186, v1188, v1190, v1192, v1194, v1196, v1198, v1200, v1202, v1204, v1206, v1208, v1210, v1212, v1214, v1216, v1218, v1220, v1222, v1224, v1226, v1228, v1230, v1232, v1234, v1236, v1238, v1240, v1242, v1244, v1246, v1248, v1250, v1252, v1254, v1256, v1258, v1260, v1262, v1264, v1266, v1268, v1270, v1272, v1274, v1276, v1278, v1280, v1282, v1284, v1286, v1288, v1290, v1292, v1294, v1296, v1298, v1300, v1302, v1304, v1306, v1308, v1310, v1312, v1314, v1316, v1318, v1320, v1322, v1324, v1326, v1328, v1330, v1332, v1334, v1336, v1338, v1340, v1342, v1344, v1346, v1348, v1350, v1352], fixed_args=261, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1370 BinopI { op=ne, lhs=v1369, rhs_imm=101790 }      -> x0
     terminator Bz { cond=v1370, target=b7, fall=b6 }

@@ -24,6 +24,9 @@ Disassembly of section .text:
                	int3
                	int3
                	int3
+               	leaq	<rip>, %rdi # <addr>
+		...
+               	addb	%ch, %cl
 
 <cs_inner>:
                	leal	0x5(%rdi), %eax
@@ -51,4 +54,3 @@ Disassembly of section .text:
                	popq	%rdx
                	popq	%rcx
                	retq
-               	leaq	<rip>, %rdi # <addr>

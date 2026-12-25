@@ -3001,7 +3001,10 @@ fn devirt_with(
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
 ) -> bool {
     let sp: BTreeSet<usize> = sp.iter().copied().collect();
-    !devirtualize_indirect_calls(funcs, &sp, regions, syms, extern_fns).is_empty()
+    let regions: Vec<_> = (funcs.iter())
+        .map(|f| regions.get(&f.ent_pc).cloned())
+        .collect();
+    !devirtualize_indirect_calls(funcs, &sp, &regions, syms, extern_fns).is_empty()
 }
 
 /// The pair rewrites into the direct call; the guards each hold it

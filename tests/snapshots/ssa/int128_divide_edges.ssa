@@ -882,8 +882,8 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     v78  Load { addr=v37, disp=8, kind=I64 }              -> x6
     v79  Copy { value=v74, fp=false }                     -> -
     v80  Copy { value=v73, fp=false }                     -> -
-    v81  AggParts { desc=2, parts=[v77, v78], fp_mask=0x0 } -> -
-    v82  AggParts { desc=3, parts=[v74, v73], fp_mask=0x0 } -> -
+    v81  AggParts { desc=0, parts=[v77, v78], fp_mask=0x0 } -> -
+    v82  AggParts { desc=0, parts=[v74, v73], fp_mask=0x0 } -> -
     v83  Call { target_pc=4, args=[v81, v82, v76], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v84  RetPart(0, kind=I64)                             -> x0
     v85  RetPart(1, kind=I64)                             -> x2
@@ -951,8 +951,8 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     v141 LoadLocal { off=-41, disp=8, kind=I64 }          -> x6
     v142 LoadLocal { off=-42, kind=I64 }                  -> x2
     v143 LoadLocal { off=-42, disp=8, kind=I64 }          -> x1
-    v144 AggParts { desc=5, parts=[v140, v141], fp_mask=0x0 } -> -
-    v145 AggParts { desc=6, parts=[v142, v143], fp_mask=0x0 } -> -
+    v144 AggParts { desc=0, parts=[v140, v141], fp_mask=0x0 } -> -
+    v145 AggParts { desc=0, parts=[v142, v143], fp_mask=0x0 } -> -
     v146 Call { target_pc=2, args=[v144, v145], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v147 RetPart(0, kind=I64)                             -> x0
     v148 RetPart(1, kind=I64)                             -> x2
@@ -1020,8 +1020,8 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     v206 LoadLocal { off=-41, disp=8, kind=I64 }          -> x6
     v207 LoadLocal { off=-42, kind=I64 }                  -> x2
     v208 LoadLocal { off=-42, disp=8, kind=I64 }          -> x1
-    v209 AggParts { desc=8, parts=[v205, v206], fp_mask=0x0 } -> -
-    v210 AggParts { desc=9, parts=[v207, v208], fp_mask=0x0 } -> -
+    v209 AggParts { desc=0, parts=[v205, v206], fp_mask=0x0 } -> -
+    v210 AggParts { desc=0, parts=[v207, v208], fp_mask=0x0 } -> -
     v211 Call { target_pc=3, args=[v209, v210], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v212 RetPart(0, kind=I64)                             -> x0
     v213 RetPart(1, kind=I64)                             -> x2
@@ -1137,7 +1137,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v26  Imm(0)                                           -> -
     v27  Imm(0)                                           -> -
     v28  AggParts { desc=0, parts=[v13, v13], fp_mask=0x0 } -> -
-    v29  AggParts { desc=1, parts=[v19, v5], fp_mask=0x0 } -> -
+    v29  AggParts { desc=0, parts=[v19, v5], fp_mask=0x0 } -> -
     v30  Call { target_pc=0, args=[v28, v29], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v31  RetPart(0, kind=I64)                             -> x0
     v32  RetPart(1, kind=I64)                             -> x2
@@ -1202,8 +1202,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v89  Imm(0)                                           -> -
     v90  Imm(0)                                           -> -
     v91  Imm(0)                                           -> -
-    v92  AggParts { desc=3, parts=[v77, v77], fp_mask=0x0 } -> -
-    v93  AggParts { desc=4, parts=[v83, v69], fp_mask=0x0 } -> -
+    v92  AggParts { desc=0, parts=[v77, v77], fp_mask=0x0 } -> -
+    v93  AggParts { desc=0, parts=[v83, v69], fp_mask=0x0 } -> -
     v94  Call { target_pc=1, args=[v92, v93], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v95  RetPart(0, kind=I64)                             -> x0
     v96  RetPart(1, kind=I64)                             -> x2
@@ -1258,8 +1258,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v141 Imm(0)                                           -> -
     v142 Imm(0)                                           -> -
     v143 Imm(0)                                           -> -
-    v144 AggParts { desc=6, parts=[v129, v114], fp_mask=0x0 } -> -
-    v145 AggParts { desc=7, parts=[v129, v117], fp_mask=0x0 } -> -
+    v144 AggParts { desc=0, parts=[v129, v114], fp_mask=0x0 } -> -
+    v145 AggParts { desc=0, parts=[v129, v117], fp_mask=0x0 } -> -
     v146 Call { target_pc=0, args=[v144, v145], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v147 RetPart(0, kind=I64)                             -> x0
     v148 RetPart(1, kind=I64)                             -> x2
@@ -1309,8 +1309,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v190 Imm(0)                                           -> -
     v191 Imm(0)                                           -> -
     v192 Imm(0)                                           -> -
-    v193 AggParts { desc=9, parts=[v178, v163], fp_mask=0x0 } -> -
-    v194 AggParts { desc=10, parts=[v178, v166], fp_mask=0x0 } -> -
+    v193 AggParts { desc=0, parts=[v178, v163], fp_mask=0x0 } -> -
+    v194 AggParts { desc=0, parts=[v178, v166], fp_mask=0x0 } -> -
     v195 Call { target_pc=1, args=[v193, v194], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v196 RetPart(0, kind=I64)                             -> x0
     v197 RetPart(1, kind=I64)                             -> x2
@@ -1380,8 +1380,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v257 Imm(0)                                           -> -
     v258 Imm(0)                                           -> -
     v259 Imm(0)                                           -> -
-    v260 AggParts { desc=12, parts=[v231, v215], fp_mask=0x0 } -> -
-    v261 AggParts { desc=13, parts=[v218, v237], fp_mask=0x0 } -> -
+    v260 AggParts { desc=0, parts=[v231, v215], fp_mask=0x0 } -> -
+    v261 AggParts { desc=0, parts=[v218, v237], fp_mask=0x0 } -> -
     v262 Call { target_pc=0, args=[v260, v261], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v263 RetPart(0, kind=I64)                             -> x0
     v264 RetPart(1, kind=I64)                             -> x2
@@ -1446,8 +1446,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v321 Imm(0)                                           -> -
     v322 Imm(0)                                           -> -
     v323 Imm(0)                                           -> -
-    v324 AggParts { desc=15, parts=[v295, v279], fp_mask=0x0 } -> -
-    v325 AggParts { desc=16, parts=[v282, v301], fp_mask=0x0 } -> -
+    v324 AggParts { desc=0, parts=[v295, v279], fp_mask=0x0 } -> -
+    v325 AggParts { desc=0, parts=[v282, v301], fp_mask=0x0 } -> -
     v326 Call { target_pc=1, args=[v324, v325], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v327 RetPart(0, kind=I64)                             -> x0
     v328 RetPart(1, kind=I64)                             -> x2
@@ -1502,8 +1502,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v373 Imm(0)                                           -> -
     v374 Imm(0)                                           -> -
     v375 Imm(0)                                           -> -
-    v376 AggParts { desc=18, parts=[v354, v354], fp_mask=0x0 } -> -
-    v377 AggParts { desc=19, parts=[v354, v354], fp_mask=0x0 } -> -
+    v376 AggParts { desc=0, parts=[v354, v354], fp_mask=0x0 } -> -
+    v377 AggParts { desc=0, parts=[v354, v354], fp_mask=0x0 } -> -
     v378 Call { target_pc=0, args=[v376, v377], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v379 RetPart(0, kind=I64)                             -> x0
     v380 RetPart(1, kind=I64)                             -> x2
@@ -1553,8 +1553,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v422 Imm(0)                                           -> -
     v423 Imm(0)                                           -> -
     v424 Imm(0)                                           -> -
-    v425 AggParts { desc=21, parts=[v403, v403], fp_mask=0x0 } -> -
-    v426 AggParts { desc=22, parts=[v403, v403], fp_mask=0x0 } -> -
+    v425 AggParts { desc=0, parts=[v403, v403], fp_mask=0x0 } -> -
+    v426 AggParts { desc=0, parts=[v403, v403], fp_mask=0x0 } -> -
     v427 Call { target_pc=1, args=[v425, v426], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v428 RetPart(0, kind=I64)                             -> x0
     v429 RetPart(1, kind=I64)                             -> x2
@@ -1618,8 +1618,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v485 Imm(0)                                           -> -
     v486 Imm(0)                                           -> -
     v487 Imm(0)                                           -> -
-    v488 AggParts { desc=24, parts=[v465, v467], fp_mask=0x0 } -> -
-    v489 AggParts { desc=25, parts=[v467, v467], fp_mask=0x0 } -> -
+    v488 AggParts { desc=0, parts=[v465, v467], fp_mask=0x0 } -> -
+    v489 AggParts { desc=0, parts=[v467, v467], fp_mask=0x0 } -> -
     v490 Call { target_pc=0, args=[v488, v489], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v491 RetPart(0, kind=I64)                             -> x0
     v492 RetPart(1, kind=I64)                             -> x2
@@ -1674,8 +1674,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v537 Imm(0)                                           -> -
     v538 Imm(0)                                           -> -
     v539 Imm(0)                                           -> -
-    v540 AggParts { desc=27, parts=[v525, v509], fp_mask=0x0 } -> -
-    v541 AggParts { desc=28, parts=[v531, v512], fp_mask=0x0 } -> -
+    v540 AggParts { desc=0, parts=[v525, v509], fp_mask=0x0 } -> -
+    v541 AggParts { desc=0, parts=[v531, v512], fp_mask=0x0 } -> -
     v542 Call { target_pc=0, args=[v540, v541], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v543 RetPart(0, kind=I64)                             -> x0
     v544 RetPart(1, kind=I64)                             -> x2
@@ -1748,8 +1748,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v609 Imm(0)                                           -> -
     v610 Imm(0)                                           -> -
     v611 Imm(0)                                           -> -
-    v612 AggParts { desc=30, parts=[v597, v581], fp_mask=0x0 } -> -
-    v613 AggParts { desc=31, parts=[v603, v584], fp_mask=0x0 } -> -
+    v612 AggParts { desc=0, parts=[v597, v581], fp_mask=0x0 } -> -
+    v613 AggParts { desc=0, parts=[v603, v584], fp_mask=0x0 } -> -
     v614 Call { target_pc=1, args=[v612, v613], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v615 RetPart(0, kind=I64)                             -> x0
     v616 RetPart(1, kind=I64)                             -> x2
@@ -1828,8 +1828,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v692 Imm(0)                                           -> -
     v693 Imm(0)                                           -> -
     v694 Imm(0)                                           -> -
-    v695 AggParts { desc=149, parts=[v667, v651], fp_mask=0x0 } -> -
-    v696 AggParts { desc=150, parts=[v648, v654], fp_mask=0x0 } -> -
+    v695 AggParts { desc=0, parts=[v667, v651], fp_mask=0x0 } -> -
+    v696 AggParts { desc=0, parts=[v648, v654], fp_mask=0x0 } -> -
     v697 Call { target_pc=4, args=[v695, v696, v690], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v698 RetPart(0, kind=I64)                             -> x12
     v699 RetPart(1, kind=I64)                             -> [spill 0]
@@ -1849,8 +1849,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v713 Imm(0)                                           -> -
     v714 Imm(0)                                           -> -
     v715 Imm(0)                                           -> -
-    v716 AggParts { desc=152, parts=[v667, v651], fp_mask=0x0 } -> -
-    v717 AggParts { desc=153, parts=[v648, v654], fp_mask=0x0 } -> -
+    v716 AggParts { desc=0, parts=[v667, v651], fp_mask=0x0 } -> -
+    v717 AggParts { desc=0, parts=[v648, v654], fp_mask=0x0 } -> -
     v718 Call { target_pc=0, args=[v716, v717], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v719 RetPart(0, kind=I64)                             -> x0
     v720 RetPart(1, kind=I64)                             -> x2
@@ -1878,8 +1878,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4218 Imm(0)                                           -> -
     v4219 Imm(0)                                           -> -
     v4220 Imm(0)                                           -> -
-    v4221 AggParts { desc=155, parts=[v667, v651], fp_mask=0x0 } -> -
-    v4222 AggParts { desc=156, parts=[v648, v654], fp_mask=0x0 } -> -
+    v4221 AggParts { desc=0, parts=[v667, v651], fp_mask=0x0 } -> -
+    v4222 AggParts { desc=0, parts=[v648, v654], fp_mask=0x0 } -> -
     v4223 Call { target_pc=1, args=[v4221, v4222], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4224 RetPart(0, kind=I64)                             -> x0
     v4225 RetPart(1, kind=I64)                             -> x2
@@ -1955,8 +1955,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v780 Imm(0)                                           -> -
     v781 Imm(0)                                           -> -
     v782 Imm(0)                                           -> -
-    v783 AggParts { desc=160, parts=[v743, v740], fp_mask=0x0 } -> -
-    v784 AggParts { desc=161, parts=[v648, v743], fp_mask=0x0 } -> -
+    v783 AggParts { desc=0, parts=[v743, v740], fp_mask=0x0 } -> -
+    v784 AggParts { desc=0, parts=[v648, v743], fp_mask=0x0 } -> -
     v785 Call { target_pc=4, args=[v783, v784, v778], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v786 RetPart(0, kind=I64)                             -> x15
     v787 RetPart(1, kind=I64)                             -> x12
@@ -1976,8 +1976,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v801 Imm(0)                                           -> -
     v802 Imm(0)                                           -> -
     v803 Imm(0)                                           -> -
-    v804 AggParts { desc=163, parts=[v743, v740], fp_mask=0x0 } -> -
-    v805 AggParts { desc=164, parts=[v648, v743], fp_mask=0x0 } -> -
+    v804 AggParts { desc=0, parts=[v743, v740], fp_mask=0x0 } -> -
+    v805 AggParts { desc=0, parts=[v648, v743], fp_mask=0x0 } -> -
     v806 Call { target_pc=0, args=[v804, v805], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v807 RetPart(0, kind=I64)                             -> x0
     v808 RetPart(1, kind=I64)                             -> x2
@@ -2005,8 +2005,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4255 Imm(0)                                           -> -
     v4256 Imm(0)                                           -> -
     v4257 Imm(0)                                           -> -
-    v4258 AggParts { desc=166, parts=[v743, v740], fp_mask=0x0 } -> -
-    v4259 AggParts { desc=167, parts=[v648, v743], fp_mask=0x0 } -> -
+    v4258 AggParts { desc=0, parts=[v743, v740], fp_mask=0x0 } -> -
+    v4259 AggParts { desc=0, parts=[v648, v743], fp_mask=0x0 } -> -
     v4260 Call { target_pc=1, args=[v4258, v4259], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4261 RetPart(0, kind=I64)                             -> x0
     v4262 RetPart(1, kind=I64)                             -> x2
@@ -2086,8 +2086,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v869 Imm(0)                                           -> -
     v870 Imm(0)                                           -> -
     v871 Imm(0)                                           -> -
-    v872 AggParts { desc=171, parts=[v844, v828], fp_mask=0x0 } -> -
-    v873 AggParts { desc=172, parts=[v648, v831], fp_mask=0x0 } -> -
+    v872 AggParts { desc=0, parts=[v844, v828], fp_mask=0x0 } -> -
+    v873 AggParts { desc=0, parts=[v648, v831], fp_mask=0x0 } -> -
     v874 Call { target_pc=4, args=[v872, v873, v867], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v875 RetPart(0, kind=I64)                             -> x12
     v876 RetPart(1, kind=I64)                             -> [spill 0]
@@ -2107,8 +2107,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v890 Imm(0)                                           -> -
     v891 Imm(0)                                           -> -
     v892 Imm(0)                                           -> -
-    v893 AggParts { desc=174, parts=[v844, v828], fp_mask=0x0 } -> -
-    v894 AggParts { desc=175, parts=[v648, v831], fp_mask=0x0 } -> -
+    v893 AggParts { desc=0, parts=[v844, v828], fp_mask=0x0 } -> -
+    v894 AggParts { desc=0, parts=[v648, v831], fp_mask=0x0 } -> -
     v895 Call { target_pc=0, args=[v893, v894], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v896 RetPart(0, kind=I64)                             -> x0
     v897 RetPart(1, kind=I64)                             -> x2
@@ -2136,8 +2136,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4294 Imm(0)                                           -> -
     v4295 Imm(0)                                           -> -
     v4296 Imm(0)                                           -> -
-    v4297 AggParts { desc=177, parts=[v844, v828], fp_mask=0x0 } -> -
-    v4298 AggParts { desc=178, parts=[v648, v831], fp_mask=0x0 } -> -
+    v4297 AggParts { desc=0, parts=[v844, v828], fp_mask=0x0 } -> -
+    v4298 AggParts { desc=0, parts=[v648, v831], fp_mask=0x0 } -> -
     v4299 Call { target_pc=1, args=[v4297, v4298], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4300 RetPart(0, kind=I64)                             -> x0
     v4301 RetPart(1, kind=I64)                             -> x2
@@ -2213,8 +2213,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v955 Imm(0)                                           -> -
     v956 Imm(0)                                           -> -
     v957 Imm(0)                                           -> -
-    v958 AggParts { desc=182, parts=[v930, v648], fp_mask=0x0 } -> -
-    v959 AggParts { desc=183, parts=[v648, v917], fp_mask=0x0 } -> -
+    v958 AggParts { desc=0, parts=[v930, v648], fp_mask=0x0 } -> -
+    v959 AggParts { desc=0, parts=[v648, v917], fp_mask=0x0 } -> -
     v960 Call { target_pc=4, args=[v958, v959, v953], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v961 RetPart(0, kind=I64)                             -> x15
     v962 RetPart(1, kind=I64)                             -> x12
@@ -2234,8 +2234,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v976 Imm(0)                                           -> -
     v977 Imm(0)                                           -> -
     v978 Imm(0)                                           -> -
-    v979 AggParts { desc=185, parts=[v930, v648], fp_mask=0x0 } -> -
-    v980 AggParts { desc=186, parts=[v648, v917], fp_mask=0x0 } -> -
+    v979 AggParts { desc=0, parts=[v930, v648], fp_mask=0x0 } -> -
+    v980 AggParts { desc=0, parts=[v648, v917], fp_mask=0x0 } -> -
     v981 Call { target_pc=0, args=[v979, v980], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v982 RetPart(0, kind=I64)                             -> x0
     v983 RetPart(1, kind=I64)                             -> x2
@@ -2263,8 +2263,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4331 Imm(0)                                           -> -
     v4332 Imm(0)                                           -> -
     v4333 Imm(0)                                           -> -
-    v4334 AggParts { desc=188, parts=[v930, v648], fp_mask=0x0 } -> -
-    v4335 AggParts { desc=189, parts=[v648, v917], fp_mask=0x0 } -> -
+    v4334 AggParts { desc=0, parts=[v930, v648], fp_mask=0x0 } -> -
+    v4335 AggParts { desc=0, parts=[v648, v917], fp_mask=0x0 } -> -
     v4336 Call { target_pc=1, args=[v4334, v4335], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4337 RetPart(0, kind=I64)                             -> x0
     v4338 RetPart(1, kind=I64)                             -> x2
@@ -2341,8 +2341,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1041 Imm(0)                                           -> -
     v1042 Imm(0)                                           -> -
     v1043 Imm(0)                                           -> -
-    v1044 AggParts { desc=193, parts=[v1001, v1001], fp_mask=0x0 } -> -
-    v1045 AggParts { desc=194, parts=[v648, v1004], fp_mask=0x0 } -> -
+    v1044 AggParts { desc=0, parts=[v1001, v1001], fp_mask=0x0 } -> -
+    v1045 AggParts { desc=0, parts=[v648, v1004], fp_mask=0x0 } -> -
     v1046 Call { target_pc=4, args=[v1044, v1045, v1039], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1047 RetPart(0, kind=I64)                             -> x15
     v1048 RetPart(1, kind=I64)                             -> x12
@@ -2362,8 +2362,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1062 Imm(0)                                           -> -
     v1063 Imm(0)                                           -> -
     v1064 Imm(0)                                           -> -
-    v1065 AggParts { desc=196, parts=[v1001, v1001], fp_mask=0x0 } -> -
-    v1066 AggParts { desc=197, parts=[v648, v1004], fp_mask=0x0 } -> -
+    v1065 AggParts { desc=0, parts=[v1001, v1001], fp_mask=0x0 } -> -
+    v1066 AggParts { desc=0, parts=[v648, v1004], fp_mask=0x0 } -> -
     v1067 Call { target_pc=0, args=[v1065, v1066], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1068 RetPart(0, kind=I64)                             -> x0
     v1069 RetPart(1, kind=I64)                             -> x2
@@ -2391,8 +2391,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4370 Imm(0)                                           -> -
     v4371 Imm(0)                                           -> -
     v4372 Imm(0)                                           -> -
-    v4373 AggParts { desc=199, parts=[v1001, v1001], fp_mask=0x0 } -> -
-    v4374 AggParts { desc=200, parts=[v648, v1004], fp_mask=0x0 } -> -
+    v4373 AggParts { desc=0, parts=[v1001, v1001], fp_mask=0x0 } -> -
+    v4374 AggParts { desc=0, parts=[v648, v1004], fp_mask=0x0 } -> -
     v4375 Call { target_pc=1, args=[v4373, v4374], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4376 RetPart(0, kind=I64)                             -> x0
     v4377 RetPart(1, kind=I64)                             -> x2
@@ -2452,8 +2452,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1111 Imm(0)                                           -> -
     v1112 Imm(0)                                           -> -
     v1113 Imm(0)                                           -> -
-    v1114 AggParts { desc=204, parts=[v1086, v1089], fp_mask=0x0 } -> -
-    v1115 AggParts { desc=205, parts=[v648, v1089], fp_mask=0x0 } -> -
+    v1114 AggParts { desc=0, parts=[v1086, v1089], fp_mask=0x0 } -> -
+    v1115 AggParts { desc=0, parts=[v648, v1089], fp_mask=0x0 } -> -
     v1116 Call { target_pc=4, args=[v1114, v1115, v1109], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1117 RetPart(0, kind=I64)                             -> x15
     v1118 RetPart(1, kind=I64)                             -> x12
@@ -2473,8 +2473,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1132 Imm(0)                                           -> -
     v1133 Imm(0)                                           -> -
     v1134 Imm(0)                                           -> -
-    v1135 AggParts { desc=207, parts=[v1086, v1089], fp_mask=0x0 } -> -
-    v1136 AggParts { desc=208, parts=[v648, v1089], fp_mask=0x0 } -> -
+    v1135 AggParts { desc=0, parts=[v1086, v1089], fp_mask=0x0 } -> -
+    v1136 AggParts { desc=0, parts=[v648, v1089], fp_mask=0x0 } -> -
     v1137 Call { target_pc=0, args=[v1135, v1136], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1138 RetPart(0, kind=I64)                             -> x0
     v1139 RetPart(1, kind=I64)                             -> x2
@@ -2502,8 +2502,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4407 Imm(0)                                           -> -
     v4408 Imm(0)                                           -> -
     v4409 Imm(0)                                           -> -
-    v4410 AggParts { desc=210, parts=[v1086, v1089], fp_mask=0x0 } -> -
-    v4411 AggParts { desc=211, parts=[v648, v1089], fp_mask=0x0 } -> -
+    v4410 AggParts { desc=0, parts=[v1086, v1089], fp_mask=0x0 } -> -
+    v4411 AggParts { desc=0, parts=[v648, v1089], fp_mask=0x0 } -> -
     v4412 Call { target_pc=1, args=[v4410, v4411], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4413 RetPart(0, kind=I64)                             -> x0
     v4414 RetPart(1, kind=I64)                             -> x2
@@ -2737,8 +2737,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1340 Imm(0)                                           -> -
     v1341 Imm(0)                                           -> -
     v1342 Imm(0)                                           -> -
-    v1343 AggParts { desc=215, parts=[v1318, v1320], fp_mask=0x0 } -> -
-    v1344 AggParts { desc=216, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v1343 AggParts { desc=0, parts=[v1318, v1320], fp_mask=0x0 } -> -
+    v1344 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v1345 Call { target_pc=4, args=[v1343, v1344, v1338], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1346 RetPart(0, kind=I64)                             -> x12
     v1347 RetPart(1, kind=I64)                             -> [spill 0]
@@ -2758,8 +2758,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1361 Imm(0)                                           -> -
     v1362 Imm(0)                                           -> -
     v1363 Imm(0)                                           -> -
-    v1364 AggParts { desc=218, parts=[v1318, v1320], fp_mask=0x0 } -> -
-    v1365 AggParts { desc=219, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v1364 AggParts { desc=0, parts=[v1318, v1320], fp_mask=0x0 } -> -
+    v1365 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v1366 Call { target_pc=0, args=[v1364, v1365], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1367 RetPart(0, kind=I64)                             -> x0
     v1368 RetPart(1, kind=I64)                             -> x2
@@ -2787,8 +2787,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4446 Imm(0)                                           -> -
     v4447 Imm(0)                                           -> -
     v4448 Imm(0)                                           -> -
-    v4449 AggParts { desc=221, parts=[v1318, v1320], fp_mask=0x0 } -> -
-    v4450 AggParts { desc=222, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v4449 AggParts { desc=0, parts=[v1318, v1320], fp_mask=0x0 } -> -
+    v4450 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v4451 Call { target_pc=1, args=[v4449, v4450], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4452 RetPart(0, kind=I64)                             -> x0
     v4453 RetPart(1, kind=I64)                             -> x2
@@ -2840,8 +2840,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1490 Imm(0)                                           -> -
     v1491 Imm(0)                                           -> -
     v1492 Imm(0)                                           -> -
-    v1493 AggParts { desc=237, parts=[v1217, v1189], fp_mask=0x0 } -> -
-    v1494 AggParts { desc=238, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v1493 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v1494 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v1495 Call { target_pc=4, args=[v1493, v1494, v1488], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1496 RetPart(0, kind=I64)                             -> x12
     v1497 RetPart(1, kind=I64)                             -> [spill 0]
@@ -2861,8 +2861,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1511 Imm(0)                                           -> -
     v1512 Imm(0)                                           -> -
     v1513 Imm(0)                                           -> -
-    v1514 AggParts { desc=240, parts=[v1217, v1189], fp_mask=0x0 } -> -
-    v1515 AggParts { desc=241, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v1514 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v1515 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v1516 Call { target_pc=0, args=[v1514, v1515], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1517 RetPart(0, kind=I64)                             -> x0
     v1518 RetPart(1, kind=I64)                             -> x2
@@ -2890,8 +2890,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4524 Imm(0)                                           -> -
     v4525 Imm(0)                                           -> -
     v4526 Imm(0)                                           -> -
-    v4527 AggParts { desc=243, parts=[v1217, v1189], fp_mask=0x0 } -> -
-    v4528 AggParts { desc=244, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v4527 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v4528 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v4529 Call { target_pc=1, args=[v4527, v4528], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4530 RetPart(0, kind=I64)                             -> x0
     v4531 RetPart(1, kind=I64)                             -> x2
@@ -2959,8 +2959,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1564 Imm(0)                                           -> -
     v1565 Imm(0)                                           -> -
     v1566 Imm(0)                                           -> -
-    v1567 AggParts { desc=248, parts=[v1543, v1543], fp_mask=0x0 } -> -
-    v1568 AggParts { desc=249, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v1567 AggParts { desc=0, parts=[v1543, v1543], fp_mask=0x0 } -> -
+    v1568 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v1569 Call { target_pc=4, args=[v1567, v1568, v1562], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1570 RetPart(0, kind=I64)                             -> x12
     v1571 RetPart(1, kind=I64)                             -> [spill 0]
@@ -2980,8 +2980,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1585 Imm(0)                                           -> -
     v1586 Imm(0)                                           -> -
     v1587 Imm(0)                                           -> -
-    v1588 AggParts { desc=251, parts=[v1543, v1543], fp_mask=0x0 } -> -
-    v1589 AggParts { desc=252, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v1588 AggParts { desc=0, parts=[v1543, v1543], fp_mask=0x0 } -> -
+    v1589 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v1590 Call { target_pc=0, args=[v1588, v1589], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1591 RetPart(0, kind=I64)                             -> x0
     v1592 RetPart(1, kind=I64)                             -> x2
@@ -3009,8 +3009,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4565 Imm(0)                                           -> -
     v4566 Imm(0)                                           -> -
     v4567 Imm(0)                                           -> -
-    v4568 AggParts { desc=254, parts=[v1543, v1543], fp_mask=0x0 } -> -
-    v4569 AggParts { desc=255, parts=[v1217, v1189], fp_mask=0x0 } -> -
+    v4568 AggParts { desc=0, parts=[v1543, v1543], fp_mask=0x0 } -> -
+    v4569 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v4570 Call { target_pc=1, args=[v4568, v4569], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4571 RetPart(0, kind=I64)                             -> x0
     v4572 RetPart(1, kind=I64)                             -> x2
@@ -3076,8 +3076,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1641 Imm(0)                                           -> -
     v1642 Imm(0)                                           -> -
     v1643 Imm(0)                                           -> -
-    v1644 AggParts { desc=259, parts=[v1620, v1620], fp_mask=0x0 } -> -
-    v1645 AggParts { desc=260, parts=[v1302, v1303], fp_mask=0x0 } -> -
+    v1644 AggParts { desc=0, parts=[v1620, v1620], fp_mask=0x0 } -> -
+    v1645 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v1646 Call { target_pc=4, args=[v1644, v1645, v1639], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1647 RetPart(0, kind=I64)                             -> x5
     v1648 RetPart(1, kind=I64)                             -> x12
@@ -3097,8 +3097,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1662 Imm(0)                                           -> -
     v1663 Imm(0)                                           -> -
     v1664 Imm(0)                                           -> -
-    v1665 AggParts { desc=262, parts=[v1620, v1620], fp_mask=0x0 } -> -
-    v1666 AggParts { desc=263, parts=[v1302, v1303], fp_mask=0x0 } -> -
+    v1665 AggParts { desc=0, parts=[v1620, v1620], fp_mask=0x0 } -> -
+    v1666 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v1667 Call { target_pc=0, args=[v1665, v1666], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1668 RetPart(0, kind=I64)                             -> x0
     v1669 RetPart(1, kind=I64)                             -> x2
@@ -3126,8 +3126,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4604 Imm(0)                                           -> -
     v4605 Imm(0)                                           -> -
     v4606 Imm(0)                                           -> -
-    v4607 AggParts { desc=265, parts=[v1620, v1620], fp_mask=0x0 } -> -
-    v4608 AggParts { desc=266, parts=[v1302, v1303], fp_mask=0x0 } -> -
+    v4607 AggParts { desc=0, parts=[v1620, v1620], fp_mask=0x0 } -> -
+    v4608 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v4609 Call { target_pc=1, args=[v4607, v4608], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4610 RetPart(0, kind=I64)                             -> x0
     v4611 RetPart(1, kind=I64)                             -> x2
@@ -3206,8 +3206,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1729 Imm(0)                                           -> -
     v1730 Imm(0)                                           -> -
     v1731 Imm(0)                                           -> -
-    v1732 AggParts { desc=270, parts=[v1707, v1709], fp_mask=0x0 } -> -
-    v1733 AggParts { desc=271, parts=[v1302, v1303], fp_mask=0x0 } -> -
+    v1732 AggParts { desc=0, parts=[v1707, v1709], fp_mask=0x0 } -> -
+    v1733 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v1734 Call { target_pc=4, args=[v1732, v1733, v1727], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1735 RetPart(0, kind=I64)                             -> x12
     v1736 RetPart(1, kind=I64)                             -> [spill 0]
@@ -3227,8 +3227,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1750 Imm(0)                                           -> -
     v1751 Imm(0)                                           -> -
     v1752 Imm(0)                                           -> -
-    v1753 AggParts { desc=273, parts=[v1707, v1709], fp_mask=0x0 } -> -
-    v1754 AggParts { desc=274, parts=[v1302, v1303], fp_mask=0x0 } -> -
+    v1753 AggParts { desc=0, parts=[v1707, v1709], fp_mask=0x0 } -> -
+    v1754 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v1755 Call { target_pc=0, args=[v1753, v1754], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1756 RetPart(0, kind=I64)                             -> x0
     v1757 RetPart(1, kind=I64)                             -> x2
@@ -3256,8 +3256,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4642 Imm(0)                                           -> -
     v4643 Imm(0)                                           -> -
     v4644 Imm(0)                                           -> -
-    v4645 AggParts { desc=276, parts=[v1707, v1709], fp_mask=0x0 } -> -
-    v4646 AggParts { desc=277, parts=[v1302, v1303], fp_mask=0x0 } -> -
+    v4645 AggParts { desc=0, parts=[v1707, v1709], fp_mask=0x0 } -> -
+    v4646 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v4647 Call { target_pc=1, args=[v4645, v4646], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4648 RetPart(0, kind=I64)                             -> x0
     v4649 RetPart(1, kind=I64)                             -> x2
@@ -3325,8 +3325,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1803 Imm(0)                                           -> -
     v1804 Imm(0)                                           -> -
     v1805 Imm(0)                                           -> -
-    v1806 AggParts { desc=281, parts=[v1780, v1783], fp_mask=0x0 } -> -
-    v1807 AggParts { desc=282, parts=[v1302, v1303], fp_mask=0x0 } -> -
+    v1806 AggParts { desc=0, parts=[v1780, v1783], fp_mask=0x0 } -> -
+    v1807 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v1808 Call { target_pc=4, args=[v1806, v1807, v1801], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1809 RetPart(0, kind=I64)                             -> x12
     v1810 RetPart(1, kind=I64)                             -> [spill 0]
@@ -3346,8 +3346,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1824 Imm(0)                                           -> -
     v1825 Imm(0)                                           -> -
     v1826 Imm(0)                                           -> -
-    v1827 AggParts { desc=284, parts=[v1780, v1783], fp_mask=0x0 } -> -
-    v1828 AggParts { desc=285, parts=[v1302, v1303], fp_mask=0x0 } -> -
+    v1827 AggParts { desc=0, parts=[v1780, v1783], fp_mask=0x0 } -> -
+    v1828 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v1829 Call { target_pc=0, args=[v1827, v1828], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1830 RetPart(0, kind=I64)                             -> x0
     v1831 RetPart(1, kind=I64)                             -> x2
@@ -3375,8 +3375,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4683 Imm(0)                                           -> -
     v4684 Imm(0)                                           -> -
     v4685 Imm(0)                                           -> -
-    v4686 AggParts { desc=287, parts=[v1780, v1783], fp_mask=0x0 } -> -
-    v4687 AggParts { desc=288, parts=[v1302, v1303], fp_mask=0x0 } -> -
+    v4686 AggParts { desc=0, parts=[v1780, v1783], fp_mask=0x0 } -> -
+    v4687 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v4688 Call { target_pc=1, args=[v4686, v4687], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4689 RetPart(0, kind=I64)                             -> x0
     v4690 RetPart(1, kind=I64)                             -> x2
@@ -3466,8 +3466,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1426 Imm(0)                                           -> -
     v1427 Imm(0)                                           -> -
     v1428 Imm(0)                                           -> -
-    v1429 AggParts { desc=226, parts=[v1393, v1393], fp_mask=0x0 } -> -
-    v1430 AggParts { desc=227, parts=[v1385, v1407], fp_mask=0x0 } -> -
+    v1429 AggParts { desc=0, parts=[v1393, v1393], fp_mask=0x0 } -> -
+    v1430 AggParts { desc=0, parts=[v1385, v1407], fp_mask=0x0 } -> -
     v1431 Call { target_pc=4, args=[v1429, v1430, v1424], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1432 RetPart(0, kind=I64)                             -> x3
     v1433 RetPart(1, kind=I64)                             -> x5
@@ -3488,10 +3488,10 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1448 Imm(0)                                           -> -
     v1449 Imm(0)                                           -> -
     v1450 Imm(-1)                                          -> x7
-    v1451 AggParts { desc=229, parts=[v1450, v1450], fp_mask=0x0 } -> -
+    v1451 AggParts { desc=0, parts=[v1450, v1450], fp_mask=0x0 } -> -
     v1452 Imm(0)                                           -> x2
     v1453 Imm(-9223372036854775808)                        -> x1
-    v1454 AggParts { desc=230, parts=[v1452, v1453], fp_mask=0x0 } -> -
+    v1454 AggParts { desc=0, parts=[v1452, v1453], fp_mask=0x0 } -> -
     v1455 Call { target_pc=0, args=[v1451, v1454], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1456 RetPart(0, kind=I64)                             -> x0
     v1457 RetPart(1, kind=I64)                             -> x2
@@ -3520,10 +3520,10 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4485 Imm(0)                                           -> -
     v4486 Imm(0)                                           -> -
     v4487 Imm(-1)                                          -> x7
-    v4488 AggParts { desc=232, parts=[v4487, v4487], fp_mask=0x0 } -> -
+    v4488 AggParts { desc=0, parts=[v4487, v4487], fp_mask=0x0 } -> -
     v4489 Imm(0)                                           -> x2
     v4490 Imm(-9223372036854775808)                        -> x1
-    v4491 AggParts { desc=233, parts=[v4489, v4490], fp_mask=0x0 } -> -
+    v4491 AggParts { desc=0, parts=[v4489, v4490], fp_mask=0x0 } -> -
     v4492 Call { target_pc=1, args=[v4488, v4491], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4493 RetPart(0, kind=I64)                             -> x0
     v4494 RetPart(1, kind=I64)                             -> x2
@@ -3607,8 +3607,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1905 Imm(0)                                           -> -
     v1906 Imm(0)                                           -> -
     v1907 Imm(0)                                           -> -
-    v1908 AggParts { desc=292, parts=[v1864, v1864], fp_mask=0x0 } -> -
-    v1909 AggParts { desc=293, parts=[v1885, v1870], fp_mask=0x0 } -> -
+    v1908 AggParts { desc=0, parts=[v1864, v1864], fp_mask=0x0 } -> -
+    v1909 AggParts { desc=0, parts=[v1885, v1870], fp_mask=0x0 } -> -
     v1910 Call { target_pc=4, args=[v1908, v1909, v1903], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1911 RetPart(0, kind=I64)                             -> x3
     v1912 RetPart(1, kind=I64)                             -> x5
@@ -3629,10 +3629,10 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1927 Imm(0)                                           -> -
     v1928 Imm(0)                                           -> -
     v1929 Imm(-1)                                          -> x7
-    v1930 AggParts { desc=295, parts=[v1929, v1929], fp_mask=0x0 } -> -
+    v1930 AggParts { desc=0, parts=[v1929, v1929], fp_mask=0x0 } -> -
     v1931 Imm(-9223372036854775808)                        -> x1
     v1932 Imm(1)                                           -> x2
-    v1933 AggParts { desc=296, parts=[v1932, v1931], fp_mask=0x0 } -> -
+    v1933 AggParts { desc=0, parts=[v1932, v1931], fp_mask=0x0 } -> -
     v1934 Call { target_pc=0, args=[v1930, v1933], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1935 RetPart(0, kind=I64)                             -> x0
     v1936 RetPart(1, kind=I64)                             -> x2
@@ -3661,10 +3661,10 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4723 Imm(0)                                           -> -
     v4724 Imm(0)                                           -> -
     v4725 Imm(-1)                                          -> x7
-    v4726 AggParts { desc=298, parts=[v4725, v4725], fp_mask=0x0 } -> -
+    v4726 AggParts { desc=0, parts=[v4725, v4725], fp_mask=0x0 } -> -
     v4727 Imm(-9223372036854775808)                        -> x1
     v4728 Imm(1)                                           -> x2
-    v4729 AggParts { desc=299, parts=[v4728, v4727], fp_mask=0x0 } -> -
+    v4729 AggParts { desc=0, parts=[v4728, v4727], fp_mask=0x0 } -> -
     v4730 Call { target_pc=1, args=[v4726, v4729], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4731 RetPart(0, kind=I64)                             -> x0
     v4732 RetPart(1, kind=I64)                             -> x2
@@ -3723,8 +3723,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1973 Imm(0)                                           -> -
     v1974 Imm(0)                                           -> -
     v1975 Imm(0)                                           -> -
-    v1976 AggParts { desc=61, parts=[v1957, v1963], fp_mask=0x0 } -> -
-    v1977 AggParts { desc=62, parts=[v1954, v1957], fp_mask=0x0 } -> -
+    v1976 AggParts { desc=0, parts=[v1957, v1963], fp_mask=0x0 } -> -
+    v1977 AggParts { desc=0, parts=[v1954, v1957], fp_mask=0x0 } -> -
     v1978 Call { target_pc=2, args=[v1976, v1977], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1979 RetPart(0, kind=I64)                             -> x0
     v1980 RetPart(1, kind=I64)                             -> x2
@@ -3780,8 +3780,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2028 Imm(0)                                           -> -
     v2029 Imm(0)                                           -> -
     v2030 Imm(0)                                           -> -
-    v2031 AggParts { desc=64, parts=[v2012, v2018], fp_mask=0x0 } -> -
-    v2032 AggParts { desc=65, parts=[v2009, v2012], fp_mask=0x0 } -> -
+    v2031 AggParts { desc=0, parts=[v2012, v2018], fp_mask=0x0 } -> -
+    v2032 AggParts { desc=0, parts=[v2009, v2012], fp_mask=0x0 } -> -
     v2033 Call { target_pc=3, args=[v2031, v2032], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2034 RetPart(0, kind=I64)                             -> x0
     v2035 RetPart(1, kind=I64)                             -> x2
@@ -3833,8 +3833,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2079 Imm(0)                                           -> -
     v2080 Imm(0)                                           -> -
     v2081 Imm(0)                                           -> -
-    v2082 AggParts { desc=67, parts=[v2056, v2062], fp_mask=0x0 } -> -
-    v2083 AggParts { desc=68, parts=[v2056, v2062], fp_mask=0x0 } -> -
+    v2082 AggParts { desc=0, parts=[v2056, v2062], fp_mask=0x0 } -> -
+    v2083 AggParts { desc=0, parts=[v2056, v2062], fp_mask=0x0 } -> -
     v2084 Call { target_pc=2, args=[v2082, v2083], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2085 RetPart(0, kind=I64)                             -> x0
     v2086 RetPart(1, kind=I64)                             -> x2
@@ -3882,8 +3882,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2124 Imm(0)                                           -> -
     v2125 Imm(0)                                           -> -
     v2126 Imm(0)                                           -> -
-    v2127 AggParts { desc=70, parts=[v2107, v2113], fp_mask=0x0 } -> -
-    v2128 AggParts { desc=71, parts=[v2118, v2107], fp_mask=0x0 } -> -
+    v2127 AggParts { desc=0, parts=[v2107, v2113], fp_mask=0x0 } -> -
+    v2128 AggParts { desc=0, parts=[v2118, v2107], fp_mask=0x0 } -> -
     v2129 Call { target_pc=2, args=[v2127, v2128], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2130 RetPart(0, kind=I64)                             -> x0
     v2131 RetPart(1, kind=I64)                             -> x2
@@ -3951,8 +3951,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2191 Imm(0)                                           -> -
     v2192 Imm(0)                                           -> -
     v2193 Imm(0)                                           -> -
-    v2194 AggParts { desc=73, parts=[v2173, v2179], fp_mask=0x0 } -> -
-    v2195 AggParts { desc=74, parts=[v2184, v2187], fp_mask=0x0 } -> -
+    v2194 AggParts { desc=0, parts=[v2173, v2179], fp_mask=0x0 } -> -
+    v2195 AggParts { desc=0, parts=[v2184, v2187], fp_mask=0x0 } -> -
     v2196 Call { target_pc=2, args=[v2194, v2195], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2197 RetPart(0, kind=I64)                             -> x0
     v2198 RetPart(1, kind=I64)                             -> x2
@@ -4032,8 +4032,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2268 Imm(0)                                           -> -
     v2269 Imm(0)                                           -> -
     v2270 Imm(0)                                           -> -
-    v2271 AggParts { desc=76, parts=[v2233, v2239], fp_mask=0x0 } -> -
-    v2272 AggParts { desc=77, parts=[v2262, v2259], fp_mask=0x0 } -> -
+    v2271 AggParts { desc=0, parts=[v2233, v2239], fp_mask=0x0 } -> -
+    v2272 AggParts { desc=0, parts=[v2262, v2259], fp_mask=0x0 } -> -
     v2273 Call { target_pc=2, args=[v2271, v2272], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2274 RetPart(0, kind=I64)                             -> x0
     v2275 RetPart(1, kind=I64)                             -> x2
@@ -4094,8 +4094,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2328 Imm(0)                                           -> -
     v2329 Imm(0)                                           -> -
     v2330 Imm(0)                                           -> -
-    v2331 AggParts { desc=79, parts=[v2293, v2299], fp_mask=0x0 } -> -
-    v2332 AggParts { desc=80, parts=[v2322, v2319], fp_mask=0x0 } -> -
+    v2331 AggParts { desc=0, parts=[v2293, v2299], fp_mask=0x0 } -> -
+    v2332 AggParts { desc=0, parts=[v2322, v2319], fp_mask=0x0 } -> -
     v2333 Call { target_pc=3, args=[v2331, v2332], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2334 RetPart(0, kind=I64)                             -> x0
     v2335 RetPart(1, kind=I64)                             -> x2
@@ -4160,8 +4160,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2392 Imm(0)                                           -> -
     v2393 Imm(0)                                           -> -
     v2394 Imm(0)                                           -> -
-    v2395 AggParts { desc=82, parts=[v2374, v2371], fp_mask=0x0 } -> -
-    v2396 AggParts { desc=83, parts=[v2354, v2386], fp_mask=0x0 } -> -
+    v2395 AggParts { desc=0, parts=[v2374, v2371], fp_mask=0x0 } -> -
+    v2396 AggParts { desc=0, parts=[v2354, v2386], fp_mask=0x0 } -> -
     v2397 Call { target_pc=2, args=[v2395, v2396], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2398 RetPart(0, kind=I64)                             -> x0
     v2399 RetPart(1, kind=I64)                             -> x2
@@ -4225,8 +4225,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2455 Imm(0)                                           -> -
     v2456 Imm(0)                                           -> -
     v2457 Imm(0)                                           -> -
-    v2458 AggParts { desc=85, parts=[v2437, v2434], fp_mask=0x0 } -> -
-    v2459 AggParts { desc=86, parts=[v2417, v2449], fp_mask=0x0 } -> -
+    v2458 AggParts { desc=0, parts=[v2437, v2434], fp_mask=0x0 } -> -
+    v2459 AggParts { desc=0, parts=[v2417, v2449], fp_mask=0x0 } -> -
     v2460 Call { target_pc=3, args=[v2458, v2459], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2461 RetPart(0, kind=I64)                             -> x0
     v2462 RetPart(1, kind=I64)                             -> x2
@@ -4292,8 +4292,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2518 Imm(0)                                           -> -
     v2519 Imm(0)                                           -> -
     v2520 Imm(0)                                           -> -
-    v2521 AggParts { desc=88, parts=[v2505, v2508], fp_mask=0x0 } -> -
-    v2522 AggParts { desc=89, parts=[v2511, v2514], fp_mask=0x0 } -> -
+    v2521 AggParts { desc=0, parts=[v2505, v2508], fp_mask=0x0 } -> -
+    v2522 AggParts { desc=0, parts=[v2511, v2514], fp_mask=0x0 } -> -
     v2523 Call { target_pc=2, args=[v2521, v2522], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2524 RetPart(0, kind=I64)                             -> x0
     v2525 RetPart(1, kind=I64)                             -> x2
@@ -4330,8 +4330,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2554 Imm(0)                                           -> -
     v2555 Imm(0)                                           -> -
     v2556 Imm(0)                                           -> -
-    v2557 AggParts { desc=91, parts=[v2541, v2544], fp_mask=0x0 } -> -
-    v2558 AggParts { desc=92, parts=[v2547, v2550], fp_mask=0x0 } -> -
+    v2557 AggParts { desc=0, parts=[v2541, v2544], fp_mask=0x0 } -> -
+    v2558 AggParts { desc=0, parts=[v2547, v2550], fp_mask=0x0 } -> -
     v2559 Call { target_pc=3, args=[v2557, v2558], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2560 RetPart(0, kind=I64)                             -> x0
     v2561 RetPart(1, kind=I64)                             -> x2
@@ -4371,8 +4371,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2593 Imm(0)                                           -> -
     v2594 Imm(0)                                           -> -
     v2595 Imm(0)                                           -> -
-    v2596 AggParts { desc=94, parts=[v2580, v2583], fp_mask=0x0 } -> -
-    v2597 AggParts { desc=95, parts=[v2586, v2589], fp_mask=0x0 } -> -
+    v2596 AggParts { desc=0, parts=[v2580, v2583], fp_mask=0x0 } -> -
+    v2597 AggParts { desc=0, parts=[v2586, v2589], fp_mask=0x0 } -> -
     v2598 Call { target_pc=2, args=[v2596, v2597], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2599 RetPart(0, kind=I64)                             -> x0
     v2600 RetPart(1, kind=I64)                             -> x2
@@ -4412,8 +4412,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2632 Imm(0)                                           -> -
     v2633 Imm(0)                                           -> -
     v2634 Imm(0)                                           -> -
-    v2635 AggParts { desc=97, parts=[v2619, v2622], fp_mask=0x0 } -> -
-    v2636 AggParts { desc=98, parts=[v2625, v2628], fp_mask=0x0 } -> -
+    v2635 AggParts { desc=0, parts=[v2619, v2622], fp_mask=0x0 } -> -
+    v2636 AggParts { desc=0, parts=[v2625, v2628], fp_mask=0x0 } -> -
     v2637 Call { target_pc=3, args=[v2635, v2636], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2638 RetPart(0, kind=I64)                             -> x0
     v2639 RetPart(1, kind=I64)                             -> x2
@@ -4461,8 +4461,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2677 Imm(0)                                           -> -
     v2678 Imm(0)                                           -> -
     v2679 Imm(0)                                           -> -
-    v2680 AggParts { desc=100, parts=[v2660, v2666], fp_mask=0x0 } -> -
-    v2681 AggParts { desc=101, parts=[v2671, v2660], fp_mask=0x0 } -> -
+    v2680 AggParts { desc=0, parts=[v2660, v2666], fp_mask=0x0 } -> -
+    v2681 AggParts { desc=0, parts=[v2671, v2660], fp_mask=0x0 } -> -
     v2682 Call { target_pc=6, args=[v2680, v2681], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2683 Extend { value=v2682, kind=I32 }                 -> -
     v2684 BinopI { op=eq, lhs=v2682, rhs_imm=0 }           -> - [cmp32]
@@ -4494,8 +4494,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2708 Imm(0)                                           -> -
     v2709 Imm(0)                                           -> -
     v2710 Imm(0)                                           -> -
-    v2711 AggParts { desc=102, parts=[v2690, v2696], fp_mask=0x0 } -> -
-    v2712 AggParts { desc=103, parts=[v2701, v2704], fp_mask=0x0 } -> -
+    v2711 AggParts { desc=0, parts=[v2690, v2696], fp_mask=0x0 } -> -
+    v2712 AggParts { desc=0, parts=[v2701, v2704], fp_mask=0x0 } -> -
     v2713 Call { target_pc=6, args=[v2711, v2712], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2714 Extend { value=v2713, kind=I32 }                 -> -
     v2715 BinopI { op=eq, lhs=v2713, rhs_imm=0 }           -> - [cmp32]
@@ -4540,8 +4540,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2752 Imm(0)                                           -> -
     v2753 Imm(0)                                           -> -
     v2754 Imm(0)                                           -> -
-    v2755 AggParts { desc=104, parts=[v2729, v2739], fp_mask=0x0 } -> -
-    v2756 AggParts { desc=105, parts=[v2729, v2729], fp_mask=0x0 } -> -
+    v2755 AggParts { desc=0, parts=[v2729, v2739], fp_mask=0x0 } -> -
+    v2756 AggParts { desc=0, parts=[v2729, v2729], fp_mask=0x0 } -> -
     v2757 Call { target_pc=6, args=[v2755, v2756], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2758 Extend { value=v2757, kind=I32 }                 -> -
     v2759 BinopI { op=eq, lhs=v2757, rhs_imm=0 }           -> - [cmp32]
@@ -4585,8 +4585,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2795 Imm(0)                                           -> -
     v2796 Imm(0)                                           -> -
     v2797 Imm(0)                                           -> -
-    v2798 AggParts { desc=106, parts=[v2781, v2784], fp_mask=0x0 } -> -
-    v2799 AggParts { desc=107, parts=[v2789, v2789], fp_mask=0x0 } -> -
+    v2798 AggParts { desc=0, parts=[v2781, v2784], fp_mask=0x0 } -> -
+    v2799 AggParts { desc=0, parts=[v2789, v2789], fp_mask=0x0 } -> -
     v2800 Call { target_pc=6, args=[v2798, v2799], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2801 Extend { value=v2800, kind=I32 }                 -> -
     v2802 BinopI { op=eq, lhs=v2800, rhs_imm=0 }           -> - [cmp32]
@@ -4628,8 +4628,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2834 Imm(0)                                           -> -
     v2835 Imm(0)                                           -> -
     v2836 Imm(0)                                           -> -
-    v2837 AggParts { desc=108, parts=[v2810, v2816], fp_mask=0x0 } -> -
-    v2838 AggParts { desc=109, parts=[v2810, v2828], fp_mask=0x0 } -> -
+    v2837 AggParts { desc=0, parts=[v2810, v2816], fp_mask=0x0 } -> -
+    v2838 AggParts { desc=0, parts=[v2810, v2828], fp_mask=0x0 } -> -
     v2839 Call { target_pc=6, args=[v2837, v2838], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2840 Extend { value=v2839, kind=I32 }                 -> -
     v2841 BinopI { op=eq, lhs=v2839, rhs_imm=0 }           -> - [cmp32]
@@ -4685,8 +4685,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2889 Imm(0)                                           -> -
     v2890 Imm(0)                                           -> -
     v2891 Imm(0)                                           -> -
-    v2892 AggParts { desc=110, parts=[v2846, v2852], fp_mask=0x0 } -> -
-    v2893 AggParts { desc=111, parts=[v2881, v2883], fp_mask=0x0 } -> -
+    v2892 AggParts { desc=0, parts=[v2846, v2852], fp_mask=0x0 } -> -
+    v2893 AggParts { desc=0, parts=[v2881, v2883], fp_mask=0x0 } -> -
     v2894 Call { target_pc=6, args=[v2892, v2893], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2895 Extend { value=v2894, kind=I32 }                 -> -
     v2896 BinopI { op=eq, lhs=v2894, rhs_imm=0 }           -> - [cmp32]
@@ -4809,8 +4809,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2993 Imm(0)                                           -> -
     v2994 Imm(0)                                           -> -
     v2995 Imm(0)                                           -> -
-    v2996 AggParts { desc=112, parts=[v2938, v2915], fp_mask=0x0 } -> -
-    v2997 AggParts { desc=113, parts=[v2955, v2988], fp_mask=0x0 } -> -
+    v2996 AggParts { desc=0, parts=[v2938, v2915], fp_mask=0x0 } -> -
+    v2997 AggParts { desc=0, parts=[v2955, v2988], fp_mask=0x0 } -> -
     v2998 Call { target_pc=4, args=[v2996, v2997, v2991], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v2999 RetPart(0, kind=I64)                             -> x0
     v3000 RetPart(1, kind=I64)                             -> x2
@@ -4954,8 +4954,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3143 Imm(0)                                           -> -
     v3144 Imm(0)                                           -> -
     v3145 Imm(0)                                           -> -
-    v3146 AggParts { desc=115, parts=[v2938, v2915], fp_mask=0x0 } -> -
-    v3147 AggParts { desc=116, parts=[v3107, v3138], fp_mask=0x0 } -> -
+    v3146 AggParts { desc=0, parts=[v2938, v2915], fp_mask=0x0 } -> -
+    v3147 AggParts { desc=0, parts=[v3107, v3138], fp_mask=0x0 } -> -
     v3148 Call { target_pc=4, args=[v3146, v3147, v3067], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v3149 RetPart(0, kind=I64)                             -> x0
     v3150 RetPart(1, kind=I64)                             -> x2
@@ -5150,8 +5150,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3367 Imm(0)                                           -> -
     v3368 Imm(0)                                           -> -
     v3369 Imm(0)                                           -> -
-    v3370 AggParts { desc=118, parts=[v2938, v2915], fp_mask=0x0 } -> -
-    v3371 AggParts { desc=119, parts=[v3359, v3254], fp_mask=0x0 } -> -
+    v3370 AggParts { desc=0, parts=[v2938, v2915], fp_mask=0x0 } -> -
+    v3371 AggParts { desc=0, parts=[v3359, v3254], fp_mask=0x0 } -> -
     v3372 Call { target_pc=4, args=[v3370, v3371, v3365], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v3373 RetPart(0, kind=I64)                             -> x0
     v3374 RetPart(1, kind=I64)                             -> x2
@@ -5326,8 +5326,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3569 Imm(0)                                           -> -
     v3570 Imm(0)                                           -> -
     v3571 Imm(0)                                           -> -
-    v3572 AggParts { desc=121, parts=[v2938, v2915], fp_mask=0x0 } -> -
-    v3573 AggParts { desc=122, parts=[v3535, v3564], fp_mask=0x0 } -> -
+    v3572 AggParts { desc=0, parts=[v2938, v2915], fp_mask=0x0 } -> -
+    v3573 AggParts { desc=0, parts=[v3535, v3564], fp_mask=0x0 } -> -
     v3574 Call { target_pc=4, args=[v3572, v3573, v3498], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v3575 RetPart(0, kind=I64)                             -> x0
     v3576 RetPart(1, kind=I64)                             -> x2
@@ -5656,8 +5656,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3853 Imm(0)                                           -> -
     v3854 Imm(0)                                           -> -
     v3855 Imm(0)                                           -> -
-    v3856 AggParts { desc=303, parts=[v3718, v3695], fp_mask=0x0 } -> -
-    v3857 AggParts { desc=304, parts=[v3821, v3822], fp_mask=0x0 } -> -
+    v3856 AggParts { desc=0, parts=[v3718, v3695], fp_mask=0x0 } -> -
+    v3857 AggParts { desc=0, parts=[v3821, v3822], fp_mask=0x0 } -> -
     v3858 Call { target_pc=4, args=[v3856, v3857, v3851], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v3859 RetPart(0, kind=I64)                             -> x13
     v3860 RetPart(1, kind=I64)                             -> [spill 0]
@@ -5677,8 +5677,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3874 Imm(0)                                           -> -
     v3875 Imm(0)                                           -> -
     v3876 Imm(0)                                           -> -
-    v3877 AggParts { desc=306, parts=[v3718, v3695], fp_mask=0x0 } -> -
-    v3878 AggParts { desc=307, parts=[v3821, v3822], fp_mask=0x0 } -> -
+    v3877 AggParts { desc=0, parts=[v3718, v3695], fp_mask=0x0 } -> -
+    v3878 AggParts { desc=0, parts=[v3821, v3822], fp_mask=0x0 } -> -
     v3879 Call { target_pc=0, args=[v3877, v3878], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v3880 RetPart(0, kind=I64)                             -> x0
     v3881 RetPart(1, kind=I64)                             -> x2
@@ -5706,8 +5706,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4764 Imm(0)                                           -> -
     v4765 Imm(0)                                           -> -
     v4766 Imm(0)                                           -> -
-    v4767 AggParts { desc=309, parts=[v3718, v3695], fp_mask=0x0 } -> -
-    v4768 AggParts { desc=310, parts=[v3821, v3822], fp_mask=0x0 } -> -
+    v4767 AggParts { desc=0, parts=[v3718, v3695], fp_mask=0x0 } -> -
+    v4768 AggParts { desc=0, parts=[v3821, v3822], fp_mask=0x0 } -> -
     v4769 Call { target_pc=1, args=[v4767, v4768], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4770 RetPart(0, kind=I64)                             -> x0
     v4771 RetPart(1, kind=I64)                             -> x2
@@ -5794,8 +5794,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3950 Imm(0)                                           -> -
     v3951 Imm(0)                                           -> -
     v3952 Imm(0)                                           -> -
-    v3953 AggParts { desc=314, parts=[v3927, v3928], fp_mask=0x0 } -> -
-    v3954 AggParts { desc=315, parts=[v3821, v3822], fp_mask=0x0 } -> -
+    v3953 AggParts { desc=0, parts=[v3927, v3928], fp_mask=0x0 } -> -
+    v3954 AggParts { desc=0, parts=[v3821, v3822], fp_mask=0x0 } -> -
     v3955 Call { target_pc=4, args=[v3953, v3954, v3948], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v3956 RetPart(0, kind=I64)                             -> [spill 0]
     v3957 RetPart(1, kind=I64)                             -> [spill 1]
@@ -5815,8 +5815,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3971 Imm(0)                                           -> -
     v3972 Imm(0)                                           -> -
     v3973 Imm(0)                                           -> -
-    v3974 AggParts { desc=317, parts=[v3927, v3928], fp_mask=0x0 } -> -
-    v3975 AggParts { desc=318, parts=[v3821, v3822], fp_mask=0x0 } -> -
+    v3974 AggParts { desc=0, parts=[v3927, v3928], fp_mask=0x0 } -> -
+    v3975 AggParts { desc=0, parts=[v3821, v3822], fp_mask=0x0 } -> -
     v3976 Call { target_pc=0, args=[v3974, v3975], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v3977 RetPart(0, kind=I64)                             -> x0
     v3978 RetPart(1, kind=I64)                             -> x2
@@ -5844,8 +5844,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4801 Imm(0)                                           -> -
     v4802 Imm(0)                                           -> -
     v4803 Imm(0)                                           -> -
-    v4804 AggParts { desc=320, parts=[v3927, v3928], fp_mask=0x0 } -> -
-    v4805 AggParts { desc=321, parts=[v3821, v3822], fp_mask=0x0 } -> -
+    v4804 AggParts { desc=0, parts=[v3927, v3928], fp_mask=0x0 } -> -
+    v4805 AggParts { desc=0, parts=[v3821, v3822], fp_mask=0x0 } -> -
     v4806 Call { target_pc=1, args=[v4804, v4805], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4807 RetPart(0, kind=I64)                             -> x0
     v4808 RetPart(1, kind=I64)                             -> x2
@@ -5936,8 +5936,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4052 Imm(0)                                           -> -
     v4053 Imm(0)                                           -> -
     v4054 Imm(0)                                           -> -
-    v4055 AggParts { desc=325, parts=[v4023, v4000], fp_mask=0x0 } -> -
-    v4056 AggParts { desc=326, parts=[v4033, v4024], fp_mask=0x0 } -> -
+    v4055 AggParts { desc=0, parts=[v4023, v4000], fp_mask=0x0 } -> -
+    v4056 AggParts { desc=0, parts=[v4033, v4024], fp_mask=0x0 } -> -
     v4057 Call { target_pc=4, args=[v4055, v4056, v4050], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4058 RetPart(0, kind=I64)                             -> [spill 0]
     v4059 RetPart(1, kind=I64)                             -> [spill 1]
@@ -5957,8 +5957,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4073 Imm(0)                                           -> -
     v4074 Imm(0)                                           -> -
     v4075 Imm(0)                                           -> -
-    v4076 AggParts { desc=328, parts=[v4023, v4000], fp_mask=0x0 } -> -
-    v4077 AggParts { desc=329, parts=[v4033, v4024], fp_mask=0x0 } -> -
+    v4076 AggParts { desc=0, parts=[v4023, v4000], fp_mask=0x0 } -> -
+    v4077 AggParts { desc=0, parts=[v4033, v4024], fp_mask=0x0 } -> -
     v4078 Call { target_pc=0, args=[v4076, v4077], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4079 RetPart(0, kind=I64)                             -> x0
     v4080 RetPart(1, kind=I64)                             -> x2
@@ -5986,8 +5986,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4840 Imm(0)                                           -> -
     v4841 Imm(0)                                           -> -
     v4842 Imm(0)                                           -> -
-    v4843 AggParts { desc=331, parts=[v4023, v4000], fp_mask=0x0 } -> -
-    v4844 AggParts { desc=332, parts=[v4033, v4024], fp_mask=0x0 } -> -
+    v4843 AggParts { desc=0, parts=[v4023, v4000], fp_mask=0x0 } -> -
+    v4844 AggParts { desc=0, parts=[v4033, v4024], fp_mask=0x0 } -> -
     v4845 Call { target_pc=1, args=[v4843, v4844], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4846 RetPart(0, kind=I64)                             -> x0
     v4847 RetPart(1, kind=I64)                             -> x2
@@ -6024,8 +6024,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4103 Imm(0)                                           -> -
     v4104 Imm(0)                                           -> -
     v4105 Imm(0)                                           -> -
-    v4106 AggParts { desc=130, parts=[v3718, v3695], fp_mask=0x0 } -> -
-    v4107 AggParts { desc=131, parts=[v3821, v3822], fp_mask=0x0 } -> -
+    v4106 AggParts { desc=0, parts=[v3718, v3695], fp_mask=0x0 } -> -
+    v4107 AggParts { desc=0, parts=[v3821, v3822], fp_mask=0x0 } -> -
     v4108 Call { target_pc=6, args=[v4106, v4107], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4109 Extend { value=v4108, kind=I32 }                 -> -
     v4110 BinopI { op=eq, lhs=v4108, rhs_imm=0 }           -> - [cmp32]
@@ -6061,8 +6061,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4138 Imm(0)                                           -> -
     v4139 Imm(0)                                           -> -
     v4140 Imm(0)                                           -> -
-    v4141 AggParts { desc=132, parts=[v4129, v4131], fp_mask=0x0 } -> -
-    v4142 AggParts { desc=133, parts=[v3821, v3822], fp_mask=0x0 } -> -
+    v4141 AggParts { desc=0, parts=[v4129, v4131], fp_mask=0x0 } -> -
+    v4142 AggParts { desc=0, parts=[v3821, v3822], fp_mask=0x0 } -> -
     v4143 Call { target_pc=6, args=[v4141, v4142], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4144 Extend { value=v4143, kind=I32 }                 -> -
     v4145 BinopI { op=eq, lhs=v4143, rhs_imm=0 }           -> - [cmp32]
@@ -6121,8 +6121,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4199 Imm(0)                                           -> -
     v4200 Imm(0)                                           -> -
     v4201 Imm(0)                                           -> -
-    v4202 AggParts { desc=134, parts=[v4160, v4157], fp_mask=0x0 } -> -
-    v4203 AggParts { desc=135, parts=[v4191, v4193], fp_mask=0x0 } -> -
+    v4202 AggParts { desc=0, parts=[v4160, v4157], fp_mask=0x0 } -> -
+    v4203 AggParts { desc=0, parts=[v4191, v4193], fp_mask=0x0 } -> -
     v4204 Call { target_pc=6, args=[v4202, v4203], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4205 Extend { value=v4204, kind=I32 }                 -> -
     v4206 BinopI { op=eq, lhs=v4204, rhs_imm=0 }           -> - [cmp32]

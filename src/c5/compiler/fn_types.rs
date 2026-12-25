@@ -14,26 +14,26 @@ use crate::badc_codegen::symbol::{FnParams, FnType};
 use crate::badc_codegen::target::CallConv;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
-    is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty, is_void_ty, level_qual_bits,
-    pointee_ty, ptr_depth_of, strip_unsigned, struct_id_of, struct_ptr_depth, unqualified_at_level,
-    unqualified_object_ty, unqualified_version_ty, with_quals,
+    is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty, is_void_ty, ptr_depth_of,
+    strip_unsigned, struct_id_of, struct_ptr_depth,
 };
 
-/// `tag` of a value leading to `f` at `depth`, each return type along the
-/// chain unqualified: a function returns the unqualified version of its
-/// declared type (C17 6.7.6.3p5), in every language mode.
-fn unqualified_returns(tag: i64, f: &FnType, depth: i64) -> i64 {
-    let mut level = ptr_depth_of(tag) - depth.max(1);
-    let mut tag = unqualified_at_level(tag, level);
-    let mut next = f.ret.as_ref();
-    while let Some((r, d)) = next {
-        level -= d;
-        tag = unqualified_at_level(tag, level);
-        next = r.ret.as_ref();
+impl Compiler {
+    /// `tag` of a value leading to `f` at `depth`, each return type along the
+    /// chain unqualified: a function returns the unqualified version of its
+    /// declared type (C17 6.7.6.3p5), in every language mode.
+    fn unqualified_returns(&self, tag: i64, f: &FnType, depth: i64) -> i64 {
+        let mut level = ptr_depth_of(tag) - depth.max(1);
+        let mut tag = self.quals.unqualified_at_level(tag, level);
+        let mut next = f.ret.as_ref();
+        while let Some((r, d)) = next {
+            level -= d;
+            tag = self.quals.unqualified_at_level(tag, level);
+            next = r.ret.as_ref();
+        }
+        tag
     }
-    tag
 }
-
 /// True when the default argument promotions (C99 6.5.2.2p6) leave `ty`
 /// unchanged: integer types of rank below `int` promote to `int` and
 /// `float` promotes to `double`, so only those four scalars are altered.
@@ -113,19 +113,20 @@ impl Compiler {
         if self.ptr_array_id(to_ty).is_some() || self.ptr_array_id(from_ty).is_some() {
             return Ok(());
         }
-        let to_q = unqualified_returns(to_ty, tf, *td);
-        let from_q = unqualified_returns(from_ty, ff, *fd);
+        let to_q = self.unqualified_returns(to_ty, tf, *td);
+        let from_q = self.unqualified_returns(from_ty, ff, *fd);
         // The levels from the return value outward are its own and the
         // pointers to the function, whose qualifiers the conversion below
         // judges; those within the return type must match (C17 6.7.6.3p15).
         let returned = |tag: i64, depth: i64| {
             let object = ptr_depth_of(tag);
-            let inner = with_quals(unqualified_object_ty(tag), level_qual_bits(tag));
-            ((object - depth.max(1))..=object).fold(inner, unqualified_at_level)
+            let inner = crate::badc_codegen::types::without_object_markers(tag);
+            ((object - depth.max(1))..=object)
+                .fold(inner, |t, l| self.quals.unqualified_at_level(t, l))
         };
         let tags = self.tags_compatible(returned(to_q, *td), returned(from_q, *fd));
         let compatible = tags && self.value_fn_types_compatible(Some((tf, *td)), Some((ff, *fd)));
-        let discarded = Self::discarded_qualifiers(&self.structs, to_q, from_q);
+        let discarded = self.discarded_qualifiers(to_q, from_q);
         if compatible && discarded.is_none() {
             return Ok(());
         }
@@ -194,7 +195,7 @@ impl Compiler {
             // A pointer to a function pointer is an object pointer, which
             // may lose a qualifier of what it points to.
             if *depth > 1
-                && let Some(m) = Self::discarded_qualifiers(&self.structs, to.0, from.0)
+                && let Some(m) = self.discarded_qualifiers(to.0, from.0)
             {
                 let text = alloc::format!("{} in {context} {sides}", m.reason);
                 self.warn_at(m.code, self.value_site(at), text);
@@ -249,7 +250,7 @@ impl Compiler {
     pub(super) fn typed_text(&self, ty: i64, f: &Option<(FnType, i64)>) -> alloc::string::String {
         match f {
             Some((f, depth)) => self.fn_type_text(ty, f, *depth),
-            None => crate::badc_codegen::types::format_type(ty, &self.structs),
+            None => self.quals.format_type(ty, &self.structs),
         }
     }
 
@@ -404,7 +405,7 @@ impl Compiler {
     /// value tagged `tag`: the tag holds the return type plus a pointer
     /// level for each pointer in the chain, one for a designator.
     pub(super) fn fn_type_text(&self, tag: i64, f: &FnType, depth: i64) -> alloc::string::String {
-        crate::badc_codegen::types::fn_type_spelling(tag, f, depth, &self.structs)
+        self.quals.fn_type_spelling(tag, f, depth, &self.structs)
     }
 
     /// The function type a call through `callee` has: the callee's, when
@@ -441,7 +442,10 @@ impl Compiler {
                 a.variadic == b.variadic
                     && a.types.len() == b.types.len()
                     && a.types.iter().zip(&b.types).all(|(&x, &y)| {
-                        self.tags_compatible(unqualified_version_ty(x), unqualified_version_ty(y))
+                        self.tags_compatible(
+                            self.quals.unqualified_version_ty(x),
+                            self.quals.unqualified_version_ty(y),
+                        )
                     })
                     && (0..a.types.len())
                         .all(|i| self.value_fn_types_compatible(a.fn_type(i), b.fn_type(i)))
@@ -470,7 +474,10 @@ impl Compiler {
                 && !f.params.variadic
         };
         let equiv = |a: i64, b: i64| {
-            let (a, b) = (unqualified_version_ty(a), unqualified_version_ty(b));
+            let (a, b) = (
+                self.quals.unqualified_version_ty(a),
+                self.quals.unqualified_version_ty(b),
+            );
             let precision = |t: i64| {
                 if is_bool_ty(t) {
                     1
@@ -494,7 +501,7 @@ impl Compiler {
                 .chain(end)
                 .collect()
         };
-        let (to_ret, from_ret) = (pointee_ty(to_ty), pointee_ty(from_ty));
+        let (to_ret, from_ret) = (self.quals.pointee_ty(to_ty), self.quals.pointee_ty(from_ty));
         if generic(to_ret, to)
             || generic(from_ret, from)
             || (equiv(to_ret, from_ret)

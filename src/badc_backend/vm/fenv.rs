@@ -736,28 +736,26 @@ impl FpEnv {
     /// `FE_TONEAREST`, `FE_UPWARD`, `FE_DOWNWARD`, `FE_TOWARDZERO`.
     fn round_macros(&self) -> [i32; 4] {
         match self.target {
-            Target::LinuxX64 => [0, 0x800, 0x400, 0xc00],
-            Target::WindowsX64 | Target::WindowsAarch64 => [0, 0x200, 0x100, 0x300],
-            Target::LinuxAarch64
-            | Target::MacOSAarch64
+            Target::LinuxX64
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
-            | Target::Wasm64Wasi => [0, 0x40_0000, 0x80_0000, 0xc0_0000],
+            | Target::Wasm64Wasi => [0, 0x800, 0x400, 0xc00],
+            Target::WindowsX64 | Target::WindowsAarch64 => [0, 0x200, 0x100, 0x300],
+            Target::LinuxAarch64 | Target::MacOSAarch64 => [0, 0x40_0000, 0x80_0000, 0xc0_0000],
         }
     }
 
     /// `FE_INVALID`, `FE_DIVBYZERO`, `FE_OVERFLOW`, `FE_UNDERFLOW`, `FE_INEXACT`.
     fn flag_macros(&self) -> [i32; 5] {
         match self.target {
-            Target::LinuxX64 => [0x01, 0x04, 0x08, 0x10, 0x20],
-            Target::WindowsX64 | Target::WindowsAarch64 => [0x10, 0x08, 0x04, 0x02, 0x01],
-            Target::LinuxAarch64
-            | Target::MacOSAarch64
+            Target::LinuxX64
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
-            | Target::Wasm64Wasi => [0x01, 0x02, 0x04, 0x08, 0x10],
+            | Target::Wasm64Wasi => [0x01, 0x04, 0x08, 0x10, 0x20],
+            Target::WindowsX64 | Target::WindowsAarch64 => [0x10, 0x08, 0x04, 0x02, 0x01],
+            Target::LinuxAarch64 | Target::MacOSAarch64 => [0x01, 0x02, 0x04, 0x08, 0x10],
         }
     }
 

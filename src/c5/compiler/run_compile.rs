@@ -471,7 +471,7 @@ impl Compiler {
     pub(super) fn declared_object_is_const(&self, ty: i64) -> bool {
         self.pending.declarator_outer_const
             || (self.pending.base_is_const && !crate::badc_codegen::types::is_pointer_ty(ty))
-            || crate::badc_codegen::types::is_const_object_ty(ty)
+            || self.quals.is_const_object_ty(ty)
     }
 
     /// Clear the state one file-scope declaration owns: the `const` and
@@ -797,7 +797,7 @@ impl Compiler {
             self.apply_typedef_array_dims(id_idx);
         }
         if decl.is_constexpr && !own_signature && !is_typedef {
-            ty = crate::badc_codegen::types::add_object_const(ty);
+            ty = self.quals.add_object_const(ty);
         }
         self.ty = ty;
         let prior_array_size = self.symbols[id_idx].array_size;

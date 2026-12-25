@@ -33,6 +33,10 @@ use crate::badc_codegen::types;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+mod qualifiers;
+pub(crate) use qualifiers::{ATOMIC_BIT, CONST_BIT, QualifierTable, RESTRICT_BIT};
+use qualifiers::{BASE_VOLATILE, LEVEL_MASK};
+
 /// Base values of the scalar type bands and the pointer stride.
 #[repr(i64)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +121,7 @@ pub(crate) fn with_signedness_of(ty: i64, of: i64) -> i64 {
 /// target's [`UNSIGNED_BIT`] for loads, stores and promotions and this
 /// bit for identity: generic selection, compatibility and type names
 /// see three types. Stripped by [`strip_unsigned`] like the other
-/// markers. Sits above [`CONST_BIT`].
+/// markers. Sits above the pointer qualifiers.
 pub(crate) const PLAIN_CHAR_BIT: i64 = 1 << 61;
 
 /// The tag of plain `char`, `signed` on a target whose plain char is.
@@ -191,9 +195,8 @@ pub(crate) fn enum_compatible(a: i64, b: i64) -> bool {
 /// when a dereference drops the qualified level (extra volatility only
 /// inhibits optimization; 5.1.2.3p2 forbids eliding or coalescing an
 /// access to a volatile object). Orthogonal to the band scheme like
-/// [`UNSIGNED_BIT`] and stripped by [`strip_unsigned`]. The levels the
-/// qualifier applies to are [`VOL_LVL_MASK`]'s; type identity reads them
-/// and never this bit.
+/// [`UNSIGNED_BIT`] and stripped by [`strip_unsigned`]. Type identity reads the exact
+/// levels stored by the qualifier table and ignores this bit.
 pub(crate) const VOLATILE_BIT: i64 = 1 << 29;
 
 /// `true` if `ty` carries the volatile qualifier at any level.
@@ -201,41 +204,26 @@ pub(crate) fn is_volatile_ty(ty: i64) -> bool {
     (ty & VOLATILE_BIT) != 0
 }
 
-/// Whether `ty` carries a volatile marker: [`VOLATILE_BIT`] or a level's.
-pub(crate) fn has_volatile_marker(ty: i64) -> bool {
-    ty & VOLATILE_MASK != 0
-}
-
 /// `ty` without [`VOLATILE_BIT`], its levels' volatile markers kept.
 pub(crate) fn without_volatile_bit(ty: i64) -> i64 {
     ty & !VOLATILE_BIT
 }
 
-/// `ty` without any volatile marker.
-pub(crate) fn without_volatile(ty: i64) -> i64 {
-    ty & !VOLATILE_MASK
+/// Code generation for an atomic object's value needs the underlying
+/// storage type, retaining named address spaces and pointer width. It
+/// never needs to intern a new qualified C type.
+pub(crate) fn storage_ty(ty: i64) -> i64 {
+    ty & !LEVEL_MASK
 }
 
-/// The levels of `ty` a `volatile` qualifies, as [`VOL_LVL_MASK`] records
-/// them.
-pub(crate) fn volatile_levels(ty: i64) -> i64 {
-    ty & VOL_LVL_MASK
+/// Homogeneous aggregate classification only considers non-pointer bases.
+pub(crate) fn is_atomic_base_ty(ty: i64) -> bool {
+    !is_pointer_ty(ty) && ty & ATOMIC_BIT != 0
 }
 
-/// The `const` and `volatile` `ty` records level by level.
-pub(crate) fn level_qual_bits(ty: i64) -> i64 {
-    ty & (CONST_LVL_MASK | VOL_LVL_MASK)
-}
-
-/// `ty` without [`level_qual_bits`].
-pub(crate) fn without_level_qual_bits(ty: i64) -> i64 {
-    ty & !(CONST_LVL_MASK | VOL_LVL_MASK)
-}
-
-/// The qualifiers an access through `ty` reads: its volatility and its
-/// address space.
+/// Bit-field accesses preserve the base type's volatility and address space.
 pub(crate) fn access_quals(ty: i64) -> i64 {
-    ty & (VOLATILE_MASK | SEG_MASK)
+    ty & (VOLATILE_BIT | BASE_VOLATILE | SEG_MASK)
 }
 
 /// The qualifiers of `ty`'s derivations ([`DERIVATION_QUAL_MASK`]).
@@ -264,28 +252,8 @@ pub(crate) fn markers_of(ty: i64) -> i64 {
     ty ^ strip_unsigned(ty)
 }
 
-/// `true` if the object a declaration gives this tag is itself
-/// volatile-qualified (`volatile T x`, `T *volatile p`), as opposed to
-/// one that merely points at volatile data (`volatile T *p`). Governs
-/// whether the object's own storage is a volatile lvalue; accesses
-/// *through* the tag stay on [`is_volatile_ty`]. A level past the field
-/// takes the conservative answer.
-pub(crate) fn is_volatile_object_ty(ty: i64) -> bool {
-    match volatile_level_bit(ptr_depth_of(ty)) {
-        0 => is_volatile_ty(ty),
-        bit => ty & bit != 0,
-    }
-}
-
-/// Every volatile marker. Sites that move the qualifier onto a rebuilt
-/// tag, or that must ignore volatility entirely, take them as a unit.
-pub(crate) const VOLATILE_MASK: i64 = VOLATILE_BIT | VOL_LVL_MASK;
-
-/// The bits qualifying a tag's derivations level by level -- `const`,
-/// `volatile`, `_Atomic` and a named address space -- rather than naming
-/// its type.
-pub(crate) const DERIVATION_QUAL_MASK: i64 =
-    VOLATILE_MASK | CONST_LVL_MASK | ATOMIC_LVL_MASK | SEG_MASK | SEG_LVL_MASK;
+/// All qualification, including the named address space.
+pub(crate) const DERIVATION_QUAL_MASK: i64 = VOLATILE_BIT | LEVEL_MASK | SEG_MASK | SEG_LVL_MASK;
 
 /// Add one pointer derivation level. The pointer object is unqualified
 /// until a post-`*` qualifier says otherwise.
@@ -294,7 +262,7 @@ pub(crate) fn add_ptr_level(ty: i64) -> i64 {
 }
 
 /// `ty` with its outermost pointer level removed and every qualifier bit
-/// kept, as the tag spells the level below; [`pointee_ty`] also drops the
+/// kept, as the tag spells the level below; [`QualifierTable::pointee_ty`] also drops the
 /// removed level's qualifiers.
 pub(crate) fn remove_ptr_level(ty: i64) -> i64 {
     ty - Ty::Ptr as i64
@@ -352,86 +320,13 @@ pub(crate) const MAX_PTR_LEVELS: i64 = 49;
 /// 5.2.4.1 asks for 65,535.
 pub(crate) const MAX_OBJECT_BYTES: i64 = (1 << 47) - 1;
 
-/// `ty` with derivation level `level` removed: the function level of a
-/// function-type typedef's tag, which stands for the function as a pointer
-/// one level above its return type, absorbed by the first `*` applied to
-/// it. The qualifiers recorded for the levels above move down with them;
-/// the return type's, below it, stay.
-pub(crate) fn absorb_function_level(ty: i64, level: i64) -> i64 {
-    let drop_level = |mask: i64, shift: i64| {
-        let levels = (ty & mask) >> shift;
-        let below = levels & ((1 << level) - 1);
-        ((below | ((levels >> (level + 1)) << level)) << shift) & mask
-    };
-    let quals = drop_level(CONST_LVL_MASK, CONST_LVL_SHIFT)
-        | drop_level(VOL_LVL_MASK, VOL_LVL_SHIFT)
-        | drop_level(ATOMIC_LVL_MASK, ATOMIC_LVL_SHIFT);
-    let level_masks = CONST_LVL_MASK | VOL_LVL_MASK | ATOMIC_LVL_MASK;
-    let mut out = ((ty & !level_masks) - Ty::Ptr as i64) | quals;
-    let seg_level = (ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT;
-    if ty & SEG_MASK != 0 && seg_level > level && seg_level < PTR32_CONFLICT {
-        out = (out & !SEG_LVL_MASK) | ((seg_level - 1) << SEG_LVL_SHIFT);
-    }
-    out
-}
-
-/// The pointee type (C99 6.5.3.2p4): one level down, without the removed
-/// level's `const`, `volatile` and object address space, which qualified
-/// the pointer. [`VOLATILE_BIT`] stays.
-pub(crate) fn pointee_ty(ty: i64) -> i64 {
-    let mut ty = strip_object_const(ty) & !volatile_level_bit(ptr_depth_of(ty));
-    if segment_of_object_ty(ty).is_some() || is_ptr32_ty(ty) {
-        ty &= !(SEG_MASK | SEG_LVL_MASK);
-    }
-    ty - Ty::Ptr as i64
-}
-
-/// Fold type-qualifier bits into a tag. A `const`, a `volatile` or an
-/// `_Atomic` is recorded at the tag's current pointer depth in
-/// [`CONST_LVL_MASK`], [`VOL_LVL_MASK`] (beside [`VOLATILE_BIT`]) or
-/// [`ATOMIC_LVL_MASK`], past which [`ATOMIC_BIT`] stays. A segment
-/// qualifier stamps the tag's current pointer depth into [`SEG_LVL_MASK`].
-pub(crate) fn apply_qual_bits(ty: i64, bits: i64) -> i64 {
-    let space = bits & SEG_MASK;
-    let prior = ty & SEG_MASK;
-    let mut ty = ty | (bits & !SEG_MASK);
-    if bits & VOLATILE_BIT != 0 {
-        ty |= volatile_level_bit(ptr_depth_of(ty));
-    }
-    if bits & CONST_BIT != 0 {
-        ty = (ty & !CONST_BIT) | const_level_bit(ptr_depth_of(ty));
-    }
-    let atomic = atomic_level_bit(ptr_depth_of(ty));
-    if bits & ATOMIC_BIT != 0 && atomic != 0 {
-        ty = (ty & !ATOMIC_BIT) | atomic;
-    }
-    let depth = ptr_depth_of(ty);
-    let level = match (space, prior) {
-        (0, _) => return ty,
-        // TODO: a named address space past the field's levels.
-        _ if depth >= PTR32_CONFLICT => return ty,
-        (PTR32_SPACE, 0) if depth == 0 => PTR32_MISPLACED,
-        (PTR32_SPACE, 0) => depth - 1,
-        (PTR32_SPACE, _) | (_, PTR32_SPACE) => PTR32_CONFLICT,
-        (_, 0) => depth,
-        // The first segment keyword of a tag stands.
-        _ => return ty,
-    };
-    let space = if level == PTR32_CONFLICT {
-        PTR32_SPACE
-    } else {
-        space
-    };
-    (ty & !(SEG_MASK | SEG_LVL_MASK)) | space | (level << SEG_LVL_SHIFT)
-}
-
 /// MSVC's `__ptr32`: the third address space of the [`SEG_MASK`] field,
 /// recorded at the level of the type the 32-bit pointer points to. The
 /// value widens by sign extension (`__sptr`), so a 64-bit register holds it
 /// sign-extended, a load extends and a store truncates.
 pub(crate) const PTR32_SPACE: i64 = SEG_GS_BIT | SEG_FS_BIT;
 
-/// The levels [`apply_qual_bits`] records for a `__ptr32` beside a segment
+/// The levels [`QualifierTable::apply_qual_bits`] records for a `__ptr32` beside a segment
 /// qualifier and for one that follows no `*`, which [`ptr32_misplaced`]
 /// reports.
 const PTR32_CONFLICT: i64 = 0x1E;
@@ -482,38 +377,6 @@ pub(crate) const SEG_MASK: i64 = SEG_GS_BIT | SEG_FS_BIT;
 /// (`int __seg_gs * __seg_gs p`) keeps only the outermost.
 const SEG_LVL_SHIFT: i64 = 38;
 const SEG_LVL_MASK: i64 = 0x1F << SEG_LVL_SHIFT;
-
-/// The request bit for `_Atomic`, which [`apply_qual_bits`] moves into
-/// [`ATOMIC_LVL_MASK`] as it does [`CONST_BIT`].
-pub(crate) const ATOMIC_BIT: i64 = 1 << 33;
-
-/// The derivation levels `_Atomic` qualifies (C11 6.7.3), as
-/// [`CONST_LVL_MASK`] counts them; bits 34..37.
-const ATOMIC_LVL_BITS: i64 = 4;
-const ATOMIC_LVL_SHIFT: i64 = 34;
-pub(crate) const ATOMIC_LVL_MASK: i64 = ((1 << ATOMIC_LVL_BITS) - 1) << ATOMIC_LVL_SHIFT;
-
-fn atomic_level_bit(level: i64) -> i64 {
-    if (0..ATOMIC_LVL_BITS).contains(&level) {
-        1 << (ATOMIC_LVL_SHIFT + level)
-    } else {
-        0
-    }
-}
-
-/// The object itself is `_Atomic` (`_Atomic(int *) p`, not `_Atomic int *p`).
-pub(crate) fn is_atomic_object_ty(ty: i64) -> bool {
-    ty & atomic_level_bit(ptr_depth_of(ty)) != 0
-}
-
-pub(crate) fn atomic_unrecorded(ty: i64) -> bool {
-    ty & ATOMIC_BIT != 0
-}
-
-/// The non-atomic version C11 6.3.2.1p2 gives an atomic lvalue's value.
-pub(crate) fn non_atomic_ty(ty: i64) -> i64 {
-    ty & !atomic_level_bit(ptr_depth_of(ty))
-}
 
 /// The generic atomic library functions (the libatomic ABI): link name,
 /// declaring slot, prototype.
@@ -684,224 +547,6 @@ pub(crate) fn is_long_double_scalar(ty: i64) -> bool {
     is_long_double_ty(ty) && strip_unsigned(ty) == Ty::Double as i64
 }
 
-/// Bit fields marking the derivation levels a `const` and a `volatile`
-/// qualify (C99 6.7.3), one bit per absolute level as [`SEG_LVL_MASK`]
-/// counts them: `const T *` sets level 0, `T *const` level 1, and an
-/// array's level 0 is its elements' (6.7.3p8). Band arithmetic leaves
-/// the fields in place; [`pointee_ty`] drops the removed level's bits,
-/// and [`is_const_object_ty`] / [`is_volatile_object_ty`] answer per
-/// derivation. Bits 44..51 and 52..59, above [`LONG_DOUBLE_BIT`].
-/// TODO: a qualifier past level 7 is not recorded.
-const QUAL_LVL_BITS: i64 = 8;
-const CONST_LVL_SHIFT: i64 = 44;
-pub(crate) const CONST_LVL_MASK: i64 = ((1 << QUAL_LVL_BITS) - 1) << CONST_LVL_SHIFT;
-const VOL_LVL_SHIFT: i64 = 52;
-pub(crate) const VOL_LVL_MASK: i64 = ((1 << QUAL_LVL_BITS) - 1) << VOL_LVL_SHIFT;
-
-/// The levels of [`CONST_LVL_MASK`] and [`VOL_LVL_MASK`] above the base:
-/// the pointer derivations' own qualifiers, which a rebuilt
-/// aggregate-backed tag carries over while the element's level lives in
-/// the aggregate.
-pub(crate) const QUAL_PTR_LVL_MASK: i64 = (CONST_LVL_MASK & !(1 << CONST_LVL_SHIFT))
-    | (VOL_LVL_MASK & !(1 << VOL_LVL_SHIFT))
-    | (ATOMIC_LVL_MASK & !(1 << ATOMIC_LVL_SHIFT));
-
-/// The qualifiers of the pointer derivations `ty` adds over an array
-/// element of `elem_depth` levels, numbered from level 1 as the
-/// aggregate-backed pointer-to-array tag counts them; the element's own
-/// levels stay in the aggregate. A named address space moves with the
-/// pointer it qualifies: a segment on a pointer object above the
-/// element, a `__ptr32` on the pointer to the array or above. One at
-/// the element's own level rides in the element type.
-pub(crate) fn ptr_quals_over_array(ty: i64, elem_depth: i64) -> i64 {
-    let rebase = |mask: i64, shift: i64| ((((ty & mask) >> shift) >> elem_depth) << shift) & mask;
-    let space = ty & SEG_MASK;
-    let level = (ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT;
-    let first = if space == PTR32_SPACE {
-        elem_depth
-    } else {
-        elem_depth + 1
-    };
-    let segment = match level {
-        _ if space == 0 => 0,
-        // A misplaced or conflicting `__ptr32` keeps its marker for the report.
-        PTR32_CONFLICT.. => ty & (SEG_MASK | SEG_LVL_MASK),
-        _ if level < first => 0,
-        _ => space | ((level - elem_depth) << SEG_LVL_SHIFT),
-    };
-    (ty & VOLATILE_BIT)
-        | segment
-        | (rebase(CONST_LVL_MASK, CONST_LVL_SHIFT)
-            | rebase(VOL_LVL_MASK, VOL_LVL_SHIFT)
-            | rebase(ATOMIC_LVL_MASK, ATOMIC_LVL_SHIFT))
-            & QUAL_PTR_LVL_MASK
-}
-
-/// The request `Compiler::lex_qualifier_bits` returns for `const`:
-/// [`apply_qual_bits`] records it at the tag's current depth in
-/// [`CONST_LVL_MASK`] and clears it, so no stored tag carries it.
-pub(crate) const CONST_BIT: i64 = 1 << 60;
-
-/// `ty` without the `const`, `volatile` and `_Atomic` of derivation `level`.
-pub(crate) fn unqualified_at_level(ty: i64, level: i64) -> i64 {
-    ty & !(const_level_bit(level) | volatile_level_bit(level) | atomic_level_bit(level))
-}
-
-/// The [`CONST_LVL_MASK`] bit for `level`, 0 past the field.
-fn const_level_bit(level: i64) -> i64 {
-    if (0..QUAL_LVL_BITS).contains(&level) {
-        1 << (CONST_LVL_SHIFT + level)
-    } else {
-        0
-    }
-}
-
-/// Whether `ty` records `const`, `volatile` and `_Atomic` at derivation
-/// `level`, 0 being the base type.
-#[cfg(feature = "zig")]
-pub(crate) fn level_qualifiers(ty: i64, level: i64) -> (bool, bool, bool) {
-    let has = |bit: i64| ty & bit != 0;
-    (
-        has(const_level_bit(level)),
-        has(volatile_level_bit(level)),
-        has(atomic_level_bit(level)),
-    )
-}
-
-/// The [`VOL_LVL_MASK`] bit for `level`, 0 past the field.
-fn volatile_level_bit(level: i64) -> i64 {
-    if (0..QUAL_LVL_BITS).contains(&level) {
-        1 << (VOL_LVL_SHIFT + level)
-    } else {
-        0
-    }
-}
-
-/// True if the object a declaration gives this tag is itself
-/// const-qualified (`const T x`, `T *const p`), as opposed to one that
-/// points at const data (`const T *p`).
-pub(crate) fn is_const_object_ty(ty: i64) -> bool {
-    ty & const_level_bit(ptr_depth_of(ty)) != 0
-}
-
-/// Add `const` qualification to the object itself (C23 6.7.1p6: a
-/// `constexpr` object is implicitly `const`-qualified; for a pointer
-/// type, the pointer itself is `const`-qualified, not the pointee).
-pub(crate) fn add_object_const(ty: i64) -> i64 {
-    ty | const_level_bit(ptr_depth_of(ty))
-}
-
-/// Drop the `const` and the `_Atomic` on the type itself, keeping a
-/// pointee's: the conversion C11 6.3.2.1p2 applies to an lvalue's value,
-/// 6.5.4p5 to a cast's and 6.7.6.3p15 to a parameter's type, as far as
-/// the tag records it exactly. `volatile` stays for the accesses the
-/// value reaches; [`unqualified_version_ty`] drops it as well.
-pub(crate) fn strip_object_const(ty: i64) -> i64 {
-    let depth = ptr_depth_of(ty);
-    ty & !(const_level_bit(depth) | atomic_level_bit(depth))
-}
-
-/// The unqualified version of a type (C11 6.2.5p26) as C23 6.7.2.5
-/// `typeof_unqual` names it: no `const`, `volatile` or `_Atomic` on the
-/// type itself. The segment qualifier is kept. TODO: its lvalue
-/// conversion.
-pub(crate) fn unqualified_version_ty(ty: i64) -> i64 {
-    let ty = strip_object_const(ty) & !volatile_level_bit(ptr_depth_of(ty));
-    exact_volatile_ty(ty)
-}
-
-/// `ty` with no qualifier on itself or on what it points to: the form in
-/// which C99 6.5.6p3 compares the operands of a pointer difference,
-/// pointers to qualified or unqualified versions of compatible types.
-pub(crate) fn unqualified_pointee_ty(ty: i64) -> i64 {
-    let depth = ptr_depth_of(ty);
-    let ty = unqualified_version_ty(ty);
-    if depth == 0 {
-        return ty;
-    }
-    exact_volatile_ty(ty & !(const_level_bit(depth - 1) | volatile_level_bit(depth - 1)))
-}
-
-/// `ty` without [`VOLATILE_BIT`] when no level it records is volatile,
-/// as a dereference of a volatile pointer level leaves it: the type
-/// itself, rather than the conservative reading of its accesses.
-pub(crate) fn exact_volatile_ty(ty: i64) -> i64 {
-    if ty & VOL_LVL_MASK == 0 && volatile_level_bit(ptr_depth_of(ty)) != 0 {
-        ty & !VOLATILE_BIT
-    } else {
-        ty
-    }
-}
-
-/// The `const` and `volatile` of `from`'s pointee placed at `to`'s
-/// pointee level, with `from`'s [`VOLATILE_BIT`]: the qualification
-/// C99 6.5.15p6 carries from either arm onto the result pointer type.
-pub(crate) fn pointee_qual_bits(from: i64, to: i64) -> i64 {
-    let (from_depth, to_depth) = (ptr_depth_of(from), ptr_depth_of(to));
-    if from_depth == 0 || to_depth == 0 {
-        return 0;
-    }
-    let mut bits = from & VOLATILE_BIT;
-    if from & const_level_bit(from_depth - 1) != 0 {
-        bits |= const_level_bit(to_depth - 1);
-    }
-    if from & volatile_level_bit(from_depth - 1) != 0 {
-        bits |= volatile_level_bit(to_depth - 1);
-    }
-    bits
-}
-
-/// The `const` and `volatile` of the type `ty` points to, an array's being
-/// its elements' (C99 6.7.3p8); `None` when `ty` is no pointer.
-fn pointee_quals(ty: i64, structs: &[StructDef]) -> Option<(bool, bool)> {
-    let depth = ptr_depth_of(ty);
-    if depth == 0 {
-        return None;
-    }
-    let array = (depth == 1 && is_struct_ty(ty))
-        .then(|| structs.get(struct_id_of(ty)).filter(|s| s.is_array))
-        .flatten();
-    let (ty, level) = match array {
-        Some(s) => (s.fields[0].ty, ptr_depth_of(s.fields[0].ty)),
-        None => (ty, depth - 1),
-    };
-    Some((
-        ty & const_level_bit(level) != 0,
-        ty & volatile_level_bit(level) != 0,
-    ))
-}
-
-/// Whether converting a pointer of type `from` to type `to` drops the
-/// `const`, and the `volatile`, of the pointed-to type, which C99
-/// 6.5.16.1p1 requires `to`'s pointee to keep.
-pub(crate) fn discarded_pointee_quals(to: i64, from: i64, structs: &[StructDef]) -> (bool, bool) {
-    match (pointee_quals(to, structs), pointee_quals(from, structs)) {
-        (Some(t), Some(f)) => (f.0 && !t.0, f.1 && !t.1),
-        _ => (false, false),
-    }
-}
-
-/// A pointer tag as C99 6.5.16.1p1 compares it with another: without the
-/// qualifiers of the pointer and of the type it points to, the latter being
-/// [`discarded_pointee_quals`]' to check, and without [`VOLATILE_BIT`].
-/// Each deeper level keeps its qualifiers, which a compatible type matches
-/// exactly (6.7.3p9).
-pub(crate) fn pointer_conversion_key(ty: i64) -> i64 {
-    let depth = ptr_depth_of(ty);
-    let outer = const_level_bit(depth)
-        | volatile_level_bit(depth)
-        | atomic_level_bit(depth)
-        | const_level_bit(depth - 1)
-        | volatile_level_bit(depth - 1);
-    let ty = ty & !(outer | VOLATILE_BIT | CONST_BIT);
-    // A 32-bit pointer converts to and from a 64-bit one (MSVC).
-    if segment_of_object_ty(ty).is_some() || is_ptr32_ty(ty) {
-        ty & !(SEG_MASK | SEG_LVL_MASK)
-    } else {
-        ty
-    }
-}
-
 /// The x86 named address space a type tag carries.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Segment {
@@ -944,17 +589,10 @@ pub(crate) fn dwarf_segment_address_space(ty: i64) -> Option<(u32, u8)> {
     Some((class, level))
 }
 
-/// Drop the qualifiers an assignment does not carry. C99 6.3.2.1p2
-/// gives the value of an lvalue the unqualified version of the
-/// lvalue's type, and 6.5.16.1p1 constrains only the pointed-to
-/// types, so a qualifier on the object itself never takes part in
-/// compatibility. `const` and `volatile` go at every level; the
-/// constraint on a pointee's qualification is the conversion's check
-/// (`discarded-qualifiers`, `incompatible-pointer-types`). An
-/// `_Atomic` and a named address space are dropped only when they
-/// qualify the object, a pointee's being part of its type.
-pub(crate) fn unqualified_object_ty(ty: i64) -> i64 {
-    let ty = non_atomic_ty(ty) & !(VOLATILE_MASK | CONST_LVL_MASK);
+/// Remove access and object address-space markers without changing
+/// the type's per-level qualifiers.
+pub(crate) fn without_object_markers(ty: i64) -> i64 {
+    let ty = without_volatile_bit(ty);
     if segment_of_object_ty(ty).is_some() {
         ty & !(SEG_MASK | SEG_LVL_MASK)
     } else {
@@ -964,7 +602,7 @@ pub(crate) fn unqualified_object_ty(ty: i64) -> i64 {
 
 /// The segment-qualifier bit pattern of `ty` when the qualifier
 /// applies to the object itself, else 0. For re-application onto a
-/// derived tag through [`apply_qual_bits`].
+/// derived tag through [`QualifierTable::apply_qual_bits`].
 pub(crate) fn object_segment_bits(ty: i64) -> i64 {
     if segment_of_object_ty(ty).is_some() {
         ty & SEG_MASK
@@ -1061,8 +699,8 @@ pub(crate) fn narrow_const_int(bytes: usize, unsigned: bool, is_bool: bool, v: i
 }
 
 /// Drop the qualifier bits (`UNSIGNED_BIT`, `PLAIN_CHAR_BIT`,
-/// `VOLATILE_BIT`, `VOID_BIT`, the segment, `const`, `volatile` and
-/// `_Atomic` fields, the enumerated-type identity).
+/// `VOLATILE_BIT`, `VOID_BIT`, the segment, per-level qualifiers,
+/// and enumerated-type identity).
 /// Use to recover the bare band-encoded type before
 /// consulting a helper that classifies by band. Most of the helpers in
 /// this module call this at their entry; outside callers only need it
@@ -1070,18 +708,7 @@ pub(crate) fn narrow_const_int(bytes: usize, unsigned: bool, is_bool: bool, v: i
 /// (e.g., switch-table comparisons against `Ty::Int as i64`).
 pub(crate) fn strip_unsigned(ty: i64) -> i64 {
     without_enum(ty)
-        & !(UNSIGNED_BIT
-            | PLAIN_CHAR_BIT
-            | VOLATILE_BIT
-            | VOL_LVL_MASK
-            | SEG_MASK
-            | SEG_LVL_MASK
-            | VOID_BIT
-            | LONG_DOUBLE_BIT
-            | CONST_LVL_MASK
-            | CONST_BIT
-            | ATOMIC_LVL_MASK
-            | ATOMIC_BIT)
+        & !(UNSIGNED_BIT | PLAIN_CHAR_BIT | DERIVATION_QUAL_MASK | VOID_BIT | LONG_DOUBLE_BIT)
 }
 
 /// `ty`, declared through an enum tag before its definition and so built on
@@ -1114,11 +741,6 @@ pub(crate) fn void_ptr_ty() -> i64 {
     void_ty() + Ty::Ptr as i64
 }
 
-/// A pointer to `const`-qualified `elem` (`const void *` for `void`).
-pub(crate) fn pointer_to_const(elem: i64) -> i64 {
-    (elem | const_level_bit(ptr_depth_of(elem))) + Ty::Ptr as i64
-}
-
 /// True for scalar `void`, at any qualification.
 pub(crate) fn is_void_ty(ty: i64) -> bool {
     (ty & VOID_BIT) != 0 && strip_unsigned(ty) == Ty::Char as i64
@@ -1130,86 +752,96 @@ pub(crate) fn is_void_ptr_ty(ty: i64) -> bool {
     (ty & VOID_BIT) != 0 && strip_unsigned(ty) == Ty::Char as i64 + Ty::Ptr as i64
 }
 
-/// Render the derivation suffix of a tag with `depth` pointer levels:
-/// one `*` per level, with any named-address-space keyword written at
-/// the derivation [`SEG_LVL_MASK`] records. Two tags that differ only
-/// in that qualifier must not render alike.
-/// The qualifier keywords `ty` records at derivation `level`, each
-/// followed by a space.
-fn level_quals(ty: i64, level: i64) -> &'static str {
-    const SPELLED: [&str; 8] = [
-        "",
-        "const ",
-        "volatile ",
-        "const volatile ",
-        "_Atomic ",
-        "const _Atomic ",
-        "volatile _Atomic ",
-        "const volatile _Atomic ",
-    ];
-    let bit = |b: i64, n: usize| usize::from(ty & b != 0) << n;
-    SPELLED[bit(const_level_bit(level), 0)
-        | bit(volatile_level_bit(level), 1)
-        | bit(atomic_level_bit(level), 2)]
-}
-
-/// `ty` spelled over the typedef `name` of type `base_ty`: its qualifiers
-/// and the pointer levels `ty` adds to it kept. `None` when `ty` is not
-/// `base_ty` with pointer levels added.
-pub(crate) fn format_type_over(ty: i64, name: &str, base_ty: i64) -> Option<alloc::string::String> {
-    let (depth, base_depth) = (ptr_depth_of(ty), ptr_depth_of(base_ty));
-    let below = ty - (depth - base_depth) * Ty::Ptr as i64;
-    if depth < base_depth || unqualified_object_ty(below) != unqualified_object_ty(base_ty) {
-        return None;
+impl QualifierTable {
+    fn level_quals(&self, ty: i64, level: i64) -> &'static str {
+        const SPELLED: [&str; 16] = [
+            "",
+            "const ",
+            "volatile ",
+            "const volatile ",
+            "restrict ",
+            "const restrict ",
+            "volatile restrict ",
+            "const volatile restrict ",
+            "_Atomic ",
+            "const _Atomic ",
+            "volatile _Atomic ",
+            "const volatile _Atomic ",
+            "restrict _Atomic ",
+            "const restrict _Atomic ",
+            "volatile restrict _Atomic ",
+            "const volatile restrict _Atomic ",
+        ];
+        SPELLED[self.at(ty, level) as usize]
     }
-    let stars = qualified_stars(ty, (base_depth + 1) as usize..(depth + 1) as usize);
-    Some(alloc::format!(
-        "{}{name}{stars}",
-        level_quals(ty, base_depth)
-    ))
-}
 
-/// The `*` of each pointer level of `ty` in `levels`, each followed by the
-/// `const` and `volatile` that qualify that level.
-fn qualified_stars(ty: i64, levels: core::ops::Range<usize>) -> alloc::string::String {
-    let mut s = alloc::string::String::new();
-    for level in levels {
-        if s.ends_with("const") || s.ends_with("volatile") || s.ends_with("_Atomic") {
-            s.push(' ');
+    /// `ty` spelled over the typedef `name` of type `base_ty`: its qualifiers
+    /// and the pointer levels `ty` adds to it kept. `None` when `ty` is not
+    /// `base_ty` with pointer levels added.
+    pub(crate) fn format_type_over(
+        &self,
+        ty: i64,
+        name: &str,
+        base_ty: i64,
+    ) -> Option<alloc::string::String> {
+        let (depth, base_depth) = (ptr_depth_of(ty), ptr_depth_of(base_ty));
+        let below = ty - (depth - base_depth) * Ty::Ptr as i64;
+        if depth < base_depth
+            || self.unqualified_object_ty(below) != self.unqualified_object_ty(base_ty)
+        {
+            return None;
         }
-        s.push('*');
-        let quals = level_quals(ty, level as i64);
-        if !quals.is_empty() {
-            s.push(' ');
-            s.push_str(quals.trim_end());
-        }
+        let stars = self.qualified_stars(ty, (base_depth + 1) as usize..(depth + 1) as usize);
+        Some(alloc::format!(
+            "{}{name}{stars}",
+            self.level_quals(ty, base_depth)
+        ))
     }
-    s
-}
 
-/// The `*` run of a spelled type: a `const` and a `volatile` after each
-/// level they qualify and the segment keyword at the level it applies to.
-fn ptr_suffix(ty: i64, depth: usize) -> alloc::string::String {
-    let stars = |levels: core::ops::Range<usize>| qualified_stars(ty, levels);
-    if ty & SEG_MASK == PTR32_SPACE {
-        let lvl = (((ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT) as usize + 1).min(depth);
+    /// The `*` of each pointer level followed by its qualifiers.
+    fn qualified_stars(&self, ty: i64, levels: core::ops::Range<usize>) -> alloc::string::String {
+        let mut s = alloc::string::String::new();
+        for level in levels {
+            if s.ends_with("const")
+                || s.ends_with("volatile")
+                || s.ends_with("_Atomic")
+                || s.ends_with("restrict")
+            {
+                s.push(' ');
+            }
+            s.push('*');
+            let quals = self.level_quals(ty, level as i64);
+            if !quals.is_empty() {
+                s.push(' ');
+                s.push_str(quals.trim_end());
+            }
+        }
+        s
+    }
+
+    /// The pointer suffix including qualifiers and the named address space.
+    fn ptr_suffix(&self, ty: i64, depth: usize) -> alloc::string::String {
+        let stars = |levels: core::ops::Range<usize>| self.qualified_stars(ty, levels);
+        if ty & SEG_MASK == PTR32_SPACE {
+            let lvl = (((ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT) as usize + 1).min(depth);
+            let (below, above) = (stars(1..lvl + 1), stars(lvl + 1..depth + 1));
+            let sep = if above.is_empty() { "" } else { " " };
+            return alloc::format!("{below} __ptr32{sep}{above}");
+        }
+        let Some(seg) = segment_of_ty(ty) else {
+            return stars(1..depth + 1);
+        };
+        let kw = match seg {
+            Segment::Gs => " __seg_gs",
+            Segment::Fs => " __seg_fs",
+        };
+        let lvl = (((ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT) as usize).min(depth);
         let (below, above) = (stars(1..lvl + 1), stars(lvl + 1..depth + 1));
-        let sep = if above.is_empty() { "" } else { " " };
-        return alloc::format!("{below} __ptr32{sep}{above}");
-    }
-    let Some(seg) = segment_of_ty(ty) else {
-        return stars(1..depth + 1);
-    };
-    let kw = match seg {
-        Segment::Gs => " __seg_gs",
-        Segment::Fs => " __seg_fs",
-    };
-    let lvl = (((ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT) as usize).min(depth);
-    let (below, above) = (stars(1..lvl + 1), stars(lvl + 1..depth + 1));
-    if above.is_empty() {
-        alloc::format!("{below}{kw}")
-    } else {
-        alloc::format!("{below}{kw} {above}")
+        if above.is_empty() {
+            alloc::format!("{below}{kw}")
+        } else {
+            alloc::format!("{below}{kw} {above}")
+        }
     }
 }
 
@@ -1220,343 +852,375 @@ fn ptr_suffix(ty: i64, depth: usize) -> alloc::string::String {
 #[derive(Clone, Copy)]
 pub(crate) enum TypeText<'a> {
     Spelling,
+    /// The address type for a C prototype compatibility probe.
+    Prototype,
     Class(&'a core::cell::RefCell<alloc::vec::Vec<usize>>),
 }
 
-/// The text of `ty`, a type that leads to no function.
-pub(crate) fn type_text(ty: i64, structs: &[StructDef], how: TypeText) -> alloc::string::String {
-    match how {
-        TypeText::Spelling => format_type(ty, structs),
-        TypeText::Class(open) => type_class(ty, structs, open),
-    }
-}
-
-/// The class of `ty`: its spelling, but an enumerated type is its integer
-/// type (6.7.2.2p4), an array has no bound (6.7.6.2p6), and an untagged
-/// structure or union, which no tag relates across translation units, is
-/// its members' names, classes and bit-field widths in order, a union's in
-/// any order (6.2.7p1). A tag names a tagged one, whose members may be
-/// unknown where it is incomplete.
-fn type_class(
-    ty: i64,
-    structs: &[StructDef],
-    open: &core::cell::RefCell<alloc::vec::Vec<usize>>,
-) -> alloc::string::String {
-    let ty = without_enum(ty);
-    let bare = strip_unsigned(ty);
-    let Some(s) = (bare >= STRUCT_BASE)
-        .then(|| structs.get(struct_id_of(bare)))
-        .flatten()
-    else {
-        return format_type(ty, structs);
-    };
-    let (id, depth) = (struct_id_of(bare), struct_ptr_depth(bare) as usize);
-    if s.is_array {
-        let f = &s.fields[0];
-        let elem = type_class(f.ty, structs, open);
-        let dims = "[]".repeat(f.array_dims.len().max(1));
-        return alloc::format!("{elem} ({}){dims}", ptr_suffix(ty, depth));
-    }
-    if !(s.is_anonymous || s.name.is_empty()) || s.is_enum || s.is_vector {
-        return format_type(ty, structs);
-    }
-    let cycle = open.borrow().iter().position(|&o| o == id);
-    let body = if let Some(k) = cycle {
-        alloc::format!("^{k}")
-    } else {
-        open.borrow_mut().push(id);
-        let mut members: alloc::vec::Vec<alloc::string::String> = s
-            .fields
-            .iter()
-            .map(|f| {
-                let ty = match f.fn_ptr_indirection {
-                    0 => type_class(f.ty, structs, open),
-                    d => fn_type_text_as(f.ty, &f.fn_type, d, structs, TypeText::Class(open)),
-                };
-                let dims = match f.array_dims.len() {
-                    0 | 1 => usize::from(f.array_size != 0),
-                    n => n,
-                };
-                alloc::format!("{}:{ty}{}:{}", f.name, "[]".repeat(dims), f.bit_width)
-            })
-            .chain(
-                s.anon_bitfields
-                    .iter()
-                    .map(|b| alloc::format!("@{}:{}", b.before, b.width)),
-            )
-            .collect();
-        open.borrow_mut().pop();
-        if s.is_union {
-            members.sort();
+impl QualifierTable {
+    /// The text of `ty`, a type that leads to no function.
+    pub(crate) fn type_text(
+        &self,
+        ty: i64,
+        structs: &[StructDef],
+        how: TypeText,
+    ) -> alloc::string::String {
+        match how {
+            TypeText::Spelling | TypeText::Prototype => self.format_type(ty, structs),
+            TypeText::Class(open) => self.type_class(ty, structs, open),
         }
-        members.join(";")
-    };
-    let quals = level_quals(ty, 0);
-    alloc::format!("{quals}{} {{{body}}}{}", s.keyword(), ptr_suffix(ty, depth))
-}
-
-/// Render a c5 type tag back into a C-like spelling: `int`, `char *`,
-/// `unsigned long **`, `struct ShellText *`, etc. Used by the
-/// redeclaration-mismatch warning so the user can see the prior and
-/// current signatures rather than just "different parameter list".
-/// `structs` is the compiler's struct registry -- when supplied, the
-/// renderer looks up the struct's source name; the fallback
-/// `struct@N` shows up only when the table isn't reachable
-/// (e.g. unit tests that build types by hand).
-pub(crate) fn format_type(ty: i64, structs: &[StructDef]) -> alloc::string::String {
-    use alloc::format;
-    let unsigned = (ty & UNSIGNED_BIT) != 0;
-    let bare = strip_unsigned(ty);
-    let base_const = level_quals(ty, 0);
-    let prefix = format!("{base_const}{}", if unsigned { "unsigned " } else { "" });
-    if (ty & VOID_BIT) != 0 && (0..100).contains(&bare) {
-        return format!("{base_const}void{}", ptr_suffix(ty, (bare / 2) as usize));
     }
-    if let Some(id) = enum_id_of(ty) {
-        let name = structs
-            .get(id)
-            .map(|s| s.name.as_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or("<anonymous>");
-        let Ok(depth) = usize::try_from(ptr_depth_of(ty)) else {
+
+    /// The class of `ty`: its spelling, but an enumerated type is its integer
+    /// type (6.7.2.2p4), an array has no bound (6.7.6.2p6), and an untagged
+    /// structure or union, which no tag relates across translation units, is
+    /// its members' names, classes and bit-field widths in order, a union's in
+    /// any order (6.2.7p1). A tag names a tagged one, whose members may be
+    /// unknown where it is incomplete.
+    fn type_class(
+        &self,
+        ty: i64,
+        structs: &[StructDef],
+        open: &core::cell::RefCell<alloc::vec::Vec<usize>>,
+    ) -> alloc::string::String {
+        let ty = without_enum(ty);
+        let bare = strip_unsigned(ty);
+        let Some(s) = (bare >= STRUCT_BASE)
+            .then(|| structs.get(struct_id_of(bare)))
+            .flatten()
+        else {
+            return self.format_type(ty, structs);
+        };
+        let (id, depth) = (struct_id_of(bare), struct_ptr_depth(bare) as usize);
+        if s.is_array {
+            let f = &s.fields[0];
+            let elem = self.type_class(f.ty, structs, open);
+            let dims = "[]".repeat(f.array_dims.len().max(1));
+            return alloc::format!("{elem} ({}){dims}", self.ptr_suffix(ty, depth));
+        }
+        if !(s.is_anonymous || s.name.is_empty()) || s.is_enum || s.is_vector {
+            return self.format_type(ty, structs);
+        }
+        let cycle = open.borrow().iter().position(|&o| o == id);
+        let body = if let Some(k) = cycle {
+            alloc::format!("^{k}")
+        } else {
+            open.borrow_mut().push(id);
+            let mut members: alloc::vec::Vec<alloc::string::String> = s
+                .fields
+                .iter()
+                .map(|f| {
+                    let ty = match f.fn_ptr_indirection {
+                        0 => self.type_class(f.ty, structs, open),
+                        d => self.fn_type_text_as(
+                            f.ty,
+                            &f.fn_type,
+                            d,
+                            structs,
+                            TypeText::Class(open),
+                        ),
+                    };
+                    let dims = match f.array_dims.len() {
+                        0 | 1 => usize::from(f.array_size != 0),
+                        n => n,
+                    };
+                    alloc::format!("{}:{ty}{}:{}", f.name, "[]".repeat(dims), f.bit_width)
+                })
+                .chain(
+                    s.anon_bitfields
+                        .iter()
+                        .map(|b| alloc::format!("@{}:{}", b.before, b.width)),
+                )
+                .collect();
+            open.borrow_mut().pop();
+            if s.is_union {
+                members.sort();
+            }
+            members.join(";")
+        };
+        let quals = self.level_quals(ty, 0);
+        alloc::format!(
+            "{quals}{} {{{body}}}{}",
+            s.keyword(),
+            self.ptr_suffix(ty, depth)
+        )
+    }
+
+    /// Render a c5 type tag back into a C-like spelling: `int`, `char *`,
+    /// `unsigned long **`, `struct ShellText *`, etc. Used by the
+    /// redeclaration-mismatch warning so the user can see the prior and
+    /// current signatures rather than just "different parameter list".
+    /// `structs` is the compiler's struct registry -- when supplied, the
+    /// renderer looks up the struct's source name; the fallback
+    /// `struct@N` shows up only when the table isn't reachable
+    /// (e.g. unit tests that build types by hand).
+    pub(crate) fn format_type(&self, ty: i64, structs: &[StructDef]) -> alloc::string::String {
+        use alloc::format;
+        let unsigned = (ty & UNSIGNED_BIT) != 0;
+        let bare = strip_unsigned(ty);
+        let base_const = self.level_quals(ty, 0);
+        let prefix = format!("{base_const}{}", if unsigned { "unsigned " } else { "" });
+        if (ty & VOID_BIT) != 0 && (0..100).contains(&bare) {
+            return format!(
+                "{base_const}void{}",
+                self.ptr_suffix(ty, (bare / 2) as usize)
+            );
+        }
+        if let Some(id) = enum_id_of(ty) {
+            let name = structs
+                .get(id)
+                .map(|s| s.name.as_str())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("<anonymous>");
+            let Ok(depth) = usize::try_from(ptr_depth_of(ty)) else {
+                return format!("{prefix}ty@{bare}");
+            };
+            let kw = match structs.get(id) {
+                Some(s) if s.spelled_name => "",
+                _ => "enum ",
+            };
+            return format!("{base_const}{kw}{name}{}", self.ptr_suffix(ty, depth));
+        }
+        if bare >= STRUCT_BASE {
+            let id = struct_id_of(bare);
+            let depth = struct_ptr_depth(bare) as usize;
+            // The aggregate that models a pointer-to-array pointee.
+            if let Some(f) = structs.get(id).filter(|s| s.is_array).map(|s| &s.fields[0]) {
+                let dims = if f.array_dims.len() >= 2 {
+                    f.array_dims.clone()
+                } else {
+                    alloc::vec![f.array_size]
+                };
+                let dim = |&d: &i64| if d < 0 { "[]".into() } else { format!("[{d}]") };
+                let dims: alloc::string::String = dims.iter().map(dim).collect();
+                return format!(
+                    "{} ({}){dims}",
+                    self.format_type(f.ty, structs),
+                    self.ptr_suffix(ty, depth)
+                );
+            }
+            // A GNU vector, spelled as its lane type and the attribute that
+            // declares it; its interned name encodes the lane type's tag.
+            if let Some(s) = structs.get(id).filter(|s| s.is_vector) {
+                let lane = self.format_type(s.fields[0].ty, structs);
+                return format!(
+                    "{base_const}{lane} __attribute__((vector_size({}))){}",
+                    s.size,
+                    self.ptr_suffix(ty, depth)
+                );
+            }
+            let name = structs
+                .get(id)
+                .map(|s| s.name.as_str())
+                .filter(|n| !n.is_empty())
+                .map(alloc::string::ToString::to_string)
+                .unwrap_or_else(|| format!("@{id}"));
+            let kw = match structs.get(id) {
+                // The 128-bit integer, laid out by the struct machinery.
+                Some(s) if s.name == "__int128" || s.sve.is_some() || s.spelled_name => "",
+                Some(s) => s.keyword(),
+                None => "struct",
+            };
+            let sep = if kw.is_empty() { "" } else { " " };
+            return format!("{prefix}{kw}{sep}{name}{}", self.ptr_suffix(ty, depth));
+        }
+        let (base, leaf) = if in_band(bare, Ty::Float as i64) {
+            (Ty::Float as i64, "float")
+        } else if in_band(bare, Ty::Double as i64) {
+            let long = ty & LONG_DOUBLE_BIT != 0;
+            (
+                Ty::Double as i64,
+                if long { "long double" } else { "double" },
+            )
+        } else if in_band(bare, Ty::Long as i64) {
+            (Ty::Long as i64, "long")
+        } else if in_band(bare, Ty::Short as i64) {
+            (Ty::Short as i64, "short")
+        } else if in_band(bare, Ty::LongLong as i64) {
+            (Ty::LongLong as i64, "long long")
+        } else if in_band(bare, Ty::Bool as i64) {
+            (Ty::Bool as i64, "_Bool")
+        } else if (0..100).contains(&bare) {
+            // Integer family: char = 0, int = 1, then +2 per `*` level. Each
+            // character type spells its own signedness.
+            let depth = (bare / 2) as usize;
+            let suffix = self.ptr_suffix(ty, depth);
+            if bare % 2 != 0 {
+                return format!("{prefix}int{suffix}");
+            }
+            let name = if ty & PLAIN_CHAR_BIT != 0 {
+                "char"
+            } else if unsigned {
+                "unsigned char"
+            } else {
+                "signed char"
+            };
+            return format!("{base_const}{name}{suffix}");
+        } else {
             return format!("{prefix}ty@{bare}");
         };
-        let kw = match structs.get(id) {
-            Some(s) if s.spelled_name => "",
-            _ => "enum ",
-        };
-        return format!("{base_const}{kw}{name}{}", ptr_suffix(ty, depth));
+        let depth = ((bare - base) / 2) as usize;
+        format!("{prefix}{leaf}{}", self.ptr_suffix(ty, depth))
     }
-    if bare >= STRUCT_BASE {
-        let id = struct_id_of(bare);
-        let depth = struct_ptr_depth(bare) as usize;
-        // The aggregate that models a pointer-to-array pointee.
-        if let Some(f) = structs.get(id).filter(|s| s.is_array).map(|s| &s.fields[0]) {
-            let dims = if f.array_dims.len() >= 2 {
-                f.array_dims.clone()
-            } else {
-                alloc::vec![f.array_size]
-            };
-            let dim = |&d: &i64| if d < 0 { "[]".into() } else { format!("[{d}]") };
-            let dims: alloc::string::String = dims.iter().map(dim).collect();
-            return format!(
-                "{} ({}){dims}",
-                format_type(f.ty, structs),
-                ptr_suffix(ty, depth)
-            );
-        }
-        // A GNU vector, spelled as its lane type and the attribute that
-        // declares it; its interned name encodes the lane type's tag.
-        if let Some(s) = structs.get(id).filter(|s| s.is_vector) {
-            let lane = format_type(s.fields[0].ty, structs);
-            return format!(
-                "{base_const}{lane} __attribute__((vector_size({}))){}",
-                s.size,
-                ptr_suffix(ty, depth)
-            );
-        }
-        let name = structs
-            .get(id)
-            .map(|s| s.name.as_str())
-            .filter(|n| !n.is_empty())
-            .map(alloc::string::ToString::to_string)
-            .unwrap_or_else(|| format!("@{id}"));
-        let kw = match structs.get(id) {
-            // The 128-bit integer, laid out by the struct machinery.
-            Some(s) if s.name == "__int128" || s.sve.is_some() || s.spelled_name => "",
-            Some(s) => s.keyword(),
-            None => "struct",
-        };
-        let sep = if kw.is_empty() { "" } else { " " };
-        return format!("{prefix}{kw}{sep}{name}{}", ptr_suffix(ty, depth));
-    }
-    let (base, leaf) = if in_band(bare, Ty::Float as i64) {
-        (Ty::Float as i64, "float")
-    } else if in_band(bare, Ty::Double as i64) {
-        let long = ty & LONG_DOUBLE_BIT != 0;
-        (
-            Ty::Double as i64,
-            if long { "long double" } else { "double" },
+
+    /// Render a function signature: `<return> (<params>[, ...])`. Used by
+    /// the redeclaration-mismatch warning to print the prior and current
+    /// shapes side-by-side. `structs` plumbs through to `format_type` so
+    /// struct-typed parameters render as `struct Name *` instead of
+    /// `struct@N *`.
+    pub(crate) fn format_signature(
+        &self,
+        return_ty: i64,
+        params: &[i64],
+        is_variadic: bool,
+        structs: &[StructDef],
+    ) -> alloc::string::String {
+        alloc::format!(
+            "{} ({})",
+            self.format_type(return_ty, structs),
+            self.format_params(params, is_variadic, structs)
         )
-    } else if in_band(bare, Ty::Long as i64) {
-        (Ty::Long as i64, "long")
-    } else if in_band(bare, Ty::Short as i64) {
-        (Ty::Short as i64, "short")
-    } else if in_band(bare, Ty::LongLong as i64) {
-        (Ty::LongLong as i64, "long long")
-    } else if in_band(bare, Ty::Bool as i64) {
-        (Ty::Bool as i64, "_Bool")
-    } else if (0..100).contains(&bare) {
-        // Integer family: char = 0, int = 1, then +2 per `*` level. Each
-        // character type spells its own signedness.
-        let depth = (bare / 2) as usize;
-        let suffix = ptr_suffix(ty, depth);
-        if bare % 2 != 0 {
-            return format!("{prefix}int{suffix}");
-        }
-        let name = if ty & PLAIN_CHAR_BIT != 0 {
-            "char"
-        } else if unsigned {
-            "unsigned char"
-        } else {
-            "signed char"
-        };
-        return format!("{base_const}{name}{suffix}");
-    } else {
-        return format!("{prefix}ty@{bare}");
-    };
-    let depth = ((bare - base) / 2) as usize;
-    format!("{prefix}{leaf}{}", ptr_suffix(ty, depth))
-}
-
-/// Render a function signature: `<return> (<params>[, ...])`. Used by
-/// the redeclaration-mismatch warning to print the prior and current
-/// shapes side-by-side. `structs` plumbs through to `format_type` so
-/// struct-typed parameters render as `struct Name *` instead of
-/// `struct@N *`.
-pub(crate) fn format_signature(
-    return_ty: i64,
-    params: &[i64],
-    is_variadic: bool,
-    structs: &[StructDef],
-) -> alloc::string::String {
-    alloc::format!(
-        "{} ({})",
-        format_type(return_ty, structs),
-        format_params(params, is_variadic, structs)
-    )
-}
-
-/// Render function type `f` with `depth` pointer levels above it, whose
-/// innermost return type is `ret`: `double (*)(double)`, `int (*)()` for
-/// one with no prototype. The outermost levels carry the qualifiers `tag`
-/// records for its top `depth` levels: `void (* const *)(void)`. A class
-/// has an unqualified return (C17 6.7.6.3p5).
-fn format_fn_type(
-    ret: i64,
-    f: &crate::badc_codegen::symbol::FnType,
-    (tag, depth): (i64, i64),
-    structs: &[StructDef],
-    how: TypeText,
-) -> alloc::string::String {
-    let top = usize::try_from(ptr_depth_of(tag)).unwrap_or(0);
-    let mut decl = alloc::string::String::new();
-    let mut level = Some((f, depth));
-    while let Some((f, depth)) = level {
-        let params = if f.params.prototyped {
-            format_fn_params(&f.params, structs, how)
-        } else {
-            alloc::string::String::new()
-        };
-        let depth = depth as usize;
-        let mut stars = if decl.is_empty() && depth <= top {
-            qualified_stars(tag, top + 1 - depth..top + 1)
-        } else {
-            "*".repeat(depth)
-        };
-        if f.block && stars.starts_with('*') {
-            stars.replace_range(..1, "^");
-        }
-        let conv = match f.conv {
-            crate::badc_codegen::target::CallConv::Target => "",
-            crate::badc_codegen::target::CallConv::Ms => "__attribute__((ms_abi))",
-            crate::badc_codegen::target::CallConv::SysV => "__attribute__((sysv_abi))",
-            crate::badc_codegen::target::CallConv::Sve => "__attribute__((aarch64_sve_pcs))",
-        };
-        decl = match (depth == 0 && decl.is_empty(), conv.is_empty()) {
-            (true, true) => alloc::format!("({params})"),
-            (true, false) => alloc::format!("({params}) {conv}"),
-            (false, true) => alloc::format!("({stars}{decl})({params})"),
-            (false, false) => alloc::format!("({conv} {stars}{decl})({params})"),
-        };
-        level = f.ret.as_ref().map(|(r, d)| (&**r, *d));
     }
-    let ret = match how {
-        TypeText::Spelling => ret,
-        TypeText::Class(_) => unqualified_version_ty(ret),
-    };
-    alloc::format!("{} {decl}", type_text(ret, structs, how))
-}
 
-/// The spelling of a value tagged `tag` that leads to `f`, `depth` levels
-/// above it: the tag holds the return type plus a pointer level for each
-/// pointer in the chain, one for a designator.
-pub(crate) fn fn_type_spelling(
-    tag: i64,
-    f: &crate::badc_codegen::symbol::FnType,
-    depth: i64,
-    structs: &[StructDef],
-) -> alloc::string::String {
-    fn_type_text_as(tag, f, depth, structs, TypeText::Spelling)
-}
-
-/// [`fn_type_spelling`], or the type's class.
-pub(crate) fn fn_type_text_as(
-    tag: i64,
-    f: &crate::badc_codegen::symbol::FnType,
-    depth: i64,
-    structs: &[StructDef],
-    how: TypeText,
-) -> alloc::string::String {
-    let mut levels = depth.max(1);
-    let mut next = f.ret.as_ref();
-    while let Some((r, d)) = next {
-        levels += d;
-        next = r.ret.as_ref();
-    }
-    let levels = levels.min(ptr_depth_of(tag));
-    let ret = (0..levels).fold(tag, |t, _| pointee_ty(t));
-    format_fn_type(ret, f, (tag, depth), structs, how)
-}
-
-/// A function type's parameter list, each parameter that leads to a
-/// function by its declarator; a class drops each parameter's own
-/// qualifiers (C17 6.7.6.3p15).
-fn format_fn_params(
-    p: &crate::badc_codegen::symbol::FnParams,
-    structs: &[StructDef],
-    how: TypeText,
-) -> alloc::string::String {
-    let mut parts: alloc::vec::Vec<alloc::string::String> = p
-        .types
-        .iter()
-        .enumerate()
-        .map(|(i, &t)| {
-            let t = match how {
-                TypeText::Spelling => t,
-                TypeText::Class(_) => unqualified_version_ty(t),
+    /// Render function type `f` with `depth` pointer levels above it, whose
+    /// innermost return type is `ret`: `double (*)(double)`, `int (*)()` for
+    /// one with no prototype. The outermost levels carry the qualifiers `tag`
+    /// records for its top `depth` levels: `void (* const *)(void)`. A class
+    /// has an unqualified return (C17 6.7.6.3p5).
+    fn format_fn_type(
+        &self,
+        ret: i64,
+        f: &crate::badc_codegen::symbol::FnType,
+        (tag, depth): (i64, i64),
+        structs: &[StructDef],
+        how: TypeText,
+    ) -> alloc::string::String {
+        let top = usize::try_from(ptr_depth_of(tag)).unwrap_or(0);
+        let mut decl = alloc::string::String::new();
+        let mut level = Some((f, depth));
+        while let Some((f, depth)) = level {
+            let params = if f.params.prototyped {
+                self.format_fn_params(&f.params, structs, how)
+            } else {
+                alloc::string::String::new()
             };
-            match p.fn_type(i) {
-                Some((f, depth)) => fn_type_text_as(t, f, depth, structs, how),
-                None => type_text(t, structs, how),
+            let depth = depth as usize;
+            let mut stars = if decl.is_empty() && depth <= top {
+                self.qualified_stars(tag, top + 1 - depth..top + 1)
+            } else {
+                "*".repeat(depth)
+            };
+            if f.block && stars.starts_with('*') {
+                stars.replace_range(..1, "^");
             }
-        })
-        .collect();
-    if p.variadic {
-        parts.push("...".into());
+            let conv = match f.conv {
+                crate::badc_codegen::target::CallConv::Target => "",
+                crate::badc_codegen::target::CallConv::Ms => "__attribute__((ms_abi))",
+                crate::badc_codegen::target::CallConv::SysV => "__attribute__((sysv_abi))",
+                crate::badc_codegen::target::CallConv::Sve => "__attribute__((aarch64_sve_pcs))",
+            };
+            decl = match (depth == 0 && decl.is_empty(), conv.is_empty()) {
+                (true, true) => alloc::format!("({params})"),
+                (true, false) => alloc::format!("({params}) {conv}"),
+                (false, true) => alloc::format!("({stars}{decl})({params})"),
+                (false, false) => alloc::format!("({conv} {stars}{decl})({params})"),
+            };
+            level = f.ret.as_ref().map(|(r, d)| (&**r, *d));
+        }
+        let ret = match how {
+            TypeText::Spelling | TypeText::Prototype => ret,
+            TypeText::Class(_) => self.unqualified_version_ty(ret),
+        };
+        alloc::format!("{} {decl}", self.type_text(ret, structs, how))
     }
-    if parts.is_empty() {
-        "void".into()
-    } else {
-        parts.join(", ")
-    }
-}
 
-/// A parameter list as a prototype spells it; an empty one is `void`.
-fn format_params(
-    params: &[i64],
-    is_variadic: bool,
-    structs: &[StructDef],
-) -> alloc::string::String {
-    let mut parts: alloc::vec::Vec<alloc::string::String> =
-        params.iter().map(|&p| format_type(p, structs)).collect();
-    if is_variadic {
-        parts.push("...".into());
+    /// The spelling of a value tagged `tag` that leads to `f`, `depth` levels
+    /// above it: the tag holds the return type plus a pointer level for each
+    /// pointer in the chain, one for a designator.
+    pub(crate) fn fn_type_spelling(
+        &self,
+        tag: i64,
+        f: &crate::badc_codegen::symbol::FnType,
+        depth: i64,
+        structs: &[StructDef],
+    ) -> alloc::string::String {
+        self.fn_type_text_as(tag, f, depth, structs, TypeText::Spelling)
     }
-    if parts.is_empty() {
-        "void".into()
-    } else {
-        parts.join(", ")
+
+    /// [`Self::fn_type_spelling`], or the type's class.
+    pub(crate) fn fn_type_text_as(
+        &self,
+        tag: i64,
+        f: &crate::badc_codegen::symbol::FnType,
+        depth: i64,
+        structs: &[StructDef],
+        how: TypeText,
+    ) -> alloc::string::String {
+        let mut levels = depth.max(1);
+        let mut next = f.ret.as_ref();
+        while let Some((r, d)) = next {
+            levels += d;
+            next = r.ret.as_ref();
+        }
+        let levels = levels.min(ptr_depth_of(tag));
+        let ret = (0..levels).fold(tag, |t, _| self.pointee_ty(t));
+        self.format_fn_type(ret, f, (tag, depth), structs, how)
+    }
+
+    /// A function type's parameter list, each parameter that leads to a
+    /// function by its declarator; a class drops each parameter's own
+    /// qualifiers (C17 6.7.6.3p15).
+    fn format_fn_params(
+        &self,
+        p: &crate::badc_codegen::symbol::FnParams,
+        structs: &[StructDef],
+        how: TypeText,
+    ) -> alloc::string::String {
+        let mut parts: alloc::vec::Vec<alloc::string::String> = p
+            .types
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| {
+                let t = match how {
+                    TypeText::Spelling => t,
+                    TypeText::Prototype => self.prototype_param_ty(t),
+                    TypeText::Class(_) => self.unqualified_version_ty(t),
+                };
+                match p.fn_type(i) {
+                    Some((f, depth)) => self.fn_type_text_as(t, f, depth, structs, how),
+                    None => self.type_text(t, structs, how),
+                }
+            })
+            .collect();
+        if p.variadic {
+            parts.push("...".into());
+        }
+        if parts.is_empty() {
+            "void".into()
+        } else {
+            parts.join(", ")
+        }
+    }
+
+    /// A parameter list as a prototype spells it; an empty one is `void`.
+    fn format_params(
+        &self,
+        params: &[i64],
+        is_variadic: bool,
+        structs: &[StructDef],
+    ) -> alloc::string::String {
+        let mut parts: alloc::vec::Vec<alloc::string::String> = params
+            .iter()
+            .map(|&p| self.format_type(p, structs))
+            .collect();
+        if is_variadic {
+            parts.push("...".into());
+        }
+        if parts.is_empty() {
+            "void".into()
+        } else {
+            parts.join(", ")
+        }
     }
 }
 
@@ -1781,7 +1445,7 @@ pub(crate) fn integer_promote(ty: i64) -> i64 {
 /// of type `ty`, where they change it: `int` for the types of rank below
 /// it, `double` for `float`.
 pub(crate) fn argument_promotion(ty: i64) -> Option<i64> {
-    let base = strip_unsigned(unqualified_object_ty(ty));
+    let base = strip_unsigned(ty);
     if base == Ty::Float as i64 {
         return Some(Ty::Double as i64);
     }
@@ -1982,7 +1646,7 @@ pub(crate) fn is_pointer_ty(ty: i64) -> bool {
 /// A pointer to a struct needs the corresponding layout table.
 pub(crate) fn pointee_size_no_struct(ty: i64, target: crate::badc_codegen::Target) -> i64 {
     if ptr_depth_of(ty) > 1 {
-        return if is_ptr32_ty(pointee_ty(ty)) {
+        return if is_ptr32_ty(remove_ptr_level(ty)) {
             4
         } else {
             target.ptr_width_bytes() as i64
@@ -2678,26 +2342,26 @@ mod ty_tag {
     /// leaves below the new one.
     #[test]
     fn volatile_object_tracks_the_outermost_derivation() {
+        let quals = QualifierTable::default();
         let int = Ty::Int as i64;
         let vol = VOLATILE_BIT;
         // `volatile T x` -- the object is volatile.
-        assert!(is_volatile_object_ty(apply_qual_bits(int, vol)));
+        assert!(quals.is_volatile_object_ty(quals.apply_qual_bits(int, vol)));
         // `volatile T *p` -- the pointee is, `p` is not.
-        let pointee_vol = add_ptr_level(apply_qual_bits(int, vol));
+        let pointee_vol = add_ptr_level(quals.apply_qual_bits(int, vol));
         assert!(is_volatile_ty(pointee_vol));
-        assert!(!is_volatile_object_ty(pointee_vol));
+        assert!(!quals.is_volatile_object_ty(pointee_vol));
         // `T *volatile p` -- the pointer object is.
-        let obj_vol = apply_qual_bits(add_ptr_level(int), vol);
-        assert!(is_volatile_object_ty(obj_vol));
+        let obj_vol = quals.apply_qual_bits(add_ptr_level(int), vol);
+        assert!(quals.is_volatile_object_ty(obj_vol));
         // `volatile T *volatile p` -- both.
-        assert!(is_volatile_object_ty(apply_qual_bits(pointee_vol, vol)));
+        assert!(quals.is_volatile_object_ty(quals.apply_qual_bits(pointee_vol, vol)));
         // `volatile T **p` -- neither pointer level is qualified.
-        assert!(!is_volatile_object_ty(add_ptr_level(pointee_vol)));
+        assert!(!quals.is_volatile_object_ty(add_ptr_level(pointee_vol)));
         // `volatile T *volatile *p` -- the inner pointer is, `p` is not.
-        assert!(!is_volatile_object_ty(add_ptr_level(apply_qual_bits(
-            pointee_vol,
-            vol
-        ))));
+        assert!(
+            !quals.is_volatile_object_ty(add_ptr_level(quals.apply_qual_bits(pointee_vol, vol)))
+        );
         assert_eq!(add_ptr_level(int), int + Ty::Ptr as i64);
         assert_eq!(strip_unsigned(pointee_vol), int + Ty::Ptr as i64);
         // Band classifiers see through every marker.
@@ -2712,13 +2376,16 @@ mod ty_tag {
         assert_eq!(strip_unsigned(inner_vol), plain);
         // A dereference drops the removed level's qualifier from the type
         // and keeps the conservative marker for the access.
-        let deref = pointee_ty(obj_vol);
-        assert!(!is_volatile_object_ty(deref) && is_volatile_ty(deref));
-        assert_eq!(exact_volatile_ty(deref), int);
-        assert_eq!(pointee_ty(inner_vol), obj_vol);
-        // Past the recorded levels, the object takes the conservative answer.
-        let deep = apply_qual_bits(int + 8 * Ty::Ptr as i64, vol);
-        assert!(is_volatile_object_ty(deep) && is_volatile_object_ty(deep + Ty::Ptr as i64));
+        let deref = quals.pointee_ty(obj_vol);
+        assert!(!quals.is_volatile_object_ty(deref) && is_volatile_ty(deref));
+        assert_eq!(quals.exact_volatile_ty(deref), int);
+        assert_eq!(quals.pointee_ty(inner_vol), obj_vol);
+        // A deep volatile pointer does not qualify the pointer above it.
+        let deep = quals.apply_qual_bits(int + 8 * Ty::Ptr as i64, vol);
+        assert!(
+            quals.is_volatile_object_ty(deep)
+                && !quals.is_volatile_object_ty(deep + Ty::Ptr as i64)
+        );
     }
 
     /// The segment qualifier records the derivation level it applies
@@ -2726,10 +2393,11 @@ mod ty_tag {
     /// keeps [`segment_of_object_ty`] exact with no per-site updates.
     #[test]
     fn segment_object_tracks_the_qualified_derivation() {
+        let quals = QualifierTable::default();
         let int = Ty::Int as i64;
         let ptr = Ty::Ptr as i64;
         // `int __seg_gs g` -- the object is in the named space.
-        let gs_int = apply_qual_bits(int, SEG_GS_BIT);
+        let gs_int = quals.apply_qual_bits(int, SEG_GS_BIT);
         assert_eq!(segment_of_object_ty(gs_int), Some(Segment::Gs));
         // `int __seg_gs *p` -- `p` is generic, `*p` is not; `&*p`
         // (plain `+ Ty::Ptr`) restores the pointer reading.
@@ -2746,11 +2414,11 @@ mod ty_tag {
         assert_eq!(segment_of_object_ty(pp - 2 * ptr), Some(Segment::Gs));
         // `int * __seg_fs q` -- the pointer object is qualified, its
         // pointee is not.
-        let q = apply_qual_bits(add_ptr_level(int), SEG_FS_BIT);
+        let q = quals.apply_qual_bits(add_ptr_level(int), SEG_FS_BIT);
         assert_eq!(segment_of_object_ty(q), Some(Segment::Fs));
         assert_eq!(segment_of_object_ty(q - ptr), None);
         // A struct-band tag records its own depth the same way.
-        let gs_struct = apply_qual_bits(STRUCT_BASE, SEG_GS_BIT);
+        let gs_struct = quals.apply_qual_bits(STRUCT_BASE, SEG_GS_BIT);
         assert_eq!(segment_of_object_ty(gs_struct), Some(Segment::Gs));
         assert_eq!(segment_of_object_ty(gs_struct + ptr), None);
         // Band classifiers see through the qualifier and its level.
@@ -2763,113 +2431,118 @@ mod ty_tag {
     /// `strip_object_const` drops only the outermost one.
     #[test]
     fn const_tracks_the_qualified_derivation() {
+        let quals = QualifierTable::default();
         let int = Ty::Int as i64;
         let ptr = Ty::Ptr as i64;
         // `const int x` -- the object is const.
-        let cint = apply_qual_bits(int, CONST_BIT);
-        assert!(is_const_object_ty(cint));
-        assert_eq!(strip_object_const(cint), int);
+        let cint = quals.apply_qual_bits(int, CONST_BIT);
+        assert!(quals.is_const_object_ty(cint));
+        assert_eq!(quals.strip_object_const(cint), int);
         // `const int *p` -- `p` is unqualified, `*p` is const, and
         // `&*p` (plain `+ Ty::Ptr`) restores the pointer reading.
         let p = add_ptr_level(cint);
-        assert!(!is_const_object_ty(p));
-        assert!(is_const_object_ty(p - ptr));
-        assert!(!is_const_object_ty(p - ptr + ptr));
-        assert_eq!(strip_object_const(p), p);
+        assert!(!quals.is_const_object_ty(p));
+        assert!(quals.is_const_object_ty(p - ptr));
+        assert!(!quals.is_const_object_ty(p - ptr + ptr));
+        assert_eq!(quals.strip_object_const(p), p);
         assert_ne!(p, int + ptr);
         // `int *const q` -- the pointer object is const, its pointee not.
-        let q = apply_qual_bits(add_ptr_level(int), CONST_BIT);
-        assert!(is_const_object_ty(q));
-        assert!(!is_const_object_ty(q - ptr));
-        assert_eq!(strip_object_const(q), int + ptr);
+        let q = quals.apply_qual_bits(add_ptr_level(int), CONST_BIT);
+        assert!(quals.is_const_object_ty(q));
+        assert!(!quals.is_const_object_ty(q - ptr));
+        assert_eq!(quals.strip_object_const(q), int + ptr);
         // `const int *const r` -- both levels; the value keeps the
         // pointee's.
-        let r = apply_qual_bits(p, CONST_BIT);
-        assert_eq!(strip_object_const(r), p);
-        assert_eq!(pointee_qual_bits(r, int + ptr), p - (int + ptr));
-        assert_eq!(pointee_qual_bits(q, int + ptr), 0);
-        assert_eq!(pointee_qual_bits(int, int + ptr), 0);
+        let r = quals.apply_qual_bits(p, CONST_BIT);
+        assert_eq!(quals.strip_object_const(r), p);
+        assert_eq!(quals.with_pointee_quals(int + ptr, r), p);
+        assert_eq!(quals.with_pointee_quals(int + ptr, q), int + ptr);
+        assert_eq!(quals.with_pointee_quals(int + ptr, int), int + ptr);
         // A struct-band tag records its own depth the same way.
-        let cs = apply_qual_bits(STRUCT_BASE, CONST_BIT);
-        assert!(is_const_object_ty(cs));
-        assert!(!is_const_object_ty(cs + ptr));
-        assert!(is_const_object_ty(cs + ptr - ptr));
+        let cs = quals.apply_qual_bits(STRUCT_BASE, CONST_BIT);
+        assert!(quals.is_const_object_ty(cs));
+        assert!(!quals.is_const_object_ty(cs + ptr));
+        assert!(quals.is_const_object_ty(cs + ptr - ptr));
         // Band classifiers and the assignment view see through the
-        // field, the request bit never survives, and the other markers
-        // are untouched.
+        // field and preserve the other markers.
         assert!(is_pointer_ty(p));
         assert_eq!(strip_unsigned(r), int + ptr);
-        assert_eq!(unqualified_object_ty(r), int + ptr);
-        assert_eq!(r & CONST_BIT, 0);
-        assert!(is_unsigned_ty(apply_qual_bits(
-            int | UNSIGNED_BIT,
-            CONST_BIT
-        )));
-        assert!(is_void_ty(apply_qual_bits(void_ty(), CONST_BIT)));
-        assert_eq!(QUAL_PTR_LVL_MASK & r, q & CONST_LVL_MASK);
+        assert_eq!(quals.unqualified_object_ty(r), int + ptr);
+
+        assert!(is_unsigned_ty(
+            quals.apply_qual_bits(int | UNSIGNED_BIT, CONST_BIT)
+        ));
+        assert!(is_void_ty(quals.apply_qual_bits(void_ty(), CONST_BIT)));
+        assert_eq!(quals.unqualified_at_level(r, 0), q);
         // `volatile` is not the object-level const strip's to drop; the
         // unqualified version drops it at the type's own level only.
-        let pv = apply_qual_bits(add_ptr_level(int), VOLATILE_BIT);
-        assert_eq!(strip_object_const(pv), pv);
-        assert_eq!(unqualified_version_ty(pv), int + ptr);
-        let vp = add_ptr_level(apply_qual_bits(int, VOLATILE_BIT));
-        assert_eq!(unqualified_version_ty(vp), vp);
-        assert_eq!(unqualified_version_ty(r), p);
-        assert_eq!(unqualified_version_ty(cint), int);
+        let pv = quals.apply_qual_bits(add_ptr_level(int), VOLATILE_BIT);
+        assert_eq!(quals.strip_object_const(pv), pv);
+        assert_eq!(quals.unqualified_version_ty(pv), int + ptr);
+        let vp = add_ptr_level(quals.apply_qual_bits(int, VOLATILE_BIT));
+        assert_eq!(quals.unqualified_version_ty(vp), vp);
+        assert_eq!(quals.unqualified_version_ty(r), p);
+        assert_eq!(quals.unqualified_version_ty(cint), int);
     }
 
     #[test]
     fn a_spelling_terminates_for_every_tag() {
+        let quals = QualifierTable::default();
         // A function chain deeper than its `int *` tag spells from the
         // tag's base; a tag below every band spells as no type.
         let f = crate::badc_codegen::symbol::FnType::default();
-        let s = fn_type_spelling(add_ptr_level(Ty::Int as i64), &f, 2, &[]);
+        let s = quals.fn_type_spelling(add_ptr_level(Ty::Int as i64), &f, 2, &[]);
         assert_eq!(s, "int (**)()");
-        assert!(format_type(-1, &[]).contains("ty@"));
+        assert!(quals.format_type(-1, &[]).contains("ty@"));
     }
 
     #[test]
     fn a_block_pointer_spells_its_caret() {
+        let quals = QualifierTable::default();
         let f = crate::badc_codegen::symbol::FnType {
             block: true,
             ..Default::default()
         };
-        let s = fn_type_spelling(add_ptr_level(Ty::Int as i64), &f, 1, &[]);
+        let s = quals.fn_type_spelling(add_ptr_level(Ty::Int as i64), &f, 1, &[]);
         assert_eq!(s, "int (^)()");
     }
 
     #[test]
     fn format_type_spells_const_at_its_level() {
+        let quals = QualifierTable::default();
         let int = Ty::Int as i64;
-        let cint = apply_qual_bits(int, CONST_BIT);
-        assert_eq!(format_type(cint, &[]), "const int");
-        assert_eq!(format_type(add_ptr_level(cint), &[]), "const int*");
-        let q = apply_qual_bits(add_ptr_level(int), CONST_BIT);
-        assert_eq!(format_type(q, &[]), "int* const");
-        assert_eq!(format_type(add_ptr_level(q), &[]), "int* const *");
+        let cint = quals.apply_qual_bits(int, CONST_BIT);
+        assert_eq!(quals.format_type(cint, &[]), "const int");
+        assert_eq!(quals.format_type(add_ptr_level(cint), &[]), "const int*");
+        let q = quals.apply_qual_bits(add_ptr_level(int), CONST_BIT);
+        assert_eq!(quals.format_type(q, &[]), "int* const");
+        assert_eq!(quals.format_type(add_ptr_level(q), &[]), "int* const *");
         assert_eq!(
-            format_type(apply_qual_bits(add_ptr_level(cint), CONST_BIT), &[]),
+            quals.format_type(quals.apply_qual_bits(add_ptr_level(cint), CONST_BIT), &[]),
             "const int* const"
         );
         assert_eq!(
-            format_type(add_ptr_level(apply_qual_bits(void_ty(), CONST_BIT)), &[]),
+            quals.format_type(
+                add_ptr_level(quals.apply_qual_bits(void_ty(), CONST_BIT)),
+                &[]
+            ),
             "const void*"
         );
         assert_eq!(
-            format_type(apply_qual_bits(int | UNSIGNED_BIT, CONST_BIT), &[]),
+            quals.format_type(quals.apply_qual_bits(int | UNSIGNED_BIT, CONST_BIT), &[]),
             "const unsigned int"
         );
-        assert_eq!(format_type(add_ptr_level(int), &[]), "int*");
+        assert_eq!(quals.format_type(add_ptr_level(int), &[]), "int*");
         // `volatile` is spelled at its level as `const` is.
         let v = VOLATILE_BIT;
-        let pv = apply_qual_bits(add_ptr_level(int), v);
-        assert_eq!(format_type(add_ptr_level(pv), &[]), "int* volatile *");
+        let pv = quals.apply_qual_bits(add_ptr_level(int), v);
+        assert_eq!(quals.format_type(add_ptr_level(pv), &[]), "int* volatile *");
         assert_eq!(
-            format_type(apply_qual_bits(cint, v), &[]),
+            quals.format_type(quals.apply_qual_bits(cint, v), &[]),
             "const volatile int"
         );
         assert_eq!(
-            format_type(apply_qual_bits(q, v), &[]),
+            quals.format_type(quals.apply_qual_bits(q, v), &[]),
             "int* const volatile"
         );
     }
@@ -2898,6 +2571,7 @@ mod ty_tag {
 
     #[test]
     fn an_untagged_aggregate_is_its_members_whatever_its_ordinal() {
+        let quals = QualifierTable::default();
         use crate::badc_codegen::types::{StructDef, StructField};
         let int = Ty::Int as i64;
         let untagged = |id: usize, member: &str, ty: i64| {
@@ -2916,7 +2590,7 @@ mod ty_tag {
         ];
         let open = core::cell::RefCell::new(alloc::vec::Vec::new());
         let class = |id| {
-            type_text(
+            quals.type_text(
                 add_ptr_level(struct_ty_for(id)),
                 &structs,
                 TypeText::Class(&open),
@@ -2925,6 +2599,6 @@ mod ty_tag {
         assert_eq!(class(0), class(1));
         assert_ne!(class(0), class(2));
         assert_eq!(class(3), "struct {next:struct {^0}*:0}*");
-        assert_eq!(format_type(next, &structs), "struct __anon_struct_3*");
+        assert_eq!(quals.format_type(next, &structs), "struct __anon_struct_3*");
     }
 }

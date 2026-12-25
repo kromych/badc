@@ -666,7 +666,7 @@ impl Compiler {
     /// attribute list that may follow it.
     fn parse_bitfield_width(&mut self, ty: i64, named: bool) -> Result<u32, C5Error> {
         // C11 6.7.2.1p5: no atomic type is among the bit-field types.
-        if crate::badc_codegen::types::is_atomic_object_ty(ty) {
+        if self.quals.is_atomic_object_ty(ty) {
             return Err(self.compile_err(Code::INVALID_DECLARATION, "bit-field has atomic type"));
         }
         self.next()?; // `:`
@@ -1105,9 +1105,10 @@ impl Compiler {
         // as for any other declaration, so a pointer declarator points to one.
         field_base = self.apply_pending_vector_size(field_base)?;
         self.adopt_base_addr_space(field_base);
-        field_base =
-            crate::badc_codegen::types::apply_qual_bits(field_base, leading_quals | trailing_quals);
-        self.check_atomic_type(field_base)?;
+        field_base = self
+            .quals
+            .apply_qual_bits(field_base, leading_quals | trailing_quals);
+        self.record_atomic_type(field_base);
         let base_spelling = self.take_base_spelling();
 
         // A GNU `aligned(N)` carried by a typedef base replaces the member's

@@ -473,7 +473,7 @@ impl Compiler {
         // or an SVE type (ACLE).
         let ret = self.symbols[id_idx].type_;
         if self.incomplete_aggregate_tag(ret).is_some() && self.sve_type_of(ret).is_none() {
-            let ty = crate::badc_codegen::types::format_type(ret, &self.structs);
+            let ty = self.quals.format_type(ret, &self.structs);
             let name = &self.symbols[id_idx].name;
             return Err(self.compile_err_at(
                 Code::INVALID_DECLARATION,
@@ -762,7 +762,7 @@ impl Compiler {
                 items.push(self.ast.push_stmt(crate::c5::ast::Stmt::Expr(store), pos));
             }
             let declared = self.symbols[vm.sym].type_;
-            let quals = crate::badc_codegen::types::ptr_quals_over_array(declared, 0);
+            let quals = self.quals.ptr_quals_over_array(declared, 0);
             self.symbols[vm.sym].type_ = self.ptr_levels(vla_ty, vm.levels) | quals;
         }
         self.restore_lex(resume);

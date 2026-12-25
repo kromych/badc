@@ -34,8 +34,8 @@ use crate::badc_codegen::diag::{Code, Site};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
-    format_type, integer_promote, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
-    narrow_const_int, strip_unsigned, struct_ptr_depth, unqualified_version_ty, unsigned_ty,
+    integer_promote, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
+    narrow_const_int, strip_unsigned, struct_ptr_depth, unsigned_ty,
 };
 
 /// A registered `__attribute__((cleanup(fn)))` variable. The fields the
@@ -622,7 +622,7 @@ impl Compiler {
     /// type marks a deliberate integer.
     fn has_boolean_value(&self, e: Option<super::super::ast::ExprId>, ty: i64) -> bool {
         use super::super::ast::Expr;
-        if crate::badc_codegen::types::is_bool_ty(unqualified_version_ty(ty)) {
+        if crate::badc_codegen::types::is_bool_ty(self.quals.unqualified_version_ty(ty)) {
             return true;
         }
         let mut e = e;
@@ -664,7 +664,7 @@ impl Compiler {
         // A label outside them never matches, or its conversion to the
         // promoted type discarded value bits; a conversion that reinterprets
         // the sign at the same width is not diagnosed.
-        let own = unqualified_version_ty(operand_ty);
+        let own = self.quals.unqualified_version_ty(operand_ty);
         let (bytes, own_unsigned) = (self.size_of_type(own), is_unsigned_ty(own));
         let is_bool = strip_unsigned(own) == Ty::Bool as i64;
         let wide = self.size_of_type(promoted);
@@ -685,7 +685,7 @@ impl Compiler {
                 None => format!("case value {}", written(lo)),
                 Some(hi) => format!("case range `{} ... {}`", written(lo), written(hi)),
             };
-            let t = format_type(own, &self.structs);
+            let t = self.quals.format_type(own, &self.structs);
             self.warn_at(
                 Code::SWITCH_OUTSIDE_RANGE,
                 at,
@@ -1898,7 +1898,7 @@ impl Compiler {
                 (true, Some(Segment::Fs)) => AsmSeg::Fs,
                 _ => AsmSeg::None,
             };
-            let volatile_object = crate::badc_codegen::types::is_volatile_object_ty(self.ty);
+            let volatile_object = self.quals.is_volatile_object_ty(self.ty);
             let op_ty = asm::AsmOperandType {
                 size: self.size_of_type(self.ty) as u64,
                 floating: crate::badc_codegen::types::is_floating_scalar(self.ty),
@@ -2398,7 +2398,7 @@ impl Compiler {
                 if !is_void_ty(self.ty) {
                     // Lowered, the value is evaluated and discarded
                     // like a void-typed operand.
-                    let got = crate::badc_codegen::types::format_type(self.ty, &self.structs);
+                    let got = self.quals.format_type(self.ty, &self.structs);
                     self.report_at(
                         Code::RETURN_MISMATCH,
                         at,
@@ -2441,11 +2441,12 @@ impl Compiler {
                 // incompatible struct type, matching the assignment
                 // path.
                 let lax = self.lax_vectors;
-                if let Some(m) = Self::type_warning(&self.structs, ret_ty, self.ty, false, lax)
+                if let Some(m) = self
+                    .type_warning(ret_ty, self.ty, false, lax)
                     .filter(|_| !int128_from_scalar)
                 {
-                    let want = crate::badc_codegen::types::format_type(ret_ty, &self.structs);
-                    let got = crate::badc_codegen::types::format_type(self.ty, &self.structs);
+                    let want = self.quals.format_type(ret_ty, &self.structs);
+                    let got = self.quals.format_type(self.ty, &self.structs);
                     let text = format!("{} in return (declared={want}, returned={got})", m.reason);
                     if m.no_conversion {
                         return Err(self.compile_err_at(Code::INCOMPATIBLE_TYPES, at.line, text));
@@ -2475,8 +2476,7 @@ impl Compiler {
                 let what = ("return", "declared", "returned");
                 let (from, to) = ((self.ty, &value_fn), (ret_ty, &ret_fn));
                 if !self.check_function_conversion(to, from, true, at, what)?
-                    && let Some(m) = Self::type_warning_with_flags(
-                        &self.structs,
+                    && let Some(m) = self.type_warning_with_flags(
                         ret_ty,
                         self.ty,
                         rhs_is_zero,

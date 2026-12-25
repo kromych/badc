@@ -110,3 +110,23 @@ fn windows_arm64_declarations_are_mingw_w64s() {
         include_str!("../../../libc/prototypes/windows-arm64.txt"),
     );
 }
+
+#[test]
+fn pointer_qualifiers_in_a_prototype_keep_nested_restrict() {
+    let src = "void use(int *restrict, int *restrict *restrict, void (*)(int *restrict *));";
+    let opts = CompileOptions::default()
+        .with_no_entry_point(true)
+        .with_prototypes(true);
+    let program = Compiler::with_options(src.to_string(), Target::LinuxX64, opts)
+        .compile()
+        .unwrap();
+    let (_, ty) = program
+        .prototypes
+        .iter()
+        .find(|(name, _)| name == "use")
+        .unwrap();
+    assert_eq!(
+        ty,
+        "void (*)(int*, int* restrict *, void (*)(int* restrict *))"
+    );
+}

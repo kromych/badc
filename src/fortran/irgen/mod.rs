@@ -1318,6 +1318,7 @@ impl<'a> ModuleIrGen<'a> {
             source_path,
             variables: self.variables,
             structs: self.structs,
+            quals: Default::default(),
             typedefs: Vec::new(),
             prototypes: Vec::new(),
             zig_translation: String::new(),

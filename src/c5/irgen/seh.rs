@@ -226,6 +226,7 @@ impl<'a> Walker<'a> {
             finally_calls: alloc::collections::BTreeMap::new(),
             symbols: self.symbols,
             structs: self.structs,
+            quals: self.quals,
             target: self.target,
             loop_ctx: alloc::vec::Vec::new(),
             scopes: alloc::vec::Vec::new(),

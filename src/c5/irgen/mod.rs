@@ -22,10 +22,9 @@ use crate::badc_codegen::symbol::Symbol;
 use crate::badc_codegen::target::{LongDoubleKind, Target};
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
-    Segment, is_atomic_object_ty, is_long_double_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, is_volatile_object_ty,
-    is_volatile_ty, load_kind, segment_of_object_ty, strip_unsigned, struct_id_of,
-    struct_ptr_depth, unsigned_ty, with_signedness_of,
+    Segment, is_long_double_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty,
+    is_unsigned_ty, is_vector_ty, is_void_ty, is_volatile_ty, load_kind, segment_of_object_ty,
+    strip_unsigned, struct_id_of, struct_ptr_depth, unsigned_ty, with_signedness_of,
 };
 use crate::badc_codegen::{ArgPlacement, offset_align, plan_param_regs_aggs};
 
@@ -303,6 +302,7 @@ struct Walker<'a> {
     finally_calls: alloc::collections::BTreeMap<u32, (usize, u32)>,
     symbols: &'a [Symbol],
     structs: &'a [crate::badc_codegen::types::StructDef],
+    quals: &'a crate::badc_codegen::types::QualifierTable,
     target: Target,
     /// The enclosing loops / switches and open scopes, innermost last.
     loop_ctx: alloc::vec::Vec<LoopCtx>,

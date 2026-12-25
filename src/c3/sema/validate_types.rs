@@ -1246,7 +1246,7 @@ pub(crate) fn parse_vector_init_swizzle(name: &str) -> Option<Vec<u32>> {
     if name.is_empty() || name.len() > 4 {
         return None;
     }
-    let set_xyzw = name.chars().all(|c| matches!(c, 'x' | 'y' | 'z' | 'w'));
+    let set_xyzw = name.chars().all(|c| matches!(c, 'w'..='z'));
     let set_rgba = name.chars().all(|c| matches!(c, 'r' | 'g' | 'b' | 'a'));
     if !set_xyzw && !set_rgba {
         return None;

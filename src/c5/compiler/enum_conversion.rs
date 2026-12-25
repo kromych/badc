@@ -5,9 +5,7 @@
 use super::super::ast::{BitfieldDesc, Expr, ExprId, expr_ty};
 use super::Compiler;
 use crate::badc_codegen::diag::Code;
-use crate::badc_codegen::types::{
-    enum_id_of, enum_ty, format_type, ptr_depth_of, unqualified_version_ty,
-};
+use crate::badc_codegen::types::{enum_id_of, enum_ty, ptr_depth_of};
 
 fn is_enum_value_ty(ty: i64) -> bool {
     enum_id_of(ty).is_some() && ptr_depth_of(ty) == 0
@@ -88,7 +86,10 @@ impl Compiler {
     /// An initializer of a type compatible with the object's is stored with
     /// no conversion (c-typeck.cc `digest_init`).
     pub(super) fn initializes_as_is(&self, value_ty: i64, to: i64) -> bool {
-        self.tags_compatible(unqualified_version_ty(value_ty), unqualified_version_ty(to))
+        self.tags_compatible(
+            self.quals.unqualified_version_ty(value_ty),
+            self.quals.unqualified_version_ty(to),
+        )
     }
 
     /// Warns when the enumerated type `from` converts to the enumerated
@@ -111,8 +112,8 @@ impl Compiler {
         }
         let text = alloc::format!(
             "implicit conversion from `{}` to `{}`",
-            format_type(from, &self.structs),
-            format_type(to, &self.structs)
+            self.quals.format_type(from, &self.structs),
+            self.quals.format_type(to, &self.structs)
         );
         self.warn_at(Code::ENUM_CONVERSION, self.value_site(at), text);
     }

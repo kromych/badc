@@ -48,6 +48,7 @@ fn library_name(name: &str) -> &str {
 pub(in super::super) fn interp_supplies(name: &str) -> bool {
     let name = library_name(name);
     strtox::NAMES.contains(&name)
+        || fenv_name(name)
         || math::NAMES.contains(&name)
         || string::NAMES.contains(&name)
         || printf::NAMES.contains(&name)
@@ -98,9 +99,32 @@ pub(in super::super) fn interp_supplies(name: &str) -> bool {
                 | "dlsym"
                 | "dlclose"
                 | "dlerror"
-                | "feraiseexcept"
-                | "feupdateenv"
         )
+}
+
+fn fenv_name(name: &str) -> bool {
+    matches!(
+        name,
+        "fegetround"
+            | "fesetround"
+            | "feclearexcept"
+            | "feraiseexcept"
+            | "fetestexcept"
+            | "fegetexceptflag"
+            | "fesetexceptflag"
+            | "fegetenv"
+            | "feholdexcept"
+            | "fesetenv"
+            | "feupdateenv"
+            | "rint"
+            | "rintf"
+            | "nearbyint"
+            | "nearbyintf"
+            | "lrint"
+            | "lrintf"
+            | "llrint"
+            | "llrintf"
+    )
 }
 
 /// The `<fenv.h>` functions and the `<math.h>` functions that round in
@@ -175,29 +199,8 @@ fn fenv_call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<i64, C
             _ => unreachable!("{name} is no fenv_call name"),
         })
     };
-    let known = matches!(
-        name,
-        "fegetround"
-            | "fesetround"
-            | "feclearexcept"
-            | "feraiseexcept"
-            | "fetestexcept"
-            | "fegetexceptflag"
-            | "fesetexceptflag"
-            | "fegetenv"
-            | "feholdexcept"
-            | "fesetenv"
-            | "feupdateenv"
-            | "rint"
-            | "rintf"
-            | "nearbyint"
-            | "nearbyintf"
-            | "lrint"
-            | "lrintf"
-            | "llrint"
-            | "llrintf"
-    ) || (narrow_long_double
-        && matches!(name, "rintl" | "nearbyintl" | "lrintl" | "llrintl"));
+    let known = fenv_name(name)
+        || (narrow_long_double && matches!(name, "rintl" | "nearbyintl" | "lrintl" | "llrintl"));
     known.then(call)
 }
 

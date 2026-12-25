@@ -968,7 +968,7 @@ impl<'a> Walker<'a> {
         ),
     ) -> Result<ValueId, WalkError> {
         let lvalue_ty = crate::c5::ast::expr_ty(self.ast.expr(lvalue)).unwrap_or(ty);
-        if is_atomic_object_ty(lvalue_ty) {
+        if self.quals.is_atomic_object_ty(lvalue_ty) {
             return self.walk_atomic_inc(b, lvalue, by, lvalue_ty, yields);
         }
         if self.is_int128_value_ty(ty) {
@@ -1066,7 +1066,7 @@ impl<'a> Walker<'a> {
             Ok(b.local_addr(slot_off))
         } else {
             let kind = load_kind_for(ty, self.target);
-            Ok(b.load_local_vol(slot_off, kind, is_volatile_object_ty(ty)))
+            Ok(b.load_local_vol(slot_off, kind, self.quals.is_volatile_object_ty(ty)))
         }
     }
 }

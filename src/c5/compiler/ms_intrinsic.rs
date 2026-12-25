@@ -13,7 +13,7 @@ use crate::badc_codegen::ir::BinOp;
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
-    CONST_BIT, VOLATILE_BIT, apply_qual_bits, plain_char_ty, unsigned_ty, void_ptr_ty, void_ty,
+    CONST_BIT, VOLATILE_BIT, plain_char_ty, unsigned_ty, void_ptr_ty, void_ty,
 };
 
 enum Operand {
@@ -56,7 +56,7 @@ impl Compiler {
             } => {
                 let quals =
                     if konst { CONST_BIT } else { 0 } | if volatile { VOLATILE_BIT } else { 0 };
-                self.ptr_level(apply_qual_bits(self.ms_scalar_ty(to), quals))
+                self.ptr_level(self.quals.apply_qual_bits(self.ms_scalar_ty(to), quals))
             }
             Param::Value(s) => self.ms_scalar_ty(s),
             Param::Constant(_) => Ty::Int as i64,
@@ -283,10 +283,7 @@ impl Compiler {
                         "takes the named argument's address as its second operand",
                     ))
                 }
-                [_, size, ..]
-                    if crate::badc_codegen::types::unqualified_object_ty(size)
-                        != self.size_t_ty() =>
-                {
+                [_, size, ..] if self.quals.unqualified_object_ty(size) != self.size_t_ty() => {
                     Some(alloc::string::String::from(
                         "takes the slot size as `size_t`, its third operand",
                     ))

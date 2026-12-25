@@ -79,6 +79,15 @@ const TAG_MASK_32: i64 = 0xE000_0000;
 const CODE_POSITION_MASK_32: i64 = 0xC000_0000;
 const PAYLOAD_MASK_32: i64 = 0x1FFF_FFFF;
 
+/// First value that would occupy a tag bit of a function pointer.
+pub(super) fn code_addr_limit(target: crate::badc_codegen::target::Target) -> u64 {
+    if target.ptr_width_bytes() == 4 {
+        PAYLOAD_MASK_32 as u64 + 1
+    } else {
+        CODE_POSITION_TAG as u64
+    }
+}
+
 pub(super) fn tag_code_addr(target: crate::badc_codegen::target::Target, pc: usize) -> i64 {
     if target.ptr_width_bytes() == 4 {
         CODE_ADDR_TAG_32 | ((pc as i64) & PAYLOAD_MASK_32)
@@ -2113,9 +2122,9 @@ impl<'a> Varargs<'a> {
         Varargs::Values(args, 0)
     }
 
-    /// The arguments a `va_list` argument `ap` holds: on the Linux targets
-    /// `va_list` is an array, passed as its address, whose first eightbyte
-    /// the interpreter keeps the cursor in; elsewhere it is the cursor.
+    /// On Linux, `ap` points to the decayed System V AMD64 array or the
+    /// AAPCS64 record copy. Both store the interpreter's cursor in the
+    /// first eightbyte. Elsewhere `ap` is the cursor.
     fn list(mem: &Memory, ap: i64) -> Result<Self, C5Error> {
         let cursor = if mem.target.is_windows()
             || mem.target == crate::badc_codegen::target::Target::MacOSAarch64

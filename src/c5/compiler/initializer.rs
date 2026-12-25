@@ -30,8 +30,8 @@ use crate::badc_codegen::types::AnonMember;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
     add_ptr_level, is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, pointee_ty, strip_unsigned,
-    struct_id_of, struct_ptr_depth, struct_ty_for,
+    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, strip_unsigned, struct_id_of,
+    struct_ptr_depth, struct_ty_for,
 };
 
 /// A resolved chained array designator `[i][j]...`: `base` and
@@ -484,10 +484,10 @@ impl Compiler {
     /// The type `__func__` decays to: a pointer to `const char`.
     pub(super) fn func_name_ptr_ty(&self) -> i64 {
         let c = crate::badc_codegen::types::plain_char_ty(self.lex.char_signed);
-        self.ptr_level(crate::badc_codegen::types::apply_qual_bits(
-            c,
-            crate::badc_codegen::types::CONST_BIT,
-        ))
+        self.ptr_level(
+            self.quals
+                .apply_qual_bits(c, crate::badc_codegen::types::CONST_BIT),
+        )
     }
 
     /// Internal-linkage symbol naming the `__func__` storage at `off`, as

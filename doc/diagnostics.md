@@ -177,7 +177,7 @@ output of `badc --list-diagnostics`.
 | B3028 | `controlling-expression` | error | hard | - | a controlling expression of a type its statement does not take: a non-scalar `if`, `while`, `do` or `for` condition, a non-integer `switch` expression |
 | B3029 | `incompatible-pointer-types` | error | controllable | default | a pointer assigned, initialized, passed or returned as a pointer to a type incompatible with the type it points to, neither side a pointer to `void` |
 | B3030 | `pointer-difference` | error | hard | - | a subtraction of two pointers that do not point to qualified or unqualified versions of compatible types |
-| B3031 | `discarded-qualifiers` | warning | controllable | default | a pointer assigned, initialized, passed or returned as a pointer to a type without a `const` or `volatile` the original pointed-to type has |
+| B3031 | `discarded-qualifiers` | warning | controllable | default | a pointer assigned, initialized, passed or returned as a pointer to a type missing a `const`, `volatile`, or `restrict` qualifier of the original pointed-to type |
 | B3032 | `pointer-sign` | warning | controllable | default | a pointer assigned, initialized, passed or returned as a pointer to an integer type that differs from the one it points to only in signedness |
 | B3033 | `modifiable-lvalue` | error | hard | - | an assignment, compound assignment, `++` or `--` whose operand is const-qualified, or is a structure or union with a const member |
 | B3034 | `varargs` | warning | controllable | default | a `va_start` whose second operand is not the last named parameter, or is one declared `register` or of a type the default argument promotions change; a `va_arg` of such a type (C99 7.15.1) |

@@ -1,11 +1,6 @@
-// Locks C99 7.15.1.2 -- `va_copy(dst, src)` initializes `dst`
-// to the same position in the variadic list as `src`. With
-// c5's `va_list` defined as a plain cursor, the copy is a
-// pointer assignment that yields an independent walker over
-// the same arguments.
-//
-// The fixture verifies that a single walk through a copy
-// observes the same values as the original cursor would.
+// C99 7.15.1.2 -- va_copy initializes an independent list at the
+// source's current position, whether va_list is a pointer, a record,
+// or a one-element array. Read all four arguments through the copy.
 
 #include <stdarg.h>
 

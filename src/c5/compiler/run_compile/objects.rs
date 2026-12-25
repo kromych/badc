@@ -88,7 +88,7 @@ impl Compiler {
         if defines && !thread_local {
             use crate::c5::segment_pragma::SegKind;
             let kind = match self.lex.tk == Token::Assign {
-                true if crate::badc_codegen::types::is_const_object_ty(ty) => SegKind::Const,
+                true if self.quals.is_const_object_ty(ty) => SegKind::Const,
                 true => SegKind::Data,
                 false => SegKind::Bss,
             };

@@ -552,7 +552,7 @@ int main(void) {\n\
     )
     .compile()
     .expect("compile unsized ptr");
-    let pu_pointee = crate::badc_codegen::types::pointee_ty(
+    let pu_pointee = prog.quals.pointee_ty(
         prog.variables
             .iter()
             .find(|v| v.name == "pu")
@@ -1129,4 +1129,41 @@ fn int main() {\n\
     let globals = dbg.frame_variables(0).globals;
     assert_eq!(find_var(&globals, "alpha::counter").value, "11");
     assert_eq!(find_var(&globals, "main::counter").value, "2");
+}
+
+/// Each unit interns a different qualification at the same index.
+#[cfg(feature = "linker")]
+#[test]
+fn pointer_qualifiers_are_local_to_each_debug_unit() {
+    let target = Target::LinuxX64;
+    let unit = |file: &str, src: &str| {
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_source_label(file);
+        Compiler::with_options(src.to_string(), target, opts)
+            .compile()
+            .unwrap()
+    };
+    let main = unit(
+        "main.c",
+        "int ******** const *p;\nint f(void);\nint main(void) { return f(); }\n",
+    );
+    let helper = unit(
+        "helper.c",
+        "int ******** restrict *q;\n__attribute__((aligned(4096))) int f(void) { return q != 0; }\n",
+    );
+    let sources = crate::OnDemandSources::new(target, CompileOptions::default())
+        .with_programs(vec![helper], 0);
+    let mut dbg = VmDebugger::with_sources(main, CaptureHost::default(), &sources)
+        .with_user_files(["main.c", "helper.c"]);
+    dbg.resume(StepMode::StartPaused, 10_000).unwrap();
+    let vars = dbg.frame_variables(0);
+    assert_eq!(
+        find_var(&vars.globals, "p").type_name,
+        "int******** const *"
+    );
+    assert_eq!(
+        find_var(&vars.globals, "q").type_name,
+        "int******** restrict *"
+    );
 }

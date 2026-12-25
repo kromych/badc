@@ -387,6 +387,28 @@ fn another_units_definition_outranks_a_header_binding_under_the_interpreter() {
     assert_eq!(rc, 7);
 }
 
+#[test]
+fn an_aligned_entry_in_another_unit_has_one_address() {
+    const LIB: &[(&str, &str)] = &[(
+        "<aligned.c>",
+        "static int value;\n\
+         __attribute__((aligned(4096))) int f(void) { return value; }\n\
+         __attribute__((constructor)) static void init(void) { value = 42; }\n\
+         int (*local)(void) = f;",
+    )];
+    let src = "int f(void); extern int (*local)(void);\n\
+        int (*remote)(void) = f;\n\
+        int main(void) {\n\
+            if (local != f || local != remote || ((unsigned long long)f & 4095)) return 1;\n\
+            return local() == 42 && remote() == 42 && f() == 42 ? 0 : 2;\n\
+        }";
+    for target in [Target::LinuxX64, Target::Wasm32Wasi] {
+        let sources = OnDemandSources::of(target, LIB);
+        let vm = Vm::with_sources(compile(src, target), StdHost::default(), &sources);
+        assert_eq!(vm.run().expect("run"), 0, "{target:?}");
+    }
+}
+
 /// A program joined to the run is taken whole, as a native link takes an
 /// object file: the one nothing names runs its constructor.
 #[test]

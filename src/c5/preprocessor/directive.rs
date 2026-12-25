@@ -146,40 +146,36 @@ pub(super) fn apply_else(
     Ok(taken)
 }
 
-/// Whether an `#elif` on the innermost frame is eligible to take
-/// (parent branch active, no earlier arm taken). C99 6.10.1p3: the
-/// controlling expression of an ineligible group is not evaluated,
-/// so the caller evaluates only when this returns true.
-pub(super) fn elif_eligible(
-    stack: &[CondFrame],
-    filename: &str,
-    line_no: usize,
-) -> Result<bool, C5Error> {
-    let frame = stack.last().ok_or_else(|| {
-        C5Error::at(
-            Code::DIRECTIVE,
-            filename,
-            line_no,
-            "`#elif` with no matching `#if`",
-        )
-    })?;
-    Ok(frame.parent_active && !frame.any_branch_taken)
+pub(super) enum ElifCondition<'a> {
+    Expression(&'a str),
+    Defined(&'a str),
+    NotDefined(&'a str),
 }
 
-/// `#elif` state transition with the already-evaluated condition;
-/// returns the new active state.
+impl ElifCondition<'_> {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Expression(_) => "elif",
+            Self::Defined(_) => "elifdef",
+            Self::NotDefined(_) => "elifndef",
+        }
+    }
+}
+
+/// C23 6.10.2: evaluate only a branch that can still be selected.
 pub(super) fn apply_elif(
     stack: &mut [CondFrame],
-    cond: bool,
+    name: &str,
     filename: &str,
     line_no: usize,
+    evaluate: impl FnOnce() -> Result<bool, C5Error>,
 ) -> Result<bool, C5Error> {
     let frame = stack.last_mut().ok_or_else(|| {
         C5Error::at(
             Code::DIRECTIVE,
             filename,
             line_no,
-            "`#elif` with no matching `#if`",
+            format!("`#{name}` with no matching `#if`"),
         )
     })?;
     if frame.saw_else {
@@ -187,9 +183,10 @@ pub(super) fn apply_elif(
             Code::DIRECTIVE,
             filename,
             line_no,
-            "`#elif` after `#else` for the same `#if`",
+            format!("`#{name}` after `#else` for the same `#if`"),
         ));
     }
+    let cond = frame.parent_active && !frame.any_branch_taken && evaluate()?;
     frame.this_branch_taken = cond;
     frame.any_branch_taken |= cond;
     Ok(cond)
@@ -248,9 +245,7 @@ pub(super) enum Directive<'a> {
     Ifndef(&'a str),
     If(&'a str),
     Else,
-    /// `#elif <expr>` -- like `#else` followed by a re-evaluated
-    /// `#if <expr>`, but only takes if no preceding branch did.
-    Elif(&'a str),
+    Elif(ElifCondition<'a>),
     Endif,
     Pragma(&'a str),
     /// `#include "header"` (`quoted = true`) or `#include <header>`
@@ -467,7 +462,9 @@ pub(super) fn parse_directive(rest: &str, asm: bool) -> Directive<'_> {
         "ifdef" => Some(Directive::Ifdef(after.trim())),
         "ifndef" => Some(Directive::Ifndef(after.trim())),
         "if" => Some(Directive::If(after)),
-        "elif" => Some(Directive::Elif(after)),
+        "elif" => Some(Directive::Elif(ElifCondition::Expression(after))),
+        "elifdef" => Some(Directive::Elif(ElifCondition::Defined(after.trim()))),
+        "elifndef" => Some(Directive::Elif(ElifCondition::NotDefined(after.trim()))),
         "else" => Some(Directive::Else),
         "endif" => Some(Directive::Endif),
         "pragma" => Some(Directive::Pragma(after.trim())),

@@ -3,10 +3,10 @@
 use alloc::format;
 
 use super::{
-    BinaryKind, BinaryOp, C5Error, Category, Code, Compiler, Token, Ty, binary_op, format_type,
-    fp_result_ty, integer_promote, is_floating_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty, is_void_ty,
-    pointee_qual_bits, strip_object_const, struct_id_of, struct_ptr_depth, void_ty,
+    BinaryKind, BinaryOp, C5Error, Category, Code, Compiler, Token, Ty, binary_op, fp_result_ty,
+    integer_promote, is_floating_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty,
+    is_unsigned_ty, is_vector_ty, is_void_ptr_ty, is_void_ty, struct_id_of, struct_ptr_depth,
+    void_ty,
 };
 
 impl Compiler {
@@ -287,8 +287,7 @@ impl Compiler {
             let what = ("assignment", "lhs", "rhs");
             let (to, from) = ((lhs_ty, &lhs_fn), (self.ty, &rhs_fn));
             if !self.check_function_conversion(to, from, false, at, what)?
-                && let Some(m) = Self::type_warning_with_flags(
-                    &self.structs,
+                && let Some(m) = self.type_warning_with_flags(
                     lhs_ty,
                     self.ty,
                     rhs_is_zero,
@@ -374,8 +373,8 @@ impl Compiler {
             != crate::badc_codegen::types::strip_unsigned(self.ty)
             && !Self::lax_vector_pair(&self.structs, lhs_ty, self.ty, self.lax_vectors)
         {
-            let lhs_s = format_type(lhs_ty, &self.structs);
-            let rhs_s = format_type(self.ty, &self.structs);
+            let lhs_s = self.quals.format_type(lhs_ty, &self.structs);
+            let rhs_s = self.quals.format_type(self.ty, &self.structs);
             let vector =
                 is_vector_ty(&self.structs, lhs_ty) || is_vector_ty(&self.structs, self.ty);
             let what = if vector { "types" } else { "struct types" };
@@ -750,9 +749,10 @@ impl Compiler {
             // C99 6.5.15p6: the result points to a type qualified with
             // both pointees' qualifiers.
             if then_ptr && else_ptr {
-                result_ty = strip_object_const(result_ty)
-                    | pointee_qual_bits(then_ty, result_ty)
-                    | pointee_qual_bits(else_ty, result_ty);
+                result_ty = self
+                    .quals
+                    .with_pointee_quals(self.quals.strip_object_const(result_ty), then_ty);
+                result_ty = self.quals.with_pointee_quals(result_ty, else_ty);
             }
         }
         result_ty
@@ -1003,8 +1003,8 @@ impl Compiler {
             && !self.ptr_diff_compatible(lhs_ty, self.ty)
         {
             let (l, r) = (
-                format_type(lhs_ty, &self.structs),
-                format_type(self.ty, &self.structs),
+                self.quals.format_type(lhs_ty, &self.structs),
+                self.quals.format_type(self.ty, &self.structs),
             );
             return Err(self.compile_err(
                 Code::POINTER_DIFFERENCE,
@@ -1150,7 +1150,7 @@ impl Compiler {
                 self.mark_emit_other();
                 let lhs_ast = self.ast_vstack.pop().flatten();
                 let rhs_ast = self.ast_acc.take();
-                self.ty = strip_object_const(rhs_ty);
+                self.ty = self.quals.strip_object_const(rhs_ty);
                 self.ast_acc = None;
                 if let (Some(lhs), Some(rhs)) = (lhs_ast, rhs_ast) {
                     let pos = self.ast_src_pos();
@@ -1196,7 +1196,7 @@ impl Compiler {
                 self.ast_vstack.clear();
                 self.ast_vstack.extend(saved_vstack);
                 // C99 6.5.6p8: the result has the pointer type.
-                self.ty = strip_object_const(rhs_ty);
+                self.ty = self.quals.strip_object_const(rhs_ty);
                 if let (Some(lhs), Some(rhs)) = (lhs_ast, rhs_ast) {
                     let pos = self.ast_src_pos();
                     let scale_lit = self.ast.push_expr(
@@ -1230,7 +1230,7 @@ impl Compiler {
                 }
             } else {
                 self.ast_binop(crate::badc_codegen::ir::BinOp::Add);
-                self.ty = strip_object_const(rhs_ty);
+                self.ty = self.quals.strip_object_const(rhs_ty);
             }
         } else {
             let rhs_ty = self.ty;
@@ -1243,7 +1243,7 @@ impl Compiler {
             // The result type is set before the node is built, so the node
             // carries the C99 6.3.1.8 common type.
             if is_pointer_ty(lhs_ty) {
-                self.ty = strip_object_const(lhs_ty);
+                self.ty = self.quals.strip_object_const(lhs_ty);
             } else {
                 self.ty = self.arith_common_ty(lhs_ty, rhs_ty);
             }
@@ -1302,21 +1302,21 @@ impl Compiler {
             }
         } else if let Some(slot) = self.vla_pointee_slot(lhs_ty) {
             self.emit_binop_with_vla_size(crate::badc_codegen::ir::BinOp::Mul, slot);
-            self.ty = strip_object_const(lhs_ty);
+            self.ty = self.quals.strip_object_const(lhs_ty);
             self.ast_binop(crate::badc_codegen::ir::BinOp::Sub);
         } else if !fn_ptr_arith && self.is_ptr_scaling_nontrivial(lhs_ty) {
             let scale = self.pointee_size(lhs_ty);
             self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Mul, scale);
             // C99 6.5.6p8: the result has the pointer type, set before the node
             // is built.
-            self.ty = strip_object_const(lhs_ty);
+            self.ty = self.quals.strip_object_const(lhs_ty);
             self.ast_binop(crate::badc_codegen::ir::BinOp::Sub);
         } else {
             let rhs_ty = self.ty;
             // The result type is set before the node is built, so the node
             // carries the C99 6.3.1.8 common type.
             if is_pointer_ty(lhs_ty) {
-                self.ty = strip_object_const(lhs_ty);
+                self.ty = self.quals.strip_object_const(lhs_ty);
             } else {
                 self.ty = self.arith_common_ty(lhs_ty, rhs_ty);
             }

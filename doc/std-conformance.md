@@ -118,7 +118,9 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
 `LDBL_MAX` is finite, and `(unsigned long long)(long double)((1ULL<<63)+1)`
 round-trips. On Linux, `<math.h>` binds C99 7.12's `l` functions to libm's
 `l` entry points, which compute in the full format. The classification
-macros read the fields of the format.
+macros read the fields of the format. Under [`--interp`](interpreter.md),
+the `l` functions use software arithmetic and `printf` rounds the exact
+decimal expansion of the target's `long double` for `%Lf`, `%Le`, and `%Lg`.
 
 On `wasm32-wasi` and `wasm64-wasi`, the bundled C library formats the full
 113-bit significand for the `printf` family's `L` conversions. For example,
@@ -233,8 +235,11 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   2^47 - 1 bytes, the lower half of a 48-bit address space, where the
   standard asks for 65,535; gcc and clang take array types up to
   `PTRDIFF_MAX` and 2^61 bytes. A type has at most 49 levels of pointer,
-  where the standard asks for 12. The macro expansion of one line holds at
-  most 2^24 tokens. A unit past a limit is refused with B4002.
+  where the standard asks for 12. Each level can carry `const`, `volatile`,
+  `restrict`, and `_Atomic` qualifiers. A unit can use up to 131,072 distinct
+  combinations with a qualifier beyond the fourth pointer level.
+  The macro expansion of one line holds at most 2^24 tokens. A unit past a
+  limit is refused with B4002.
 - `MB_LEN_MAX` is the C library's: 16 on Linux, 6 on macOS, 5 on Windows and
   WebAssembly.
 - `<uchar.h>` (7.28) on every target. glibc defines its conversions; on macOS
@@ -263,8 +268,7 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
 - Most of C23. `-std=c23` sets the version macro and makes `bool`, `true`,
   `false`, and `constexpr` keywords, and the C23 features under
   [C11 and C23](#c11-and-c23) are available in every dialect. Not implemented:
-  `nullptr`, `auto`
-  type inference, `_BitInt`, `#elifdef` and `#elifndef`,
+  `nullptr`, `auto` type inference, `_BitInt`,
   digit separators, `u8` character constants, the
   `alignas`, `alignof`, and `thread_local` keywords, a label before a
   declaration, `unreachable`, one-argument `va_start`, and `<stdbit.h>`.
@@ -461,6 +465,8 @@ bundled header that declares it; `-Wall` reports both.
 
 ### C11 and C23
 
+- `#elifdef NAME` and `#elifndef NAME` (C23 6.10.2) test whether a macro
+  is defined or undefined, respectively, without expanding its name.
 - `_Static_assert`, C23's `static_assert` spelling, and its form without a
   message, at file and block scope. The condition is a full C99 6.6 constant
   expression, floating casts and arithmetic included.

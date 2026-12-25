@@ -1201,7 +1201,7 @@ fn split_objects(
     } = scan_objects(func, &cells_of, &resolved, &consumed, (budget, footprints));
     // A base address reaching a terminator escapes.
     for block in &func.blocks {
-        if let Some(base) = block.terminator.operand().and_then(&base_of) {
+        if let Some(base) = block.terminator.operand().and_then(base_of) {
             declined.insert(base);
         }
     }

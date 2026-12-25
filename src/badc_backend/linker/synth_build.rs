@@ -638,6 +638,7 @@ fn synth_program(
         source_path: String::new(),
         variables: Vec::new(),
         structs: Vec::new(),
+        quals: Default::default(),
         typedefs: Vec::new(),
         prototypes: Vec::new(),
         zig_translation: String::new(),

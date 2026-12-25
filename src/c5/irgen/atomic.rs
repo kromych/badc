@@ -5,7 +5,6 @@ use super::access::{load_kind_for, load_place, store_kind_for, store_place};
 use super::bitfield::{extract_bitfield, merge_into_bitfield};
 use super::types::{is_float_ty, is_floating_scalar, type_size_bytes};
 use super::*;
-use crate::badc_codegen::types::pointee_ty;
 use crate::c5::ast::expr_ty;
 
 impl<'a> Walker<'a> {
@@ -23,7 +22,8 @@ impl<'a> Walker<'a> {
         if kind == AtomicKind::Init {
             return self.walk_atomic_init(b, args, elem_ty);
         }
-        if is_atomic_object_ty(elem_ty) && self.atomic_builtin_takes_object_path(elem_ty) {
+        if self.quals.is_atomic_object_ty(elem_ty) && self.atomic_builtin_takes_object_path(elem_ty)
+        {
             return self.walk_atomic_object_builtin(b, kind, args, elem_ty);
         }
         let load_kind = load_kind_for(elem_ty, self.target);
@@ -421,8 +421,8 @@ impl<'a> Walker<'a> {
             let vol = self.rmw_is_volatile(&place, ty, child);
             return Ok((place, vol));
         }
-        let vol = expr_ty(self.ast.expr(expected))
-            .is_some_and(|t| is_pointer_ty(t) && is_volatile_ty(pointee_ty(t)));
+        let vol =
+            expr_ty(self.ast.expr(expected)).is_some_and(|t| is_pointer_ty(t) && is_volatile_ty(t));
         let addr = self.walk_expr_rvalue(b, expected)?;
         Ok((
             RmwPlace::Addr {

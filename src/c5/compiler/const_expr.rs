@@ -42,8 +42,8 @@ use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
     add_ptr_level, integer_promote, is_floating_scalar, is_floating_ty, is_long_double_ty,
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty, long_double_ty,
-    narrow_const_int, pointee_ty, signed_ty, strip_unsigned, struct_id_of, struct_ptr_depth,
-    unqualified_version_ty, unsigned_ty, void_ty,
+    narrow_const_int, signed_ty, strip_unsigned, struct_id_of, struct_ptr_depth, unsigned_ty,
+    void_ty,
 };
 
 /// Compile-time arithmetic value of a constant expression. Integer
@@ -2292,7 +2292,8 @@ impl Compiler {
                         || (is_struct_ty(target_ty) && struct_ptr_depth(target_ty) > 0);
                     a.ty = target_ty;
                     a.function = name.points_to_function();
-                    a.pointee = (ptr_target && !a.function).then(|| pointee_ty(target_ty));
+                    a.pointee =
+                        (ptr_target && !a.function).then(|| self.quals.pointee_ty(target_ty));
                     a.elem_size = a
                         .pointee
                         .map_or(1, |p| (self.size_of_type(p) as i64).max(1));
@@ -2342,7 +2343,7 @@ impl Compiler {
                 value: off,
                 root: ConstRoot::Data(sym),
                 elem_size: 1,
-                pointee: Some(crate::badc_codegen::types::pointee_ty(ty)),
+                pointee: Some(self.quals.pointee_ty(ty)),
                 ty,
                 function: false,
             }));

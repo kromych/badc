@@ -5,7 +5,7 @@ use super::access::{load_kind_for, store_kind_for};
 use super::types::{is_bool_scalar, is_floating_scalar, type_size_bytes};
 use super::*;
 use crate::badc_codegen::types::{
-    ATOMIC_LIBCALLS, AtomicAccess, AtomicLayout, atomic_layout, is_atomic_object_ty, non_atomic_ty,
+    ATOMIC_LIBCALLS, AtomicAccess, AtomicLayout, atomic_layout, storage_ty,
 };
 use crate::c5::ast::expr_ty;
 
@@ -34,7 +34,7 @@ impl<'a> Walker<'a> {
     }
 
     pub(super) fn atomic_object_layout(&self, ty: i64) -> AtomicLayout {
-        let (size, align) = self.value_size_align(non_atomic_ty(ty));
+        let (size, align) = self.value_size_align(storage_ty(ty));
         atomic_layout(size, align, self.target, self.freestanding)
     }
 
@@ -61,7 +61,7 @@ impl<'a> Walker<'a> {
             } => *ty,
             _ => return None,
         };
-        is_atomic_object_ty(ty).then_some(ty)
+        self.quals.is_atomic_object_ty(ty).then_some(ty)
     }
 
     /// The atomic instructions carry no segment operand.
@@ -89,7 +89,7 @@ impl<'a> Walker<'a> {
     }
 
     fn lock_word_of(&self, ty: i64) -> Option<usize> {
-        if !is_atomic_object_ty(ty) {
+        if !self.quals.is_atomic_object_ty(ty) {
             return None;
         }
         match self.atomic_object_layout(ty).access {
@@ -114,7 +114,7 @@ impl<'a> Walker<'a> {
         args: &[ExprId],
         ty: i64,
     ) -> Result<ValueId, WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let addr = self.walk_expr_rvalue(b, args[0])?;
         let mut value = self.walk_expr_rvalue(b, args[1])?;
         if is_struct_value_ty(value_ty) {
@@ -234,7 +234,7 @@ impl<'a> Walker<'a> {
         addr: ValueId,
         ty: i64,
     ) -> Result<ValueId, WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         let layout = self.atomic_object_layout(ty);
         match layout.access {
@@ -280,7 +280,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         value: ValueId,
     ) -> Result<(), WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         let layout = self.atomic_object_layout(ty);
         match layout.access {
@@ -328,7 +328,7 @@ impl<'a> Walker<'a> {
         fetch: Option<(AtomicRmwOp, ValueId)>,
         next: &mut dyn FnMut(&mut Self, &mut SsaBuilder, ValueId) -> Result<ValueId, WalkError>,
     ) -> Result<(ValueId, ValueId), WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         match self.atomic_object_layout(ty).access {
             AtomicAccess::Inline(16) => {
@@ -397,7 +397,7 @@ impl<'a> Walker<'a> {
 
     /// A structure, and a layout no single instruction covers.
     pub(super) fn atomic_builtin_takes_object_path(&self, ty: i64) -> bool {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         match self.atomic_object_layout(ty).access {
             AtomicAccess::Inline(16) => !self.is_int128_value_ty(value_ty),
             AtomicAccess::Inline(_) => is_struct_value_ty(value_ty),
@@ -413,7 +413,7 @@ impl<'a> Walker<'a> {
         args: &[ExprId],
         ty: i64,
     ) -> Result<ValueId, WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         let addr = self.walk_expr_rvalue(b, args[0])?;
         match kind {
@@ -497,7 +497,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         value: ValueId,
     ) -> Result<ValueId, WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         let layout = self.atomic_object_layout(ty);
         match layout.access {
@@ -544,7 +544,7 @@ impl<'a> Walker<'a> {
         expected: ValueId,
         desired: ValueId,
     ) -> Result<ValueId, WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         let layout = self.atomic_object_layout(ty);
         let desired = self.value_in_memory(b, desired, value_ty, size.max(16));
@@ -646,7 +646,7 @@ impl<'a> Walker<'a> {
         rhs: ExprId,
         ty: i64,
     ) -> Result<ValueId, WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let addr = self.atomic_lvalue_addr(b, lhs, ty)?;
         let mut value = self.walk_expr_rvalue(b, rhs)?;
         if is_struct_value_ty(value_ty) {
@@ -671,7 +671,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         op_ty: i64,
     ) -> Result<ValueId, WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let addr = self.atomic_lvalue_addr(b, lhs, ty)?;
         if self.is_int128_value_ty(value_ty) {
             let operand = self.int128_rmw_operand(b, op, rhs, op_ty)?;
@@ -713,7 +713,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         yields: crate::c5::irgen::Yields,
     ) -> Result<ValueId, WalkError> {
-        let value_ty = non_atomic_ty(ty);
+        let value_ty = storage_ty(ty);
         let addr = self.atomic_lvalue_addr(b, lvalue, ty)?;
         let (old, new) = if self.is_int128_value_ty(value_ty) {
             self.atomic_object_rmw(b, addr, ty, None, &mut |this, b, old| {

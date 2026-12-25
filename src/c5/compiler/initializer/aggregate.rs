@@ -576,7 +576,7 @@ impl Compiler {
         self.next()?;
         let cast = self.lex_is_type_start() && {
             let name = self.parse_const_type_name()?;
-            let to = crate::badc_codegen::types::unqualified_object_ty(name.ty);
+            let to = self.quals.unqualified_object_ty(name.ty);
             self.accept(')')? && self.lex.tk != '{' && to == union_ty
         };
         if !cast {

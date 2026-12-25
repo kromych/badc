@@ -1,9 +1,10 @@
 //! Format integer, string and floating-point arguments for printf.
 
 use super::{
-    C5Error, Libc, LoadKind, Memory, Round, StoreKind, Varargs, Vec, format, host_index,
-    load_from_memory, read_cstring_bytes, store_to_memory,
+    C5Error, Libc, Memory, Round, StoreKind, Varargs, Vec, format, host_index, read_cstring_bytes,
+    store_to_memory,
 };
+use crate::badc_codegen::{bigint::BigInt, softfloat::F128};
 
 /// Argument-width selector from a conversion spec's length
 /// modifier (C99 7.19.6.1p7). The variadic tail holds one i64
@@ -251,7 +252,7 @@ pub(super) fn format_printf(
                 let (v, hex) = float_arg(mem, raw, s.long_double)?;
                 let libc = Libc::of(mem.target);
                 let sign = if v.is_nan() {
-                    nan_sign(v, &s, libc)
+                    nan_sign(v.is_sign_negative(), &s, libc)
                 } else if v.is_sign_negative() {
                     "-"
                 } else if s.plus {
@@ -262,7 +263,7 @@ pub(super) fn format_printf(
                     ""
                 };
                 let (prefix, body) = match hex {
-                    _ if v.is_nan() => (sign.into(), nan_body(v, conv, libc)),
+                    _ if v.is_nan() => (sign.into(), nan_body(v.to_f64(), conv, libc)),
                     Some(h) if matches!(conv, b'a' | b'A') => {
                         let radix = if conv == b'A' { "0X" } else { "0x" };
                         let style = Libc::of(mem.target);
@@ -270,7 +271,15 @@ pub(super) fn format_printf(
                         let body = format_hex(h, &s, style, mem.fp.round, neg);
                         (format!("{sign}{radix}"), body)
                     }
-                    _ => (sign.into(), format_float(v, &s, mem.fp.round)),
+                    Some(h) => (sign.into(), format_float(h, v, &s, mem.fp.round)),
+                    None => (
+                        sign.into(),
+                        if conv.is_ascii_uppercase() {
+                            "INF".into()
+                        } else {
+                            "inf".into()
+                        },
+                    ),
                 };
                 // The `0` flag does not pad an infinity or NaN (7.19.6.1p6).
                 s.zero &= v.is_finite();
@@ -357,10 +366,10 @@ fn push_int(out: &mut Vec<u8>, s: &PrintfSpec, prefix: &str, digits: &str, is_ze
 /// The sign a NaN takes (7.19.6.1p8 "[-]nan") from the target's C library:
 /// glibc and the UCRT write the sign bit and honor `+` and space; Apple's
 /// writes none of the three.
-fn nan_sign(v: f64, s: &PrintfSpec, libc: Libc) -> &'static str {
+fn nan_sign(negative: bool, s: &PrintfSpec, libc: Libc) -> &'static str {
     match libc {
         Libc::Apple => "",
-        _ if v.is_sign_negative() => "-",
+        _ if negative => "-",
         _ if s.plus => "+",
         _ if s.space => " ",
         _ => "",
@@ -384,19 +393,19 @@ fn nan_body(v: f64, conv: u8, libc: Libc) -> alloc::string::String {
     }
 }
 
-/// Format `|v|` for the f / e / g conversion families
+/// Format the magnitude for the f / e / g conversion families
 /// (7.19.6.1p8); the caller prepends the sign and applies the
 /// field width. Uppercase conversions upper-case the result.
-fn format_float(v: f64, s: &PrintfSpec, round: Round) -> alloc::string::String {
-    let upper = matches!(s.conv, b'F' | b'E' | b'G' | b'A');
-    if v.is_nan() {
-        return if upper { "NAN".into() } else { "nan".into() };
-    }
-    if v.is_infinite() {
-        return if upper { "INF".into() } else { "inf".into() };
-    }
+fn format_float(h: HexForm, v: F128, s: &PrintfSpec, round: Round) -> alloc::string::String {
+    let upper = s.conv.is_ascii_uppercase();
+    let value = if h.width == 13 && round == Round::Nearest {
+        Magnitude::Binary64(v.abs().to_f64())
+    } else {
+        let (digits, point) = h.decimal();
+        Magnitude::Exact { digits, point }
+    };
     let dec = Decimal {
-        av: v.abs(),
+        value,
         neg: v.is_sign_negative(),
         round,
     };
@@ -434,37 +443,36 @@ fn format_float(v: f64, s: &PrintfSpec, round: Round) -> alloc::string::String {
     if upper { body.to_uppercase() } else { body }
 }
 
-/// The decimal digits of a finite magnitude `av`, rounded in the current
-/// direction as the targets' C libraries round them: Rust's formatting to
-/// nearest, the exact expansion cut and stepped otherwise.
+enum Magnitude {
+    // Rust's nearest-even formatting handles ordinary binary64 arguments.
+    Binary64(f64),
+    Exact { digits: Vec<u8>, point: usize },
+}
+
 struct Decimal {
-    av: f64,
+    value: Magnitude,
     neg: bool,
     round: Round,
 }
 
 impl Decimal {
-    /// The exact expansion: every digit, the point after `point` of them.
-    /// A binary64 value has at most 1074 fraction digits.
-    fn exact(&self) -> (Vec<u8>, usize) {
-        let s = format!("{:.1074}", self.av);
-        let (int, frac) = s.split_once('.').unwrap_or((s.as_str(), ""));
-        let digits = int.bytes().chain(frac.bytes()).map(|b| b - b'0').collect();
-        (digits, int.len())
-    }
-
     /// `digits` cut to `keep` and stepped away from zero when the
     /// direction asks; true when the step carried into a new digit.
     fn cut(&self, digits: &mut Vec<u8>, keep: usize) -> bool {
         let dropped = digits
             .get(keep..)
             .is_some_and(|t| t.iter().any(|&d| d != 0));
-        digits.resize(keep, 0);
         let away = match self.round {
             Round::Up => !self.neg && dropped,
             Round::Down => self.neg && dropped,
-            Round::Nearest | Round::Zero => false,
+            Round::Zero => false,
+            Round::Nearest => match digits.get(keep) {
+                Some(5) => digits[keep - 1] & 1 != 0 || digits[keep + 1..].iter().any(|&d| d != 0),
+                Some(&d) => d > 5,
+                None => false,
+            },
         };
+        digits.resize(keep, 0);
         if away {
             for d in digits.iter_mut().rev() {
                 if *d < 9 {
@@ -481,10 +489,10 @@ impl Decimal {
 
     /// `ddd.ddd` with `p` fraction digits (the f conversion).
     fn fixed(&self, p: usize) -> alloc::string::String {
-        if self.round == Round::Nearest {
-            return format!("{:.p$}", self.av);
-        }
-        let (mut digits, mut point) = self.exact();
+        let (mut digits, mut point) = match &self.value {
+            Magnitude::Binary64(v) => return format!("{v:.p$}"),
+            Magnitude::Exact { digits, point } => (digits.clone(), *point),
+        };
         point += usize::from(self.cut(&mut digits, point + p));
         let text: alloc::string::String = digits.iter().map(|&d| char::from(b'0' + d)).collect();
         if p == 0 {
@@ -497,12 +505,14 @@ impl Decimal {
     /// `d.ddd` with `prec` fraction digits and the decimal exponent (the
     /// e conversion).
     fn scientific(&self, prec: usize) -> (alloc::string::String, i32) {
-        if self.round == Round::Nearest || self.av == 0.0 {
-            let raw = format!("{:.prec$e}", self.av);
-            let (mantissa, exp) = raw.split_once('e').unwrap_or((raw.as_str(), "0"));
-            return (mantissa.into(), exp.parse().unwrap_or(0));
-        }
-        let (digits, point) = self.exact();
+        let (digits, point) = match &self.value {
+            Magnitude::Binary64(v) => {
+                let raw = format!("{v:.prec$e}");
+                let (mantissa, exp) = raw.split_once('e').unwrap_or((raw.as_str(), "0"));
+                return (mantissa.into(), exp.parse().unwrap_or(0));
+            }
+            Magnitude::Exact { digits, point } => (digits, *point),
+        };
         let lead = digits.iter().position(|&d| d != 0).unwrap_or(0);
         let mut sig = digits[lead..].to_vec();
         let mut exp = point as i32 - lead as i32 - 1;
@@ -542,68 +552,77 @@ struct HexForm {
     exp: i32,
 }
 
-/// The value of a floating argument `raw`: binary64 bits, or under `L`
-/// where `long double` is wider, the address of its 16-byte image. The
-/// interpreter computes `long double` in binary64, so narrowing an image
-/// it built is exact; the decimal conversions format any other image
-/// rounded to binary64. The `%a` form keeps the argument's own digits and
-/// is `None` for an infinity or NaN.
-fn float_arg(mem: &Memory, raw: i64, long_double: bool) -> Result<(f64, Option<HexForm>), C5Error> {
+impl HexForm {
+    // m * 2^-n = (m * 5^n) * 10^-n. A finite binary128 has at most
+    // 16494 fractional digits, including leading zeros.
+    fn decimal(self) -> (Vec<u8>, usize) {
+        if self.sig == 0 {
+            return (alloc::vec![0], 1);
+        }
+        let shift = self.sig.trailing_zeros();
+        let exp = self.exp - (4 * self.width) as i32 + shift as i32;
+        let mut int = BigInt::from_u128(self.sig >> shift).shl(exp.max(0) as u64);
+        let places = (-exp).max(0) as usize;
+        let mut n = places;
+        let mut power = BigInt::from_u128(5);
+        while n != 0 {
+            if n & 1 != 0 {
+                int = int.mul(&power);
+            }
+            n >>= 1;
+            if n != 0 {
+                power = power.mul(&power);
+            }
+        }
+        let text = format!("{int}");
+        let mut digits = alloc::vec![0; (places+1).saturating_sub(text.len())];
+        digits.extend(text.bytes().map(|d| d - b'0'));
+        let point = digits.len() - places;
+        (digits, point)
+    }
+}
+
+/// A binary64 argument or, for wide `long double`, the target image at `raw`.
+fn float_arg(
+    mem: &Memory,
+    raw: i64,
+    long_double: bool,
+) -> Result<(F128, Option<HexForm>), C5Error> {
     use crate::badc_codegen::target::LongDoubleKind;
-    let wide = if long_double {
+    let kind = if long_double {
         mem.target.long_double()
     } else {
         LongDoubleKind::F64
     };
-    let addr = usize::try_from(raw)
-        .map_err(|_| C5Error::Runtime(format!("vm_ssa: printf %L: bad ptr 0x{raw:x}")));
-    let (bits, sig, width, exp, finite) = match wide {
+    let v = match kind {
+        LongDoubleKind::F64 => F128::from_f64(f64::from_bits(raw as u64)),
+        _ => super::strtox::long_double_arg(mem, raw)?,
+    };
+    if !v.is_finite() {
+        return Ok((v, None));
+    }
+    let (sig, exp, width) = match kind {
         LongDoubleKind::F64 => {
             let (sig, exp) = ieee_digits(u128::from(raw as u64), 52, 11);
-            (
-                raw as u64,
-                sig,
-                13,
-                exp,
-                f64::from_bits(raw as u64).is_finite(),
-            )
+            (sig, exp, 13)
         }
         LongDoubleKind::X87 => {
-            let addr = addr?;
-            let frac = load_from_memory(mem, addr, LoadKind::I64)? as u64;
-            let se = load_from_memory(mem, addr + 8, LoadKind::U16)? as u16;
             // The explicit integer bit leads the first digit (glibc).
-            let exp = if frac == 0 {
+            let bits = v.image(kind.format());
+            let sig = u128::from(bits as u64);
+            let exp = if sig == 0 {
                 0
             } else {
-                i32::from(se & 0x7fff).max(1) - 16383 - 3
+                ((bits >> 64) as i32 & 0x7fff).max(1) - 16383 - 3
             };
-            (
-                crate::badc_codegen::softfp::f80_to_f64(frac, se),
-                u128::from(frac),
-                15,
-                exp,
-                se & 0x7fff != 0x7fff,
-            )
+            (sig, exp, 15)
         }
         LongDoubleKind::Binary128 => {
-            let addr = addr?;
-            let lo = load_from_memory(mem, addr, LoadKind::I64)? as u64;
-            let hi = load_from_memory(mem, addr + 8, LoadKind::I64)? as u64;
-            let (sig, exp) = ieee_digits(u128::from(hi) << 64 | u128::from(lo), 112, 15);
-            let finite = (hi >> 48) & 0x7fff != 0x7fff;
-            (
-                crate::badc_codegen::softfp::f128_to_f64(lo, hi),
-                sig,
-                28,
-                exp,
-                finite,
-            )
+            let (sig, exp) = ieee_digits(v.to_bits(), 112, 15);
+            (sig, exp, 28)
         }
     };
-    // A finite value past binary64's range keeps its digits for `%La`.
-    let v = f64::from_bits(bits);
-    Ok((v, finite.then_some(HexForm { sig, width, exp })))
+    Ok((v, Some(HexForm { sig, width, exp })))
 }
 
 /// Significand and exponent of an IEEE interchange encoding with `mant`

@@ -272,6 +272,7 @@ impl Compiler {
         let outer_own = core::mem::take(&mut p.fn_own_sig);
         let outer_base = p.fn_decl_base.take();
         let outer_restrict = core::mem::take(&mut p.declarator_outer_restrict);
+        let array_quals = core::mem::take(&mut p.param_array_quals);
         // The shape the enclosing declarator's name had before it, which
         // that name's binding restores; the parameters record their own.
         let outer_prior = p.declarator_prior_shape.take();
@@ -341,6 +342,7 @@ impl Compiler {
         p.fn_own_sig = outer_own;
         p.fn_decl_base = outer_base;
         p.declarator_outer_restrict = outer_restrict;
+        p.param_array_quals = array_quals;
         r
     }
 
@@ -489,10 +491,9 @@ impl Compiler {
             let absorb_fn_type_ptr = self.pending.base_is_function_type && leading_ptr_count > 0;
             if absorb_fn_type_ptr {
                 self.pending.base_is_function_type = false;
-                ty = crate::badc_codegen::types::absorb_function_level(
-                    ty,
-                    crate::badc_codegen::types::ptr_depth_of(base),
-                );
+                ty = self
+                    .quals
+                    .absorb_function_level(ty, crate::badc_codegen::types::ptr_depth_of(base));
             }
             // A parameter that is a pointer to a function-pointer typedef
             // base (`write_fn *p`) gains one fn-pointer
@@ -584,6 +585,7 @@ impl Compiler {
             // type but don't bind any symbol.
             self.pending.param_decl_context = true;
             let (param_idx, mut full_ty, array_size, _) = self.parse_declarator(ty)?;
+            let array_quals = core::mem::take(&mut self.pending.param_array_quals);
             if full_ty == ty && array_size == 0 && leading_ptr_count > 0 {
                 self.pending.declarator_outer_restrict = leading_outer_restrict;
             }
@@ -623,6 +625,10 @@ impl Compiler {
                     Vec::new()
                 };
                 full_ty = self.array_value_ty(full_ty, &dims);
+                if array_quals != 0 {
+                    full_ty = self.quals.apply_qual_bits(full_ty, array_quals);
+                    self.record_atomic_type(full_ty);
+                }
                 // The parameter is the pointer: no bounds stay on its symbol.
                 if param_idx != usize::MAX {
                     self.symbols[param_idx].inner_array_size = 0;
@@ -730,7 +736,7 @@ impl Compiler {
         }
         self.next()?;
         // A parameter whose type is an array typedef (`va_list` is
-        // `__va_list_tag[1]` on the SysV/AAPCS ABIs) leaves the typedef-array
+        // `__va_list_tag[1]` on System V AMD64) leaves the typedef-array
         // carrier set; it describes the parameter, not the enclosing object
         // (a function / function pointer, which cannot be an array), so clear
         // it before the enclosing declarator binds.

@@ -37,7 +37,7 @@ typedef int Row[3];
 static int backing[3] = { 100, 200, 300 };
 
 // Regression: a function-pointer typedef whose parameter is an array typedef
-// (`va_list` is `__va_list_tag[1]` on the SysV/AAPCS ABIs) must NOT pick up
+// (`va_list` is `__va_list_tag[1]` on System V AMD64) must NOT pick up
 // the parameter's dimension and become an array -- it stays a scalar
 // function pointer. This is a common logging-callback shape.
 typedef int ArrParam[2];

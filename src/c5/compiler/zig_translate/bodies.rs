@@ -17,7 +17,7 @@ use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::program::VariableInfo;
 use crate::badc_codegen::types as ct;
 use crate::badc_codegen::types::Ty;
-use crate::badc_codegen::types::{integer_promote, level_qualifiers};
+use crate::badc_codegen::types::integer_promote;
 use crate::c5::ast::{
     CaseLabel, Decl, Expr, ExprId, FinishedFunction, LocalInit, RuntimeInitElement,
     RuntimeInitValue, ShortCircuitOp, Spelling, Stmt, StmtId, UnOp, UnionMembers,
@@ -66,17 +66,6 @@ const NONE: Inits<'static> = (&[], &UnionMembers::new());
 
 /// A type and the typedef its declaration names its base type through.
 type Named = (i64, Option<u32>);
-
-/// Whether element `el` initializes member `f` of the record at `base` as a
-/// whole.
-fn whole(el: &RuntimeInitElement, f: &crate::badc_codegen::types::StructField, base: i64) -> bool {
-    let at = base + f.offset as i64;
-    matches!(el.value, RuntimeInitValue::Expr(_))
-        && el.bitfield.is_none()
-        && f.array_size == 0
-        && el.offset == at
-        && same(f.ty, el.ty)
-}
 
 /// A block scope: the names it declares with their aliases, and its count
 /// of renames (Scope.Block).
@@ -155,7 +144,7 @@ pub(super) fn translate<'c>(
         let n = b.declare(&p.name, false);
         let id = names::id(&n);
         let noalias = if p.noalias { "noalias " } else { "" };
-        if ct::is_const_object_ty(p.ty) {
+        if b.t.c.quals.is_const_object_ty(p.ty) {
             heads.push(format!("{noalias}{id}: {}", p.zig_ty));
         } else {
             let arg = names::id(&b.declare(&format!("arg_{n}"), false));
@@ -211,6 +200,55 @@ pub(super) fn static_init(t: &mut Tr<'_>, sym: usize, zig_ty: &str) -> Option<(S
 }
 
 impl<'c> Body<'_, 'c> {
+    /// Types equal but for qualifiers.
+    fn same(&self, a: i64, b: i64) -> bool {
+        self.t.c.quals.unqualified_version_ty(a) == self.t.c.quals.unqualified_version_ty(b)
+    }
+
+    /// Whether Aro takes integer types `a` and `b` as one type: an enumerated
+    /// type is its integer type (QualType.eql).
+    fn aro_eql(&self, a: i64, b: i64) -> bool {
+        match (ct::enum_id_of(a), ct::enum_id_of(b)) {
+            (Some(_), None) => self.same(ct::without_enum(a), b),
+            (None, Some(_)) => self.same(a, ct::without_enum(b)),
+            _ => self.same(a, b),
+        }
+    }
+
+    /// Whether integer promotion changes type `ty`.
+    fn promotes(&self, ty: i64) -> bool {
+        self.aro_promote(ty).is_some_and(|p| !self.same(p, ty))
+    }
+
+    /// The promoted type of integer type `ty`, an enumerated type of `int`'s
+    /// rank or above kept (QualType.promoteInt).
+    fn aro_promote(&self, ty: i64) -> Option<i64> {
+        let ty = self.t.c.quals.unqualified_version_ty(ty);
+        if !int(ty) && !ct::is_bool_ty(ty) {
+            return None;
+        }
+        Some(match integer_promote(ty) {
+            p if ct::enum_id_of(ty).is_some() && p == ct::without_enum(ty) => ty,
+            p => p,
+        })
+    }
+
+    /// Whether element `el` initializes member `f` of the record at `base` as a
+    /// whole.
+    fn whole(
+        &self,
+        el: &RuntimeInitElement,
+        f: &crate::badc_codegen::types::StructField,
+        base: i64,
+    ) -> bool {
+        let at = base + f.offset as i64;
+        matches!(el.value, RuntimeInitValue::Expr(_))
+            && el.bitfield.is_none()
+            && f.array_size == 0
+            && el.offset == at
+            && self.same(f.ty, el.ty)
+    }
+
     /// `base`, suffixed `_N` while a scope declares it, added to the
     /// innermost block; a reservation keeps `base` as the alias
     /// (Scope.Block.createMangledName).
@@ -303,7 +341,7 @@ impl<'c> Body<'_, 'c> {
                 ..
             } => {
                 let t = self.ty(child);
-                aro_promote(t).filter(|_| ct::enum_id_of(t).is_some())
+                self.aro_promote(t).filter(|_| ct::enum_id_of(t).is_some())
             }
             _ => return ty,
         };
@@ -321,7 +359,7 @@ impl<'c> Body<'_, 'c> {
     fn renormalized(&self, e: ExprId) -> Option<ExprId> {
         match (self.f.ast.spellings.get(&e), self.node(e)) {
             (Some(Spelling::Mask), &Expr::Binary { lhs, ty, .. })
-                if aro_eql(expr_ty(self.node(lhs)), ty) =>
+                if self.aro_eql(expr_ty(self.node(lhs)), ty) =>
             {
                 Some(lhs)
             }
@@ -516,7 +554,7 @@ impl<'c> Body<'_, 'c> {
                 .copied(),
             _ => Some(s),
         };
-        let int = same(f.return_ty, Ty::Int as i64);
+        let int = self.same(f.return_ty, Ty::Int as i64);
         match last.map_or(Some(false), |l| self.ends(l)) {
             Some(true) => None,
             Some(false) if main && int => Some(S::Return(Some(E::atom("0")))),
@@ -577,7 +615,7 @@ impl<'c> Body<'_, 'c> {
         let Stmt::Compound(items) = &f.ast.stmts[body as usize] else {
             return Err(());
         };
-        let ty = aro_promote(self.ty(disc)).ok_or(())?;
+        let ty = self.aro_promote(self.ty(disc)).ok_or(())?;
         self.blocks.push(Block::default());
         let label = self.declare("blk", false);
         self.breaks.push(Some((label.clone(), false)));
@@ -650,7 +688,7 @@ impl<'c> Body<'_, 'c> {
     fn case_item(&mut self, (e, val): CaseLabel, ty: i64) -> R<E> {
         let from = self.ty(e);
         let fits = i64::try_from(val).is_ok_and(|v| self.fits(v, ty));
-        match int(from) && !aro_eql(from, ty) && self.literal(e).is_none() && fits {
+        match int(from) && !self.aro_eql(from, ty) && self.literal(e).is_none() && fits {
             true => {
                 let x = self.expr(e, As::No)?;
                 self.wrap(x, ty, As::With)
@@ -762,7 +800,7 @@ impl<'c> Body<'_, 'c> {
         let init = self.initializer(init, (ty, td), &dims, &mut zig_ty)?;
         let n = self.declare(name, false);
         self.objects.push((sym, Some(slot_off), n.clone(), td));
-        let kw = if ct::is_const_object_ty(ty) {
+        let kw = if self.t.c.quals.is_const_object_ty(ty) {
             "const"
         } else {
             "var"
@@ -838,7 +876,7 @@ impl<'c> Body<'_, 'c> {
         } else {
             ""
         };
-        let kw = if ct::is_const_object_ty(s.type_) {
+        let kw = if self.t.c.quals.is_const_object_ty(s.type_) {
             "const"
         } else {
             "var"
@@ -905,7 +943,8 @@ impl<'c> Body<'_, 'c> {
             let i = match (inits.1.get(&(base, id as u32)), inits.0) {
                 (Some(&i), _) => i as usize,
                 (None, [el]) => {
-                    let mut hits = (0..s.fields.len()).filter(|&i| whole(el, &s.fields[i], base));
+                    let mut hits =
+                        (0..s.fields.len()).filter(|&i| self.whole(el, &s.fields[i], base));
                     let (Some(i), None) = (hits.next(), hits.next()) else {
                         return Err(());
                     };
@@ -959,7 +998,7 @@ impl<'c> Body<'_, 'c> {
             .collect();
         let inner = (&within[..], inits.1);
         let value = match &within[..] {
-            [el] if whole(el, f, base) => match el.value {
+            [el] if self.whole(el, f, base) => match el.value {
                 RuntimeInitValue::Expr(e) => Some(e),
                 _ => None,
             },
@@ -1055,7 +1094,9 @@ impl<'c> Body<'_, 'c> {
                     }
                     (true, _, [el]) => match el.value {
                         RuntimeInitValue::Expr(e)
-                            if el.offset == at && el.bitfield.is_none() && same(el.ty, elem) =>
+                            if el.offset == at
+                                && el.bitfield.is_none()
+                                && self.same(el.ty, elem) =>
                         {
                             self.coerced(e, elem)?
                         }
@@ -1210,7 +1251,7 @@ impl<'c> Body<'_, 'c> {
             return Err(());
         }
         let signed_div = int(ty) && !unsigned(ty) && matches!(op, BinOp::Div | BinOp::Mod);
-        let simple = (same(ty, op_ty) && !signed_div)
+        let simple = (self.same(ty, op_ty) && !signed_div)
             .then(|| assign_op(op, wraps(ty)))
             .flatten();
         let rhs_value = |b: &mut Self| match shift {
@@ -1235,7 +1276,7 @@ impl<'c> Body<'_, 'c> {
             let effect = match simple {
                 Some(zop) => E::Assign(zop, Box::new(deref), Box::new(rhs_value(self)?)),
                 None => {
-                    let l = match aro_eql(ty, op_ty) {
+                    let l = match self.aro_eql(ty, op_ty) {
                         true => deref.clone(),
                         false => self.conversion(deref.clone(), ty, op_ty, As::With)?,
                     };
@@ -1280,8 +1321,8 @@ impl<'c> Body<'_, 'c> {
     /// after the integer promotion Aro gives it (Result.usualUnaryConversion).
     fn promoted_cond(&mut self, e: ExprId) -> R<E> {
         let ty = self.ty(e);
-        match aro_promote(ty) {
-            Some(p) if !same(p, ty) && !ct::is_bool_ty(ty) && self.literal(e).is_none() => {
+        match self.aro_promote(ty) {
+            Some(p) if !self.same(p, ty) && !ct::is_bool_ty(ty) && self.literal(e).is_none() => {
                 Ok(to_bool(self.operand(e, p)?, p))
             }
             _ => self.cond(e),
@@ -1298,7 +1339,7 @@ impl<'c> Body<'_, 'c> {
     /// [`Self::coerced`] to type `to` declared through typedef `td`.
     fn coerced_named(&mut self, e: ExprId, (to, td): (i64, Option<u32>)) -> R<E> {
         let x = match *self.node(e) {
-            Expr::Cast { child, to_ty } if same(to_ty, to) && !self.pointee(e) => {
+            Expr::Cast { child, to_ty } if self.same(to_ty, to) && !self.pointee(e) => {
                 self.cast(e, child, to_ty, As::No)?
             }
             _ => self.convert_named(e, (to, td), As::No)?,
@@ -1320,7 +1361,7 @@ impl<'c> Body<'_, 'c> {
         let named = ((from, self.pointee_typedef(e)), (to, td));
         // An operand of the type it converts to is not converted, and is
         // spelled as its own type.
-        let td = td.filter(|_| !aro_eql(from, to));
+        let td = td.filter(|_| !self.aro_eql(from, to));
         if ct::is_pointer_ty(to) && self.null_const(e) {
             return self.wrap(E::atom("null"), to, a);
         }
@@ -1328,8 +1369,16 @@ impl<'c> Body<'_, 'c> {
         // qualified there, as an array converts (Translator.transImplicitCast).
         if let Some(s) = self.string(e)
             && ct::is_pointer_ty(to)
-            && same(ct::pointee_ty(to), ct::pointee_ty(from))
-            && level_qualifiers(to, ct::ptr_depth_of(to) - 1).0
+            && self.same(
+                self.t.c.quals.pointee_ty(to),
+                self.t.c.quals.pointee_ty(from),
+            )
+            && self
+                .t
+                .c
+                .quals
+                .level_qualifiers(to, ct::ptr_depth_of(to) - 1)
+                .0
         {
             return Ok(s);
         }
@@ -1346,15 +1395,15 @@ impl<'c> Body<'_, 'c> {
         }
         if let Some(val) = self.literal(e)
             && int(to)
-            && (same(from, to) || self.fits(val, to))
+            && (self.same(from, to) || self.fits(val, to))
             && val >= 0
         {
             return match self.named(e) {
-                Some(name) if aro_eql(from, to) => Ok(E::Ident(name)),
+                Some(name) if self.aro_eql(from, to) => Ok(E::Ident(name)),
                 Some(name) => self.wrap_named(E::Ident(name), (to, td), a),
                 // Aro inserts no conversion between an enumerated type and
                 // its integer type (Result.castToInt).
-                None if aro_eql(from, to) => {
+                None if self.aro_eql(from, to) => {
                     self.wrap(E::Atom(self.literal_text(e, val as u64)), from, a)
                 }
                 None => self.wrap_named(E::Atom(self.literal_text(e, val as u64)), (to, td), a),
@@ -1532,7 +1581,7 @@ impl<'c> Body<'_, 'c> {
     /// nested in the order `zig fmt` gives a chain of casts.
     fn ptr_cast(&self, x: E, from: Named, to: Named, func: bool) -> E {
         let ((fc, fv), (tc, tv)) = (self.pointee_quals(from), self.pointee_quals(to));
-        let kept = same(from.0, to.0) || self.arrays_eql(from.0, to.0);
+        let kept = self.same(from.0, to.0) || self.arrays_eql(from.0, to.0);
         if kept && (fc, fv) == (tc, tv) && !func {
             return x;
         }
@@ -1553,11 +1602,12 @@ impl<'c> Body<'_, 'c> {
             return self.expr(child, a);
         }
         let (from, fns) = (self.ty(child), (self.value_fn(e), self.value_fn(child)));
-        let kept = fns.0 == fns.1 && (fns.0.is_none() || same(from, to));
+        let kept = fns.0 == fns.1 && (fns.0.is_none() || self.same(from, to));
         // An explicit cast that adds qualifiers is a bitcast (Result.castType),
         // and one of an integer constant converts it as written: only an
         // implicit conversion takes its value (Translator.transCastExpr).
-        let literal = int(from) && int(to) && !aro_eql(from, to) && self.literal(child).is_some();
+        let literal =
+            int(from) && int(to) && !self.aro_eql(from, to) && self.literal(child).is_some();
         let named = (
             (from, self.pointee_typedef(child)),
             (to, self.pointee_typedef(e)),
@@ -1670,8 +1720,8 @@ impl<'c> Body<'_, 'c> {
     /// to `to`, where it is a further type (Parser.usualArithmeticConversion).
     fn promotion(&self, e: ExprId, to: i64) -> Option<i64> {
         let from = self.ty(e);
-        let p = aro_promote(from).filter(|&p| !same(p, from))?;
-        (!aro_eql(p, to)).then_some(p)
+        let p = self.aro_promote(from).filter(|&p| !self.same(p, from))?;
+        (!self.aro_eql(p, to)).then_some(p)
     }
 
     /// Operand `e` of the usual arithmetic conversions to `to`, promoted
@@ -2146,7 +2196,9 @@ impl<'c> Body<'_, 'c> {
                 child,
                 ..
             } => {
-                return self.type_name(child).filter(|_| !promotes(self.ty(child)));
+                return self
+                    .type_name(child)
+                    .filter(|_| !self.promotes(self.ty(child)));
             }
             Expr::Assign { lhs, .. } | Expr::CompoundAssign { lhs, .. } => {
                 return self.type_name(lhs);
@@ -2162,7 +2214,7 @@ impl<'c> Body<'_, 'c> {
         };
         let c = self.t.c;
         td.filter(|&t| c.symbols[t as usize].class == Token::Typedef as i64)
-            .filter(|&t| same(c.symbols[t as usize].type_, ty))
+            .filter(|&t| self.same(c.symbols[t as usize].type_, ty))
     }
 
     /// Operand `e` as the source wrote it: without the cast to `to` the
@@ -2174,7 +2226,7 @@ impl<'c> Body<'_, 'c> {
             Some(Spelling::Cast | Spelling::Typedef(_))
         );
         match *self.node(e) {
-            Expr::Cast { child, to_ty } if !explicit && aro_eql(to_ty, to) => child,
+            Expr::Cast { child, to_ty } if !explicit && self.aro_eql(to_ty, to) => child,
             _ => e,
         }
     }
@@ -2210,7 +2262,7 @@ impl<'c> Body<'_, 'c> {
     /// among them.
     fn pointee_quals(&self, (ty, td): Named) -> (bool, bool) {
         let depth = ct::ptr_depth_of(ty);
-        let (c, v, _) = level_qualifiers(ty, depth - 1);
+        let (c, v, _) = self.t.c.quals.level_qualifiers(ty, depth - 1);
         let (tc, tv) = match depth {
             1 => self.t.typedef_quals(ty, td),
             _ => (false, false),
@@ -2229,7 +2281,7 @@ impl<'c> Body<'_, 'c> {
     /// more of `const` and `volatile` there (Result.castToPointer).
     fn adds_qualifiers(&self, from: Named, to: Named) -> bool {
         let ((fc, fv), (tc, tv)) = (self.pointee_quals(from), self.pointee_quals(to));
-        let pointee = ct::unqualified_pointee_ty;
+        let pointee = |t| self.t.c.quals.unqualified_pointee_ty(t);
         ct::is_pointer_ty(from.0)
             && ct::is_pointer_ty(to.0)
             && self.eql(pointee(from.0), pointee(to.0))
@@ -2238,10 +2290,10 @@ impl<'c> Body<'_, 'c> {
             && (tc, tv) != (fc, fv)
     }
 
-    /// Whether Aro takes types `a` and `b` as one type: as [`aro_eql`], and
-    /// with the qualifiers of arrays' elements aside (QualType.eql).
+    /// Apply [`Self::aro_eql`] and also ignore differences in the
+    /// qualifiers of array elements (QualType.eql).
     fn eql(&self, a: i64, b: i64) -> bool {
-        aro_eql(a, b) || self.arrays_eql(a, b)
+        self.aro_eql(a, b) || self.arrays_eql(a, b)
     }
 
     /// Whether types `a` and `b` derive alike from arrays of one bound and of
@@ -2255,8 +2307,8 @@ impl<'c> Body<'_, 'c> {
             return false;
         };
         field_dims(x) == field_dims(y)
-            && (same(x.ty, y.ty) || self.arrays_eql(x.ty, y.ty))
-            && same(a - i + j, b)
+            && (self.same(x.ty, y.ty) || self.arrays_eql(x.ty, y.ty))
+            && self.same(a - i + j, b)
     }
 
     /// The typedef the declaration of what `e` designates or calls named
@@ -2290,7 +2342,7 @@ impl<'c> Body<'_, 'c> {
     /// gives the shift's type in both.
     fn shift_count_ty(&self, lt: i64, rt: i64) -> Option<i64> {
         let common = self.common(lt, rt);
-        aro_eql(common, integer_promote(lt)).then_some(common)
+        self.aro_eql(common, integer_promote(lt)).then_some(common)
     }
 
     /// Shift count `rhs` of left operand `lhs`, in the type
@@ -2307,7 +2359,7 @@ impl<'c> Body<'_, 'c> {
     /// to: that of the operand that keeps its type, as Aro converts the
     /// other one to it.
     fn common_name(&self, lhs: ExprId, rhs: ExprId, common: i64) -> Option<u32> {
-        let kept = |e: ExprId| !promotes(self.ty(e)) && aro_eql(self.ty(e), common);
+        let kept = |e: ExprId| !self.promotes(self.ty(e)) && self.aro_eql(self.ty(e), common);
         match (kept(lhs), kept(rhs)) {
             (true, _) => self.type_name(lhs),
             (false, true) => self.type_name(rhs),
@@ -2369,7 +2421,10 @@ impl<'c> Body<'_, 'c> {
         let (lt, rt) = (self.ty(lhs), self.ty(rhs));
         let void = ct::is_void_ptr_ty;
         let distinct = |a: i64, b: i64| {
-            !self.eql(ct::unqualified_pointee_ty(a), ct::unqualified_pointee_ty(b))
+            !self.eql(
+                self.t.c.quals.unqualified_pointee_ty(a),
+                self.t.c.quals.unqualified_pointee_ty(b),
+            )
         };
         let distinct = distinct(lt, rt);
         let (l, r) = match (ct::is_pointer_ty(lt), ct::is_pointer_ty(rt)) {
@@ -2430,11 +2485,11 @@ impl<'c> Body<'_, 'c> {
         if !int(a) || !int(b) || ct::enum_id_of(a).or(ct::enum_id_of(b)).is_none() {
             return None;
         }
-        let (a, b) = (aro_promote(a)?, aro_promote(b)?);
+        let (a, b) = (self.aro_promote(a)?, self.aro_promote(b)?);
         let (sa, sb) = (!aro_unsigned(a), !aro_unsigned(b));
         let order = self.rank_order(a, b);
         Some(match () {
-            _ if aro_eql(a, b) => a,
+            _ if self.aro_eql(a, b) => a,
             _ if sa == sb && order == Less => b,
             _ if sa == sb => a,
             _ if order != if sa { Greater } else { Less } => {
@@ -2462,7 +2517,7 @@ impl<'c> Body<'_, 'c> {
             return t;
         }
         let rank = |t: i64| {
-            let t = ct::unqualified_version_ty(t);
+            let t = self.t.c.quals.unqualified_version_ty(t);
             match fp(t) {
                 false => 0,
                 true if ct::is_long_double_scalar(t) => 3,
@@ -2472,8 +2527,8 @@ impl<'c> Body<'_, 'c> {
         };
         match rank(a).cmp(&rank(b)) {
             _ if rank(a).max(rank(b)) == 0 => self.t.c.arith_common_ty(a, b),
-            core::cmp::Ordering::Less => ct::unqualified_version_ty(b),
-            _ => ct::unqualified_version_ty(a),
+            core::cmp::Ordering::Less => self.t.c.quals.unqualified_version_ty(b),
+            _ => self.t.c.quals.unqualified_version_ty(a),
         }
     }
 
@@ -2628,13 +2683,13 @@ impl<'c> Body<'_, 'c> {
         }
         let row = c.ptr_array_id_depth1(ty).map(|id| &c.structs[id].fields[0]);
         let decays_to = |f: &crate::badc_codegen::types::StructField| {
-            same(f.ty, ct::pointee_ty(ty))
+            self.same(f.ty, self.t.c.quals.pointee_ty(ty))
                 || matches!((row, &f.array_dims[..]), (Some(r), [_, inner @ ..])
-                    if same(r.ty, f.ty) && field_dims(r) == inner)
+                    if self.same(r.ty, f.ty) && field_dims(r) == inner)
         };
         let mut hits = (s.fields.iter().enumerate())
             .filter(|(_, f)| f.offset as i64 == off && f.array_size == len)
-            .filter(|(_, f)| same(f.ty, ty) || len != 0 && decays_to(f));
+            .filter(|(_, f)| self.same(f.ty, ty) || len != 0 && decays_to(f));
         let (Some((i, f)), None) = (hits.next(), hits.next()) else {
             return None;
         };
@@ -3083,34 +3138,6 @@ fn aro_unsigned(ty: i64) -> bool {
     ct::is_bool_ty(ty) || ct::is_unsigned_ty(ty) && ct::enum_id_of(ty).is_none()
 }
 
-/// Whether Aro takes integer types `a` and `b` as one type: an enumerated
-/// type is its integer type (QualType.eql).
-fn aro_eql(a: i64, b: i64) -> bool {
-    match (ct::enum_id_of(a), ct::enum_id_of(b)) {
-        (Some(_), None) => same(ct::without_enum(a), b),
-        (None, Some(_)) => same(a, ct::without_enum(b)),
-        _ => same(a, b),
-    }
-}
-
-/// Whether integer promotion changes type `ty`.
-fn promotes(ty: i64) -> bool {
-    aro_promote(ty).is_some_and(|p| !same(p, ty))
-}
-
-/// The promoted type of integer type `ty`, an enumerated type of `int`'s
-/// rank or above kept (QualType.promoteInt).
-fn aro_promote(ty: i64) -> Option<i64> {
-    let ty = ct::unqualified_version_ty(ty);
-    if !int(ty) && !ct::is_bool_ty(ty) {
-        return None;
-    }
-    Some(match integer_promote(ty) {
-        p if ct::enum_id_of(ty).is_some() && p == ct::without_enum(ty) => ty,
-        p => p,
-    })
-}
-
 /// The operators whose operands take the usual arithmetic conversions and
 /// whose result has their type.
 fn enum_arith(op: BinOp) -> bool {
@@ -3123,8 +3150,7 @@ fn enum_arith(op: BinOp) -> bool {
 
 /// A real floating type.
 fn fp(ty: i64) -> bool {
-    let t = ct::unqualified_version_ty(ty);
-    ct::is_floating_scalar(t) || ct::is_long_double_scalar(t)
+    ct::is_floating_scalar(ty) || ct::is_long_double_scalar(ty)
 }
 
 /// The magnitude of a finite floating literal as Aro prints it, shortest
@@ -3134,7 +3160,7 @@ fn float_text(bits: u64, ty: i64) -> Option<(String, bool)> {
     if !v.is_finite() {
         return None;
     }
-    let single = ct::is_float_ty(ct::unqualified_version_ty(ty));
+    let single = ct::is_float_ty(ty);
     let mut t = match single {
         true => format!("{}", (v as f32).abs()),
         false => format!("{}", v.abs()),
@@ -3186,14 +3212,9 @@ fn expr_ty(e: &Expr) -> i64 {
     }
 }
 
-/// Types equal but for qualifiers.
-fn same(a: i64, b: i64) -> bool {
-    ct::unqualified_version_ty(a) == ct::unqualified_version_ty(b)
-}
-
 /// The kind of integer type `ty`, `_Bool` through `long long`.
 fn kind(ty: i64) -> u8 {
-    let b = ct::strip_unsigned(ct::unqualified_version_ty(ty));
+    let b = ct::strip_unsigned(ty);
     match () {
         _ if ct::is_bool_ty(b) => 0,
         _ if ct::is_char_value_ty(b) => 1,

@@ -2232,6 +2232,39 @@ fn ifdef_keeps_active_branch() {
 }
 
 #[test]
+fn elifdef_and_elifndef_test_the_unexpanded_name_in_an_eligible_arm() {
+    let out = process(
+        "#define ZERO 0\n#define F(x) x\n\
+         #if 0\nbad\n#elifdef ZERO\none\n#elifndef MISS\nbad\n#endif\n\
+         #if 0\n#elifdef MISS\nbad\n#elifndef F\nbad\n#elifdef F\ntwo\n#endif\n\
+         #if 0\n#elifndef MISS\nthree\n#else\nbad\n#endif\n\
+         #if 0\n#if 0\n#elifdef F\nbad\n#endif\n#endif\n\
+         #if 1\nfour\n#elifdef 123\nbad\n#endif\n",
+    );
+    assert_eq!(
+        out.lines()
+            .filter(|line| !line.starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>(),
+        ["one", "two", "three", "four"]
+    );
+}
+
+#[test]
+fn elif_macro_tests_enforce_the_operand_and_branch_order() {
+    for name in ["elifdef", "elifndef"] {
+        for bad in ["", "123", "A B", "(A)"] {
+            let err = process_err(&format!("#if 0\n#{name} {bad}\n#endif\n"));
+            assert!(err.contains("identifier"), "{err}");
+        }
+        let err = process_err(&format!("#{name} A\n"));
+        assert!(err.contains(name) && err.contains("no matching"), "{err}");
+        let err = process_err(&format!("#if 0\n#else\n#{name} A\n#endif\n"));
+        assert!(err.contains(name) && err.contains("after"), "{err}");
+    }
+}
+
+#[test]
 fn ifdef_sees_function_like_macro() {
     // C99 6.10.1: `#ifdef` / `#ifndef` test definedness for any
     // macro, including function-like ones (kept in a separate
@@ -3289,6 +3322,9 @@ fn macro_args_split_across_an_enclosing_conditional() {
 
 #[test]
 fn conditional_inside_macro_argument_list() {
+    let out =
+        process("#define ID(x) x\nint a = ID(\n#if 0\n1\n#elifdef ID\n2\n#else\n3\n#endif\n);\n");
+    assert!(out.contains("int a = 2;"), "{out}");
     // C99 6.10.3p11 leaves directives inside an argument list
     // undefined; they are evaluated and the surviving tokens kept as
     // argument text. Output checked against gcc -E.
@@ -4591,6 +4627,7 @@ fn builtin_calls_take_the_prototype_they_spell() {
                          typedef __WCHAR_TYPE__ wchar_t;\n\
                          typedef __WINT_TYPE__ wint_t;\n\
                          typedef __builtin_va_list va_list;\n\
+                         static va_list ap;\n\
                          typedef int pid_t;\n\
                          typedef void FILE;\n";
     for target in [
@@ -4605,13 +4642,15 @@ fn builtin_calls_take_the_prototype_they_spell() {
             let open = proto.find('(').expect("a parameter list");
             let params = &proto[open + 1..proto.len() - 1];
             let fixed = params.split(", ").filter(|p| !matches!(*p, "void" | "..."));
-            let zeros: Vec<&str> = fixed.map(|_| "0").collect();
+            let args: Vec<&str> = fixed
+                .map(|p| if p == "va_list" { "ap" } else { "0" })
+                .collect();
             let spelled = proto.replace("struct tm", "void");
             let (ret, list) = spelled.split_at(spelled.find('(').expect("a parameter list"));
             src += &format!(
                 "void call_{name}(void) {{ if (0) __builtin_{name}({}); }}\n\
                  {ret} spelled_{name}{list};\n",
-                zeros.join(", ")
+                args.join(", ")
             );
         }
         let opts = CompileOptions::default()
@@ -5433,6 +5472,14 @@ fn guard_with_an_else_arm_is_reprocessed() {
             "elif",
             "#ifndef G\n#define G\nint g;\n#elif 1\nint other;\n#endif\n",
         ),
+        (
+            "elifdef",
+            "#ifndef G\n#define G\nint g;\n#elifdef G\nint other;\n#endif\n",
+        ),
+        (
+            "elifndef",
+            "#ifndef G\n#define G\nint g;\n#elifndef Z\nint other;\n#endif\n",
+        ),
     ] {
         let (mut pp, base) = pp_with_headers(&format!("mi-{tag}"), &[("g.h", body)]);
         let out = pp.process("#include <g.h>\n#include <g.h>\n").unwrap();
@@ -5864,7 +5911,7 @@ fn directive_kind(line: &str) -> &'static str {
         Directive::Ifdef(_) => "ifdef",
         Directive::Ifndef(_) => "ifndef",
         Directive::If(_) => "if",
-        Directive::Elif(_) => "elif",
+        Directive::Elif(test) => test.name(),
         Directive::Else => "else",
         Directive::Endif => "endif",
         Directive::Pragma(_) => "pragma",
@@ -5901,9 +5948,10 @@ fn directives_are_recognized_by_their_whole_name() {
         ("ident \"v\"", "ident"),
         ("sccs \"v\"", "ident"),
         ("elif 1", "elif"),
-        // C23 spells a `defined` conditional this way; badc has no such
-        // directive, and `elif` must not swallow the name.
-        ("elifdef A", "other"),
+        ("elifdef A", "elifdef"),
+        ("elifndef A", "elifndef"),
+        ("elifdefined(A)", "other"),
+        ("elifndefine", "other"),
         ("else", "else"),
         ("elseelse", "other"),
         ("endif", "endif"),

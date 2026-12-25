@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::{
     C5Error, Code, Compiler, Derivation, FnType, FnTypeName, Token, TypeName, TypeNameBound,
-    VmBound, apply_qual_bits, is_struct_ty, struct_id_of, struct_ptr_depth, unqualified_version_ty,
+    VmBound, is_struct_ty, struct_id_of, struct_ptr_depth,
 };
 
 /// The type a type name derives, from its base type outward.
@@ -87,7 +87,10 @@ impl Compiler {
             |c| c.expr_or_void(Token::Assign as i64),
             |c| {
                 let f = c.ast_acc.and_then(|id| c.expr_fn(id));
-                (unqualified_version_ty(c.ty), f.map(|(f, d)| (f, d.max(1))))
+                (
+                    c.quals.unqualified_version_ty(c.ty),
+                    f.map(|(f, d)| (f, d.max(1))),
+                )
             },
         )?;
         self.consume(b',', "`,` expected after `_Generic` controlling expression")?;
@@ -241,13 +244,12 @@ impl Compiler {
         // element-count macro depends on. The flat tag likewise holds only
         // a function type's return type, so the signature settles the rest.
         let (fa, fb) = (a.fn_ty.as_ref(), b.fn_ty.as_ref());
-        Ok(
-            (self.tags_compatible(unqualified_version_ty(a.ty), unqualified_version_ty(b.ty))
-                && array_dims_match(&a.dims, &b.dims)
-                && self
-                    .value_fn_types_compatible(fa.map(|f| f.at_depth()), fb.map(|f| f.at_depth())))
-                as i64,
-        )
+        Ok((self.tags_compatible(
+            self.quals.unqualified_version_ty(a.ty),
+            self.quals.unqualified_version_ty(b.ty),
+        ) && array_dims_match(&a.dims, &b.dims)
+            && self.value_fn_types_compatible(fa.map(|f| f.at_depth()), fb.map(|f| f.at_depth())))
+            as i64)
     }
 
     /// Flat-tag compatibility for `_Generic` association selection and
@@ -292,7 +294,7 @@ impl Compiler {
         let shape = |id| crate::badc_codegen::types::array_shape(&self.structs, id);
         let ((ea, da), (eb, db)) = (shape(ia), shape(ib));
         let unqualified = |ty: i64| match pointee_unqualified && struct_ptr_depth(a) == 1 {
-            true => unqualified_version_ty(ty),
+            true => self.quals.unqualified_version_ty(ty),
             false => ty,
         };
         generic_type_match(unqualified(ea), unqualified(eb)) && array_dims_match(&da, &db)
@@ -588,7 +590,7 @@ impl Compiler {
             match step {
                 Derivation::Pointer(quals) => {
                     self.derive_pointer(t);
-                    t.ty = apply_qual_bits(t.ty, quals);
+                    t.ty = self.quals.apply_qual_bits(t.ty, quals);
                 }
                 Derivation::Array(n) => self.derive_array(t, n)?,
                 Derivation::RuntimeArray(dim) => self.derive_runtime_array(t, dim)?,
@@ -638,7 +640,7 @@ impl Compiler {
         Ok(crate::c5::compiler::const_expr::ConstTypeName {
             ty: t.ty,
             dims: t.dims,
-            object_is_const: crate::badc_codegen::types::is_const_object_ty(t.ty),
+            object_is_const: self.quals.is_const_object_ty(t.ty),
             fn_ty,
             is_function: t.is_function,
         })
@@ -940,7 +942,7 @@ impl Compiler {
 
 /// C11 6.5.1.1p2 type match for a generic association: compare the flat
 /// type tags without the conservative [`VOLATILE_BIT`](crate::badc_codegen::types::VOLATILE_BIT). `unsigned`-ness,
-/// each level's `const` and `volatile` and the pointer level / aggregate
+/// each level's qualifiers and the pointer level / aggregate
 /// identity stay significant, so `unsigned int`, `const T *`,
 /// `T *volatile *` and `T **` select distinct associations; an
 /// enumerated type matches itself and its integer type.

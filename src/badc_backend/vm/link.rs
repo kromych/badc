@@ -228,6 +228,40 @@ impl VmUnit {
             .collect()
     }
 
+    /// A function pointer carries its entry PC. Leave gaps before aligned
+    /// entries, without allocating instructions or data for the gaps.
+    fn place_code(&self, next: &mut usize) -> Result<CodeLayout, C5Error> {
+        let base = *next;
+        let mut shifts = BTreeMap::<usize, usize>::new();
+        for s in &self.program.symbols {
+            if s.code_align > 1 && s.defined_here && s.is_fun_entity() && !s.is_alias {
+                let align = shifts.entry(super::host_index(s.val)).or_default();
+                *align = (*align).max(s.code_align as usize);
+            }
+        }
+        let limit = || {
+            C5Error::hard(
+                crate::badc_codegen::diag::Code::LIMIT,
+                "the program's aligned function addresses exceed the interpreter's code address space",
+            )
+        };
+        let mut shift = base;
+        for (&pc, align) in &mut shifts {
+            let entry = pc
+                .checked_add(shift)
+                .and_then(|at| at.checked_next_multiple_of(*align))
+                .ok_or_else(limit)?;
+            shift = entry - pc;
+            *align = shift;
+        }
+        *next = self
+            .pc_extent()
+            .checked_add(shift)
+            .filter(|&end| end as u64 <= ssa::code_addr_limit(self.program.target))
+            .ok_or_else(limit)?;
+        Ok(CodeLayout { base, shifts })
+    }
+
     /// One past the highest `ent_pc` the unit uses.
     fn pc_extent(&self) -> usize {
         let funcs = self.funcs.iter().map(|f| f.end_pc.max(f.ent_pc + 1));
@@ -310,9 +344,26 @@ pub(super) struct Linked {
     pub(super) debug: Option<super::debug::VmDebugInfo>,
 }
 
+struct CodeLayout {
+    base: usize,
+    /// The displacement from each aligned entry up to the next one.
+    shifts: BTreeMap<usize, usize>,
+}
+
+impl CodeLayout {
+    fn at(&self, pc: usize) -> usize {
+        let shift = self
+            .shifts
+            .range(..=pc)
+            .next_back()
+            .map_or(self.base, |(_, &s)| s);
+        pc + shift
+    }
+}
+
 /// Where each unit starts in the joined program.
 struct Bases {
-    pc: usize,
+    code: CodeLayout,
     data: u64,
     tls: u64,
     /// Each of the unit's bindings in the joined program, which holds a
@@ -435,14 +486,11 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             })
             .collect();
         bases.push(Bases {
-            pc,
+            code: u.place_code(&mut pc)?,
             data,
             tls,
             bindings,
         });
-        pc = pc
-            .checked_add(u.pc_extent())
-            .ok_or_else(|| static_limit_err(u64::MAX))?;
         data = data
             .checked_add(u.program.image_len() as u64)
             .ok_or_else(|| static_limit_err(u64::MAX))?;
@@ -467,7 +515,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     let address = |unit: usize, def: Def| -> i64 {
         let b = &bases[unit];
         match def {
-            Def::Code(pc) => (pc + b.pc) as i64,
+            Def::Code(pc) => b.code.at(pc) as i64,
             Def::Data(off) => (off + b.data) as i64,
             Def::Tls(off) => (off + b.tls) as i64,
         }
@@ -493,7 +541,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         stdio,
         tls_base: tls_block,
         binding_names,
-        entry_pc: units.first().map_or(0, |u| u.program.entry_pc),
+        entry_pc: bases[0].code.at(units[0].program.entry_pc),
         init_pcs: Vec::new(),
         fini_pcs: Vec::new(),
         debug: None,
@@ -602,12 +650,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                                 None if u.weak.contains(name.as_str()) => usize::MAX,
                                 None => return Err(undefined(&u.program, name)),
                             },
-                            None => *pc + b.pc,
+                            None => b.code.at(*pc),
                         };
                     }
                     Inst::ImmData(off) => *off += b.data as i64,
                     Inst::TlsAddr(off) => *off += b.tls as i64,
-                    Inst::ParentLocalAddr { parent, .. } => *parent += b.pc,
+                    Inst::ParentLocalAddr { parent, .. } => *parent = b.code.at(*parent),
                     Inst::CallExt { binding_idx, call } => match outranked.get(binding_idx) {
                         Some(&(at, named)) => {
                             let mut call = core::mem::take(call);
@@ -630,17 +678,17 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 }
             }
             for block in &mut f.blocks {
-                block.start_pc += b.pc;
+                block.start_pc = b.code.at(block.start_pc);
                 if let Terminator::TailExt(idx) = &mut block.terminator {
                     *idx = b.binding(*idx);
                 }
             }
-            f.ent_pc += b.pc;
-            f.end_pc += b.pc;
+            f.ent_pc = b.code.at(f.ent_pc);
+            f.end_pc = b.code.at(f.end_pc);
             for s in &mut f.seh_scopes {
                 use crate::badc_codegen::ir::ScopeHandler;
                 if let ScopeHandler::Filter(pc) | ScopeHandler::Finally(pc) = &mut s.handler {
-                    *pc += b.pc;
+                    *pc = b.code.at(*pc);
                 }
             }
             for r in &mut f.label_data_relocs {
@@ -668,7 +716,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                         None => return Err(undefined(&u.program, name)),
                     },
                 },
-                (None, None) => ssa::tag_code_addr(target, pc + b.pc) as u64,
+                (None, None) => ssa::tag_code_addr(target, b.code.at(pc)) as u64,
             };
             Ok(raw.wrapping_add_signed(r.addend))
         };
@@ -734,7 +782,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             );
         }
         for f in &program.init_funcs {
-            inits.push((f.priority, u.place, f.is_destructor, f.ent_pc + b.pc));
+            inits.push((f.priority, u.place, f.is_destructor, b.code.at(f.ent_pc)));
         }
         if let Some(dbg) = debug_info.as_mut() {
             let file_map = merge_source_files(dbg, &mut file_indices, &u.program, &mut funcs);
@@ -747,7 +795,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                     .copied()
                     .unwrap_or(default_file);
                 vars_by_pc
-                    .entry(v.function_bc_pc + b.pc as u64)
+                    .entry(b.code.at(super::host_index_u64(v.function_bc_pc)) as u64)
                     .or_default()
                     .push(super::debug::DebugLocal {
                         name: v.name,
@@ -786,7 +834,9 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                     {
                         continue;
                     }
-                    let owner_ent_pc = sym.owner_ent_pc.map(|pc| pc + b.pc as u64);
+                    let owner_ent_pc = sym
+                        .owner_ent_pc
+                        .map(|pc| b.code.at(super::host_index_u64(pc)) as u64);
                     let link_name = sym.link_name().to_string();
                     let addr = if sym.linkage == Linkage::External && owner_ent_pc.is_none() {
                         match table.get(&link_name) {
@@ -847,6 +897,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             }
             dbg.units.push(super::debug::DebugUnit {
                 structs: core::mem::take(&mut u.program.structs),
+                quals: core::mem::take(&mut u.program.quals),
                 enums: core::mem::take(&mut u.program.enums),
                 typedefs,
             });

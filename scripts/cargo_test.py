@@ -62,7 +62,9 @@ RESULT = re.compile(
 
 
 SLOW = re.compile(r"^test (\S+) has been running for over \d+ seconds$")
-DONE = re.compile(r"^test (\S+) \.\.\. ")
+# A fixture can write raw bytes without a newline before libtest's completion.
+# Require a result so a progress message cannot retire a live timer.
+DONE = re.compile(r"test (\S+) \.\.\. (?:\x1b\[[0-9;]*m)*(?:ok|FAILED|ignored|bench)\b")
 # Past libtest's own 60-second notice.
 HUNG_SECONDS = 1800
 
@@ -117,26 +119,27 @@ class Tally:
         text = text.rstrip("\r\n")
         if m := SLOW.match(text):
             self.slow.setdefault(m.group(1), now)
-        elif m := DONE.match(text):
+        elif self.slow and (m := DONE.search(text)):
             self.slow.pop(m.group(1), None)
         if m := BINARY.match(text):
             self.binary = f"{m.group(1)} {m.group(2)}"
         elif m := RUNNING.match(text):
             self.close()
             self.open = (self.binary, int(m.group(1)))
-        elif (m := RESULT.match(text)) and self.open:
-            name, announced = self.open
-            reported = sum(int(m.group(k)) for k in range(1, 5))
-            if reported != announced:
-                self.problems.append(f"{name}: announced {tests(announced)} and reported {reported}")
-            self.open = None
+        elif m := RESULT.match(text):
+            self.close(sum(int(m.group(k)) for k in range(1, 5)))
 
-    def close(self) -> None:
+    def close(self, reported: int | None = None) -> None:
+        # A lost completion line must never time out a later test binary.
+        self.slow.clear()
         if self.open:
             name, announced = self.open
-            self.problems.append(
-                f"{name}: announced {tests(announced)} and ended without a result line"
-            )
+            if reported is None:
+                self.problems.append(
+                    f"{name}: announced {tests(announced)} and ended without a result line"
+                )
+            elif reported != announced:
+                self.problems.append(f"{name}: announced {tests(announced)} and reported {reported}")
             self.open = None
 
     def finish(self) -> list[str]:
@@ -250,8 +253,26 @@ def self_test() -> int:
     tally = Tally()
     tally.line("test a::slow has been running for over 60 seconds", 10.0)
     tally.line("test b::quick has been running for over 60 seconds", 10.0)
-    tally.line("test b::quick ... ok", 20.0)
+    tally.line("test b::quick ... \x1b[32mok\x1b[0m", 20.0)
+    tally.line("waiting for test a::slow ... still busy", 20.0)
     assert tally.hung(50.0, 30.0) == ["a::slow"] and tally.hung(30.0, 30.0) == []
+    # sizeof_with_write.c writes a packet directly to stdout. Its bytes
+    # preceded a passing Windows ARM64 parity test's completion in CI.
+    tally.line("\x01\x00\x00\x00test a::slow ... ok", 25.0)
+    assert tally.hung(50.0, 30.0) == []
+    # Even a missing per-test line cannot carry a timer past the summary
+    # or into the next binary. A missing summary still fails the run.
+    for summary in (done, None):
+        tally = Tally()
+        tally.line("running 3 tests")
+        tally.line("test a::slow has been running for over 60 seconds", 10.0)
+        if summary:
+            tally.line(summary)
+            assert not tally.slow
+        tally.line("running 3 tests")
+        assert not tally.hung(50.0, 30.0)
+        tally.line(done)
+        assert len(tally.finish()) == (0 if summary else 1)
     sink = io.BytesIO()
     spin = "import time; print('running 1 test'); print('test x::spin has been running for over 60 seconds', flush=True); time.sleep(600)"
     t0 = time.monotonic()

@@ -383,7 +383,7 @@ impl Compiler {
             Code::CONSTANT_EXPRESSION,
             format!(
                 "an address constant does not fit an object of type `{}`",
-                crate::badc_codegen::types::format_type(ty, &self.structs)
+                self.quals.format_type(ty, &self.structs)
             ),
         ))
     }

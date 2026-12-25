@@ -12,6 +12,12 @@ lanes. Configure the Git hooks with `./scripts/install_hooks.py`. The pre-push
 hook checks each commit it pushes, in a temporary worktree unless the commit is
 the checkout's unmodified HEAD.
 
+CI installs the current stable Rust on every run. Before starting the gate,
+use `rustup check` and compare `rustc --version` on the host and boxes.
+If stable has moved, follow the `local-boxes` toolchain update procedure
+before running Clippy. The pre-push hook prints the compiler and Clippy
+versions it uses. A clean run on an older stable can miss new warnings.
+
 The script is the contract; this skill describes it and has to be updated with it.
 
 ## What the gate runs

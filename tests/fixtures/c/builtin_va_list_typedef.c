@@ -49,9 +49,8 @@ static int mixed(const char *tag, ...) {
     return tag[0] == 't' && s[0] == 'x' && d == 2.5 && i == 7;
 }
 
-// C99 7.15.3-style forwarding: a va_list parameter walks the caller's
-// list (record form passes the decayed record pointer; cursor form
-// advances the callee's copy).
+// Forward a va_list to a helper. System V AMD64 passes the array's
+// element address. AAPCS64 passes a copy of the record.
 static int vsum(int n, va_list ap) {
     int s = 0;
     for (int i = 0; i < n; i++) {

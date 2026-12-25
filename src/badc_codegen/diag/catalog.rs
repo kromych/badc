@@ -261,7 +261,7 @@ catalog! {
         "a subtraction of two pointers that do not point to qualified or unqualified versions of compatible types";
     3031, "discarded-qualifiers", ["incompatible-pointer-types-discards-qualifiers"], Warning, Controllable,
         [DEFAULT], Live,
-        "a pointer assigned, initialized, passed or returned as a pointer to a type without a `const` or `volatile` the original pointed-to type has";
+        "a pointer assigned, initialized, passed or returned as a pointer to a type missing a `const`, `volatile`, or `restrict` qualifier of the original pointed-to type";
     3032, "pointer-sign", [], Warning, Controllable,
         [DEFAULT], Live,
         "a pointer assigned, initialized, passed or returned as a pointer to an integer type that differs from the one it points to only in signedness";

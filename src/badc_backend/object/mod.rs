@@ -1079,6 +1079,7 @@ pub(crate) mod test_support {
             source_path: String::new(),
             variables: Vec::new(),
             structs: Vec::new(),
+            quals: Default::default(),
             typedefs: Vec::new(),
             prototypes: Vec::new(),
             zig_translation: String::new(),

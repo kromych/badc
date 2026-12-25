@@ -10,7 +10,6 @@ use super::{Tr, names};
 use crate::badc_codegen::symbol::{FnParams, FnType};
 use crate::badc_codegen::target::CallConv;
 use crate::badc_codegen::types as ct;
-use crate::badc_codegen::types::level_qualifiers;
 
 /// The parameter lists a declaration spelled, by which its function types
 /// find their parameters' names and typedefs.
@@ -88,7 +87,7 @@ impl<'c> Tr<'c> {
     }
 
     fn wrap_dims(&self, v: &View, dims: &[i64], inner: String) -> String {
-        let (c, vol, _) = level_qualifiers(v.ty, v.top);
+        let (c, vol, _) = self.c.quals.level_qualifiers(v.ty, v.top);
         dims.iter().rev().fold(inner, |acc, &d| {
             if d < 0 {
                 format!("[*c]{}{acc}", quals(c, vol))
@@ -108,7 +107,8 @@ impl<'c> Tr<'c> {
             return None;
         }
         let at = ct::add_ptr_levels(v.ty, dt - depth);
-        (ct::unqualified_object_ty(at) == ct::unqualified_object_ty(tt)).then_some(dt)
+        (self.c.quals.unqualified_object_ty(at) == self.c.quals.unqualified_object_ty(tt))
+            .then_some(dt)
     }
 
     /// The level of the pointer to the function of `v`.
@@ -137,8 +137,10 @@ impl<'c> Tr<'c> {
             && let Some((f, depth)) = v.fnp
         {
             if f.block {
-                let spelled =
-                    crate::badc_codegen::types::fn_type_spelling(v.ty, f, depth, &self.c.structs);
+                let spelled = self
+                    .c
+                    .quals
+                    .fn_type_spelling(v.ty, f, depth, &self.c.structs);
                 return Err(format!("unsupported type: '{spelled}'"));
             }
             let ret = View {
@@ -167,7 +169,7 @@ impl<'c> Tr<'c> {
             };
         }
         let below = self.level_ty(v, level - 1)?;
-        let (c, vol, atomic) = level_qualifiers(v.ty, level - 1);
+        let (c, vol, atomic) = self.c.quals.level_qualifiers(v.ty, level - 1);
         if atomic {
             return Err("TODO support atomic type".to_string());
         }
@@ -220,11 +222,11 @@ impl<'c> Tr<'c> {
             return (false, false);
         };
         let s = &self.c.symbols[td as usize];
-        let base = ct::unqualified_object_ty;
+        let base = |t| self.c.quals.unqualified_object_ty(t);
         if field_dims(f) != sym_dims(s) || base(f.ty) != base(s.type_) {
             return (false, false);
         }
-        let own = |t: i64| level_qualifiers(t, ct::ptr_depth_of(t));
+        let own = |t: i64| self.c.quals.level_qualifiers(t, ct::ptr_depth_of(t));
         let ((ec, ev, _), (tc, tv, _)) = (own(f.ty), own(s.type_));
         (ec && !tc, ev && !tv)
     }
@@ -263,7 +265,7 @@ impl<'c> Tr<'c> {
     /// The Zig type of the base type of `ty`.
     pub(super) fn base_ty(&mut self, ty: i64) -> R<String> {
         let base = ct::strip_ptr_levels(ty);
-        if level_qualifiers(ty, 0).2 {
+        if self.c.quals.level_qualifiers(ty, 0).2 {
             return Err("TODO support atomic type".to_string());
         }
         if let Some(id) = tag_id(base) {
@@ -300,7 +302,7 @@ impl<'c> Tr<'c> {
         } else {
             return Err(format!(
                 "unsupported type: '{}'",
-                ct::format_type(base, &self.c.structs)
+                self.c.quals.format_type(base, &self.c.structs)
             ));
         };
         Ok(name.to_string())

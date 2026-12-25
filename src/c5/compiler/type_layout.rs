@@ -20,8 +20,8 @@ use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{StructDef, StructField};
 use crate::badc_codegen::types::{
     add_ptr_level, is_floating_scalar, is_long_double_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, pointee_size_no_struct, pointee_ty, strip_unsigned, struct_id_of,
-    struct_ptr_depth, struct_ty_for, unsigned_ty, usual_arith_common_ty, with_signedness_of,
+    is_struct_value_ty, pointee_size_no_struct, strip_unsigned, struct_id_of, struct_ptr_depth,
+    struct_ty_for, unsigned_ty, usual_arith_common_ty, with_signedness_of,
 };
 
 impl Compiler {
@@ -33,9 +33,11 @@ impl Compiler {
     /// bytes on LP64 (Linux / macOS).
     pub(super) fn pointee_size(&self, ptr_ty: i64) -> i64 {
         if is_pointer_ty(ptr_ty)
-            && crate::badc_codegen::types::is_atomic_object_ty(pointee_ty(ptr_ty))
+            && self
+                .quals
+                .is_atomic_object_ty(self.quals.pointee_ty(ptr_ty))
         {
-            return self.size_of_type(pointee_ty(ptr_ty)) as i64;
+            return self.size_of_type(self.quals.pointee_ty(ptr_ty)) as i64;
         }
         if is_struct_ty(ptr_ty) && struct_ptr_depth(ptr_ty) == 1 {
             // Single-level pointer-to-struct: the pointee is the
@@ -288,7 +290,7 @@ impl Compiler {
         ty: i64,
         statik: bool,
     ) -> C5Error {
-        let t = crate::badc_codegen::types::format_type(ty, &self.structs);
+        let t = self.quals.format_type(ty, &self.structs);
         let msg = if statik {
             alloc::format!("{what} `{name}` has sizeless type `{t}` and static storage duration")
         } else {
@@ -386,21 +388,32 @@ impl Compiler {
         self.lex.tk == Token::Id && self.symbols[self.lex.curr_id_idx].name == "__builtin_va_list"
     }
 
-    /// Base type for `__builtin_va_list`, resolving to the same
-    /// per-target representation `<stdarg.h>` documents, so the two
-    /// spellings are interchangeable:
-    ///
-    ///   * System V AMD64 (Linux x86_64): the `__va_list_tag` record
-    ///     (System V AMD64 ABI 3.5.7) as an array of one element.
-    ///   * AAPCS64 (Linux aarch64): the `__va_list` record (AAPCS64
-    ///     Appendix B) as an array of one element.
-    ///   * Every other target: a `char *` cursor, the type Microsoft's
-    ///     x64 and ARM64 conventions and Apple's arm64 ABI give it.
-    ///
-    /// The record is registered once, on first use; the one-element
-    /// array dimension rides `pending.typedef_base_array_size`, the
-    /// same carrier an array-typedef base uses.
+    /// System V AMD64 3.5.7 defines `va_list` as an array of one record.
+    /// AAPCS64 Appendix B defines it as the record itself.
+    pub(super) fn va_list_is_array(&self) -> bool {
+        self.target == Target::LinuxX64
+    }
+
     pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
+        if self.va_list_is_array() {
+            self.pending.set_base_array(1, Vec::new(), false);
+        }
+        self.va_list_base_tag()
+    }
+
+    /// A library builtin takes the adjusted parameter type (C17 6.7.6.3p7)
+    /// without setting the array bound on a declaration in progress.
+    pub(super) fn va_list_param_ty(&mut self) -> i64 {
+        let tag = self.va_list_base_tag();
+        if self.va_list_is_array() {
+            self.ptr_level(tag)
+        } else {
+            tag
+        }
+    }
+
+    /// The record or pointer cursor underlying `__builtin_va_list`.
+    fn va_list_base_tag(&mut self) -> i64 {
         let ptr = self.ptr_level(crate::badc_codegen::types::void_ty());
         let uint = unsigned_ty(Ty::Int as i64);
         let (tag, fields, size): (&str, &[(&str, usize, i64)], usize) = match self.target {
@@ -431,7 +444,6 @@ impl Compiler {
                 ));
             }
         };
-        self.pending.set_base_array(1, Vec::new(), false);
         if let Some(id) = self.va_list_record {
             return struct_ty_for(id);
         }
@@ -577,14 +589,13 @@ impl Compiler {
             };
             let elem = self.vectorize_innermost(field.ty, n)?;
             let agg = self.array_agg_type(elem, &dims);
-            return Ok(add_ptr_levels(agg, depth)
-                | crate::badc_codegen::types::ptr_quals_over_array(ty, 0));
+            return Ok(add_ptr_levels(agg, depth) | self.quals.ptr_quals_over_array(ty, 0));
         }
         let elem = without_derivation_quals(base);
         use super::diag::Operand;
         let arithmetic = matches!(self.operand(elem), Operand::Integer | Operand::Floating);
         if !arithmetic || crate::badc_codegen::types::is_bool_ty(elem) {
-            let t = crate::badc_codegen::types::format_type(elem, &self.structs);
+            let t = self.quals.format_type(elem, &self.structs);
             return Err(self.compile_err(
                 Code::INVALID_DECLARATION,
                 alloc::format!("invalid vector element type `{t}`"),
@@ -874,8 +885,11 @@ impl Compiler {
     /// (6.5.6p3), so the qualifiers of the operands and of what they
     /// point to take no part and every other level's do.
     pub(super) fn ptr_diff_compatible(&self, a: i64, b: i64) -> bool {
-        use crate::badc_codegen::types::unqualified_pointee_ty;
-        self.tags_compatible_as(unqualified_pointee_ty(a), unqualified_pointee_ty(b), true)
+        self.tags_compatible_as(
+            self.quals.unqualified_pointee_ty(a),
+            self.quals.unqualified_pointee_ty(b),
+            true,
+        )
     }
 
     /// Whether the array-typedef base has unknown size (`typedef int T[];`),
@@ -918,10 +932,9 @@ impl Compiler {
         let dims = self.typedef_base_dims();
         let agg = self.array_agg_type(elem_ty, &dims);
         (self.ptr_levels(agg, ptr_levels))
-            | crate::badc_codegen::types::ptr_quals_over_array(
-                ty,
-                crate::badc_codegen::types::ptr_depth_of(elem_ty),
-            )
+            | self
+                .quals
+                .ptr_quals_over_array(ty, crate::badc_codegen::types::ptr_depth_of(elem_ty))
     }
 
     /// True when the current lexer position starts a type. The free
@@ -1016,7 +1029,7 @@ impl Compiler {
         if incomplete_tag && self.structs[struct_id_of(elem_ty)].is_array {
             return Err(self.unknown_size_element_err());
         }
-        let t = crate::badc_codegen::types::format_type(elem_ty, &self.structs);
+        let t = self.quals.format_type(elem_ty, &self.structs);
         let what = if self.sve_type_of(elem_ty).is_some() {
             "sizeless"
         } else {
@@ -1047,7 +1060,7 @@ impl Compiler {
                 alloc::format!("`{op}` on a pointer to sizeless type `{t}`"),
             ));
         }
-        let ty = crate::badc_codegen::types::format_type(ty, &self.structs);
+        let ty = self.quals.format_type(ty, &self.structs);
         Err(self.compile_err(
             Code::INVALID_OPERANDS,
             alloc::format!("`{op}` operand has type `{ty}`, a pointer to an incomplete type"),
@@ -1065,14 +1078,14 @@ impl Compiler {
         if self.incomplete_aggregate_tag(ty).is_none() {
             return Ok(());
         }
-        let spelled = crate::badc_codegen::types::format_type(ty, &self.structs);
+        let spelled = self.quals.format_type(ty, &self.structs);
         Err(self.compile_err(code, msg(&spelled)))
     }
 
     /// Size in bytes of a value of the given `ty`: an `_Atomic` object's
     /// layout size, otherwise [`crate::badc_codegen::types::value_size`].
     pub(super) fn size_of_type(&self, ty: i64) -> usize {
-        if crate::badc_codegen::types::is_atomic_object_ty(ty) {
+        if self.quals.is_atomic_object_ty(ty) {
             return self.atomic_layout_of(ty).size;
         }
         crate::badc_codegen::types::value_size(ty, &self.structs, self.target)
@@ -1080,7 +1093,7 @@ impl Compiler {
 
     /// The layout of the `_Atomic` object `ty` describes.
     pub(super) fn atomic_layout_of(&self, ty: i64) -> crate::badc_codegen::types::AtomicLayout {
-        let base = crate::badc_codegen::types::non_atomic_ty(ty);
+        let base = self.quals.non_atomic_ty(ty);
         let (size, align) = (self.size_of_type(base), self.align_of_type(base));
         crate::badc_codegen::types::atomic_layout(size, align, self.target, self.freestanding)
     }
@@ -1091,7 +1104,7 @@ impl Compiler {
     /// `long` / pointer = 8). Struct values inherit the max
     /// alignment of their fields, capped at `MAX_STATIC_ALIGN`.
     pub(super) fn align_of_type(&self, ty: i64) -> usize {
-        if crate::badc_codegen::types::is_atomic_object_ty(ty) {
+        if self.quals.is_atomic_object_ty(ty) {
             return self.atomic_layout_of(ty).align;
         }
         if is_long_double_scalar(ty) {
@@ -1136,10 +1149,7 @@ impl Compiler {
     /// alignment its members require, which `align` no longer carries once
     /// an attribute raised or lowered it.
     pub(super) fn unattributed_align_of(&self, ty: i64) -> usize {
-        if is_struct_ty(ty)
-            && struct_ptr_depth(ty) == 0
-            && !crate::badc_codegen::types::is_atomic_object_ty(ty)
-        {
+        if is_struct_ty(ty) && struct_ptr_depth(ty) == 0 && !self.quals.is_atomic_object_ty(ty) {
             let natural = self.structs[struct_id_of(ty)].natural_align;
             if natural > 0 {
                 return natural;
@@ -1180,7 +1190,7 @@ impl Compiler {
     /// Each c5 slot is 8 bytes; struct values and a wide-format
     /// `long double` may span several.
     pub(super) fn slots_of_type(&self, ty: i64) -> i64 {
-        if is_struct_value_ty(ty) && !crate::badc_codegen::types::is_atomic_object_ty(ty) {
+        if is_struct_value_ty(ty) && !self.quals.is_atomic_object_ty(ty) {
             // Struct fields are 8-byte aligned (see parse_struct_body),
             // so the size is already a multiple of 8 -- the +7 round
             // is defensive in case a future change adds sub-8-byte

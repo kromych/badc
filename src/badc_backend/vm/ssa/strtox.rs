@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::softfloat::F128;
 use crate::badc_codegen::target::LongDoubleKind;
 
 use super::super::fenv::{
@@ -459,15 +460,40 @@ pub(super) fn long_double_format(kind: LongDoubleKind) -> Format {
     }
 }
 
-/// A `long double` result: its binary64 bits where `long double` is
-/// `double`, else the address of the object holding it, which the caller
-/// copies, as from a function returning it in memory.
+/// A wide argument is passed by the address of its target image.
+pub(super) fn long_double_arg(mem: &Memory, raw: i64) -> Result<F128, C5Error> {
+    let kind = mem.target.long_double();
+    let len = if kind == LongDoubleKind::X87 { 10 } else { 16 };
+    let mut bytes = [0; 16];
+    bytes[..len].copy_from_slice(mem.read_bytes_checked(super::host_index(raw), len)?);
+    Ok(F128::from_image(u128::from_le_bytes(bytes), kind.format()))
+}
+
+/// The WebAssembly ABI passes the result address before the operands.
+pub(super) fn long_double_args<'a>(
+    mem: &Memory,
+    args: &'a [i64],
+) -> Result<(Option<i64>, &'a [i64]), C5Error> {
+    if mem.target.is_wasm() {
+        let (&dest, rest) = args
+            .split_first()
+            .ok_or_else(|| C5Error::Runtime("vm_ssa: missing long double result address".into()))?;
+        Ok((Some(dest), rest))
+    } else {
+        Ok((None, args))
+    }
+}
+
 pub(super) fn long_double_return(
     mem: &mut Memory,
-    kind: LongDoubleKind,
+    dest: Option<i64>,
     bits: u128,
 ) -> Result<i64, C5Error> {
-    if kind == LongDoubleKind::F64 {
+    if let Some(at) = dest {
+        mem.write_bytes_checked(super::host_index(at), &bits.to_le_bytes())?;
+        return Ok(at);
+    }
+    if mem.target.long_double() == LongDoubleKind::F64 {
         return Ok(bits as u64 as i64);
     }
     let at = mem.stdio() + super::STDIO_RETURN;
@@ -579,9 +605,9 @@ pub(super) fn call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<
             Ok(f64::from(f32::from_bits(bits as u32)).to_bits() as i64)
         }
         "strtold" => {
-            let kind = mem.target.long_double();
-            let bits = strto_float(mem, args, long_double_format(kind))?;
-            long_double_return(mem, kind, bits)
+            let (dest, args) = long_double_args(mem, args)?;
+            let bits = strto_float(mem, args, long_double_format(mem.target.long_double()))?;
+            long_double_return(mem, dest, bits)
         }
         "abs" => Ok(i64::from((arg(name, args, 0)? as i32).wrapping_abs())),
         "labs" if long_bits == 32 => Ok(i64::from((arg(name, args, 0)? as i32).wrapping_abs())),

@@ -6664,12 +6664,14 @@ fn win64_xmm_callee_save_paths() {
 }
 
 #[test]
-#[ignore = "TODO: c5 VM has no shim for strtold / ldexpl; the Linux native fixture tables run the fixture"]
 fn long_double_libc_return_round_trips() {
-    // A `long double` libc return arrives in x87 `st(0)` on System V
-    // x86-64 and in `v0` as binary128 on AAPCS64, not where a `double`
-    // returns.
-    assert_eq!(run_fixture("long_double_libc_return.c"), 0);
+    for target in crate::Target::NATIVE {
+        assert_eq!(
+            run_fixture_for("long_double_libc_return.c", target),
+            0,
+            "{target:?}"
+        );
+    }
 }
 
 #[test]
@@ -6876,6 +6878,36 @@ fn builtin_va_list_type_and_gcc_builtin_shapes() {
     // argument value. <stdarg.h> aliases the same type, so the two
     // spellings are interchangeable.
     assert_eq!(run_fixture("builtin_va_list_typedef.c"), 0);
+}
+
+#[test]
+fn linux_va_list_parameter_adjusts_only_on_amd64() {
+    let src = "#include <stdarg.h>\n\
+        int size(va_list ap) { return sizeof ap; }\n\
+        va_list list;\n\
+        int main(void) { return size(list); }";
+    assert_eq!(super::run_str_for(src, crate::Target::LinuxAarch64), 32);
+    assert_eq!(super::run_str_for(src, crate::Target::LinuxX64), 8);
+}
+
+#[test]
+fn aapcs64_va_list_is_an_assignable_record_passed_by_value() {
+    let src = r#"
+        #include <stdarg.h>
+        _Static_assert(sizeof(va_list) == 32 && _Alignof(va_list) == 8, "layout");
+        _Static_assert(__builtin_offsetof(va_list, __vr_offs) == 28, "last offset");
+        __attribute__((noinline)) int adjust(va_list ap) {
+            va_list *p = &ap;
+            return p->__gr_offs += 8;
+        }
+        int main(void) {
+            va_list ap = {0}, copy;
+            ap.__gr_offs = -16;
+            copy = ap;
+            return adjust(copy) != -8 || copy.__gr_offs != -16;
+        }
+    "#;
+    assert_eq!(super::run_str_for(src, crate::Target::LinuxAarch64), 0);
 }
 
 #[test]
@@ -10016,9 +10048,9 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
     }
 }
 
-/// C17 7.12p8 under the interpreter on every target: ilogb and ilogbf return
+/// C17 7.12p8 under the interpreter: ilogb, ilogbf, and ilogbl return
 /// the target library's FP_ILOGB0 for a zero and FP_ILOGBNAN for a NaN, as
-/// <math.h> defines them. TODO(#2755): ilogbl of a binary128 or x87 value.
+/// <math.h> defines them.
 #[test]
 fn ilogb_returns_the_targets_fp_ilogb_values_under_the_interpreter() {
     let src = r#"
@@ -10026,8 +10058,10 @@ fn ilogb_returns_the_targets_fp_ilogb_values_under_the_interpreter() {
         int main(void) {
             volatile double z = 0.0, n = NAN;
             volatile float zf = 0.0f, nf = NAN;
+            volatile long double zl = 0.0L, nl = NAN;
             return (ilogb(z) != FP_ILOGB0) | (ilogb(n) != FP_ILOGBNAN) << 1 |
-                   (ilogbf(zf) != FP_ILOGB0) << 2 | (ilogbf(nf) != FP_ILOGBNAN) << 3;
+                   (ilogbf(zf) != FP_ILOGB0) << 2 | (ilogbf(nf) != FP_ILOGBNAN) << 3 |
+                   (ilogbl(zl) != FP_ILOGB0) << 4 | (ilogbl(nl) != FP_ILOGBNAN) << 5;
         }
     "#;
     for target in crate::Target::NATIVE {

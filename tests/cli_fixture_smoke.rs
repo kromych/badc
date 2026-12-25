@@ -2600,6 +2600,95 @@ fn interp_takes_the_target_and_jit_only_the_host() {
     }
 }
 
+/// The decimal conversions use the target's significand and exponent range.
+/// MPFR computed sin and log at each target precision, 64 or 113 bits.
+#[test]
+fn interp_wide_long_double_math_and_decimal_rounding() {
+    let dir = TempDir::new("badc-interp-wide-decimal");
+    let src = dir.join("ld.c");
+    std::fs::write(
+        &src,
+        r#"
+#include <stdio.h>
+#include <math.h>
+#include <fenv.h>
+#include <float.h>
+#include <stdlib.h>
+#pragma STDC FENV_ACCESS ON
+int main(void) {
+    volatile long double third = 1.0L/3, huge = 0x1p13000L;
+    long double u = nextafterl(1.0L, 2.0L);
+    printf("%.30Lg %.30Lf %.30LE\n", third, third, third);
+    printf("%+.6Le %.6Le %.6Le %.6Le\n", huge, 0x1p-13000L, LDBL_MAX, LDBL_TRUE_MIN);
+    printf("%.30Lg %.30Lg\n", sinl(huge), logl(huge));
+    if (fabsl(-third) != third || copysignl(third, -0.0L) != -third) return 1;
+    if (u != 1.0L+LDBL_EPSILON || nextafterl(0.0L,1.0L)!=LDBL_TRUE_MIN) return 2;
+    if (sqrtl(huge)!=0x1p6500L || fmodl(huge,3)!=1 || ldexpl(huge,-13000)!=1) return 3;
+    if (fmal(u,1.0L-LDBL_EPSILON,-1.0L)!=-LDBL_EPSILON*LDBL_EPSILON) return 4;
+    int e,q;
+    long double i;
+    if (frexpl(huge, &e)!=0.5L || e!=13001 || ilogbl(huge)!=13000) return 5;
+    if (modfl(u,&i)!=LDBL_EPSILON || i!=1 || remquol(7,-2,&q)!=-1 || q!=-4) return 6;
+    char buf[80];
+    snprintf(buf,sizeof buf,"%.*Lg",LDBL_DECIMAL_DIG,third);
+    if (strtold(buf,0)!=third) return 7;
+    printf("%.0Lf %.0Lf %.2Lg %#.3LG %08.0Lf\n",2.5L,3.5L,9.999L,999.9L,-0.0L);
+    fesetround(FE_UPWARD);
+    printf("%.2Lf %.2Lf\n",third,-third);
+    if (fmal(1,1,LDBL_TRUE_MIN)!=u || rintl(third)!=1) return 8;
+    if (sqrtl(u)!=u) return 9;
+    fesetround(FE_DOWNWARD);
+    printf("%.2Lf %.2Lf\n",third,-third);
+    if (sqrtl(u)!=1 || nearbyintl(-third)!=-1) return 10;
+    if (nexttoward(1, u)!=1.0+DBL_EPSILON || nexttowardf(1, u)!=1.0f+FLT_EPSILON) return 11;
+    fesetround(FE_TONEAREST);
+    static char text[16500];
+    int places=LDBL_MANT_DIG-LDBL_MIN_EXP;
+    if (snprintf(text,sizeof text,"%.*Lf",places,LDBL_TRUE_MIN)!=places+2 ||
+        strtold(text,0)!=LDBL_TRUE_MIN) return 12;
+    if (snprintf(text,sizeof text,"%.0Lf",LDBL_MAX)!=LDBL_MAX_10_EXP+1 ||
+        strtold(text,0)!=LDBL_MAX) return 13;
+    feclearexcept(FE_ALL_EXCEPT);
+    if (!isinf(logl(0.0L)) || !fetestexcept(FE_DIVBYZERO)) return 14;
+    if (!isnan(sqrtl(-1.0L)) || !fetestexcept(FE_INVALID)) return 15;
+    if (!isinf(expl(huge)) || !fetestexcept(FE_OVERFLOW)) return 16;
+    return 0;
+}
+"#,
+    )
+    .expect("write source");
+    let x87 = "0.333333333333333333342368351437 0.333333333333333333342368351437 3.333333333333333333423683514374E-01\n\
+               +2.454390e+3913 4.074332e-3914 1.189731e+4932 3.645200e-4951\n\
+               -0.774811651278718076447157153686 9010.91334727928902204041605728\n";
+    let quad = "0.333333333333333333333333333333 0.333333333333333333333333333333 3.333333333333333333333333333333E-01\n\
+                +2.454390e+3913 4.074332e-3914 1.189731e+4932 6.475175e-4966\n\
+                -0.774811651278718076443686718282 9010.91334727928902242401757896\n";
+    for (target, head) in [
+        ("linux-x64", x87),
+        ("linux-aarch64", quad),
+        ("wasm32-wasi", quad),
+        ("wasm64-wasi", quad),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .arg("--interp")
+            .arg(format!("--target={target}"))
+            .arg(&src)
+            .output()
+            .expect("run badc");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("{head}2 4 10 1.00E+03 -0000000\n0.34 -0.33\n0.33 -0.34\n"),
+            "{target}"
+        );
+    }
+}
+
 // The interpreter's printf reads a `long double` in the target's format --
 // an x87 or binary128 image on the Linux targets, binary64 elsewhere -- and
 // writes `%La` as the target's C library does: the expected text is what the

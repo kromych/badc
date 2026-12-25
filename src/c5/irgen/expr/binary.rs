@@ -471,7 +471,7 @@ impl<'a> Walker<'a> {
         ty: i64,
     ) -> Result<ValueId, WalkError> {
         let lhs_ty = expr_ty(self.ast.expr(lhs)).unwrap_or(ty);
-        if is_atomic_object_ty(lhs_ty) {
+        if self.quals.is_atomic_object_ty(lhs_ty) {
             return self.walk_atomic_assign(b, lhs, rhs, lhs_ty);
         }
         // An SVE value moves through a register of its kind into the
@@ -543,7 +543,7 @@ impl<'a> Walker<'a> {
             let slot = *val;
             // The destination is the object's own storage, so its
             // top-level qualifier governs, not a pointee's.
-            let vol = is_volatile_object_ty(ty);
+            let vol = self.quals.is_volatile_object_ty(ty);
             let mut value = self.walk_expr_rvalue(b, rhs)?;
             // C99 6.3.1.5: a `double` assigned to a `float` object is
             // narrowed, and the expression's value is the narrowed one.
@@ -591,7 +591,7 @@ impl<'a> Walker<'a> {
         ),
     ) -> Result<ValueId, WalkError> {
         let lhs_ty = expr_ty(self.ast.expr(lhs)).unwrap_or(ty);
-        if is_atomic_object_ty(lhs_ty) {
+        if self.quals.is_atomic_object_ty(lhs_ty) {
             return self.walk_atomic_compound_assign(b, op, lhs, rhs, lhs_ty, op_ty);
         }
         if self.is_int128_value_ty(ty) {

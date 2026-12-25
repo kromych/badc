@@ -15,10 +15,8 @@
 //   * more than six integer arguments so the gp area fills and the
 //     remainder rides the overflow area.
 //
-// On a non-x86_64 host the cross-arch parity sweep byte-checks the
-// emitted ELF; the runtime check lands on a Linux x86_64 box. Every
-// other target keeps the cursor / stack va_list, so the typed
-// descriptor is ignored there and the result is identical.
+// Linux AArch64 tracks its register and stack arguments in a va_list
+// record. The same sum is expected there and on cursor-based targets.
 
 #include <stdarg.h>
 

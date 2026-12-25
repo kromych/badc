@@ -691,7 +691,7 @@ impl<'c> Tr<'c> {
         if s.is_weak {
             self.warn(at, "TODO weak linkage ignored");
         }
-        let is_const = ct::level_qualifiers(s.type_, depth).0;
+        let is_const = self.c.quals.level_qualifiers(s.type_, depth).0;
         let tls = if s.is_thread_local {
             "threadlocal "
         } else {

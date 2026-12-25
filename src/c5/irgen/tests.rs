@@ -25,6 +25,7 @@ fn walk(
         },
         syms,
         &[],
+        &Default::default(),
         Target::LinuxAarch64,
         false,
         true,

@@ -16,8 +16,8 @@ use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::softfloat::Format;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
-    is_atomic_object_ty, is_floating_scalar, is_pointer_ty, is_struct_value_ty, is_unsigned_ty,
-    is_void_ty, is_volatile_ty, narrow_const_int, strip_unsigned, struct_id_of,
+    is_floating_scalar, is_pointer_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
+    is_volatile_ty, narrow_const_int, strip_unsigned, struct_id_of,
 };
 
 impl Compiler {
@@ -81,7 +81,7 @@ impl Compiler {
                 "`constexpr` object cannot have `volatile`-qualified type",
             ));
         }
-        if is_atomic_object_ty(ty) {
+        if self.quals.is_atomic_object_ty(ty) {
             return Err(self.compile_err(
                 Code::INVALID_DECLARATION,
                 "`constexpr` object cannot have `_Atomic` type",
@@ -338,6 +338,7 @@ impl Compiler {
                 f,
                 &self.symbols,
                 &self.structs,
+                &self.quals,
                 self.target,
                 false,
                 false,

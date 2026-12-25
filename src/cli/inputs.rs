@@ -439,31 +439,6 @@ pub(crate) fn native_defined_globals(
         .collect())
 }
 
-#[cfg(test)]
-mod ld_script_tests {
-    use super::parse_ld_script_inputs;
-
-    #[test]
-    fn parses_group_and_as_needed_file_entries() {
-        // The glibc `libc.so` shape: comment, OUTPUT_FORMAT (whose
-        // argument is not a path), and a GROUP with an AS_NEEDED clause.
-        let script = b"/* GNU ld script */\n\
-            OUTPUT_FORMAT(elf64-littleaarch64)\n\
-            GROUP ( /lib64/libc.so.6 /usr/lib64/libc_nonshared.a \
-            AS_NEEDED ( /lib/ld-linux-aarch64.so.1 ) )\n";
-        let entries = parse_ld_script_inputs(script);
-        assert_eq!(
-            entries,
-            vec![
-                "/lib64/libc.so.6".to_string(),
-                "/usr/lib64/libc_nonshared.a".to_string(),
-                "/lib/ld-linux-aarch64.so.1".to_string(),
-            ],
-            "OUTPUT_FORMAT argument and keywords must not appear as file entries",
-        );
-    }
-}
-
 /// A link input in command-line order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LinkInput {
@@ -892,5 +867,30 @@ impl StdinSource {
     /// never touches the process stream.
     pub(crate) fn for_sources(&self, srcs: &[String]) -> Option<String> {
         srcs.iter().any(|s| s == "-").then(|| self.read())
+    }
+}
+
+#[cfg(test)]
+mod ld_script_tests {
+    use super::parse_ld_script_inputs;
+
+    #[test]
+    fn parses_group_and_as_needed_file_entries() {
+        // The glibc `libc.so` shape: comment, OUTPUT_FORMAT (whose
+        // argument is not a path), and a GROUP with an AS_NEEDED clause.
+        let script = b"/* GNU ld script */\n\
+            OUTPUT_FORMAT(elf64-littleaarch64)\n\
+            GROUP ( /lib64/libc.so.6 /usr/lib64/libc_nonshared.a \
+            AS_NEEDED ( /lib/ld-linux-aarch64.so.1 ) )\n";
+        let entries = parse_ld_script_inputs(script);
+        assert_eq!(
+            entries,
+            vec![
+                "/lib64/libc.so.6".to_string(),
+                "/usr/lib64/libc_nonshared.a".to_string(),
+                "/lib/ld-linux-aarch64.so.1".to_string(),
+            ],
+            "OUTPUT_FORMAT argument and keywords must not appear as file entries",
+        );
     }
 }

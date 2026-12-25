@@ -504,6 +504,34 @@ fn wasi_exact_long_double_functions_compute_in_binary128() {
     }
 }
 
+#[test]
+fn interp_binary128_math_matches_exact_results_and_mpfr() {
+    let dir = tempdir("interp-ldbl");
+    write_src(&dir, "exact.c", LDBL_EXACT);
+    let check = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasi/ldbl_math/check.c");
+    for target in [
+        "--target=linux-aarch64",
+        "--target=wasm32-wasi",
+        "--target=wasm64-wasi",
+    ] {
+        must_badc(&dir, &["-q", target, "--interp", "exact.c"]);
+        let out = must_badc(
+            &dir,
+            &[
+                "-q",
+                target,
+                "--interp",
+                check.to_str().expect("a UTF-8 path"),
+            ],
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
+
 const LDBL_EXACT: &str = r#"
 #include <fenv.h>
 #include <math.h>

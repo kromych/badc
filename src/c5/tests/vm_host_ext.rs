@@ -368,6 +368,55 @@ int main(void) {
     );
 }
 
+#[test]
+fn aligned_function_addresses_match_calls_and_static_initializers() {
+    let src = r#"
+        typedef int (*fn)(void);
+        int first(void) { return 1; }
+        static int over(void) __attribute__((aligned(4096)));
+        static int over(void) { return 2; }
+        __attribute__((aligned(16))) int next(void) { return 3; }
+        static fn volatile slot = over;
+        static fn volatile tail = next;
+        int main(void) {
+            if (slot != over || tail != next || slot == tail || slot == first) return 1;
+            unsigned long long bits = (unsigned long long)slot;
+            if ((bits & 4095) || ((unsigned long long)tail & 15)) return 2;
+            volatile unsigned long long tagged = bits | 7;
+            fn p = (fn)(tagged & ~7ULL);
+            if (p() != 2 || tail() != 3 || first() + over() + next() != 6) return 3;
+            return 0;
+        }
+    "#;
+    for target in Target::ALL {
+        let opts = CompileOptions::default().with_source_label("main.c");
+        let program = Compiler::with_options(src.to_string(), target, opts)
+            .compile()
+            .expect("compile");
+        let code = Vm::with_host(program, TestHost::default()).run();
+        assert_eq!(code.expect("run"), 0, "{target:?}");
+    }
+}
+
+#[test]
+fn aligned_function_addresses_cannot_wrap_into_the_tag() {
+    let src = "int f(void) { return 1; } int main(void) { return f(); }";
+    let opts = CompileOptions::default().with_source_label("main.c");
+    let mut program = Compiler::with_options(src.to_string(), Target::Wasm32Wasi, opts)
+        .compile()
+        .expect("compile");
+    let entry = program
+        .symbols
+        .iter_mut()
+        .find(|s| s.name == "main")
+        .unwrap();
+    entry.code_align = 1 << 29;
+    let err = Vm::with_host(program, TestHost::default())
+        .run()
+        .unwrap_err();
+    assert!(err.to_string().contains("code address space"), "{err}");
+}
+
 /// A function the interpreter supplies, which the unit declares itself rather
 /// than through a header's binding, has an address, as a host function does:
 /// the one a load gives and a static initializer holds are the same, and a

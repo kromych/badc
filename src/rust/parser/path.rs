@@ -29,7 +29,7 @@ impl Parser<'_> {
     ) -> Result<Vec<GenericArg>, RustError> {
         let opens = |t: &Token| matches!(t.kind, TokenKind::Lt | TokenKind::Shl);
         if self.at(&TokenKind::ColonColon) && opens(self.peek(1)) {
-            self.bump();
+            self.advance();
         } else if style == PathStyle::Expr || !opens(self.cur()) {
             return Ok(Vec::new());
         }
@@ -49,7 +49,7 @@ impl Parser<'_> {
                 let msg = "generic arguments are not allowed on this segment of a path";
                 return Err(RustError::new(Phase::Parse, self.prev_span(), msg));
             }
-            self.bump();
+            self.advance();
             segs.push(self.expect_ident()?.0);
             parent = core::mem::take(&mut own);
             own = self.parse_segment_args(PathStyle::Expr)?;
@@ -80,7 +80,7 @@ impl Parser<'_> {
         (item.trait_path, item.trait_args) = (trait_path, trait_args);
         let mut span = start.merge(self.prev_span());
         while self.at_item_segment() {
-            self.bump();
+            self.advance();
             let kind = TypeExprKind::Qualified(Box::new(item));
             item = self.parse_item_of(TypeExpr { kind, span }, style)?;
             span = start.merge(self.prev_span());
@@ -106,7 +106,7 @@ impl Parser<'_> {
     /// `T<A>::Item`, where `ty` is what precedes the first `::`.
     pub(super) fn parse_projections(&mut self, mut ty: TypeExpr) -> Result<TypeExpr, RustError> {
         while self.at_item_segment() {
-            self.bump();
+            self.advance();
             let start = ty.span;
             let item = self.parse_item_of(ty, PathStyle::Type)?;
             ty = TypeExpr {

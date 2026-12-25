@@ -195,7 +195,7 @@ impl Scan<'_> {
         };
         if !is_file {
             p.cursor.reset(open);
-            p.skip_delimited_group();
+            p.cursor.skip_group();
         }
         if is_open || (is_enabled && has_attr(attrs, "macro_use")) {
             p.place.text = text;

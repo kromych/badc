@@ -39,7 +39,7 @@ impl Parser<'_> {
         sub.skip_macros = true;
         while !sub.at_eof() {
             let is_selected = if matches!(&sub.cur().kind, TokenKind::Ident(s) if s == "_") {
-                sub.bump();
+                sub.advance();
                 true
             } else {
                 self.env.cfg.eval_meta(&sub.parse_attr_meta()?)

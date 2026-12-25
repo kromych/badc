@@ -522,7 +522,7 @@ impl Sema {
         Some(match &info.trait_ref {
             None => format!("{what} `{ty}::{name}`"),
             Some(tr) => {
-                let args = self.tys.subst_args(&tr.args, &args).into();
+                let args = self.tys.subst_args(&tr.args, &args);
                 let trait_id = tr.trait_id;
                 let of = self.show_trait(&TraitRef { trait_id, args });
                 format!("{what} `<{ty} as {of}>::{name}`")

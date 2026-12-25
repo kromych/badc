@@ -538,8 +538,8 @@ impl<'a> Parser<'a> {
                 _ => None,
             };
             if name.is_some() {
-                self.bump();
-                self.bump();
+                self.advance();
+                self.advance();
                 if args.iter().any(|a| a.name == name) {
                     let name = name.unwrap_or_default();
                     return err(start, format!("duplicate argument named `{name}`"));

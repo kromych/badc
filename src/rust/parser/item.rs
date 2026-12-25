@@ -248,7 +248,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::LBrace if !to_semi && angles == 0 => {
                     let start = self.cursor.mark();
-                    self.skip_delimited_group();
+                    self.cursor.skip_group();
                     let end = self.cursor.mark();
                     self.cursor.reset(start);
                     let found = nested_macros(&mut self.cursor, end);
@@ -256,7 +256,7 @@ impl<'a> Parser<'a> {
                     return Ok(found);
                 }
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
-                    self.skip_delimited_group();
+                    self.cursor.skip_group();
                     continue;
                 }
                 TokenKind::Eof | TokenKind::RBrace => {
@@ -279,7 +279,7 @@ impl<'a> Parser<'a> {
         &mut self,
         attrs: &[Attr],
     ) -> Result<macros::MacroDef, RustError> {
-        let start = self.bump().span;
+        let start = self.advance();
         self.expect(&TokenKind::Bang)?;
         let (name, _) = self.expect_ident()?;
         let (delim, body, end) = self.parse_delim_group()?;
@@ -312,7 +312,7 @@ impl<'a> Parser<'a> {
         &mut self,
         attrs: &[Attr],
     ) -> Result<macros::MacroDef, RustError> {
-        let start = self.bump().span;
+        let start = self.advance();
         let (name, _) = self.expect_ident()?;
         let (delim, pattern, end) = self.parse_delim_group()?;
         let mut def = if delim != Delim::Brace || self.at(&TokenKind::LBrace) {
@@ -359,7 +359,7 @@ impl<'a> Parser<'a> {
                 _ => false,
             };
         if is_default {
-            self.bump();
+            self.advance();
         }
         is_default
     }
@@ -424,7 +424,7 @@ impl<'a> Parser<'a> {
             return Ok((ItemKind::Union(Box::new(decl)), span));
         }
         if self.at_kw(Kw::Type) {
-            self.bump();
+            self.advance();
             let (name, _) = self.expect_ident()?;
             let mut generics = self.parse_generic_params()?;
             let mut where_clause = self.parse_where_clause()?;
@@ -474,7 +474,7 @@ impl<'a> Parser<'a> {
             let _ = self.eat_kw(Kw::Unsafe);
             let _ = self.eat_kw(Kw::Const);
             let is_auto = if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "auto") {
-                self.bump();
+                self.advance();
                 true
             } else {
                 false
@@ -504,7 +504,7 @@ impl<'a> Parser<'a> {
             return Ok((ItemKind::ExternCrate(Box::new(decl)), start.merge(end)));
         }
         if self.at_kw(Kw::Use) {
-            self.bump();
+            self.advance();
             let tree = self.parse_use_tree()?;
             let end = self.expect(&TokenKind::Semi)?;
             return Ok((ItemKind::Use(Box::new(tree)), start.merge(end)));
@@ -589,11 +589,11 @@ impl<'a> Parser<'a> {
         start: Span,
     ) -> Result<FnDecl, RustError> {
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "final") {
-            self.bump();
+            self.advance();
         }
         let is_const = self.eat_kw(Kw::Const);
         let is_async = if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "async") {
-            self.bump();
+            self.advance();
             true
         } else {
             false
@@ -602,7 +602,7 @@ impl<'a> Parser<'a> {
         let abi = if self.eat_kw(Kw::Extern) {
             if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) = &self.cur().kind {
                 let a = s.clone();
-                self.bump();
+                self.advance();
                 Some(a)
             } else {
                 Some(String::from("C"))
@@ -635,7 +635,7 @@ impl<'a> Parser<'a> {
             if params.is_empty() && self.is_self_param() {
                 let is_ref = self.eat(&TokenKind::And);
                 if is_ref && matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                    self.bump();
+                    self.advance();
                 }
                 let is_mut = self.eat_kw(Kw::Mut);
                 let sp = self.expect_kw(Kw::SelfLower)?;
@@ -1025,7 +1025,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_union_decl(&mut self, start: Span) -> Result<UnionDecl, RustError> {
-        self.bump(); // contextual keyword `union`
+        self.advance(); // contextual keyword `union`
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
         let where_clause = self.parse_where_clause()?;
@@ -1089,7 +1089,7 @@ impl<'a> Parser<'a> {
         self.expect_kw(Kw::Extern)?;
         let abi = if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) = &self.cur().kind {
             let a = s.clone();
-            self.bump();
+            self.advance();
             Some(a)
         } else {
             Some(String::from("C"))
@@ -1115,7 +1115,7 @@ impl<'a> Parser<'a> {
         let vis = self.parse_vis()?;
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "safe") || self.at_kw(Kw::Unsafe)
         {
-            self.bump();
+            self.advance();
         }
         let (kind, span) = if self.at_kw(Kw::Static) {
             let decl = self.parse_static_decl(true, start)?;
@@ -1231,7 +1231,7 @@ impl<'a> Parser<'a> {
                 span: start.merge(self.expect(&TokenKind::Semi)?),
             }
         } else if self.at_kw(Kw::Const) && !self.is_fn_start() {
-            self.bump();
+            self.advance();
             let (name, _) = self.expect_ident()?;
             self.expect(&TokenKind::Colon)?;
             let ty = self.parse_type()?;
@@ -1289,15 +1289,15 @@ impl<'a> Parser<'a> {
         // `#![feature(const_trait_impl)]`: optional `const` / `[const]` trait impl qualifier.
         if self.at_kw(Kw::Const) {
             is_const_impl = true;
-            self.bump();
+            self.advance();
         } else if self.at(&TokenKind::LBracket)
             && self.peek(1).kind == TokenKind::Kw(Kw::Const)
             && self.peek(2).kind == TokenKind::RBracket
         {
             is_const_impl = true;
-            self.bump();
-            self.bump();
-            self.bump();
+            self.advance();
+            self.advance();
+            self.advance();
         }
         // `#![feature(negative_impls)]`: `impl !Trait for Ty {}`.
         let is_negative = self.eat(&TokenKind::Bang);
@@ -1394,7 +1394,7 @@ impl<'a> Parser<'a> {
             if !self.env.cfg.attrs_enabled(&attrs) {
                 self.place = outer;
                 self.cursor.reset(open);
-                self.skip_delimited_group();
+                self.cursor.skip_group();
                 return Ok(Vec::new());
             }
             while !self.at(&TokenKind::RBrace) && !self.at_eof() {
@@ -1463,7 +1463,7 @@ impl<'a> Parser<'a> {
             self.cur().kind,
             TokenKind::FragOpen(_) | TokenKind::FragClose(_)
         ) {
-            self.bump();
+            self.advance();
         }
         let is_relative = matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Star);
         let root = match self.eat_path_root() {
@@ -1506,7 +1506,7 @@ impl<'a> Parser<'a> {
             self.cur().kind,
             TokenKind::FragOpen(_) | TokenKind::FragClose(_)
         ) {
-            self.bump();
+            self.advance();
         }
         if self.eat(&TokenKind::ColonColon) {
             let rest = Box::new(self.parse_use_subtree(false)?);

@@ -290,12 +290,12 @@ impl Sema {
 pub(super) struct RevealOpaque {
     def: DefId,
     vars: Vec<Ty>,
-    memo: HashMap<Ty, Ty>,
+    memo: Memo,
 }
 
 impl RevealOpaque {
     pub fn new(def: DefId, vars: Vec<Ty>) -> Self {
-        let memo = HashMap::default();
+        let memo = Memo::default();
         Self { def, vars, memo }
     }
 }
@@ -310,7 +310,7 @@ impl Folder for RevealOpaque {
     fn flags(&self) -> u8 {
         HAS_OPAQUE
     }
-    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
+    fn memo(&mut self) -> &mut Memo {
         &mut self.memo
     }
 }

@@ -112,11 +112,11 @@ impl Parser<'_> {
         };
         let kind = match word.as_str() {
             "options" if name.is_none() => {
-                self.bump();
+                self.advance();
                 return self.parse_asm_options(&mut asm.options);
             }
             "clobber_abi" if name.is_none() => {
-                self.bump();
+                self.advance();
                 self.expect(&TokenKind::LParen)?;
                 while !self.eat(&TokenKind::RParen) {
                     let abi = self.parse_expr()?;
@@ -132,13 +132,13 @@ impl Parser<'_> {
                 return Ok(());
             }
             "in" => {
-                self.bump();
+                self.advance();
                 let reg = self.parse_asm_reg()?;
                 let expr = Box::new(self.parse_expr()?);
                 AsmOperandKind::In { reg, expr }
             }
             "out" | "lateout" => {
-                self.bump();
+                self.advance();
                 AsmOperandKind::Out {
                     late: word == "lateout",
                     reg: self.parse_asm_reg()?,
@@ -146,7 +146,7 @@ impl Parser<'_> {
                 }
             }
             "inout" | "inlateout" => {
-                self.bump();
+                self.advance();
                 let reg = self.parse_asm_reg()?;
                 let in_expr = Box::new(self.parse_expr()?);
                 let output = match self.eat(&TokenKind::FatArrow) {
@@ -164,11 +164,11 @@ impl Parser<'_> {
                 }
             }
             "const" => {
-                self.bump();
+                self.advance();
                 AsmOperandKind::Const(Box::new(self.parse_expr()?))
             }
             "sym" => {
-                self.bump();
+                self.advance();
                 let path = self.parse_expr()?;
                 if !matches!(
                     path.kind,
@@ -180,7 +180,7 @@ impl Parser<'_> {
                 AsmOperandKind::Sym(Box::new(path))
             }
             "label" => {
-                self.bump();
+                self.advance();
                 AsmOperandKind::Label(self.parse_block()?)
             }
             _ => return self.asm_error(EXPECTED),
@@ -195,7 +195,7 @@ impl Parser<'_> {
         self.expect(&TokenKind::LParen)?;
         let reg = match self.asm_word() {
             Some(class) => {
-                self.bump();
+                self.advance();
                 class
             }
             None => {
@@ -214,7 +214,7 @@ impl Parser<'_> {
     /// The place of an output; `_` discards it.
     fn parse_asm_output(&mut self) -> Result<Option<Box<Expr>>, RustError> {
         if self.asm_word().as_deref() == Some("_") {
-            self.bump();
+            self.advance();
             return Ok(None);
         }
         Ok(Some(Box::new(self.parse_expr()?)))
@@ -235,7 +235,7 @@ impl Parser<'_> {
                 Some("may_unwind") => {}
                 _ => return self.asm_error("an option of the assembly"),
             }
-            self.bump();
+            self.advance();
             if !self.at(&TokenKind::RParen) {
                 self.expect(&TokenKind::Comma)?;
             }

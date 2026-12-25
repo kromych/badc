@@ -135,6 +135,49 @@ pub(crate) struct TyTable {
 }
 
 /// Replaces parts of a type. `ty` sees every type before its parts.
+/// The types that a fold has replaced so far. A type can have the same part many times.
+pub(crate) struct Memo {
+    /// The first ones, which most types do not go beyond.
+    few: [(Ty, Ty); Memo::FEW],
+    len: usize,
+    rest: HashMap<Ty, Ty>,
+}
+
+impl Default for Memo {
+    fn default() -> Self {
+        Self {
+            few: [(Ty(0), Ty(0)); Memo::FEW],
+            len: 0,
+            rest: HashMap::default(),
+        }
+    }
+}
+
+impl Memo {
+    const FEW: usize = 12;
+
+    fn get(&self, ty: Ty) -> Option<Ty> {
+        let few = self.few[..self.len].iter().find(|(from, _)| *from == ty);
+        match few {
+            Some((_, to)) => Some(*to),
+            None if self.rest.is_empty() => None,
+            None => self.rest.get(&ty).copied(),
+        }
+    }
+
+    pub fn insert(&mut self, from: Ty, to: Ty) {
+        match self.few.get_mut(self.len) {
+            Some(slot) => {
+                *slot = (from, to);
+                self.len += 1;
+            }
+            None => {
+                self.rest.insert(from, to);
+            }
+        }
+    }
+}
+
 pub(crate) trait Folder {
     fn ty(&mut self, table: &mut TyTable, ty: Ty) -> Option<Ty>;
     fn konst(&mut self, c: Const) -> Const {
@@ -142,13 +185,13 @@ pub(crate) trait Folder {
     }
     /// The flags of the types that the folder can change.
     fn flags(&self) -> u8;
-    fn memo(&mut self) -> &mut HashMap<Ty, Ty>;
+    fn memo(&mut self) -> &mut Memo;
 }
 
 /// Replaces parameters by arguments.
 pub(crate) struct Subst<'a> {
     pub args: &'a [Arg],
-    pub memo: HashMap<Ty, Ty>,
+    pub memo: Memo,
 }
 
 impl Folder for Subst<'_> {
@@ -176,7 +219,7 @@ impl Folder for Subst<'_> {
         HAS_PARAM
     }
 
-    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
+    fn memo(&mut self) -> &mut Memo {
         &mut self.memo
     }
 }
@@ -334,7 +377,7 @@ impl TyTable {
         if !self.has(ty, f.flags()) {
             return ty;
         }
-        if let Some(&t) = f.memo().get(&ty) {
+        if let Some(t) = f.memo().get(ty) {
             return t;
         }
         let out = match f.ty(self, ty) {
@@ -345,11 +388,11 @@ impl TyTable {
         out
     }
 
-    fn fold_list(&mut self, ts: &[Ty], f: &mut dyn Folder) -> Vec<Ty> {
+    fn fold_list<L: FromIterator<Ty>>(&mut self, ts: &[Ty], f: &mut dyn Folder) -> L {
         ts.iter().map(|t| self.fold(*t, f)).collect()
     }
 
-    pub fn fold_args(&mut self, args: &[Arg], f: &mut dyn Folder) -> Vec<Arg> {
+    pub fn fold_args<L: FromIterator<Arg>>(&mut self, args: &[Arg], f: &mut dyn Folder) -> L {
         args.iter()
             .map(|a| match a {
                 Arg::Ty(t) => Arg::Ty(self.fold(*t, f)),
@@ -365,19 +408,19 @@ impl TyTable {
             TyKind::Array(t, c) => TyKind::Array(self.fold(t, f), f.konst(c)),
             TyKind::Ptr(m, t) => TyKind::Ptr(m, self.fold(t, f)),
             TyKind::Ref(m, t) => TyKind::Ref(m, self.fold(t, f)),
-            TyKind::Tuple(ts) => TyKind::Tuple(self.fold_list(&ts, f).into()),
+            TyKind::Tuple(ts) => TyKind::Tuple(self.fold_list(&ts, f)),
             TyKind::FnPtr(p) => TyKind::FnPtr(Rc::new(FnPtrTy {
                 params: self.fold_list(&p.params, f),
                 ret: self.fold(p.ret, f),
                 is_c_abi: p.is_c_abi,
                 is_variadic: p.is_variadic,
             })),
-            TyKind::Adt(id, a) => TyKind::Adt(id, self.fold_args(&a, f).into()),
-            TyKind::Proj(t, n, a) => TyKind::Proj(t, n, self.fold_args(&a, f).into()),
-            TyKind::FnDef(d, a) => TyKind::FnDef(d, self.fold_args(&a, f).into()),
-            TyKind::Opaque(d, i, a) => TyKind::Opaque(d, i, self.fold_args(&a, f).into()),
-            TyKind::Closure(i, a) => TyKind::Closure(i, self.fold_args(&a, f).into()),
-            TyKind::Coroutine(i, a) => TyKind::Coroutine(i, self.fold_args(&a, f).into()),
+            TyKind::Adt(id, a) => TyKind::Adt(id, self.fold_args(&a, f)),
+            TyKind::Proj(t, n, a) => TyKind::Proj(t, n, self.fold_args(&a, f)),
+            TyKind::FnDef(d, a) => TyKind::FnDef(d, self.fold_args(&a, f)),
+            TyKind::Opaque(d, i, a) => TyKind::Opaque(d, i, self.fold_args(&a, f)),
+            TyKind::Closure(i, a) => TyKind::Closure(i, self.fold_args(&a, f)),
+            TyKind::Coroutine(i, a) => TyKind::Coroutine(i, self.fold_args(&a, f)),
             TyKind::Dyn(d) => {
                 let principal = match &d.principal {
                     Principal::Trait(t, a) => Principal::Trait(*t, self.fold_args(a, f)),
@@ -401,12 +444,12 @@ impl TyTable {
     }
 
     pub fn subst(&mut self, ty: Ty, args: &[Arg]) -> Ty {
-        let memo = HashMap::default();
+        let memo = Memo::default();
         self.fold(ty, &mut Subst { args, memo })
     }
 
-    pub fn subst_args(&mut self, list: &[Arg], args: &[Arg]) -> Vec<Arg> {
-        let memo = HashMap::default();
+    pub fn subst_args<L: FromIterator<Arg>>(&mut self, list: &[Arg], args: &[Arg]) -> L {
+        let memo = Memo::default();
         self.fold_args(list, &mut Subst { args, memo })
     }
 }
@@ -477,7 +520,7 @@ impl Pred {
         match self {
             Pred::Trait(t) => Pred::Trait(TraitRef {
                 trait_id: t.trait_id,
-                args: table.fold_args(&t.args, f).into(),
+                args: table.fold_args(&t.args, f),
             }),
             Pred::Proj(p, t) => Pred::Proj(table.fold(*p, f), table.fold(*t, f)),
             Pred::Fn(p) => Pred::Fn(Box::new(FnPred {
@@ -501,7 +544,7 @@ impl Pred {
     }
 
     pub fn subst(&self, table: &mut TyTable, args: &[Arg]) -> Pred {
-        let memo = HashMap::default();
+        let memo = Memo::default();
         self.fold(table, &mut Subst { args, memo })
     }
 }

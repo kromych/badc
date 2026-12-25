@@ -476,7 +476,7 @@ impl<'a> Parser<'a> {
             return false;
         }
         self.cursor.skip(open);
-        self.skip_delimited_group();
+        self.cursor.skip_group();
         true
     }
 
@@ -492,7 +492,7 @@ impl<'a> Parser<'a> {
                 return;
             }
             if self.cur().kind.is_open_delim().is_some() {
-                self.skip_delimited_group();
+                self.cursor.skip_group();
             } else if self.eat_first(&TokenKind::Lt) {
                 angles += 1;
             } else if self.eat_first(&TokenKind::Gt) {

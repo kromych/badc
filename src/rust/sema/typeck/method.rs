@@ -135,12 +135,10 @@ impl Checker<'_> {
             return;
         };
         let use_mod = self.mod_id();
-        for (idx, item) in self.sema.inherent_items(name) {
-            let imp = self.sema.inherent_impl(idx);
-            let fits = imp.is_ok_and(|i| self.sema.head_of(i.self_ty) == Some(head));
+        for (idx, item) in self.sema.inherent_items(head, name) {
             let tpl = &self.sema.generic_impls[idx];
             let vis = tpl.block.items[item as usize].vis;
-            if fits && self.sema.is_vis_accessible(&vis, tpl.mod_id, use_mod) {
+            if self.sema.is_vis_accessible(&vis, tpl.mod_id, use_mod) {
                 add(Candidate::Impl(idx, item));
             }
         }

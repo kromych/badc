@@ -151,7 +151,7 @@ impl Sema {
 /// Replaces the parameters of a function by those of the alias that stand for them.
 struct ToAlias {
     params: HashMap<Ty, Ty>,
-    memo: HashMap<Ty, Ty>,
+    memo: Memo,
 }
 
 impl Folder for ToAlias {
@@ -161,7 +161,7 @@ impl Folder for ToAlias {
     fn flags(&self) -> u8 {
         HAS_PARAM
     }
-    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
+    fn memo(&mut self) -> &mut Memo {
         &mut self.memo
     }
 }
@@ -214,7 +214,7 @@ impl Cx<'_> {
             let params = pairs.filter_map(|(given, own)| Some((given.ty()?, own.ty()?)));
             let mut fold = ToAlias {
                 params: params.collect(),
-                memo: HashMap::default(),
+                memo: Memo::default(),
             };
             let table = &mut self.sema.tys;
             let types = types.iter().map(|&t| table.fold(t, &mut fold)).collect();

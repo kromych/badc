@@ -147,13 +147,13 @@ impl<'a> Parser<'a> {
         let start = self.cur().span;
         let kind = match &self.cur().kind {
             TokenKind::FragOpen(FragGroup::Pat) => {
-                self.bump();
+                self.advance();
                 let p = self.parse_pat()?;
                 self.expect(&TokenKind::FragClose(FragGroup::Pat))?;
                 return Ok(p);
             }
             TokenKind::Ident(name) if name == "_" => {
-                self.bump();
+                self.advance();
                 PatKind::Wildcard
             }
             TokenKind::And | TokenKind::AndAnd => {
@@ -312,7 +312,7 @@ impl<'a> Parser<'a> {
 
     fn parse_pat_head(&mut self) -> Result<Head, RustError> {
         if self.at(&TokenKind::FragOpen(FragGroup::Expr)) {
-            let start = self.bump().span;
+            let start = self.advance();
             let head = self.parse_pat_head();
             if let Ok(Head::Lit(lit)) = head
                 && self.eat(&TokenKind::FragClose(FragGroup::Expr))
@@ -431,7 +431,7 @@ impl<'a> Parser<'a> {
         let context = self.cur().context;
         let name = match index {
             Some(value) => {
-                self.bump();
+                self.advance();
                 format!("{value}")
             }
             None => self.expect_ident()?.0,
@@ -485,43 +485,43 @@ impl<'a> Parser<'a> {
                 self.peek(1).kind,
                 TokenKind::IntLit { .. } | TokenKind::FloatLit { .. }
             ) {
-            self.bump();
+            self.advance();
             true
         } else {
             false
         };
         let pat = match self.cur().kind.clone() {
             TokenKind::IntLit { value, suffix, .. } => {
-                self.bump();
+                self.advance();
                 LitPat::Int { neg, value, suffix }
             }
             TokenKind::FloatLit { value, suffix, raw } => {
-                self.bump();
+                self.advance();
                 let lit = Box::new(FloatLitExpr { value, suffix, raw });
                 LitPat::Float { neg, lit }
             }
             TokenKind::Kw(Kw::True) if !neg => {
-                self.bump();
+                self.advance();
                 LitPat::Bool(true)
             }
             TokenKind::Kw(Kw::False) if !neg => {
-                self.bump();
+                self.advance();
                 LitPat::Bool(false)
             }
             TokenKind::CharLit(c) if !neg => {
-                self.bump();
+                self.advance();
                 LitPat::Char(c)
             }
             TokenKind::ByteLit(b) if !neg => {
-                self.bump();
+                self.advance();
                 LitPat::Byte(b)
             }
             TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) if !neg => {
-                self.bump();
+                self.advance();
                 LitPat::Str(s)
             }
             TokenKind::ByteStrLit(b) if !neg => {
-                self.bump();
+                self.advance();
                 LitPat::ByteStr(b)
             }
             _ => return Ok(None),

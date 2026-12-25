@@ -54,7 +54,7 @@ impl<'a> Parser<'a> {
 
         // Skip higher-ranked lifetime binders `for<'a, ...>` before `fn(...)`, `dyn ...`, or trait paths.
         if self.at_kw(Kw::For) && self.peek(1).kind == TokenKind::Lt {
-            self.bump();
+            self.advance();
             let _ = self.parse_generic_params()?;
         }
 
@@ -76,7 +76,7 @@ impl<'a> Parser<'a> {
 
         // `_` inferred type.
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "_") {
-            self.bump();
+            self.advance();
             return Ok(TypeExpr {
                 kind: TypeExprKind::Infer,
                 span: start,
@@ -86,7 +86,7 @@ impl<'a> Parser<'a> {
         // `()` or `(T)` or `(T1, T2, ...)`.
         if self.eat(&TokenKind::LParen) {
             if self.at(&TokenKind::RParen) {
-                let end = self.bump().span;
+                let end = self.advance();
                 return Ok(TypeExpr {
                     kind: TypeExprKind::Tuple(Vec::new()),
                     span: start.merge(end),
@@ -179,7 +179,7 @@ impl<'a> Parser<'a> {
         // `&['a] [mut] T`
         if self.eat_first(&TokenKind::And) {
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.bump();
+                self.advance();
             }
             let mutable = self.eat_kw(Kw::Mut);
             let inner = self.parse_type()?;
@@ -208,7 +208,7 @@ impl<'a> Parser<'a> {
             let abi = if self.eat_kw(Kw::Extern) {
                 if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) = &self.cur().kind {
                     let a = s.clone();
-                    self.bump();
+                    self.advance();
                     Some(a)
                 } else {
                     Some(String::from("C"))
@@ -238,8 +238,8 @@ impl<'a> Parser<'a> {
                 if matches!(self.cur().kind, TokenKind::Ident(_))
                     && self.peek(1).kind == TokenKind::Colon
                 {
-                    self.bump();
-                    self.bump();
+                    self.advance();
+                    self.advance();
                 }
                 let pty = self.parse_type();
                 self.skip_macros = prev_skip;
@@ -294,7 +294,7 @@ impl<'a> Parser<'a> {
                     | TokenKind::Eq
             )
         {
-            self.bump();
+            self.advance();
             return self.parse_dyn_bounds(start);
         }
 
@@ -396,7 +396,7 @@ impl<'a> Parser<'a> {
     fn enter_generic_args(&mut self) -> bool {
         let next = &self.peek(1).kind;
         if self.at(&TokenKind::ColonColon) && matches!(next, TokenKind::Lt | TokenKind::Shl) {
-            self.bump();
+            self.advance();
         }
         self.at_generic_args()
     }
@@ -411,10 +411,10 @@ impl<'a> Parser<'a> {
             let pstart = self.cur().span;
             // Skip lifetime parameters `'a` (and optional `: 'b + 'c` bounds).
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.bump();
+                self.advance();
                 if self.eat(&TokenKind::Colon) {
                     while matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                        self.bump();
+                        self.advance();
                         if !self.eat(&TokenKind::Plus) {
                             break;
                         }
@@ -476,10 +476,10 @@ impl<'a> Parser<'a> {
             && !self.at_eof()
         {
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.bump();
+                self.advance();
                 self.expect(&TokenKind::Colon)?;
                 while matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                    self.bump();
+                    self.advance();
                     if !self.eat(&TokenKind::Plus) {
                         break;
                     }
@@ -523,7 +523,7 @@ impl<'a> Parser<'a> {
     /// Parses `for<'a>`, which binds lifetimes.
     fn skip_binder(&mut self) -> Result<(), RustError> {
         if self.at_kw(Kw::For) && self.peek(1).kind == TokenKind::Lt {
-            self.bump();
+            self.advance();
             let _ = self.parse_generic_params()?;
         }
         Ok(())
@@ -543,7 +543,7 @@ impl<'a> Parser<'a> {
         let mut assocs = Vec::new();
         while !self.at_first(&TokenKind::Gt) && !self.at_eof() {
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.bump();
+                self.advance();
             } else if matches!(
                 self.cur().kind,
                 TokenKind::LBrace
@@ -594,7 +594,7 @@ impl<'a> Parser<'a> {
             self.skip_binder()?;
             self.skip_constness();
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.bump();
+                self.advance();
             } else if self.eat_kw(Kw::Use) {
                 if self.at_generic_args() {
                     let _ = self.parse_type_generic_args()?;
@@ -640,7 +640,7 @@ impl<'a> Parser<'a> {
             _ => 0,
         };
         for _ in 0..count {
-            self.bump();
+            self.advance();
         }
     }
 
@@ -683,7 +683,7 @@ impl<'a> Parser<'a> {
             _ => return Ok(None),
         };
         if self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::LParen {
-            self.bump();
+            self.advance();
         }
         if !self.eat(&TokenKind::LParen) {
             return Ok(None);
@@ -747,7 +747,7 @@ impl<'a> Parser<'a> {
         }
         match self.cur().kind.clone() {
             TokenKind::IntLit { value, suffix, .. } => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::IntLit {
                         value: IntLitVal::new(value),
@@ -757,28 +757,28 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Kw(Kw::True) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::BoolLit(true),
                     span: start,
                 })
             }
             TokenKind::Kw(Kw::False) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::BoolLit(false),
                     span: start,
                 })
             }
             TokenKind::CharLit(c) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::CharLit(c),
                     span: start,
                 })
             }
             TokenKind::ByteLit(b) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::ByteLit(b),
                     span: start,

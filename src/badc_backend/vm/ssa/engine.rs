@@ -1364,6 +1364,7 @@ pub(in crate::badc_backend::vm) fn load(
         options.memory_limit,
     )?
     .with_track_pointers(options.track_pointers);
+    mem.data_start = launch.data_start;
     if let Some(slots) = &launch.wasm_heap {
         for &(addr, addend) in slots {
             mem.write_ptr(addr, (mem.heap_base as i64).wrapping_add(addend))?;

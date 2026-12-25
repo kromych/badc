@@ -87,6 +87,7 @@ impl Memory {
     /// The length of the string at `addr`, its bytes and terminator
     /// checked as a read.
     pub(super) fn c_strlen(&self, addr: usize) -> Result<usize, C5Error> {
+        self.null_access("load", addr, 1)?;
         let tail = self.bytes.get(addr..).unwrap_or_default();
         let n = tail.iter().position(|&b| b == 0).ok_or_else(|| {
             C5Error::Runtime(format!(
@@ -100,6 +101,7 @@ impl Memory {
     /// The length of the string at `addr`, reading no more than `max`
     /// bytes.
     pub(super) fn c_strnlen(&self, addr: usize, max: usize) -> Result<usize, C5Error> {
+        self.null_access("load", addr, max.min(1))?;
         let tail = self.bytes.get(addr..).unwrap_or_default();
         let n = match tail.iter().take(max).position(|&b| b == 0) {
             Some(n) => n,

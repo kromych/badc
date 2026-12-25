@@ -139,6 +139,8 @@ pub struct Vm<H: Host> {
 #[derive(Default)]
 struct Launch {
     data: Vec<u8>,
+    /// First accessible byte. A raw SSA test runs without VM linking.
+    data_start: usize,
     /// Runtime relocations for the WebAssembly heap, when referenced.
     wasm_heap: Option<Vec<(usize, i64)>>,
     /// The stdio block in `data`.
@@ -246,6 +248,7 @@ impl Linked {
             binding_names: linked.binding_names,
             launch: Launch {
                 data: linked.data,
+                data_start: link::NULL_PAGE,
                 wasm_heap: linked.wasm_heap,
                 stdio: linked.stdio,
                 tls_base: linked.tls_base,

@@ -45,8 +45,9 @@ The interpreter keeps the program's data, a 256 KiB stack, and the heap in one
 byte-addressed memory. Code is outside that memory. A function pointer
 contains a tag and the function's entry index, which respects the alignment
 requested by a C function attribute or Zig's `align(N)`. Loading or storing
-through a null pointer or a function pointer is an error, and so is calling
-through an integer that does not represent a function pointer.
+anywhere in the first 4096 bytes or through a function pointer is an error.
+The interpreter also rejects calls through integers that do not represent
+function pointers.
 
 ```c
 int (*fp)(void) = (int (*)(void))42;

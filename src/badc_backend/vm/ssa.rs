@@ -231,6 +231,9 @@ pub(crate) const MEMORY_LIMIT: u64 = 4 << 30;
 
 pub(super) struct Memory {
     bytes: Vec<u8>,
+    /// A linked program has a null page. Raw SSA and compile-time
+    /// evaluation use the data image's own guard.
+    data_start: usize,
     /// The bytes the guest memory may span.
     limit: u64,
     /// The SVE vector length in bytes the run models, fixed for the run.
@@ -733,6 +736,7 @@ pub(super) fn run_program<H: Host>(
     let stdio = reserve_stdio(&mut data);
     let launch = super::Launch {
         data,
+        data_start: crate::badc_codegen::layout::DATA_GUARD,
         wasm_heap: None,
         stdio,
         tls_base: 0,
@@ -2111,23 +2115,11 @@ fn cstring_arg(name: &str, args: &[i64], idx: usize, mem: &Memory) -> Result<Vec
     }
 }
 
-/// Read a NUL-terminated C string out of memory. Bounds-checks
-/// up to the data segment / stack / heap end so a stray pointer
-/// returns a runtime error rather than reading past the buffer.
 /// Read the NUL-terminated C string at `addr` as raw bytes. A C string
 /// is an arbitrary byte sequence; the caller decides how to interpret
 /// bytes >= 0x80 rather than forcing a Latin-1 -> UTF-8 round-trip.
 fn read_cstring_bytes(mem: &Memory, addr: usize) -> Result<Vec<u8>, C5Error> {
-    let mut i = addr;
-    while i < mem.bytes.len() && mem.bytes[i] != 0 {
-        i += 1;
-    }
-    if i >= mem.bytes.len() {
-        return Err(C5Error::Runtime(format!(
-            "vm_ssa: read_cstring: missing NUL terminator past addr 0x{addr:x}",
-        )));
-    }
-    Ok(mem.bytes[addr..i].to_vec())
+    mem.c_string(addr)
 }
 
 /// Read a C string for a Rust `&str` consumer (path names, env keys).
@@ -2336,10 +2328,10 @@ mod tests {
         // those two raw bytes, not the 4-byte Latin-1 -> UTF-8 re-encoding
         // the old path produced.
         let mut mem = Memory::with_stdio(
-            b"\xC3\xA9\x00",
+            b"\0\xC3\xA9\x00",
             crate::badc_codegen::target::Target::LinuxX64,
         );
-        let out = format_printf(b"%s", Varargs::values(&[0]), &mut mem)
+        let out = format_printf(b"%s", Varargs::values(&[1]), &mut mem)
             .expect("format")
             .expect("fits");
         assert_eq!(out, alloc::vec![0xC3u8, 0xA9]);
@@ -2359,7 +2351,7 @@ mod tests {
     /// `usize` reads as one, not as an arithmetic overflow.
     #[test]
     fn a_printf_field_past_int_max_has_no_output() {
-        let mut mem = Memory::with_stdio(b"\x00", crate::badc_codegen::target::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(b"\0\0", crate::badc_codegen::target::Target::LinuxX64);
         let mut run = |fmt: &[u8], args: &[i64]| {
             format_printf(fmt, Varargs::values(args), &mut mem).expect("format")
         };
@@ -2367,13 +2359,15 @@ mod tests {
         assert_eq!(run(b"%2147483648d", &[1]), None);
         assert_eq!(run(b"%.2147483648d", &[1]), None);
         assert_eq!(run(b"%*d", &[i64::from(i32::MIN), 1]), None);
-        assert_eq!(run(b"%.2147483647s", &[0]), Some(alloc::vec![]));
+        assert_eq!(run(b"%.2147483647s", &[1]), Some(alloc::vec![]));
         assert_eq!(run(b"%5d", &[1]), Some(b"    1".to_vec()));
     }
 
     fn fmt1(fmt: &[u8], args: &[i64]) -> alloc::string::String {
-        let mut mem =
-            Memory::with_stdio(b"abcdef\x00", crate::badc_codegen::target::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(
+            b"\0abcdef\x00",
+            crate::badc_codegen::target::Target::LinuxX64,
+        );
         let out = format_printf(fmt, Varargs::values(args), &mut mem)
             .expect("format")
             .expect("fits");
@@ -2397,8 +2391,8 @@ mod tests {
         assert_eq!(fmt1(b"%*d", &[5, 42]), "   42");
         assert_eq!(fmt1(b"%-*d|", &[5, 42]), "42   |");
         assert_eq!(fmt1(b"%.*d", &[4, 42]), "0042");
-        assert_eq!(fmt1(b"%10.3s|", &[0]), "       abc|");
-        assert_eq!(fmt1(b"%-6.2s|", &[0]), "ab    |");
+        assert_eq!(fmt1(b"%10.3s|", &[1]), "       abc|");
+        assert_eq!(fmt1(b"%-6.2s|", &[1]), "ab    |");
         assert_eq!(fmt1(b"%3c|", &[b'z' as i64]), "  z|");
     }
 

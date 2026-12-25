@@ -60,6 +60,7 @@ impl Memory {
         bytes[..data.len()].copy_from_slice(data);
         let mut mem = Self {
             bytes,
+            data_start: crate::badc_codegen::layout::DATA_GUARD,
             limit,
             sve_vl_bytes: SVE_DEFAULT_VL_BYTES,
             sve_args: Vec::new(),
@@ -462,7 +463,7 @@ impl Memory {
     /// `n` bytes at `addr` set to `val`, checked as [`Self::write_bytes`]
     /// checks a store.
     pub(super) fn fill_bytes(&mut self, addr: usize, val: u8, n: usize) -> Result<(), C5Error> {
-        Self::null_access("store", addr, n)?;
+        self.null_access("store", addr, n)?;
         if addr.checked_add(n).is_none_or(|end| end > self.bytes.len()) {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: store: addr 0x{addr:x}, {n} bytes past memory len {}",
@@ -546,18 +547,16 @@ impl Memory {
         if n == 0 {
             return Some(&[]);
         }
-        if addr < crate::badc_codegen::layout::DATA_GUARD {
+        if addr < self.data_start {
             return None;
         }
         let range = self.span(addr, n)?;
         Some(&self.bytes[range])
     }
 
-    /// An access of `n` bytes at `addr` that touches the null pointer's bytes,
-    /// which no object holds (`DATA_GUARD`), reported as the dereference it
-    /// is; an access of no bytes touches none.
-    fn null_access(what: &str, addr: usize, n: usize) -> Result<(), C5Error> {
-        if n == 0 || addr >= crate::badc_codegen::layout::DATA_GUARD {
+    /// Zero-length operations touch no bytes, even at a null address.
+    pub(super) fn null_access(&self, what: &str, addr: usize, n: usize) -> Result<(), C5Error> {
+        if n == 0 || addr >= self.data_start {
             return Ok(());
         }
         Err(C5Error::Runtime(format!(
@@ -574,7 +573,7 @@ impl Memory {
     }
 
     pub(super) fn read_bytes(&self, addr: usize, n: usize) -> Result<&[u8], C5Error> {
-        Self::null_access("load", addr, n)?;
+        self.null_access("load", addr, n)?;
         let Some(range) = self.span(addr, n) else {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: load: addr 0x{addr:x}, {n} bytes past memory len {}",
@@ -597,7 +596,7 @@ impl Memory {
     }
 
     pub(super) fn write_bytes(&mut self, addr: usize, src: &[u8]) -> Result<(), C5Error> {
-        Self::null_access("store", addr, src.len())?;
+        self.null_access("store", addr, src.len())?;
         if self.ctfe_readonly_data && addr < self.data_end {
             return Err(C5Error::Runtime(
                 "CTFE: cannot modify global or static storage".to_string(),
@@ -627,7 +626,7 @@ impl Memory {
         if len == 0 {
             return Ok(&[]);
         }
-        Self::null_access("load", addr, len)?;
+        self.null_access("load", addr, len)?;
         self.check_data_access(addr, len, AccessKind::Read)?;
         self.read_bytes(addr, len)
     }
@@ -640,7 +639,7 @@ impl Memory {
         if src.is_empty() {
             return Ok(());
         }
-        Self::null_access("store", addr, src.len())?;
+        self.null_access("store", addr, src.len())?;
         self.check_data_access(addr, src.len(), AccessKind::Write)?;
         self.write_bytes(addr, src)
     }
@@ -650,7 +649,7 @@ impl Memory {
         addr: usize,
         max_len: usize,
     ) -> Result<Vec<u8>, C5Error> {
-        Self::null_access("load", addr, 1)?;
+        self.null_access("load", addr, 1)?;
         self.check_data_access(addr, 1, AccessKind::Read)?;
         let limit = self
             .bytes
@@ -671,8 +670,8 @@ impl Memory {
     }
 
     pub(super) fn copy_within(&mut self, dst: usize, src: usize, n: usize) -> Result<(), C5Error> {
-        Self::null_access("copy from", src, n)?;
-        Self::null_access("copy to", dst, n)?;
+        self.null_access("copy from", src, n)?;
+        self.null_access("copy to", dst, n)?;
         if self.ctfe_readonly_data && dst < self.data_end {
             return Err(C5Error::Runtime(
                 "CTFE: cannot modify global or static storage".to_string(),

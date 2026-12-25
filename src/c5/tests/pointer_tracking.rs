@@ -296,9 +296,63 @@ fn a_fill_or_resize_past_the_interpreters_memory_is_a_runtime_error() {
     }
 }
 
+#[test]
+fn the_null_page_protects_member_offsets_and_low_integer_addresses() {
+    for body in [
+        "struct node { long long x; int y; }; struct node *p = 0; return p->y;",
+        "int *p = (void *)2; *p = 1; return 0;",
+        "return *(volatile unsigned char *)4095;",
+    ] {
+        let src = format!("int main(void) {{ {body} }}");
+        for tracked in [false, true] {
+            for target in crate::Target::ALL {
+                let p = crate::Compiler::with_target(src.clone(), target)
+                    .compile()
+                    .expect("compile");
+                let vm = Vm::new(p);
+                let vm = if tracked {
+                    vm.with_pointer_tracking()
+                } else {
+                    vm
+                };
+                let err = vm.run().expect_err(body).to_string();
+                assert!(
+                    err.contains("null pointer dereference"),
+                    "{target:?}, tracked={tracked}, {body}: {err}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn linked_data_and_thread_local_initializers_move_above_the_null_page() {
+    let src = r#"
+        int a[3] = { 41, 42, 43 };
+        int *p = a + 1;
+        static const char *text = "hello" + 1;
+        _Thread_local int *t = a + 2;
+        int main(void) {
+            if ((__UINTPTR_TYPE__)a < 4096) return 1;
+            if (p != a + 1 || *p != 42) return 2;
+            if (t != a + 2 || *t != 43) return 3;
+            return text[0] != 'e';
+        }
+    "#;
+    for target in crate::Target::ALL {
+        let program = crate::Compiler::with_target(src.to_string(), target)
+            .compile()
+            .expect("compile");
+        assert_eq!(
+            Vm::new(program).with_pointer_tracking().run().unwrap(),
+            0,
+            "{target:?}"
+        );
+    }
+}
+
 /// A load, a store or a copy through a null pointer is a run-time error in
-/// every run, as the null page is on a host: the interpreter's address 0 is
-/// the guard byte no object holds. A zero-length copy touches no byte.
+/// every run. A zero-length copy touches no byte.
 #[cfg(feature = "headers")]
 #[test]
 fn a_null_pointer_dereference_is_caught() {
@@ -314,6 +368,7 @@ fn a_null_pointer_dereference_is_caught() {
             "copy to of 4 bytes at 0x0",
         ),
         ("memset(p, 0, 4); return 0;", "store of 4 bytes at 0x0"),
+        ("return (int)strlen((char *)8);", "load of 1 bytes at 0x8"),
     ] {
         let err = run(body).expect_err(body);
         assert!(

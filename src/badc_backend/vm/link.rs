@@ -18,6 +18,10 @@ use crate::badc_codegen::symbol::SymbolClass;
 /// environment and stack, so its address is known only when the VM loads.
 pub(super) const WASM_HEAP_BASE: i64 = i64::MIN;
 
+/// Keep one page below all linked data, including low offsets reached
+/// through a null struct pointer. Raw translation-time images are separate.
+pub(super) const NULL_PAGE: usize = 4096;
+
 /// A definition's place in its unit: an `ent_pc`, a data or a TLS offset.
 #[derive(Clone, Copy)]
 enum Def {
@@ -471,7 +475,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         )
     };
     let mut bases = Vec::with_capacity(units.len());
-    let (mut pc, mut data, mut tls) = (0usize, 0u64, 0u64);
+    let (mut pc, mut data, mut tls) = (0usize, NULL_PAGE as u64, 0u64);
     let mut binding_names: Vec<String> = Vec::new();
     let mut binding_of: BTreeMap<&str, i64> = BTreeMap::new();
     let mut tls_align = 16usize;
@@ -739,14 +743,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             image[off..off + pw].copy_from_slice(&v.to_le_bytes()[..pw]);
         };
         // A pointer-to-object slot holds the object's offset in the image.
-        if b.data != 0 {
-            for r in &program.data_relocs {
-                put(
-                    &mut image,
-                    at + super::host_index_u64(r.data_offset),
-                    r.target_offset.wrapping_add(b.data),
-                );
-            }
+        for r in &program.data_relocs {
+            put(
+                &mut image,
+                at + super::host_index_u64(r.data_offset),
+                r.target_offset.wrapping_add(b.data),
+            );
         }
         for r in &program.code_relocs {
             put(
@@ -784,14 +786,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         // The unit's thread-local template, at its offset in the block.
         let tls_at = tls_block + super::host_index_u64(b.tls);
         image[tls_at..tls_at + program.tls_data.len()].copy_from_slice(&program.tls_data);
-        if b.data != 0 {
-            for r in &program.tls_data_relocs {
-                put(
-                    &mut image,
-                    tls_at + super::host_index_u64(r.data_offset),
-                    r.target_offset.wrapping_add(b.data),
-                );
-            }
+        for r in &program.tls_data_relocs {
+            put(
+                &mut image,
+                tls_at + super::host_index_u64(r.data_offset),
+                r.target_offset.wrapping_add(b.data),
+            );
         }
         for r in &program.tls_code_relocs {
             put(

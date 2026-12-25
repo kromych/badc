@@ -177,7 +177,7 @@ fn record_lacking(lacking: &BTreeMap<&str, usize>, built: usize, ran: usize, con
         let tool = format!("node with {feature}: {n} of {built} modules skipped ({config})");
         super::requires(&tool, false);
     }
-    if node_runs_memory64() && node_runs_table64() {
+    if super::node_runs() && node_runs_memory64() && node_runs_table64() {
         assert_eq!(ran, built, "every module built runs ({config})");
     }
 }
@@ -273,12 +273,11 @@ int main(void) {
             "default wasm32 WAT unexpectedly emitted `{forbidden}`:\n{wat}"
         );
     }
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
-    match runner.call_main(&emitted.image, false, &["gate"]) {
-        CallResult::Ok(0) => {}
-        other => panic!("default wasm32 failed: {other:?}"),
+    if let Some(mut runner) = NodeWorker::spawn() {
+        match runner.call_main(&emitted.image, false, &["gate"]) {
+            CallResult::Ok(0) => {}
+            other => panic!("default wasm32 failed: {other:?}"),
+        }
     }
 
     // `setjmp`/`longjmp` without `-fwasm-exceptions` must fail with `Code::UNSUPPORTED`.
@@ -398,9 +397,7 @@ int main(void) {
     return 0;
 }
 "#;
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
     for target in [Target::Wasm32, Target::Wasm64] {
         for optimize in [false, true] {
             let emitted = compile_emit_wasm(
@@ -426,7 +423,7 @@ int main(void) {
                 wat.contains("return_call_indirect"),
                 "expected return_call_indirect in WAT ({target:?} opt={optimize}):\n{wat}"
             );
-            if engine_runs(&emitted.image) {
+            if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&emitted.image)) {
                 match runner.call_main(&emitted.image, target.is_wasm64(), &["tc"]) {
                     CallResult::Ok(0) => {}
                     other => panic!("tail-call failed ({target:?} opt={optimize}): {other:?}"),
@@ -479,7 +476,7 @@ int tu2_odd(int n, int acc) {
             },
         )
         .unwrap();
-        if engine_runs(&wasm) {
+        if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&wasm)) {
             match runner.call_main(&wasm, target.is_wasm64(), &["tc_link"]) {
                 CallResult::Ok(0) => {}
                 other => panic!("multi-TU tail-call failed ({target:?}): {other:?}"),
@@ -490,9 +487,7 @@ int tu2_odd(int n, int acc) {
 
 #[test]
 fn wasm_exceptions_setjmp_longjmp_suite() {
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
 
     // 1. Recursive frames, multiple sites,
     //    `longjmp(env, 0) == 1`, negative codes, `alloca` SP restoration, and Phi merge.
@@ -608,7 +603,7 @@ int main(void) {
             assert!(wat.contains("(tag (;0;)"), "missing Tag section in WAT");
             assert!(wat.contains("try_table"), "missing try_table in WAT");
             assert!(wat.contains("throw 0"), "missing throw in WAT");
-            if engine_runs(&emitted.image) {
+            if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&emitted.image)) {
                 match runner.call_main(&emitted.image, target.is_wasm64(), &["eh"]) {
                     CallResult::Ok(0) => {}
                     other => {
@@ -645,7 +640,7 @@ int main(void) {
                     },
                 )
                 .unwrap_or_else(|e| panic!("{name} ({target:?} opt={optimize}) failed: {e}"));
-                if engine_runs(&emitted.image) {
+                if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&emitted.image)) {
                     match runner.call_main(&emitted.image, target.is_wasm64(), &[name]) {
                         CallResult::Ok(0) => {}
                         other => panic!("{name} ({target:?} opt={optimize}) failed: {other:?}"),
@@ -656,9 +651,6 @@ int main(void) {
     }
 
     // 3. Hosted fixtures using `<stdlib.h>`/`<stdio.h>` + `setjmp` under WASI64.
-    let Some(mut wasi) = NodeWorker::spawn() else {
-        return;
-    };
     for (name, expect_stdout) in [
         ("setjmp_value_live_across.c", None),
         ("setjmp_spill_slots_unshared.c", Some("ok")),
@@ -677,9 +669,9 @@ int main(void) {
         .unwrap_or_else(|e| panic!("compile {name} for wasm64-wasi failed: {e}"));
         let obj = parse_wasm_object(&emitted.image, name).unwrap();
         let wasm = link_wasi64(vec![obj]).unwrap_or_else(|e| panic!("link {name} failed: {e}"));
-        if !engine_runs(&wasm) {
+        let Some(wasi) = runner.as_mut().filter(|_| engine_runs(&wasm)) else {
             continue;
-        }
+        };
         let (exit, stdout) = match wasi.wasi(&wasm, &[name], &[], &[], expect_stdout.is_some()) {
             WasiRunResult::Ok { exit, stdout, .. } => (exit, stdout),
             WasiRunResult::Err { kind, msg, .. } => panic!("run {name} failed: {kind}: {msg}"),
@@ -739,7 +731,7 @@ void remote_jump(int code) {
             },
         )
         .unwrap();
-        if engine_runs(&wasm) {
+        if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&wasm)) {
             match runner.call_main(&wasm, target.is_wasm64(), &["sj_link"]) {
                 CallResult::Ok(0) => {}
                 other => panic!("multi-TU setjmp/longjmp failed ({target:?}): {other:?}"),
@@ -837,9 +829,7 @@ fn a_thread_local_function_offset_is_refused_in_an_atomics_object() {
 
 #[test]
 fn wasm_atomics_and_tls_isolation() {
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
 
     // 1. All 0xFE atomic ops across 1, 2, 4, and 8 byte widths + atomic.fence.
     let atomic_src = r#"
@@ -907,7 +897,7 @@ int main(void) {
             assert!(wat.contains("atomic.fence"), "missing atomic.fence in WAT");
             assert!(wat.contains("atomic.rmw"), "missing atomic.rmw in WAT");
             assert!(wat.contains("cmpxchg"), "missing atomic cmpxchg in WAT");
-            if engine_runs(&emitted.image) {
+            if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&emitted.image)) {
                 match runner.call_main(&emitted.image, target.is_wasm64(), &["atomics"]) {
                     CallResult::Ok(0) => {}
                     other => panic!("atomics failed ({target:?} opt={optimize}): {other:?}"),
@@ -959,7 +949,7 @@ int read_sum(void) {
             "missing __wasm_init_tls export"
         );
         assert!(wat.contains("\"__tls_base\""), "missing __tls_base export");
-        if engine_runs(&emitted.image) {
+        if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&emitted.image)) {
             let vals = runner
                 .tls_switch(&emitted.image, target.is_wasm64())
                 .unwrap_or_else(|e| panic!("standalone TLS switch failed ({target:?}): {e}"));
@@ -1032,7 +1022,7 @@ int bump_b(int d) {
             },
         )
         .unwrap();
-        if engine_runs(&wasm) {
+        if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&wasm)) {
             let vals = runner
                 .tls_switch(&wasm, target.is_wasm64())
                 .unwrap_or_else(|e| panic!("multi-TU TLS switch failed ({target:?}): {e}"));
@@ -1084,9 +1074,7 @@ fn index_types_name_the_64_bit_memories_and_tables_defined_or_imported() {
 
 #[test]
 fn wasm64_lp64_abi_linking_and_clang_interop() {
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
 
     // 1. LP64 layout, varargs, table64 indirect calls, alloca, memory.grow, v128 SIMD.
     let lp64_src = r#"
@@ -1172,7 +1160,7 @@ int main(void) {
             "expected memory64 in WAT"
         );
         assert!(wat.contains("(table (;0;) i64 "), "expected table64 in WAT");
-        if engine_runs(&emitted.image) {
+        if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&emitted.image)) {
             match runner.call_main(&emitted.image, true, &["lp64"]) {
                 CallResult::Ok(0) => {}
                 other => panic!("wasm64 LP64 failed (opt={optimize}, simd={simd128}): {other:?}"),
@@ -1241,7 +1229,7 @@ long (*remote_fn)(long) = add15;
         },
     )
     .expect("link wasm64 multi-TU");
-    if engine_runs(&wasm) {
+    if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&wasm)) {
         match runner.call_main(&wasm, true, &["w64_link"]) {
             CallResult::Ok(0) => {}
             other => panic!("wasm64 multi-TU failed: {other:?}"),
@@ -1299,7 +1287,7 @@ int main(void) {
             },
         )
         .expect("link badc + clang wasm64 objects");
-        if engine_runs(&linked) {
+        if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&linked)) {
             match runner.call_main(&linked, true, &["clang64"]) {
                 CallResult::Ok(0) => {}
                 other => panic!("badc + clang wasm64 interop failed: {other:?}"),
@@ -1331,9 +1319,7 @@ fn wasm64_freestanding_corpus_parity() {
         "bitfield_typedef_alignment.c",
     ];
 
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
     for (optimize, simd128) in [(false, false), (true, false), (true, true)] {
         let mut built = 0usize;
         let mut ran = 0usize;
@@ -1400,6 +1386,9 @@ fn wasm64_freestanding_corpus_parity() {
                 }
             };
             built += 1;
+            let Some(runner) = runner.as_mut() else {
+                continue;
+            };
             if let Some(feature) = engine_lacks(&emitted.image) {
                 *lacking.entry(feature).or_insert(0) += 1;
                 continue;
@@ -1479,9 +1468,7 @@ fn wasm64_wasi_corpus_parity() {
     std::fs::write(tmp_dir.join("sentinel"), b"").expect("create sentinel file");
     let tmp_str = tmp_dir.to_string_lossy().into_owned();
 
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
     for optimize in [false, true] {
         let mut built = 0usize;
         let mut ran = 0usize;
@@ -1551,6 +1538,9 @@ fn wasm64_wasi_corpus_parity() {
                 }
             };
             built += 1;
+            let Some(runner) = runner.as_mut() else {
+                continue;
+            };
             if let Some(feature) = engine_lacks(&wasm) {
                 *lacking.entry(feature).or_insert(0) += 1;
                 continue;

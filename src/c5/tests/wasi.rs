@@ -148,7 +148,7 @@ fn read_uleb(bytes: &[u8], pos: &mut usize) -> u32 {
 }
 
 #[test]
-fn wasm_dwarf_standalone_reloc_linked_and_trap_line_mapping() {
+fn wasm_dwarf_reloc_linked_and_trap_line_mapping() {
     let tu_a = r#"
 int boom(int x) {
     int y = x + 1;
@@ -164,7 +164,7 @@ int main(int argc, char **argv) {
 }
 "#;
 
-    // 1. Multi-TU relocatable `-g` objects linked into a hosted `wasm32-wasi` executable.
+    // Multi-TU relocatable `-g` objects linked into a hosted `wasm32-wasi` executable.
     let obj_a = compile_wasi_obj(
         tu_a.to_string(),
         "tu_a.c",
@@ -337,8 +337,10 @@ int main(int argc, char **argv) {
         mapped_line, 4,
         "trap PC 0x{code_rel_pc:x} should map to line 4 (`__builtin_trap()`), got {mapped_line}"
     );
+}
 
-    // 2. Standalone freestanding `-g` emission also validates and parses cleanly.
+#[test]
+fn wasm_dwarf_standalone_names_the_unit_and_function() {
     let standalone_src = "int add1(int a) { return a + 1; }\nint main(void) { return add1(41); }\n";
     let prog = Compiler::with_options(
         standalone_src.to_string(),
@@ -380,9 +382,7 @@ int main(int argc, char **argv) {
 
 #[test]
 fn wasi_file_io_getenv_and_c4_selfhost() {
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
 
     // 1. file_io.c with preopened `.` containing `test_dummy.txt`.
     let cwd = unique_temp_path("badc-wasi", "file_io", "");
@@ -399,6 +399,9 @@ fn wasi_file_io_getenv_and_c4_selfhost() {
         )
         .expect("compile file_io.c");
         let wasm = link_wasi_objs(vec![obj], false).expect("link file_io.c");
+        let Some(runner) = runner.as_mut() else {
+            continue;
+        };
         match runner.wasi(&wasm, &["file_io"], &[], &[(".", &cwd_str)], false) {
             WasiRunResult::Ok { exit, .. } => assert_eq!(exit, 0, "file_io.c opt={opt}"),
             WasiRunResult::Err { kind, msg, .. } => panic!("file_io.c opt={opt}: {kind}: {msg}"),
@@ -417,6 +420,9 @@ fn wasi_file_io_getenv_and_c4_selfhost() {
         )
         .expect("compile getenv_value.c");
         let wasm = link_wasi_objs(vec![obj], false).expect("link getenv_value.c");
+        let Some(runner) = runner.as_mut() else {
+            continue;
+        };
         match runner.wasi(
             &wasm,
             &["getenv_value"],
@@ -449,6 +455,9 @@ fn wasi_file_io_getenv_and_c4_selfhost() {
         )
         .expect("compile c4.c");
         let wasm = link_wasi_objs(vec![obj], false).expect("link c4.c");
+        let Some(runner) = runner.as_mut() else {
+            continue;
+        };
         match runner.wasi(
             &wasm,
             &["c4", "/fx/c4_selfhost_hello.c"],
@@ -535,10 +544,9 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
     std::fs::write(tmp_dir.join("sentinel"), b"").expect("create sentinel file");
     let tmp_str = tmp_dir.to_string_lossy().into_owned();
 
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
     for (optimize, simd128) in [(false, false), (true, false), (true, true)] {
+        let mut built = 0usize;
         let mut ran = 0usize;
         let mut skipped_compile = 0usize;
         let mut skipped_unsupported = 0usize;
@@ -615,6 +623,10 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
                 }
             };
 
+            built += 1;
+            let Some(runner) = runner.as_mut() else {
+                continue;
+            };
             ran += 1;
             if std::env::var_os("WASI_TRACE").is_some() {
                 eprintln!("[{ran}] opt={optimize} simd={simd128} {}", fx.name);
@@ -637,7 +649,7 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
         }
         unsupported.report(&format!("opt={optimize}, simd={simd128}"));
         eprintln!(
-            "wasm32-wasi corpus (opt={optimize}, simd={simd128}): ran {ran}, skipped_compile={skipped_compile}, \
+            "wasm32-wasi corpus (opt={optimize}, simd={simd128}): built {built}, ran {ran}, skipped_compile={skipped_compile}, \
              skipped_unsupported={skipped_unsupported}, skipped_link_undef={skipped_link_undef}, \
              mismatches={}",
             mismatches.len()
@@ -657,8 +669,8 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
             );
         }
         assert!(
-            ran >= 1300,
-            "expected >=1300 hosted WASI fixtures to run (opt={optimize}), only ran {ran}"
+            built >= 1300,
+            "expected >=1300 hosted WASI fixtures to link (opt={optimize}), only built {built}"
         );
         assert!(
             mismatches.is_empty(),

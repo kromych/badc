@@ -576,11 +576,6 @@ pub enum HirStmt {
         expr: HirExpr,
         span: Span,
     },
-    /// Marks the end of a local's live storage (e.g. immediately after a full move).
-    StorageDead {
-        local: LocalId,
-        span: Span,
-    },
     LetElse(Box<HirLetElse>),
 }
 
@@ -618,7 +613,6 @@ pub struct HirIntRangePat {
 #[derive(Debug, Clone)]
 pub struct HirEnumVariantPat {
     pub variant_idx: usize,
-    pub discriminant: i128,
     pub fields: Vec<(usize, HirPat)>,
 }
 
@@ -783,7 +777,6 @@ pub enum BuiltinIntOp {
     WrappingAdd,
     WrappingSub,
     WrappingMul,
-    WrappingNeg,
     SaturatingAdd,
     SaturatingSub,
     Min,
@@ -803,8 +796,6 @@ pub enum BuiltinFloatOp {
     Floor,
     Ceil,
     Trunc,
-    Min,
-    Max,
     ToBits,
     FromBits,
 }
@@ -907,13 +898,14 @@ impl HirExpr {
             | K::DynUpcast { expr, .. }
             | K::Field { base: expr, .. }
             | K::UnionField { base: expr, .. }
-            | K::UnionInit { value: expr, .. }
+            | K::UnionInit(expr)
             | K::ArrayRepeat { value: expr, .. }
             | K::ArrayToSlice {
                 array_ptr: expr, ..
             }
             | K::SliceLen(expr)
             | K::SlicePtr(expr)
+            | K::Discriminant(expr)
             | K::Scope(expr)
             | K::Extended(expr) => expr.may_write(),
             K::Binary { lhs, rhs, .. }
@@ -922,9 +914,10 @@ impl HirExpr {
                 index: rhs,
             }
             | K::MakeSlice { ptr: lhs, len: rhs } => lhs.may_write() || rhs.may_write(),
-            K::BuiltinInt { lhs, rhs, .. } | K::BuiltinFloat { lhs, rhs, .. } => {
+            K::BuiltinInt { lhs, rhs, .. } => {
                 lhs.may_write() || rhs.as_ref().is_some_and(|e| e.may_write())
             }
+            K::BuiltinFloat { value, .. } => value.may_write(),
             K::TupleInit(elems) | K::ArrayInit(elems) => elems.iter().any(HirExpr::may_write),
             K::StructInit { fields } => fields.iter().any(|(_, e)| e.may_write()),
             K::EnumInit(init) => init.fields.iter().any(|(_, e)| e.may_write()),
@@ -1033,7 +1026,6 @@ pub struct HirDynMethodCall {
 #[derive(Debug, Clone)]
 pub struct HirEnumInit {
     pub variant_idx: usize,
-    pub discriminant: i128,
     pub fields: Vec<(usize, HirExpr)>,
 }
 
@@ -1174,10 +1166,8 @@ pub enum HirExprKind {
     StructInit {
         fields: Vec<(usize, HirExpr)>,
     },
-    UnionInit {
-        field_idx: usize,
-        value: Box<HirExpr>,
-    },
+    /// A union with the value of one of its fields.
+    UnionInit(Box<HirExpr>),
     EnumInit(Box<HirEnumInit>),
     TupleInit(Vec<HirExpr>),
     ArrayInit(Vec<HirExpr>),
@@ -1231,6 +1221,8 @@ pub enum HirExprKind {
     },
     SliceLen(Box<HirExpr>),
     SlicePtr(Box<HirExpr>),
+    /// The discriminant of the enum that the pointer points to.
+    Discriminant(Box<HirExpr>),
     BuiltinInt {
         op: BuiltinIntOp,
         lhs: Box<HirExpr>,
@@ -1238,8 +1230,7 @@ pub enum HirExprKind {
     },
     BuiltinFloat {
         op: BuiltinFloatOp,
-        lhs: Box<HirExpr>,
-        rhs: Option<Box<HirExpr>>,
+        value: Box<HirExpr>,
     },
     /// Ends with a message.
     Panic(String),
@@ -1273,7 +1264,6 @@ macro_rules! each_part {
                         f($Part::Pat(pat));
                     }
                     HirStmt::Expr { expr, .. } => f($Part::Expr(expr)),
-                    HirStmt::StorageDead { .. } => {}
                     HirStmt::LetElse(l) => {
                         let HirLetElse { pat, init, otherwise, .. } = & $($mutable)? **l;
                         f($Part::Expr(init));
@@ -1351,7 +1341,7 @@ macro_rules! each_part {
                     | K::Transmute(e)
                     | K::UnsizeToDyn { expr: e, .. }
                     | K::DynUpcast { expr: e, .. }
-                    | K::UnionInit { value: e, .. }
+                    | K::UnionInit(e)
                     | K::ArrayRepeat { value: e, .. }
                     | K::Field { base: e, .. }
                     | K::UnionField { base: e, .. }
@@ -1359,6 +1349,7 @@ macro_rules! each_part {
                     | K::DropBoxDyn { ptr: e, .. }
                     | K::SliceLen(e)
                     | K::SlicePtr(e)
+                    | K::Discriminant(e)
                     | K::Scope(e)
                     | K::Extended(e) => f($Part::Expr(e)),
                     K::Let(l) => {
@@ -1407,7 +1398,8 @@ macro_rules! each_part {
                             f($Part::Expr(e));
                         }
                     }
-                    K::BuiltinInt { lhs, rhs, .. } | K::BuiltinFloat { lhs, rhs, .. } => {
+                    K::BuiltinFloat { value, .. } => f($Part::Expr(value)),
+                    K::BuiltinInt { lhs, rhs, .. } => {
                         f($Part::Expr(lhs));
                         if let Some(e) = rhs {
                             f($Part::Expr(e));

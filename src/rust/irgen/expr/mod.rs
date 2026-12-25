@@ -26,8 +26,11 @@ use super::int128::*;
 use super::{ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 
 mod ops;
+mod variant;
 pub(super) use ops::collect_pat_local_ids;
 use ops::*;
+use variant::FieldValue;
+pub(super) use variant::{Test, switch_key};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum IrVal {
@@ -63,7 +66,6 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) targets: BTreeMap<u32, ControlTarget>,
     pub(super) terminated: bool,
     pub(super) overflow_checks: bool,
-    pub(super) eq_stack: Vec<TypeId>,
     pub(super) scopes: Vec<Vec<i64>>,
     pub(super) let_extend_scope: Option<usize>,
     pub(super) addr_slot_origin: crate::hash::HashMap<ValueId, i64>,
@@ -319,7 +321,6 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         targets: BTreeMap::new(),
         terminated: false,
         overflow_checks,
-        eq_stack: Vec::new(),
         scopes: vec![Vec::new()],
         let_extend_scope: None,
         addr_slot_origin: crate::hash::HashMap::default(),
@@ -452,143 +453,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    pub(super) fn emit_niche_is_none(
-        &mut self,
-        val: IrVal,
-        src_addr: Option<ValueId>,
-        ty: TypeId,
-        niche: EnumNiche,
-    ) -> ValueId {
-        if !self.types().is_aggregate(ty) {
-            let raw = self.as_scalar(val, ty);
-            let nv = self.b.imm(niche.niche_val as i64);
-            let nv = self.normalize_int(nv, niche.niche_ty);
-            return self.b.binop(BinOp::Eq, raw, nv);
-        }
-        let addr = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-        let naddr = if niche.niche_offset == 0 {
-            addr
-        } else {
-            self.b
-                .binop_imm(BinOp::Add, addr, niche.niche_offset as i64)
-        };
-        if matches!(
-            self.types().int_kind(niche.niche_ty),
-            Some(IntKind::I128 | IntKind::U128)
-        ) {
-            let (lo, hi) = load_i128(&mut self.b, naddr);
-            let both = self.b.binop(BinOp::Or, lo, hi);
-            self.b.binop_imm(BinOp::Eq, both, 0)
-        } else {
-            let raw = self
-                .b
-                .load(naddr, load_kind_for(self.types(), niche.niche_ty));
-            let nv = self.b.imm(niche.niche_val as i64);
-            let nv = self.normalize_int(nv, niche.niche_ty);
-            self.b.binop(BinOp::Eq, raw, nv)
-        }
-    }
-
-    pub(super) fn emit_niche_none_val(
-        &mut self,
-        ty: TypeId,
-        niche: EnumNiche,
-        dst: Option<AggDst>,
-    ) -> IrVal {
-        if !self.types().is_aggregate(ty) {
-            let nv = self.b.imm(niche.niche_val as i64);
-            return IrVal::Scalar(self.normalize_int(nv, niche.niche_ty));
-        }
-        let addr = match dst {
-            Some(d) => self.agg_dst_addr(d),
-            None => self.alloc_temp_addr(ty),
-        };
-        let sz = self.types().size_of(ty) as i64;
-        let al = self.types().align_of(ty).max(1) as u32;
-        self.b.mzero(addr, sz, al);
-        if niche.niche_val != 0 {
-            let naddr = if niche.niche_offset == 0 {
-                addr
-            } else {
-                self.b
-                    .binop_imm(BinOp::Add, addr, niche.niche_offset as i64)
-            };
-            let nv = self.b.imm(niche.niche_val as i64);
-            self.b
-                .store(naddr, nv, store_kind_for(self.types(), niche.niche_ty));
-        }
-        IrVal::Addr(addr)
-    }
-
-    fn build_poll_value(
-        &mut self,
-        poll_ty: TypeId,
-        variant_idx: u32,
-        payload: Option<(IrVal, TypeId)>,
-    ) -> IrVal {
-        let (has_payload, tag_ty, payload_off, disc, size, align, niche) =
-            match self.types().get(poll_ty).clone() {
-                // The only possible variant needs no tag.
-                TypeKind::Enum(e) if e.tagless_zst => return IrVal::Void,
-                TypeKind::Enum(e) => {
-                    let var = &e.variants[variant_idx as usize];
-                    let foff = var.fields.first().map_or(0, |f| f.offset);
-                    (
-                        e.has_payload,
-                        e.tag_ty,
-                        e.payload_offset + foff,
-                        var.discriminant,
-                        e.size as i64,
-                        e.align.max(1) as u32,
-                        e.niche,
-                    )
-                }
-                _ => return IrVal::Void,
-            };
-        if !has_payload {
-            return IrVal::Scalar(self.b.imm(disc as i64));
-        }
-        if let Some(niche) = niche {
-            if variant_idx as usize == niche.none_idx {
-                return self.emit_niche_none_val(poll_ty, niche, None);
-            }
-            if !self.types().is_aggregate(poll_ty) {
-                if let Some((pv, _pty)) = payload {
-                    return IrVal::Scalar(self.as_scalar(pv, niche.niche_ty));
-                }
-                return IrVal::Scalar(self.b.imm(0));
-            }
-            let addr = self.alloc_temp_addr(poll_ty);
-            if size as u64 > self.types().size_of(niche.payload_ty) {
-                self.b.mzero(addr, size, align);
-            }
-            if let Some((pv, pty)) = payload
-                && !self.types().is_zero_sized(pty)
-            {
-                self.store_irval_to_addr(addr, pv, pty, false);
-            }
-            return IrVal::Addr(addr);
-        }
-        let addr = self.alloc_temp_addr(poll_ty);
-        self.b.mzero(addr, size, align);
-        if tag_ty != TY_UNIT {
-            let tag_v = self.b.imm(disc as i64);
-            let tag_sk = store_kind_for(self.types(), tag_ty);
-            self.b.store(addr, tag_v, tag_sk);
-        }
-        if let Some((pv, pty)) = payload
-            && !self.types().is_zero_sized(pty)
-        {
-            let paddr = if payload_off == 0 {
-                addr
-            } else {
-                self.b.binop_imm(BinOp::Add, addr, payload_off as i64)
-            };
-            self.store_irval_to_addr(paddr, pv, pty, false);
-        }
-        IrVal::Addr(addr)
-    }
-
     pub(super) fn emit_async_ready_return(&mut self, val: IrVal) {
         if self.terminated {
             return;
@@ -597,13 +461,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return;
         };
         let poll_ty = meta.poll_enum_ty;
-        let ready_idx = meta.ready_variant_idx;
-        let out_ty = meta.output_ty;
+        let ready_idx = meta.ready_variant_idx as usize;
         if let Some(sp) = self.async_self_ptr {
             let done_st = self.b.imm(u32::MAX as i64);
             self.b.store(sp, done_st, StoreKind::I32);
         }
-        let poll_val = self.build_poll_value(poll_ty, ready_idx, Some((val, out_ty)));
+        let output = [(0, FieldValue::Is(val))];
+        let poll_val = self.make_variant(poll_ty, ready_idx, &output, None);
         self.emit_return(poll_val, poll_ty);
     }
 
@@ -615,8 +479,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return;
         };
         let poll_ty = meta.poll_enum_ty;
-        let pending_idx = meta.pending_variant_idx;
-        let poll_val = self.build_poll_value(poll_ty, pending_idx, None);
+        let pending_idx = meta.pending_variant_idx as usize;
+        let poll_val = self.make_variant(poll_ty, pending_idx, &[], None);
         self.emit_return(poll_val, poll_ty);
     }
 
@@ -1167,13 +1031,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 self.let_extend_scope = prev_ext;
             }
-            HirStmt::StorageDead { local, span } => {
-                self.set_src(*span);
-                let slot = self.local_slots[local.0 as usize];
-                if slot < 0 {
-                    let _ = self.b.lifetime_end(slot);
-                }
-            }
         }
     }
 
@@ -1447,14 +1304,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 HirExprKind::TupleInit(elems) => {
                     return self.eval_tuple_init(elems, ty, Some(d));
                 }
+                HirExprKind::UnionInit(value) => {
+                    return self.eval_union_init(value, ty, Some(d));
+                }
                 HirExprKind::EnumInit(ei) => {
-                    return self.eval_enum_init(
-                        ei.variant_idx,
-                        ei.discriminant,
-                        &ei.fields,
-                        ty,
-                        Some(d),
-                    );
+                    return self.eval_enum_init(ei, ty, Some(d));
                 }
                 HirExprKind::ArrayInit(elems) => {
                     return self.eval_array_init(elems, ty, Some(d));
@@ -2145,26 +1999,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 )
             }
             HirExprKind::StructInit { fields } => self.eval_struct_init(fields, ty, None),
-            HirExprKind::UnionInit { field_idx, value } => {
-                let (ft, size, align) = match self.types().get(ty).clone() {
-                    TypeKind::Union(u) => (
-                        u.fields[*field_idx].ty,
-                        u.size as i64,
-                        u.align.max(1) as u32,
-                    ),
-                    _ => return IrVal::Void,
-                };
-                let addr = self.alloc_temp_addr(ty);
-                self.b.mzero(addr, size, align);
-                let vv = self.eval_expr(value);
-                if !self.terminated {
-                    self.store_irval_to_addr(addr, vv, ft, false);
-                }
-                IrVal::Addr(addr)
-            }
-            HirExprKind::EnumInit(ei) => {
-                self.eval_enum_init(ei.variant_idx, ei.discriminant, &ei.fields, ty, None)
-            }
+            HirExprKind::UnionInit(value) => self.eval_union_init(value, ty, None),
+            HirExprKind::EnumInit(ei) => self.eval_enum_init(ei, ty, None),
             HirExprKind::TupleInit(elems) => self.eval_tuple_init(elems, ty, None),
             HirExprKind::ArrayInit(elems) => self.eval_array_init(elems, ty, None),
             HirExprKind::ArrayRepeat { value, len } => {
@@ -2178,7 +2014,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::UnionField { base, .. } => {
                 let (baddr, bpacked) = self.eval_lvalue_addr(base);
-                self.load_irval_from_addr(baddr, ty, bpacked)
+                let is_packed = self.types().packed_align(base.ty).is_some();
+                self.load_irval_from_addr(baddr, ty, is_packed || bpacked)
             }
             HirExprKind::Index { .. } => {
                 let (addr, packed) = self.eval_lvalue_addr(expr);
@@ -2435,6 +2272,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 IrVal::Void
             }
+            HirExprKind::Discriminant(ptr) => {
+                let v = self.eval_expr(ptr);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                let enum_ty = self.types().deref_inner(ptr.ty).unwrap_or(ptr.ty);
+                let addr = self.as_scalar(v, ptr.ty);
+                self.discriminant(IrVal::Addr(addr), Some(addr), enum_ty, ty)
+            }
             HirExprKind::SliceLen(sl) => {
                 let sv = self.eval_expr(sl);
                 let saddr = self.materialize_addr(sv, sl.ty);
@@ -2449,9 +2295,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::BuiltinInt { op, lhs, rhs } => {
                 self.eval_builtin_int(*op, lhs, rhs.as_deref(), ty)
             }
-            HirExprKind::BuiltinFloat { op, lhs, rhs } => {
-                self.eval_builtin_float(*op, lhs, rhs.as_deref(), ty)
-            }
+            HirExprKind::BuiltinFloat { op, value } => self.eval_builtin_float(*op, value, ty),
             HirExprKind::NakedAsm(na) => {
                 let _ = self.b.inline_asm(
                     alloc::boxed::Box::new(AsmBlock {
@@ -2588,86 +2432,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 };
 
-                // 4. Inspect `Poll<T>` (handling fieldless, null-pointer niche, and tagged layouts).
-                let (has_payload, tag_ty, payload_off, pending_idx, pending_disc, niche) =
-                    match self.types().get(*poll_ret_ty).clone() {
-                        // A future that never ends is only ever pending.
-                        TypeKind::Enum(e) if e.tagless_zst => {
-                            self.emit_async_pending_return();
-                            return IrVal::Void;
-                        }
-                        TypeKind::Enum(e) => {
-                            let ri = e
-                                .variants
-                                .iter()
-                                .position(|v| v.name == "Ready")
-                                .unwrap_or(0);
-                            let pi = e
-                                .variants
-                                .iter()
-                                .position(|v| v.name == "Pending")
-                                .unwrap_or(1);
-                            let rfoff = e.variants[ri].fields.first().map_or(0, |f| f.offset);
-                            (
-                                e.has_payload,
-                                e.tag_ty,
-                                e.payload_offset + rfoff,
-                                pi,
-                                e.variants[pi].discriminant,
-                                e.niche,
-                            )
-                        }
-                        _ => return IrVal::Void,
-                    };
-                let (is_pending, poll_addr_opt) = if !has_payload {
-                    let s = self.as_scalar(poll_res, *poll_ret_ty);
-                    (self.b.binop_imm(BinOp::Eq, s, pending_disc as i64), None)
-                } else if let Some(niche) = niche {
-                    let is_none = self.emit_niche_is_none(poll_res, None, *poll_ret_ty, niche);
-                    let cmp = if pending_idx == niche.none_idx {
-                        is_none
-                    } else {
-                        self.b.binop_imm(BinOp::Eq, is_none, 0)
-                    };
-                    (cmp, None)
-                } else {
-                    let paddr = self.materialize_addr(poll_res, *poll_ret_ty);
-                    let tag = self.b.load(paddr, load_kind_for(self.types(), tag_ty));
-                    (
-                        self.b.binop_imm(BinOp::Eq, tag, pending_disc as i64),
-                        Some(paddr),
-                    )
-                };
-
-                let bb_pending = self.b.new_block();
-                let bb_ready = self.b.new_block();
-                self.b.branch_nonzero(is_pending, bb_pending, bb_ready);
-
-                // 5a. Pending -> yield Poll::Pending to the executor (leaving state = await_idx + 1).
-                self.b.switch_to(bb_pending);
-                self.emit_async_pending_return();
-                self.terminated = false;
-
-                // 5b. Ready -> extract payload, mark running, drop completed sub-future, continue!
-                self.b.switch_to(bb_ready);
-                let ready_val = if self.types().is_zero_sized(ty) {
-                    IrVal::Void
-                } else if niche.is_some() {
-                    if self.types().is_aggregate(ty) {
-                        IrVal::Addr(self.materialize_addr(poll_res, *poll_ret_ty))
-                    } else {
-                        IrVal::Scalar(self.as_scalar(poll_res, ty))
+                // The `Poll` of the future has the same variants as that of this coroutine.
+                let ready = meta.ready_variant_idx as usize;
+                let pending = meta.pending_variant_idx as usize;
+                match self.test_variant(poll_res, None, *poll_ret_ty, pending) {
+                    // A future that never ends.
+                    Test::Always => {
+                        self.emit_async_pending_return();
+                        return IrVal::Void;
                     }
-                } else {
-                    let paddr = poll_addr_opt
-                        .unwrap_or_else(|| self.materialize_addr(poll_res, *poll_ret_ty));
-                    let pay_addr = if payload_off == 0 {
-                        paddr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, paddr, payload_off as i64)
-                    };
-                    self.load_irval_from_addr(pay_addr, ty, false)
-                };
+                    Test::Never => {}
+                    Test::If(is_pending) => {
+                        let (bb_pending, bb_ready) = (self.b.new_block(), self.b.new_block());
+                        self.b.branch_nonzero(is_pending, bb_pending, bb_ready);
+                        self.b.switch_to(bb_pending);
+                        self.emit_async_pending_return();
+                        self.terminated = false;
+                        self.b.switch_to(bb_ready);
+                    }
+                }
+                let (ready_val, ..) = self.variant_field(poll_res, None, *poll_ret_ty, ready, 0);
 
                 let running_st = self.b.imm((n_awaits + 1) as i64);
                 self.b.store(sp, running_st, StoreKind::I32);

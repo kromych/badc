@@ -1,5 +1,6 @@
 pub mod __deque {
-    use crate::alloc::{TryReserveError, TryReserveErrorKind};
+    use crate::__raw_vec::RawVec;
+    use crate::__try_reserve::{TryReserveError, TryReserveErrorKind};
     use crate::cmp::{Ord, Ordering, PartialEq, PartialOrd, max, min};
     use crate::iter::{
         DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, FusedIterator,
@@ -12,11 +13,10 @@ pub mod __deque {
     use crate::slice::{Iter as SliceIter, IterMut as SliceIterMut};
     use crate::vec::Vec;
 
-    /// A ring buffer: element `i` is at position `head + i` modulo the capacity of `buf`,
-    /// which owns the allocation and has length 0 as a vector.
+    /// A ring buffer: element `i` is at position `head + i` modulo the capacity of `buf`.
     #[badc_allocator_parameter]
     pub struct VecDeque<T> {
-        buf: Vec<T>,
+        buf: RawVec<T>,
         head: usize,
         len: usize,
     }
@@ -37,11 +37,11 @@ pub mod __deque {
 
     impl<T> VecDeque<T> {
         pub const fn new() -> VecDeque<T> {
-            VecDeque { buf: Vec::new(), head: 0, len: 0 }
+            VecDeque { buf: RawVec::new(), head: 0, len: 0 }
         }
 
         pub fn with_capacity(capacity: usize) -> VecDeque<T> {
-            VecDeque { buf: Vec::with_capacity(capacity), head: 0, len: 0 }
+            VecDeque { buf: RawVec::with_capacity(capacity), head: 0, len: 0 }
         }
 
         pub const fn len(&self) -> usize { self.len }
@@ -49,7 +49,7 @@ pub mod __deque {
         pub fn capacity(&self) -> usize { self.buf.capacity() }
 
         fn ptr(&self) -> *mut T {
-            self.buf.as_ptr() as *mut T
+            self.buf.as_ptr()
         }
 
         /// The position `n` elements after position `at`; both are at most the capacity.
@@ -119,7 +119,7 @@ pub mod __deque {
             } else {
                 crate::alloc::__grown_capacity::<T>(old, needed)
             };
-            self.buf.try_reserve_exact(cap)?;
+            self.buf.resize(cap)?;
             if self.head > old - self.len {
                 // The elements wrap around the old end: move the shorter part.
                 let (cap, p) = (self.capacity(), self.ptr());
@@ -169,7 +169,9 @@ pub mod __deque {
             let (p, head) = (self.ptr(), self.head);
             unsafe { ptr::copy(p.add(head) as *const T, p, self.len) };
             self.head = 0;
-            self.buf.shrink_to(cap);
+            if let Result::Err(e) = self.buf.resize(cap) {
+                crate::alloc::__reserve_failed(e);
+            }
         }
 
         pub fn truncate(&mut self, len: usize) {
@@ -819,10 +821,9 @@ pub mod __deque {
     }
 
     impl<T> crate::convert::From<Vec<T>> for VecDeque<T> {
-        fn from(mut buf: Vec<T>) -> VecDeque<T> {
-            let len = buf.len();
-            unsafe { buf.set_len(0) };
-            VecDeque { buf, head: 0, len }
+        fn from(vec: Vec<T>) -> VecDeque<T> {
+            let (ptr, len, capacity) = vec.into_parts();
+            VecDeque { buf: unsafe { RawVec::from_parts(ptr, capacity) }, head: 0, len }
         }
     }
     impl<T> crate::convert::From<VecDeque<T>> for Vec<T> {
@@ -832,9 +833,7 @@ pub mod __deque {
             let p = deque.ptr();
             unsafe {
                 ptr::copy(p.add(deque.head) as *const T, p, deque.len);
-                let mut buf = ptr::read(&deque.buf);
-                buf.set_len(deque.len);
-                buf
+                Vec::from_parts(deque.buf.ptr(), deque.len, deque.capacity())
             }
         }
     }

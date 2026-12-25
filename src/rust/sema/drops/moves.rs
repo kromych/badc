@@ -201,7 +201,6 @@ impl<'a> Moves<'a> {
                     self.block(&l.otherwise);
                 }
                 HirStmt::Expr { expr, .. } => self.value(expr),
-                HirStmt::StorageDead { .. } => {}
             }
         }
         if let Some(e) = &b.tail {

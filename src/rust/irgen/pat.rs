@@ -1,6 +1,7 @@
 //! Match-expression and pattern lowering onto `SsaBuilder` control flow.
 
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -12,9 +13,8 @@ use crate::rust::hir::*;
 use crate::rust::types::*;
 
 use super::call::CallTarget;
-use super::expr::{AggDst, FnIrGen, IrVal, collect_pat_local_ids};
+use super::expr::{AggDst, FnIrGen, IrVal, Test, collect_pat_local_ids, switch_key};
 use super::int128::*;
-use super::load_kind_for;
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn eval_match_into(
@@ -412,130 +412,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
             }
             HirPatKind::EnumVariant(ev) => {
-                let HirEnumVariantPat {
-                    variant_idx,
-                    discriminant,
-                    fields,
-                } = ev.as_ref();
-                let (has_payload, tag_ty, payload_off, vfields, niche, tagless_zst) =
-                    match self.types().get(ty).clone() {
-                        TypeKind::Enum(e) => (
-                            e.has_payload,
-                            e.tag_ty,
-                            e.payload_offset,
-                            e.variants[*variant_idx].fields.clone(),
-                            e.niche,
-                            e.tagless_zst,
-                        ),
-                        _ => return,
-                    };
-                if let Some(niche) = niche {
-                    if let Some(fb) = fail_bb {
-                        let is_none = self.emit_niche_is_none(val, src_addr, ty, niche);
-                        let bb_ok = self.b.new_block();
-                        if *variant_idx == niche.none_idx {
-                            self.b.branch_nonzero(is_none, bb_ok, fb);
-                        } else {
-                            self.b.branch_zero(is_none, bb_ok, fb);
+                let index = ev.variant_idx;
+                if let Some(fail) = fail_bb {
+                    match self.test_variant(val, src_addr, ty, index) {
+                        Test::Always => {}
+                        Test::Never => {
+                            self.b.jmp(fail);
+                            self.terminated = true;
+                            return;
                         }
-                        self.b.switch_to(bb_ok);
-                    }
-                    if !fields.is_empty() {
-                        let enum_is_agg = self.types().is_aggregate(ty);
-                        let base_addr = if enum_is_agg {
-                            Some(src_addr.unwrap_or_else(|| self.materialize_addr(val, ty)))
-                        } else {
-                            None
-                        };
-                        for (fidx, fpat) in fields {
-                            let fi = &vfields[*fidx];
-                            if self.types().is_zero_sized(fi.ty) {
-                                self.emit_pat_with_addr(
-                                    IrVal::Void,
-                                    src_addr,
-                                    fi.ty,
-                                    fpat,
-                                    fail_bb,
-                                );
-                            } else if let Some(baddr) = base_addr {
-                                let faddr = if fi.offset == 0 {
-                                    baddr
-                                } else {
-                                    self.b.binop_imm(BinOp::Add, baddr, fi.offset as i64)
-                                };
-                                let fv = if self.types().is_aggregate(fi.ty) {
-                                    IrVal::Addr(faddr)
-                                } else {
-                                    self.load_irval_from_addr(faddr, fi.ty, false)
-                                };
-                                self.emit_pat_with_addr(fv, Some(faddr), fi.ty, fpat, fail_bb);
-                            } else {
-                                let sv = self.as_scalar(val, fi.ty);
-                                self.emit_pat_with_addr(
-                                    IrVal::Scalar(sv),
-                                    src_addr,
-                                    fi.ty,
-                                    fpat,
-                                    fail_bb,
-                                );
-                            }
+                        Test::If(is_it) => {
+                            let bb_ok = self.b.new_block();
+                            self.b.branch_nonzero(is_it, bb_ok, fail);
+                            self.b.switch_to(bb_ok);
                         }
                     }
-                    return;
                 }
-                if tagless_zst {
-                    if vfields.iter().any(|f| self.types().is_uninhabited(f.ty))
-                        && let Some(fb) = fail_bb
-                    {
-                        self.b.jmp(fb);
-                        self.terminated = true;
-                        return;
-                    }
-                    for (fidx, fpat) in fields {
-                        let fi = &vfields[*fidx];
-                        self.emit_pat_with_addr(IrVal::Void, src_addr, fi.ty, fpat, fail_bb);
-                    }
-                    return;
-                }
-                if let Some(fb) = fail_bb
-                    && tag_ty != TY_UNIT
-                {
-                    let eq = if matches!(
-                        self.types().int_kind(tag_ty),
-                        Some(IntKind::I128 | IntKind::U128)
-                    ) {
-                        let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                        let (tlo, thi) = load_i128(&mut self.b, a);
-                        let (dlo, dhi) = imm_i128(&mut self.b, *discriminant);
-                        cmp128(&mut self.b, BinOpKind::Eq, tlo, thi, dlo, dhi, false)
-                    } else {
-                        let tag_val = if !has_payload {
-                            self.as_scalar(val, ty)
-                        } else {
-                            let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                            self.b.load(a, load_kind_for(self.types(), tag_ty))
-                        };
-                        let raw_disc = self.b.imm(*discriminant as i64);
-                        let disc_v = self.normalize_int(raw_disc, tag_ty);
-                        self.b.binop(BinOp::Eq, tag_val, disc_v)
-                    };
-                    let bb_ok = self.b.new_block();
-                    self.b.branch_nonzero(eq, bb_ok, fb);
-                    self.b.switch_to(bb_ok);
-                }
-                if !fields.is_empty() {
-                    let base_addr = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                    for (fidx, fpat) in fields {
-                        let fi = &vfields[*fidx];
-                        let off = (payload_off + fi.offset) as i64;
-                        let faddr = if off == 0 {
-                            base_addr
-                        } else {
-                            self.b.binop_imm(BinOp::Add, base_addr, off)
-                        };
-                        let fv = self.load_irval_from_addr(faddr, fi.ty, false);
-                        self.emit_pat_with_addr(fv, Some(faddr), fi.ty, fpat, fail_bb);
-                    }
+                for (field, pat) in &ev.fields {
+                    let (v, at, ty) = self.variant_field(val, src_addr, ty, index, *field);
+                    self.emit_pat_with_addr(v, at, ty, pat, fail_bb);
                 }
             }
             HirPatKind::Struct { fields } => {
@@ -892,24 +787,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
         let target = match self.types().get(cur_ty) {
             TypeKind::Enum(e) => {
-                if e.niche.is_some() {
-                    return None;
-                }
-                let ok_tag = match self.types().get(e.tag_ty) {
-                    TypeKind::Bool => true,
-                    TypeKind::Int(k) => k.bits() <= 64,
-                    _ => false,
-                };
-                if !ok_tag {
-                    return None;
-                }
-                SwitchTarget::Enum {
-                    enum_ty: cur_ty,
-                    tag_ty: e.tag_ty,
-                    has_payload: e.has_payload,
-                    payload_off: e.payload_offset,
-                    signed: self.types().is_signed_int(e.tag_ty),
-                }
+                switch_key(e, 0)?;
+                SwitchTarget::Enum(e.clone())
             }
             TypeKind::Int(k) if k.bits() <= 64 => SwitchTarget::Scalar {
                 val_ty: cur_ty,
@@ -922,7 +801,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             _ => return None,
         };
         let signed = target.signed();
-        let disc_ty = target.disc_ty();
 
         let mut key_entries: BTreeMap<u64, Vec<SwitchEntry<'_>>> = BTreeMap::new();
         let mut catch_all_arm: Option<usize> = None;
@@ -972,35 +850,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             for _ in 1..deref_depth {
                 ptr = self.b.load(ptr, LoadKind::I64);
             }
-            let iv = match target {
-                SwitchTarget::Enum {
-                    has_payload: true, ..
-                } => IrVal::Addr(ptr),
-                _ => self.load_irval_from_addr(ptr, cur_ty, false),
-            };
-            (iv, Some(ptr))
+            (self.load_irval_from_addr(ptr, cur_ty, false), Some(ptr))
         };
 
-        let (disc, enum_addr) = match target {
-            SwitchTarget::Enum {
-                enum_ty,
-                tag_ty,
-                has_payload: true,
-                ..
-            } => {
-                let a = inner_addr.unwrap_or_else(|| self.materialize_addr(inner_val, enum_ty));
-                let raw = self.b.load(a, load_kind_for(self.types(), tag_ty));
-                (raw, Some(a))
-            }
-            SwitchTarget::Enum {
-                enum_ty,
-                tag_ty,
-                has_payload: false,
-                ..
-            } => {
-                let raw = self.as_scalar(inner_val, enum_ty);
-                (self.normalize_int(raw, tag_ty), inner_addr)
-            }
+        let (disc, niche) = match target {
+            SwitchTarget::Enum(..) => self.switch_value(inner_val, inner_addr, cur_ty),
             SwitchTarget::Scalar { val_ty, .. } => {
                 let raw = self.as_scalar(inner_val, val_ty);
                 let norm = if val_ty == TY_CHAR {
@@ -1008,10 +862,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 } else {
                     self.normalize_int(raw, val_ty)
                 };
-                (norm, inner_addr)
+                (norm, None)
             }
         };
-        let _ = disc_ty;
 
         let mut arm_body_bbs: Vec<Option<BlockId>> = vec![None; arms.len()];
         let get_body_bb = |b: &mut super::SsaBuilder,
@@ -1056,6 +909,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
         }
 
+        // A value of the niche tells one of the variants from `first` to `last`; the others
+        // belong to `main`.
+        if let Some((n, is_one)) = niche {
+            let (main, first, last) = (n.main as i64, n.first as i64, n.last as i64);
+            let of_main = cases.iter().find(|(key, _)| *key == main);
+            let of_main = of_main.map_or(deflt_bb, |(_, bb)| *bb);
+            cases.retain(|(key, _)| *key != main && (first..=last).contains(key));
+            cases.iter_mut().for_each(|(key, _)| *key -= first);
+            let bb_one = self.b.new_block();
+            self.b.branch_nonzero(is_one, bb_one, of_main);
+            self.b.switch_to(bb_one);
+        }
         let lt_op = if signed { BinOp::Lt } else { BinOp::Ult };
         if !self.emit_rust_switch_bit_test(disc, &cases, deflt_bb)
             && !self.emit_rust_switch_table(disc, &cases, deflt_bb)
@@ -1073,35 +938,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 } else {
                     self.b.new_block()
                 };
-                if let Some((vidx, fields)) = entry.variant_fields
-                    && let SwitchTarget::Enum {
-                        enum_ty,
-                        payload_off,
-                        ..
-                    } = target
-                {
-                    let vfields = match self.types().get(enum_ty) {
-                        TypeKind::Enum(e) => e.variants[vidx].fields.clone(),
-                        _ => Vec::new(),
-                    };
-                    let base_addr =
-                        enum_addr.unwrap_or_else(|| self.materialize_addr(inner_val, enum_ty));
-                    for (fidx, fpat) in fields {
-                        if matches!(fpat.kind, HirPatKind::Wildcard) {
+                if let Some((index, fields)) = entry.variant_fields {
+                    for (field, pat) in fields {
+                        if self.terminated || matches!(pat.kind, HirPatKind::Wildcard) {
                             continue;
                         }
-                        let fi = &vfields[*fidx];
-                        let off = (payload_off + fi.offset) as i64;
-                        let faddr = if off == 0 {
-                            base_addr
-                        } else {
-                            self.b.binop_imm(BinOp::Add, base_addr, off)
-                        };
-                        let fv = self.load_irval_from_addr(faddr, fi.ty, false);
-                        self.emit_pat_with_addr(fv, Some(faddr), fi.ty, fpat, Some(fail_bb));
-                        if self.terminated {
-                            break;
-                        }
+                        let (v, at, ty) =
+                            self.variant_field(inner_val, inner_addr, cur_ty, index, *field);
+                        self.emit_pat_with_addr(v, at, ty, pat, Some(fail_bb));
                     }
                 }
                 if !self.terminated && !entry.outer_bindings.is_empty() {
@@ -1346,32 +1190,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 }
 
-#[derive(Clone, Copy)]
 enum SwitchTarget {
-    Enum {
-        enum_ty: TypeId,
-        tag_ty: TypeId,
-        has_payload: bool,
-        payload_off: u64,
-        signed: bool,
-    },
-    Scalar {
-        val_ty: TypeId,
-        signed: bool,
-    },
+    Enum(Rc<EnumType>),
+    Scalar { val_ty: TypeId, signed: bool },
 }
 
 impl SwitchTarget {
-    fn signed(self) -> bool {
+    /// Whether the keys are signed numbers.
+    fn signed(&self) -> bool {
         match self {
-            SwitchTarget::Enum { signed, .. } | SwitchTarget::Scalar { signed, .. } => signed,
-        }
-    }
-
-    fn disc_ty(self) -> TypeId {
-        match self {
-            SwitchTarget::Enum { tag_ty, .. } => tag_ty,
-            SwitchTarget::Scalar { val_ty, .. } => val_ty,
+            SwitchTarget::Enum(e) => matches!(*e.tag, Tag::Direct(kind) if kind.signed()),
+            SwitchTarget::Scalar { signed, .. } => *signed,
         }
     }
 }
@@ -1537,13 +1366,12 @@ fn extract_arm_switch<'p>(
         HirPatKind::EnumVariant(ev) => {
             let HirEnumVariantPat {
                 variant_idx,
-                discriminant,
                 fields,
             } = ev.as_ref();
             if cur_depth != deref_depth {
                 return false;
             }
-            let SwitchTarget::Enum { tag_ty, .. } = *target else {
+            let SwitchTarget::Enum(e) = target else {
                 return false;
             };
             if has_guard && fields.iter().any(|(_, p)| pat_has_or(p)) {
@@ -1552,7 +1380,9 @@ fn extract_arm_switch<'p>(
             let has_real_fields = fields
                 .iter()
                 .any(|(_, p)| !matches!(p.kind, HirPatKind::Wildcard));
-            let key = normalize_disc_const(*discriminant, tag_ty, types);
+            let Some(key) = switch_key(e, *variant_idx) else {
+                return false;
+            };
             out.push((
                 key,
                 SwitchEntry {

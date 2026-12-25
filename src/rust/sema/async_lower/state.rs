@@ -109,7 +109,6 @@ impl Uses<'_> {
                     self.block(&l.otherwise);
                 }
                 HirStmt::Expr { expr, .. } => self.expr(expr),
-                HirStmt::StorageDead { .. } => {}
             }
         }
         b.tail.iter().for_each(|e| self.expr(e));

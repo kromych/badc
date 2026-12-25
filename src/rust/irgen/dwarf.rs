@@ -13,7 +13,10 @@ use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
 use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 
 use crate::rust::names;
-use crate::rust::types::{FloatKind, IntKind, TY_U8, TY_UNIT, TypeId, TypeKind, TypeTable};
+use crate::rust::types::{
+    EnumType, FloatKind, IntKind, StructFieldInfo, TY_U8, Tag, TypeId, TypeKind, TypeTable,
+    int_type,
+};
 
 pub(crate) struct DwarfBuilder {
     pub(crate) structs: Vec<StructDef>,
@@ -91,13 +94,13 @@ impl DwarfBuilder {
                     me.structs.push(sd);
                 }
                 TypeKind::Enum(e) => {
-                    if !e.has_payload {
+                    if let Some(kind) = named_values(e) {
                         let constants: Vec<(String, i64)> = e
                             .variants
                             .iter()
                             .map(|v| (v.name.clone(), v.discriminant as i64))
                             .collect();
-                        let underlying = scalar_tag(types, e.tag_ty);
+                        let underlying = int_tag(kind.bytes(), kind.signed());
                         let sid = me.structs.len();
                         let mut sd = StructDef::enum_tag(e.name.clone(), underlying);
                         sd.spelled_name = true;
@@ -187,32 +190,21 @@ impl DwarfBuilder {
                     StructField::plain(String::from("hi"), 8, u64_tag),
                 ]
             }
-            TypeKind::Enum(e) if e.has_payload => {
-                if let Some(niche) = e.niche
-                    && let Some(fi) = e.variants[niche.some_idx]
-                        .fields
-                        .iter()
-                        .find(|f| !types.is_zero_sized(f.ty))
-                {
-                    alloc::vec![self.field(types, String::from("payload"), 0, fi.ty)]
-                } else if e.tag_ty == TY_UNIT {
-                    if let Some(fi) = e
-                        .variants
-                        .first()
-                        .and_then(|v| v.fields.iter().find(|f| !types.is_zero_sized(f.ty)))
-                    {
-                        alloc::vec![self.field(
-                            types,
-                            String::from("payload"),
-                            fi.offset as usize,
-                            fi.ty,
-                        )]
-                    } else {
-                        Vec::new()
+            TypeKind::Enum(e) if named_values(e).is_none() => {
+                let variant = match *e.tag {
+                    Tag::Direct(kind) => {
+                        let ty = int_type(kind);
+                        return alloc::vec![self.field(types, String::from("tag"), 0, ty)];
                     }
-                } else {
-                    alloc::vec![self.field(types, String::from("tag"), 0, e.tag_ty)]
-                }
+                    Tag::Niche(n) => Some(n.main),
+                    Tag::Only(only) => only,
+                };
+                let mut fields = variant.iter().flat_map(|&i| &e.variants[i].fields);
+                let payload = fields.find(|f| !types.is_zero_sized(f.ty));
+                let field = |f: &StructFieldInfo| {
+                    self.field(types, String::from("payload"), f.offset as usize, f.ty)
+                };
+                payload.map(field).into_iter().collect()
             }
             _ => Vec::new(),
         }
@@ -267,8 +259,8 @@ impl TypeShapes for RustShapes<'_> {
                     Shape::Leaf(struct_ty_for(sid))
                 }),
             TypeKind::Enum(e) => {
-                if !e.has_payload {
-                    let under = scalar_tag(self.types, e.tag_ty);
+                if let Some(kind) = named_values(e) {
+                    let under = int_tag(kind.bytes(), kind.signed());
                     self.dwarf
                         .type_to_enum_id
                         .get(&id)
@@ -298,9 +290,7 @@ impl TypeShapes for RustShapes<'_> {
     }
 }
 
-fn scalar_tag(types: &TypeTable, tid: TypeId) -> i64 {
-    match types.get(tid) {
-        TypeKind::Int(k) => int_tag(k.bytes(), k.signed()),
-        _ => Ty::Int as i64,
-    }
+/// The type of the values of an enum that are only named numbers.
+fn named_values(e: &EnumType) -> Option<IntKind> {
+    e.scalar().filter(|_| !e.has_fields)
 }

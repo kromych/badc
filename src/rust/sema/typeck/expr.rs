@@ -70,7 +70,9 @@ impl Checker<'_> {
     fn expr_kind(&mut self, e: &Expr, exp: Expect) -> Res<Ty> {
         let key = expr_key(e);
         match &e.kind {
-            ExprKind::IntLit { suffix, .. } => self.int_literal(suffix.as_ref(), exp),
+            ExprKind::IntLit { value, suffix } => {
+                self.int_literal(value.get(), suffix.as_ref(), exp)
+            }
             ExprKind::FloatLit(f) => {
                 if let (None, Some(t)) = (&f.suffix, exp.any()) {
                     let t = self.structural(t)?;
@@ -355,6 +357,7 @@ impl Checker<'_> {
 
     fn int_literal(
         &mut self,
+        value: u128,
         suffix: Option<&crate::rust::token::IntSuffix>,
         exp: Expect,
     ) -> Res<Ty> {
@@ -369,6 +372,26 @@ impl Checker<'_> {
                 TyKind::Char => return Ok(self.sema.tys.int(IntKind::U8)),
                 TyKind::Ptr(..) | TyKind::FnDef(..) | TyKind::FnPtr(_) => {
                     return Ok(self.sema.tys.usize());
+                }
+                TyKind::Adt(id, args) if Some(id) == self.cx.lang.ranged => {
+                    if let [
+                        Arg::Ty(of),
+                        Arg::Const(Const::Value(first)),
+                        Arg::Const(Const::Value(last)),
+                    ] = args[..]
+                        && let TyKind::Int(_) = self.kind(of)
+                    {
+                        let (first, last) = (first as u128, last as u128);
+                        let (above, below) = (value >= first, value <= last);
+                        let is_in = if first <= last {
+                            above && below
+                        } else {
+                            above || below
+                        };
+                        if is_in {
+                            return Ok(t);
+                        }
+                    }
                 }
                 _ => {}
             }

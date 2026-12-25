@@ -1985,10 +1985,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         if piece.is_empty() {
             continue;
         }
-        // `.cfi_*` directives describe unwind state to a DWARF consumer and
-        // carry no code bytes. badc emits no unwind info for asm bodies, so
-        // they are accepted and ignored.
-        if piece.starts_with(".cfi_") {
+        if crate::badc_codegen::asm::describes_frame(piece) {
             continue;
         }
         // A `.byte`-family directive whose arguments are not all constant:

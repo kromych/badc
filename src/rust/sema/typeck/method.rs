@@ -3,7 +3,6 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use super::super::scope::ValueName;
 use super::super::{ImplOf, Sema, TraitId};
 use super::body::*;
 use super::coerce::Derefs;
@@ -18,9 +17,6 @@ use crate::rust::span::{Edition, Origin, Span};
 /// An associated item that a name can mean.
 #[derive(Debug, Clone, PartialEq)]
 enum Candidate {
-    /// A method that the library declares as a function of a `core` module, or that the
-    /// compiler implements.
-    Fn(Def),
     Impl(usize, u32),
     /// Declared by the trait of a bound of the type, or of an object.
     Bound(TraitRef, u32),
@@ -30,7 +26,6 @@ enum Candidate {
 impl Candidate {
     fn def(&self) -> Def {
         match self {
-            Self::Fn(def) => *def,
             Self::Impl(idx, item) => Def::Inherent(*idx, *item),
             Self::Bound(tr, item) => Def::Trait(tr.trait_id, *item),
             Self::Trait(tid, item) => Def::Trait(*tid, *item),
@@ -93,36 +88,6 @@ impl Sema {
         }
         true
     }
-
-    /// The method `name` of strings, slices, or arrays. The library declares it as a public
-    /// function of a module, whose first parameter is the receiver.
-    // TODO: declare them in impls when the old type checker is gone.
-    fn library_method(&self, kind: &TyKind, name: &str) -> Option<Def> {
-        let module = match kind {
-            TyKind::Str => "str",
-            TyKind::Slice(_) => "slice",
-            TyKind::Array(..) => "array",
-            _ => return None,
-        };
-        let def = match self.public_library_name(module, name)? {
-            ValueName::Fn(def @ Def::Free(_)) => def,
-            _ => return None,
-        };
-        let mut first = self.fn_decl(def)?.params.first().and_then(|p| match p {
-            FnParam::Typed { ty, .. } => Some(ty),
-            FnParam::SelfParam { .. } => None,
-        })?;
-        while let TypeExprKind::Ref { inner, .. } = &first.kind {
-            first = inner;
-        }
-        let is_receiver = match (kind, &first.kind) {
-            (TyKind::Slice(_), TypeExprKind::Slice(_)) => true,
-            (TyKind::Array(..), TypeExprKind::Array(..)) => true,
-            (TyKind::Str, _) => first.as_ident() == Some("str"),
-            _ => false,
-        };
-        is_receiver.then_some(def)
-    }
 }
 
 /// The first parameter in the type that the bound is about.
@@ -162,9 +127,6 @@ impl Checker<'_> {
                 add(Candidate::Impl(idx, item));
             }
         }
-        if let Some(def) = self.sema.library_method(&kind, name) {
-            add(Candidate::Fn(def));
-        }
     }
 
     /// The candidates of the traits in scope.
@@ -187,20 +149,6 @@ impl Checker<'_> {
             _ => sig.params.first().copied(),
         };
         match c {
-            Candidate::Fn(d) => {
-                let def = self.sema.def_id(*d);
-                let info = self.sema.def_info(def).ok()?;
-                let args = self.fresh_args(&info.generics);
-                let first = self.sema.tys.subst(*info.sig.params.first()?, &args);
-                let of = match mode {
-                    Mode::Path => self.receiver_target(first),
-                    Mode::Method => first,
-                };
-                if !self.unify(of, ty) {
-                    return None;
-                }
-                Some(Assoc { def, args })
-            }
             Candidate::Impl(idx, item) => {
                 let imp = self.sema.inherent_impl(*idx).ok()?;
                 let def = self.sema.def_id(Def::Inherent(*idx, *item));
@@ -285,22 +233,6 @@ impl Checker<'_> {
                 alloc::format!("use of unstable library feature `{feature}`"),
             ),
             _ => Ok(()),
-        }
-    }
-
-    /// The type under the references and boxes of a receiver.
-    fn receiver_target(&self, mut ty: Ty) -> Ty {
-        loop {
-            ty = match self.kind(ty) {
-                TyKind::Ref(_, t) => t,
-                TyKind::Adt(AdtId::Generic(id), args) if Some(id) == self.lang.boxed => {
-                    match args.first() {
-                        Some(Arg::Ty(t)) => *t,
-                        _ => return ty,
-                    }
-                }
-                _ => return ty,
-            };
         }
     }
 

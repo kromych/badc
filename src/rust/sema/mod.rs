@@ -260,6 +260,8 @@ pub(crate) struct Sema {
     pub(crate) vtable_cache: HashMap<(TypeId, TypeId), VtableId>,
     pub(crate) drop_trait_id: Option<TraitId>,
     pub(crate) needs_drop_cache: HashMap<TypeId, bool>,
+    /// The answers of `has_open_end`.
+    open_ends: HashMap<GenericTypeId, bool>,
     pub(crate) drop_glue_cache: HashMap<TypeId, FnId>,
     pub(crate) drop_glue_fn_ids: HashSet<FnId>,
     /// The types whose parts something has asked for.
@@ -352,6 +354,7 @@ impl Sema {
             vtable_cache: HashMap::default(),
             drop_trait_id: None,
             needs_drop_cache: HashMap::default(),
+            open_ends: HashMap::default(),
             drop_glue_cache: HashMap::default(),
             drop_glue_fn_ids: HashSet::default(),
             type_parts: constant::Queries::default(),
@@ -474,6 +477,7 @@ impl Sema {
 
     fn run(mut self, graph: CrateGraph) -> Result<HirProgram, Vec<RustError>> {
         self.declare_items(graph)?;
+        self.no_errors()?;
         if std::env::var_os("BADC_RUST_TYPECK").is_some_and(|v| v == "all") {
             self.check_all_bodies();
         }

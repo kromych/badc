@@ -775,13 +775,14 @@ pub mod mem {
 
     #[repr(transparent)]
     #[lang = "maybe_uninit"]
-    pub struct MaybeUninit<T> {
-        value: T,
+    #[derive(Copy)]
+    pub union MaybeUninit<T> {
+        uninit: (),
+        value: ManuallyDrop<T>,
     }
-    impl<T: crate::marker::Copy> crate::marker::Copy for MaybeUninit<T> {}
     unsafe impl<T: crate::marker::Copy> crate::clone::TrivialClone for MaybeUninit<T> {}
     impl<T: crate::marker::Copy> crate::clone::Clone for MaybeUninit<T> {
-        #[inline]
+        #[inline(always)]
         fn clone(&self) -> MaybeUninit<T> {
             *self
         }
@@ -794,43 +795,49 @@ pub mod mem {
     }
 
     impl<T> MaybeUninit<T> {
+        #[inline(always)]
         pub const fn new(val: T) -> MaybeUninit<T> {
-            MaybeUninit { value: val }
+            MaybeUninit { value: ManuallyDrop::new(val) }
         }
+        #[inline(always)]
         pub const fn uninit() -> MaybeUninit<T> {
-            unsafe { zeroed::<MaybeUninit<T>>() }
+            MaybeUninit { uninit: () }
         }
+        #[inline]
         pub const fn zeroed() -> MaybeUninit<T> {
             unsafe { zeroed::<MaybeUninit<T>>() }
         }
+        #[inline(always)]
         pub const fn write(&mut self, val: T) -> &mut T {
-            unsafe {
-                crate::ptr::write(&mut self.value as *mut T, val);
-            }
-            &mut self.value
+            *self = MaybeUninit::new(val);
+            unsafe { self.assume_init_mut() }
         }
+        #[inline(always)]
         pub const fn as_ptr(&self) -> *const T {
-            &self.value as *const T
+            (&raw const *self).cast()
         }
+        #[inline(always)]
         pub const fn as_mut_ptr(&mut self) -> *mut T {
-            &mut self.value as *mut T
+            (&raw mut *self).cast()
         }
+        #[inline(always)]
         pub const unsafe fn assume_init(self) -> T {
-            self.value
+            ManuallyDrop::into_inner(unsafe { self.value })
         }
+        #[inline(always)]
         pub const unsafe fn assume_init_ref(&self) -> &T {
-            &self.value
+            unsafe { &*self.as_ptr() }
         }
+        #[inline(always)]
         pub const unsafe fn assume_init_mut(&mut self) -> &mut T {
-            &mut self.value
+            unsafe { &mut *self.as_mut_ptr() }
         }
+        #[inline(always)]
         pub const unsafe fn assume_init_read(&self) -> T {
-            unsafe { crate::ptr::read(&self.value as *const T) }
+            unsafe { self.as_ptr().read() }
         }
         pub const unsafe fn assume_init_drop(&mut self) {
-            unsafe {
-                crate::ptr::drop_in_place(self.as_mut_ptr());
-            }
+            unsafe { crate::ptr::drop_in_place(self.as_mut_ptr()) }
         }
     }
 

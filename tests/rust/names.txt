@@ -202,3 +202,38 @@ impl shown::Show for S {
 fn main() {}
 -- error
 6:44 no method named `show` found for type `u8` in the current scope
+== a method of strings is no function of the module
+fn main() {
+    println!("{}", std::str::trim(" a "));
+}
+-- error
+2:30 cannot find function `trim` in module `std::str`
+== methods of the types with the names of modules
+use std::{slice, str};
+
+fn main() {
+    println!("{:?} {}", str::trim(" a "), <str>::len("four"));
+    println!("{:?} {:?}", str::from_utf8(b"ab"), slice::from_ref(&5));
+    println!("{:?}", <[i32]>::first(&[3, 4]));
+    println!("{:?}", <[i32; 2]>::map([1, 2], |x| x * 2));
+    println!("{}", ["a", "b"].map(str::to_uppercase).concat());
+    println!("{:?}", [[1, 2], [3, 4]].iter().map(<[i32; 2]>::as_slice).map(<[_]>::len).sum::<usize>());
+    let mut rest = &[1, 2, 3, 4][..];
+    println!("{:?} {:?} {rest:?}", rest.split_off(..1), rest.split_off_last());
+}
+-- prints
+"a" 4
+Ok("ab") [5]
+Some(3)
+[2, 4]
+AB
+4
+Some([1]) Some(4) [2, 3]
+== a method of slices is no function of the module
+use std::slice::first;
+
+fn main() {
+    println!("{:?}", first(&[1, 2][..]));
+}
+-- error
+1:5 unresolved import `std::slice::first`

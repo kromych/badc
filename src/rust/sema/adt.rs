@@ -116,14 +116,11 @@ impl GenericTypeTemplate {
             } => TypeKind::Enum(Rc::new(EnumType {
                 name,
                 repr,
-                tag_ty: TY_UNIT,
-                has_payload: self.variants().iter().any(|v| !v.fields.is_empty()),
-                payload_offset: 0,
+                has_fields: self.variants().iter().any(|v| !v.fields.is_empty()),
                 variants: Known::NOT_YET,
+                tag: Known::NOT_YET,
                 size: 0,
                 align: 1,
-                niche: None,
-                tagless_zst: false,
             })),
             kind => {
                 let is_tuple = matches!(kind, GenericTypeKind::Adt { body: AdtBody::Struct(d), .. }
@@ -131,28 +128,6 @@ impl GenericTypeTemplate {
                 TypeKind::named_struct(name, is_tuple, repr)
             }
         }
-    }
-
-    /// Whether the type of the last field depends on a type parameter, so that the field can
-    /// be one without a size.
-    fn has_open_tail(&self) -> bool {
-        let GenericTypeKind::Adt {
-            body: AdtBody::Struct(d),
-            ..
-        } = &self.kind
-        else {
-            return false;
-        };
-        let fields = d.fields();
-        let depends = |g: &GenericParam| match (g, fields.last()) {
-            (GenericParam::Type(p), Some(last)) => last.ty.any(&mut |part| match part {
-                TypePart::Type(t) => matches!(&t.kind, TypeExprKind::Path { segs, .. }
-                    if segs.first() == Some(&p.name)),
-                TypePart::Const(_) => false,
-            }),
-            _ => false,
-        };
-        self.generics.iter().any(depends)
     }
 }
 
@@ -166,7 +141,7 @@ impl Sema {
         vis: Vis,
         span: Span,
     ) {
-        let mut decl = GenericTypeTemplate {
+        let decl = GenericTypeTemplate {
             mod_id,
             span,
             name: decl.name,
@@ -178,7 +153,6 @@ impl Sema {
                 body: decl.body,
             },
         };
-        decl.repr.keeps_last = decl.has_open_tail();
         self.declare_nominal(Rc::new(decl), attrs, vis);
     }
 
@@ -320,10 +294,13 @@ impl Sema {
             next = next.wrapping_add(1);
         }
         Ok(if is_enum {
-            let is_windows = self.config.target.is_windows();
-            Parts::Variants(tag_type(decl.repr, &variants, is_windows), variants)
+            Parts::Variants(variants)
         } else {
-            Parts::Fields(variants.pop().map(|v| v.fields).unwrap_or_default())
+            let fields = variants.pop().map(|v| v.fields).unwrap_or_default();
+            match self.has_open_end(adt)? {
+                true => Parts::OpenEnded(fields),
+                false => Parts::Fields(fields),
+            }
         })
     }
 }

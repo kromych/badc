@@ -411,6 +411,7 @@ fn program_source(krate: &str, macros: &[ProcMacro]) -> String {
     }
     format!(
         "\
+#![feature(proc_macro_internals)]
 fn main() {{
     proc_macro::bridge::serve(|name, args, item| match name {{
 {arms}        _ => panic!(\"no such macro\"),

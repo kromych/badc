@@ -253,6 +253,12 @@ pub(crate) fn duplicate_label_name(text: &str) -> Option<&str> {
     None
 }
 
+/// Whether an inline statement describes the frame to unwinders. It has no code
+/// bytes, and the bodies of inline assembly get no unwind information.
+pub(crate) fn describes_frame(stmt: &str) -> bool {
+    stmt.starts_with(".cfi_")
+}
+
 /// Split a template into statements at `;` and newlines, with `;` inside a
 /// double-quoted run kept (a quoted macro argument carries whole
 /// instruction sequences: `M "a; b", ...`). A newline always

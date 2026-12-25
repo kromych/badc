@@ -914,7 +914,6 @@ impl Sema {
                                 pat: HirPat {
                                     kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                                         variant_idx: v_idx,
-                                        discriminant: var.discriminant,
                                         fields: pat_fields,
                                     })),
                                     ty,

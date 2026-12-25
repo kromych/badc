@@ -26,7 +26,20 @@ impl Lowerer<'_> {
     fn value(&mut self, e: &Expr) -> Res<HirExpr> {
         let (span, ty) = (e.span, self.ty_of(e)?);
         let kind = match &e.kind {
-            ExprKind::IntLit { value, .. } => HirExprKind::IntLit(value.get() as i128),
+            ExprKind::IntLit { value, .. } => {
+                let number = HirExprKind::IntLit(value.get() as i128);
+                if matches!(self.sema.types.get(ty), TypeKind::Struct(_))
+                    && let TypeKind::Struct(s) = self.laid_out(ty, span)?
+                {
+                    // The library's type of the numbers in a range.
+                    let field = hir(number, s.fields[0].ty, span);
+                    HirExprKind::StructInit {
+                        fields: alloc::vec![(0, field)],
+                    }
+                } else {
+                    number
+                }
+            }
             ExprKind::FloatLit(f) => HirExprKind::FloatLit(f.rounded(ty == TY_F32)),
             ExprKind::BoolLit(b) => HirExprKind::BoolLit(*b),
             ExprKind::CharLit(c) => HirExprKind::CharLit(u32::from(*c)),
@@ -695,9 +708,8 @@ impl Lowerer<'_> {
         }
         let kind = match self.sema.types.get(ty) {
             TypeKind::Tuple(_) => HirPatKind::Tuple { elems: parts },
-            TypeKind::Enum(e) => HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
+            TypeKind::Enum(_) => HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                 variant_idx: variant,
-                discriminant: e.variants[variant].discriminant,
                 fields: parts,
             })),
             _ => HirPatKind::Struct { fields: parts },
@@ -778,7 +790,6 @@ impl Lowerer<'_> {
         };
         let kind = HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
             variant_idx,
-            discriminant: e.variants[variant_idx].discriminant,
             fields,
         }));
         Ok(pat(kind, ty, span))

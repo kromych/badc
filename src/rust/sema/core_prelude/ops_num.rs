@@ -722,7 +722,7 @@ pub mod num {
         Normal,
     }
 
-    pub fn classify_f32(x: f32) -> FpCategory {
+    pub(crate) fn classify_f32(x: f32) -> FpCategory {
         let bits = x.to_bits();
         let exp = (bits >> 23) & 0xff;
         let mant = bits & 0x7f_ffff;
@@ -735,7 +735,7 @@ pub mod num {
         }
     }
 
-    pub fn classify_f64(x: f64) -> FpCategory {
+    pub(crate) fn classify_f64(x: f64) -> FpCategory {
         let bits = x.to_bits();
         let exp = (bits >> 52) & 0x7ff;
         let mant = bits & 0xf_ffff_ffff_ffff;

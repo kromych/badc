@@ -156,7 +156,7 @@ impl Lowerer<'_> {
     }
 
     fn is_cast_as_f64(&mut self, ty: TypeId) -> bool {
-        let Some(AdtId::Plain(id)) = self.sema.core_adt("primitive", "f16") else {
+        let Some(AdtId::Plain(id)) = self.sema.f16_type() else {
             return false;
         };
         id == ty

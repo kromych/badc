@@ -192,6 +192,27 @@ impl Sema {
         Ok(preds)
     }
 
+    /// Whether a struct can have instances that end in a type without a size.
+    pub(in crate::rust::sema) fn has_open_end(&mut self, id: AdtId) -> Res<bool> {
+        let AdtId::Generic(gid) = id else {
+            return Ok(false);
+        };
+        if let Some(&known) = self.open_ends.get(&gid) {
+            return Ok(known);
+        }
+        let info = self.adt_info(id)?;
+        let last = info.variants.last().and_then(|v| v.fields.last());
+        let is_open = match last.filter(|_| info.kind == AdtKind::Struct) {
+            Some(last) if self.tys.has(last.ty, HAS_PARAM) => {
+                let preds = self.adt_preds(id)?;
+                Cx::new(self, &preds).is_unsized(last.ty)
+            }
+            _ => false,
+        };
+        self.open_ends.insert(gid, is_open);
+        Ok(is_open)
+    }
+
     /// The errors in the types that the struct, enum, or union `id` declares.
     pub(super) fn check_type_declaration(&mut self, id: AdtId) -> Vec<RustError> {
         let parts = |s: &mut Self| {

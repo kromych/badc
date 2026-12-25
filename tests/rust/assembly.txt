@@ -1,0 +1,160 @@
+== a naked function describes its frame
+use std::arch::naked_asm;
+
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+extern "C" fn twice(_x: u64) -> u64 {
+    naked_asm!(
+        "
+            .cfi_startproc
+            // The frame record.
+            stp x29, x30, [sp, -16]!
+            .cfi_def_cfa_offset 16
+            .cfi_offset x29, -16
+            .cfi_offset x30, -8
+            add x0, x0, x0
+            ldp x29, x30, [sp], 16
+            .cfi_def_cfa_offset 0
+            ret
+            .cfi_endproc
+        "
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+extern "sysv64" fn twice(_x: u64) -> u64 {
+    naked_asm!(
+        "
+            .cfi_startproc
+            // The saved frame pointer.
+            push rbp
+            .cfi_def_cfa_offset 16
+            .cfi_offset rbp, -16
+            lea rax, [rdi + rdi]
+            pop rbp
+            .cfi_def_cfa_offset 8
+            ret
+            .cfi_endproc
+        "
+    );
+}
+
+fn main() {
+    println!("{}", twice(21));
+}
+-- prints
+42
+== operands are evaluated in order and written back
+use std::arch::asm;
+
+fn note(trace: &mut Vec<usize>, n: usize) -> usize {
+    trace.push(n);
+    n
+}
+
+fn main() {
+    let mut trace = Vec::new();
+    let mut cells = [1u64, 2, 3, 4];
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("add {0}, {1}, {2}", out(reg) cells[note(&mut trace, 0)],
+            in(reg) note(&mut trace, 1), in(reg) note(&mut trace, 2));
+        asm!("add {0}, {0}, {1}", inout(reg) cells[note(&mut trace, 3)],
+            in(reg) note(&mut trace, 4));
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("lea {0}, [{1} + {2}]", out(reg) cells[note(&mut trace, 0)],
+            in(reg) note(&mut trace, 1), in(reg) note(&mut trace, 2));
+        asm!("add {0}, {1}", inout(reg) cells[note(&mut trace, 3)],
+            in(reg) note(&mut trace, 4));
+    }
+    println!("{cells:?} {trace:?}");
+}
+-- prints
+[3, 2, 3, 8] [0, 1, 2, 3, 4]
+== functions, constants, and labels as operands
+use std::arch::asm;
+
+extern "C" fn helper(x: u64) -> u64 {
+    x + 7
+}
+
+fn call(x: u64) -> u64 {
+    let r: u64;
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("bl {f}", f = sym helper, inout("x0") x => r, clobber_abi("C"));
+    }
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    unsafe {
+        asm!("call {f}", f = sym helper, in("rdi") x, out("rax") r, clobber_abi("C"));
+    }
+    #[cfg(all(target_arch = "x86_64", windows))]
+    unsafe {
+        asm!("sub rsp, 32", "call {f}", "add rsp, 32", f = sym helper, in("rcx") x,
+            out("rax") r, clobber_abi("C"));
+    }
+    r
+}
+
+fn plus_size<const N: usize, T>(x: u64) -> u64 {
+    let mut r = x;
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("add {r}, {r}, #{n}", r = inout(reg) r, n = const N * size_of::<T>());
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("add {r}, {n}", r = inout(reg) r, n = const N * size_of::<T>());
+    }
+    r
+}
+
+fn is_zero(x: u64) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("cbnz {x}, {l}", x = in(reg) x, l = label { return false; });
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("test {x}, {x}", "jnz {l}", x = in(reg) x, l = label { return false; });
+    }
+    true
+}
+
+fn main() {
+    println!("{} {}", call(35), call(0));
+    println!("{} {}", plus_size::<3, u32>(1), plus_size::<3, u64>(1));
+    println!("{} {}", is_zero(0), is_zero(5));
+}
+-- prints
+42 7
+13 25
+true false
+== vector registers
+use std::arch::asm;
+
+fn main() {
+    let (p, q) = (1.5f64, 2.25f64);
+    let from: [u8; 16] = std::array::from_fn(|i| i as u8 * 3);
+    let mut to = [0u8; 16];
+    let sum: f64;
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("ldr {t:q}, [{s}]", "str {t:q}, [{d}]", s = in(reg) &from, d = in(reg) &mut to,
+            t = out(vreg) _);
+        asm!("fadd {0:d}, {1:d}, d9", out(vreg) sum, in(vreg) p, in("d9") q);
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("movups {t}, [{s}]", "movups [{d}], {t}", s = in(reg) &from, d = in(reg) &mut to,
+            t = out(xmm_reg) _);
+        asm!("movaps {0}, {1}", "addsd {0}, xmm9", out(xmm_reg) sum, in(xmm_reg) p,
+            in("xmm9") q);
+    }
+    println!("{to:?} {sum}");
+}
+-- prints
+[0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45] 3.75

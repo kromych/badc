@@ -364,15 +364,12 @@ impl Lowerer<'_> {
     ) -> Res<HirExpr> {
         let kind = match self.laid_out(ty, span)? {
             TypeKind::Struct(_) => HirExprKind::StructInit { fields },
-            TypeKind::Enum(e) => HirExprKind::EnumInit(Box::new(HirEnumInit {
+            TypeKind::Enum(_) => HirExprKind::EnumInit(Box::new(HirEnumInit {
                 variant_idx: variant as usize,
-                discriminant: e.variants[variant as usize].discriminant,
                 fields,
             })),
             TypeKind::Union(_) if fields.len() == 1 => {
-                let (field_idx, value) = fields.remove(0);
-                let value = Box::new(value);
-                HirExprKind::UnionInit { field_idx, value }
+                HirExprKind::UnionInit(Box::new(fields.remove(0).1))
             }
             _ => return self.err(span, "the type has no such literal"),
         };

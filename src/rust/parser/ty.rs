@@ -12,6 +12,7 @@ use super::{GenericArgList, Parser};
 use crate::rust::ast::*;
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
 
@@ -314,9 +315,10 @@ impl<'a> Parser<'a> {
                 }
                 return match self.invoke_macro(&call)? {
                     Invoked::Expansion(sub) => sub.parse_expansion(&call.path, Self::parse_type),
-                    // `pattern_type!(T is pattern)`
-                    // TODO: the values that the pattern excludes are niches.
-                    Invoked::Std("pattern_type") => self.sub_parser(call.args).parse_type(),
+                    Invoked::Std("pattern_type") => {
+                        let sub = self.sub_parser(call.args.clone());
+                        sub.parse_expansion(&call.path, Self::parse_pattern_type)
+                    }
                     Invoked::Std(name) => {
                         self.eval_std_macro(name, call.args.clone(), span)?;
                         Err(misplaced_macro(&call, "a type"))
@@ -791,4 +793,90 @@ impl<'a> Parser<'a> {
             _ => self.parse_expr(),
         }
     }
+}
+
+/// The arguments of `pattern_type!`.
+impl Parser<'_> {
+    /// `T is pattern`: the type of the library for values of `T` in a range, whose arguments
+    /// are the first and the last one as `u128`.
+    fn parse_pattern_type(&mut self) -> Result<TypeExpr, RustError> {
+        let ty = self.parse_type()?;
+        self.expect_word("is")?;
+        let start = self.cur().span;
+        let bounds = if self.eat(&TokenKind::Bang) {
+            self.expect_word("null")?;
+            ["address", "last_address"].map(|bound| (bound, None))
+        } else {
+            let pat = self.parse_pat()?;
+            let error = || RustError::new(Phase::Parse, pat.span, "expected a range pattern");
+            range_bounds(pat.kind).ok_or_else(error)?
+        };
+        let span = start.merge(self.prev_span());
+        let of_library = |name: &str| names::library(&["$pattern", name]);
+        let args = bounds.map(|(bound, value)| {
+            let ty_args = alloc::vec![GenericArg::Type(ty.clone())];
+            let kind = ExprKind::Path {
+                segs: of_library(bound),
+                args: PathArgs::new(Vec::new(), ty_args),
+            };
+            let kind = ExprKind::Call {
+                callee: Box::new(Expr { kind, span }),
+                args: value.into_iter().collect(),
+            };
+            GenericArg::Const(Expr { kind, span })
+        });
+        let kind = TypeExprKind::Path {
+            segs: of_library("Ranged"),
+            args: [GenericArg::Type(ty)].into_iter().chain(args).collect(),
+        };
+        Ok(TypeExpr { kind, span })
+    }
+
+    fn expect_word(&mut self, word: &str) -> Result<(), RustError> {
+        let (found, span) = self.expect_ident()?;
+        match found == word {
+            true => Ok(()),
+            false => {
+                let message = format!("expected `{word}`, found `{found}`");
+                Err(RustError::new(Phase::Parse, span, message))
+            }
+        }
+    }
+}
+
+/// The functions of the library that compute the first and the last value of a range pattern,
+/// with their arguments. `..a | b..` is the range from `b` to `a`, around the largest number.
+fn range_bounds(pat: PatKind) -> Option<[(&'static str, Option<Expr>); 2]> {
+    let (lo, hi, inclusive) = match pat {
+        PatKind::Range { lo, hi, inclusive } => (lo, hi, inclusive),
+        PatKind::Or(pats) => {
+            let [a, b] = <[Pat; 2]>::try_from(pats).ok()?.map(|p| p.kind);
+            match (a, b) {
+                (
+                    PatKind::Range {
+                        lo: None,
+                        hi: hi @ Some(_),
+                        inclusive,
+                    },
+                    PatKind::Range {
+                        lo: lo @ Some(_),
+                        hi: None,
+                        ..
+                    },
+                ) => (lo, hi, inclusive),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let first = match lo {
+        Some(lo) => ("at", Some(*lo)),
+        None => ("least", None),
+    };
+    let last = match hi {
+        Some(hi) if inclusive => ("at", Some(*hi)),
+        Some(hi) => ("before", Some(*hi)),
+        None => ("greatest", None),
+    };
+    Some([first, last])
 }

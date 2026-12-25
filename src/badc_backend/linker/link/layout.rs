@@ -2,11 +2,11 @@
 
 use super::{
     BTreeSet, BlobMap, C5Error, Code, FamilyMaps, InitArray, InitTable, InitTarget, Link, MODULE,
-    MovedSection, NamedExtent, NativeMachine, NativeSymSection, STV_HIDDEN, STV_PROTECTED,
-    SectionContribution, SectionFamily, TLS_DIRECTORY, ToString, Vec, align_up, align_usize,
-    bss_alignment, copy_candidates, copy_prefix, format, group_named_bytes, group_named_zerofill,
-    init_fini_frame, is_branch_reloc, link_err, moved_prefix_len, named_prefix_len,
-    pe_code_section_align, plt_stub,
+    MovedSection, NamedExtent, NativeMachine, NativeReloc, NativeSymSection, STV_HIDDEN,
+    STV_PROTECTED, SectionContribution, SectionFamily, TLS_DIRECTORY, ToString, Vec, align_up,
+    align_usize, bss_alignment, copy_candidates, copy_prefix, format, group_named_bytes,
+    group_named_zerofill, init_fini_frame, is_branch_reloc, link_err, moved_prefix_len,
+    named_prefix_len, pe_code_section_align, plt_stub,
 };
 
 impl<'a> Link<'a> {
@@ -22,24 +22,37 @@ impl<'a> Link<'a> {
     }
 
     /// The range-extension thunk islands the text needs: before which unit,
-    /// with room for how many thunks. A unit's distinct branch targets bound
-    /// the thunks its sites take, and the PLT holds at most one stub each.
-    fn plan_thunk_islands(&self) -> Vec<(usize, usize)> {
+    /// with room for how many thunks. The first `kept[i]` bytes of unit `i`'s
+    /// code stay in place; the rest, its named code, is in the text already
+    /// and counts as a unit before the first one. A unit's distinct branch
+    /// targets bound the thunks its sites take, and the PLT holds at most one
+    /// stub each.
+    fn plan_thunk_islands(&self, kept: &[u64]) -> Vec<(usize, usize)> {
         if self.machine != NativeMachine::Aarch64 {
             return Vec::new();
         }
-        let sizes: Vec<u64> = self.objs.iter().map(|o| o.text.len() as u64).collect();
-        let targets: Vec<usize> = (self.objs.iter())
-            .map(|o| {
-                (o.text_relocs.iter())
-                    .filter(|r| is_branch_reloc(self.machine, r.rtype))
-                    .map(|r| (r.sym_idx, r.addend))
-                    .collect::<BTreeSet<_>>()
-                    .len()
-            })
-            .collect();
+        let (mut in_place, mut named) = (Vec::new(), 0);
+        for (obj, &kept) in self.objs.iter().zip(kept) {
+            let branches =
+                (obj.text_relocs.iter()).filter(|r| is_branch_reloc(self.machine, r.rtype));
+            let (stays, moved): (Vec<_>, Vec<_>) = branches.partition(|r| r.offset < kept);
+            let distinct = |of: Vec<&NativeReloc>| {
+                let targets = of.into_iter().map(|r| (r.sym_idx, r.addend));
+                targets.collect::<BTreeSet<_>>().len()
+            };
+            in_place.push(distinct(stays));
+            named += distinct(moved);
+        }
+        let sizes = core::iter::once(self.text.len() as u64).chain(kept.iter().copied());
+        let targets = core::iter::once(named).chain(in_place);
+        let (sizes, targets): (Vec<_>, Vec<_>) = (sizes.collect(), targets.collect());
         let stubs = targets.iter().sum::<usize>() * plt_stub(self.machine).len();
-        super::super::thunks::plan_islands(&sizes, &targets, stubs as u64)
+        let islands = super::super::thunks::plan_islands(&sizes, &targets, stubs as u64);
+        // No island goes before the named code.
+        let places = islands.into_iter();
+        places
+            .map(|(i, count)| (i.saturating_sub(1), count))
+            .collect()
     }
 
     /// Each unit's `.text` / `.rodata` / `.data` / `.bss` base in the
@@ -70,6 +83,7 @@ impl<'a> Link<'a> {
         // together, so `__start_` / `__stop_` can bound a C-identifier
         // name and `.eh_frame` stays one table.
         let mut named_extents: Vec<NamedExtent> = Vec::new();
+        let mut kept = Vec::with_capacity(objs.len());
         for obj in objs {
             let named = named_prefix_len(obj, SectionFamily::Text, obj.text.len() as u64);
             let keep = match self.init_fini {
@@ -82,6 +96,7 @@ impl<'a> Link<'a> {
                 false => named,
             };
             self.text_map.push(BlobMap::new(0, keep));
+            kept.push(keep);
         }
         // Each writer gives a named code section a header of its own, so
         // the named code opens the text stream and the code behind it, the
@@ -107,10 +122,10 @@ impl<'a> Link<'a> {
                 (false, true) => {}
             }
         }
-        let islands = self.plan_thunk_islands();
+        let islands = self.plan_thunk_islands(&kept);
         let mut island = islands.iter().peekable();
         for (i, obj) in objs.iter().enumerate() {
-            if let Some((_, count)) = island.next_if(|&&(at, _)| at == i) {
+            while let Some((_, count)) = island.next_if(|&&(at, _)| at == i) {
                 self.thunk_islands.reserve(&mut self.text, *count);
             }
             let align = obj.text_align.max(16);

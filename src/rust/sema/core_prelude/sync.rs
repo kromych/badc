@@ -11,7 +11,7 @@ macro_rules! __shared_pointer {
         use crate::vec::Vec;
 
         #[repr(C)]
-        pub struct $Inner<T: ?Sized> {
+        struct $Inner<T: ?Sized> {
             strong: $Count,
             /// The number of `Weak` pointers, plus one while a strong pointer exists.
             weak: $Count,
@@ -27,6 +27,7 @@ macro_rules! __shared_pointer {
 
         /// `Weak::new` has no allocation; its address is `usize::MAX`.
         #[repr(transparent)]
+        #[rustc_layout_scalar_valid_range_start(1)]
         #[badc_allocator_parameter]
         pub struct Weak<T: ?Sized> {
             $ptr: *mut $Inner<T>,
@@ -1299,10 +1300,6 @@ pub mod sync {
         }
         pub const ATOMIC_ISIZE_INIT: AtomicIsize = AtomicIsize::new(0);
         pub const ATOMIC_USIZE_INIT: AtomicUsize = AtomicUsize::new(0);
-        pub const ATOMIC_I32_INIT: AtomicI32 = AtomicI32::new(0);
-        pub const ATOMIC_U32_INIT: AtomicU32 = AtomicU32::new(0);
-        pub const ATOMIC_U64_INIT: AtomicU64 = AtomicU64::new(0);
-        pub const ATOMIC_U8_INIT: AtomicU8 = AtomicU8::new(0);
 
         #[inline]
         pub fn spin_loop_hint() {

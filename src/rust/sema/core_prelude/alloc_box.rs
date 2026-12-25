@@ -1,28 +1,6 @@
-pub mod alloc {
-    unsafe extern "C" {
-        pub fn malloc(size: usize) -> *mut u8;
-        pub fn calloc(count: usize, size: usize) -> *mut u8;
-        #[link_name = "realloc"]
-        pub fn __c_realloc(ptr: *mut u8, size: usize) -> *mut u8;
-        pub fn free(ptr: *mut u8);
-        pub fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;
-        pub fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;
-        pub fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8;
-        pub fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32;
-        #[cfg(not(target_os = "windows"))]
-        pub fn posix_memalign(memptr: *mut *mut u8, alignment: usize, size: usize) -> i32;
-    }
-
-    #[non_exhaustive]
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct LayoutError;
-    pub type LayoutErr = LayoutError;
-    impl crate::fmt::Display for LayoutError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "invalid parameters to Layout::from_size_align")
-        }
-    }
-    impl crate::error::Error for LayoutError {}
+/// The errors of collections that cannot get memory.
+mod __try_reserve {
+    use crate::alloc::Layout;
 
     #[derive(Clone, PartialEq, Eq, Debug)]
     pub struct TryReserveError {
@@ -58,6 +36,35 @@ pub mod alloc {
         }
     }
     impl crate::error::Error for TryReserveError {}
+}
+
+pub mod alloc {
+    use crate::__try_reserve::{TryReserveError, TryReserveErrorKind};
+
+    unsafe extern "C" {
+        pub(crate) fn malloc(size: usize) -> *mut u8;
+        pub(crate) fn calloc(count: usize, size: usize) -> *mut u8;
+        #[link_name = "realloc"]
+        pub(crate) fn __c_realloc(ptr: *mut u8, size: usize) -> *mut u8;
+        pub(crate) fn free(ptr: *mut u8);
+        pub(crate) fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;
+        pub(crate) fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;
+        pub(crate) fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8;
+        pub(crate) fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32;
+        #[cfg(not(target_os = "windows"))]
+        pub(crate) fn posix_memalign(memptr: *mut *mut u8, alignment: usize, size: usize) -> i32;
+    }
+
+    #[non_exhaustive]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct LayoutError;
+    pub type LayoutErr = LayoutError;
+    impl crate::fmt::Display for LayoutError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "invalid parameters to Layout::from_size_align")
+        }
+    }
+    impl crate::error::Error for LayoutError {}
 
     /// Resizes the buffer of a collection from `old` to `new` elements. A buffer of size 0 has
     /// no allocation.
@@ -103,7 +110,7 @@ pub mod alloc {
 
     #[cold]
     pub fn __reserve_failed(e: TryReserveError) -> ! {
-        match e.kind {
+        match e.kind() {
             TryReserveErrorKind::CapacityOverflow => panic!("capacity overflow"),
             TryReserveErrorKind::AllocError { layout, .. } => handle_alloc_error(layout),
         }
@@ -604,7 +611,7 @@ pub mod boxed {
                     Box { __ptr: crate::ptr::slice_from_raw_parts_mut(data, len) }
                 }
                 crate::result::Result::Err(_) => crate::alloc::__reserve_failed(
-                    crate::alloc::TryReserveErrorKind::CapacityOverflow.into(),
+                    crate::__try_reserve::TryReserveErrorKind::CapacityOverflow.into(),
                 ),
             }
         }
@@ -799,7 +806,7 @@ pub mod boxed {
         type Item = &'a T;
         type IntoIter = crate::slice::Iter<'a, T>;
         fn into_iter(self) -> crate::slice::Iter<'a, T> {
-            crate::slice::iter(&**self)
+            (**self).iter()
         }
     }
 
@@ -807,7 +814,7 @@ pub mod boxed {
         type Item = &'a mut T;
         type IntoIter = crate::slice::IterMut<'a, T>;
         fn into_iter(self) -> crate::slice::IterMut<'a, T> {
-            crate::slice::iter_mut(&mut **self)
+            (**self).iter_mut()
         }
     }
 

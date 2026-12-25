@@ -2085,6 +2085,9 @@ pub(crate) fn parse_template_piece(text: &str, names: &[&str]) -> Result<Vec<Asm
         {
             continue;
         }
+        if crate::badc_codegen::asm::describes_frame(piece) {
+            continue;
+        }
         // An alignment, space-and-fill or `.org` directive moves the location
         // counter; the section engine's parse gives the form the emitter lays
         // down.

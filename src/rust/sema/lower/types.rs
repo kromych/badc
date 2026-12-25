@@ -40,7 +40,15 @@ impl Sema {
         if name.len() > MAX_NAME {
             name = format!("{}<#{}>", decl.name, self.types.len());
         }
-        let id = self.types.declare(decl.named_type(name));
+        let mut kind = decl.named_type(name);
+        if decl.repr.has_range_arguments
+            && let TypeKind::Struct(s) = &mut kind
+            && let [.., MonoArg::Const(first), MonoArg::Const(last)] = key.1[..]
+        {
+            let repr = &mut Rc::make_mut(s).repr;
+            (repr.first_value, repr.last_value) = (Some(first as u128), Some(last as u128));
+        }
+        let id = self.types.declare(kind);
         self.mono_types.insert(key.clone(), id);
         self.mono_type_origin.insert(id, key);
         Ok(id)

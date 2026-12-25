@@ -20271,14 +20271,19 @@ fn both_link_readers_reject_the_same_damaged_object() {
 /// One linux-aarch64 unit whose `main` calls `far_fn` across 129 MiB of
 /// code, beyond the 128 MiB a `bl` reaches.
 fn far_call_unit() -> crate::badc_backend::linker::NativeObject {
+    linux_aarch64_unit(
+        "int far_fn(int);\n\
+         int main(void) { return far_fn(41); }\n\
+         void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n\
+         int far_fn(int x) { return x + 1; }\n",
+    )
+}
+
+fn linux_aarch64_unit(src: &str) -> crate::badc_backend::linker::NativeObject {
     use crate::badc_backend::linker::parse_native_elf;
     use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
-    let src = "int far_fn(int);\n\
-               int main(void) { return far_fn(41); }\n\
-               void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n\
-               int far_fn(int x) { return x + 1; }\n";
-    let copts = crate::c5::compiler::CompileOptions::default();
+    let copts = crate::c5::compiler::CompileOptions::default().with_no_entry_point(true);
     let prog = Compiler::with_options(src.to_string(), Target::LinuxAarch64, copts)
         .compile()
         .expect("compile");
@@ -20309,6 +20314,29 @@ fn a_call_beyond_branch_reach_is_left_a_relocation() {
         "the call beyond reach is a relocation against `far_fn`: {:?}",
         obj.text_relocs,
     );
+}
+
+/// The code of a named section opens the text, away from the rest of its
+/// unit. The islands near it have room for the thunks of its calls.
+#[test]
+fn a_named_section_of_a_far_unit_reaches_its_callees() {
+    use crate::badc_backend::linker::{DataImportSlots, emit_aarch64_plt, link_native_objects};
+    let units = [
+        linux_aarch64_unit("int far_fn(int);\nint main(void) { return far_fn(41); }\n"),
+        linux_aarch64_unit("void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n"),
+        linux_aarch64_unit(
+            "#include <stdio.h>\n#include <stdlib.h>\n\
+             int far_fn(int x) { return x + 1; }\n\
+             __attribute__((section(\".text.named\"))) void named(void) {\n\
+                 puts(\"a\"); putchar('b'); srand(rand()); free(malloc(1)); far_fn(2);\n\
+             }\n",
+        ),
+    ];
+    let mut merged = link_native_objects(&units).expect("every call reaches its target");
+    let far = merged.defined["far_fn"].value;
+    let named = merged.defined["named"].value;
+    assert!(far - named > 1 << 27, "`named` is at the start of the text");
+    emit_aarch64_plt(&mut merged, DataImportSlots::Stub).expect("every import is reached");
 }
 
 #[test]

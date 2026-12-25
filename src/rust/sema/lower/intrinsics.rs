@@ -28,8 +28,8 @@ impl Lowerer<'_> {
             return Ok(hir(kind, ret, span));
         }
         if let Some(op) = float_op(name) {
-            let (lhs, rhs) = (Box::new(values.remove(0)), None);
-            let kind = HirExprKind::BuiltinFloat { op, lhs, rhs };
+            let value = Box::new(values.remove(0));
+            let kind = HirExprKind::BuiltinFloat { op, value };
             return Ok(hir(kind, ret, span));
         }
         if let Some(op) = unchecked_op(name) {
@@ -89,13 +89,11 @@ impl Lowerer<'_> {
                     }
                     (TypeKind::Float(_), TypeKind::Int(_)) => HirExprKind::BuiltinFloat {
                         op: BuiltinFloatOp::ToBits,
-                        lhs: Box::new(v),
-                        rhs: None,
+                        value: Box::new(v),
                     },
                     (TypeKind::Int(_), TypeKind::Float(_)) => HirExprKind::BuiltinFloat {
                         op: BuiltinFloatOp::FromBits,
-                        lhs: Box::new(v),
-                        rhs: None,
+                        value: Box::new(v),
                     },
                     _ => HirExprKind::Transmute(Box::new(v)),
                 }
@@ -301,53 +299,11 @@ impl Lowerer<'_> {
     /// to.
     fn discriminant(&mut self, ptr: HirExpr, ty: TypeId, of: TypeId) -> Res<HirExpr> {
         let span = ptr.span;
-        let int = |v: i128| hir(HirExprKind::IntLit(v), of, span);
-        let TypeKind::Enum(e) = self.laid_out(ty, span)? else {
-            return Ok(block(alloc::vec![stmt(ptr)], int(0)));
-        };
-        let load = |s: &mut Self, offset: u64, ty: TypeId| {
-            let addr = cast(ptr.clone(), TY_USIZE);
-            let offset = HirExpr::int(i128::from(offset), TY_USIZE, span);
-            let at = HirExpr::wrapping(BuiltinIntOp::WrappingAdd, addr, offset);
-            let to = s.sema.types.intern_ptr(false, ty);
-            unary(UnaryOp::Deref, cast(at, to), ty)
-        };
-        let Some(n) = &e.niche else {
-            if e.tag_ty == TY_UNIT {
-                let only = e.variants.first().map_or(0, |v| v.discriminant);
-                return Ok(block(alloc::vec![stmt(ptr.clone())], int(only)));
-            }
-            let tag = load(self, 0, e.tag_ty);
-            return Ok(match tag.ty == of {
-                true => tag,
-                false => cast(tag, of),
-            });
-        };
-        let found = load(self, n.niche_offset, n.niche_ty);
-        let none = hir(HirExprKind::IntLit(n.niche_val), n.niche_ty, span);
-        let cond = Box::new(hir(
-            HirExprKind::Binary {
-                op: BinOpKind::Eq,
-                lhs: Box::new(found),
-                rhs: Box::new(none),
-            },
-            TY_BOOL,
-            span,
-        ));
-        let known = |i: usize| int(e.variants[i].discriminant);
-        let then_blk = Box::new(HirBlock {
-            stmts: Vec::new(),
-            tail: Some(Box::new(known(n.none_idx))),
-            ty: of,
-            span,
-        });
-        let else_expr = Some(Box::new(known(n.some_idx)));
-        let kind = HirExprKind::If {
-            cond,
-            then_blk,
-            else_expr,
-        };
-        Ok(hir(kind, of, span))
+        if let TypeKind::Enum(_) = self.laid_out(ty, span)? {
+            return Ok(hir(HirExprKind::Discriminant(Box::new(ptr)), of, span));
+        }
+        let zero = hir(HirExprKind::IntLit(0), of, span);
+        Ok(block(alloc::vec![stmt(ptr)], zero))
     }
 }
 

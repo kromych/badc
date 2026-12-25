@@ -630,7 +630,7 @@ impl Checker<'_> {
         let TyKind::Adt(id, _) = self.kind(ty) else {
             return None;
         };
-        let found = self.sema.core_adt("primitive", "f16");
+        let found = self.sema.f16_type();
         (found == Some(id)).then(|| self.sema.tys.mk(TyKind::Float(FloatKind::F64)))
     }
 

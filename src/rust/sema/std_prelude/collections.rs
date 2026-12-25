@@ -1,5 +1,5 @@
 pub mod collections {
-    pub use crate::alloc::TryReserveError;
+    pub use crate::__try_reserve::{TryReserveError, TryReserveErrorKind};
     pub use crate::ops::Bound;
 
     pub mod binary_heap {

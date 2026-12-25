@@ -965,16 +965,21 @@ pub mod proc_macro {
         };
     }
 
-    #[derive(Debug, Clone)]
-    pub struct Children<'a>(crate::slice::Iter<'a, Diagnostic>);
+    mod children {
+        use super::Diagnostic;
 
-    impl<'a> Iterator for Children<'a> {
-        type Item = &'a Diagnostic;
+        #[derive(Debug, Clone)]
+        pub struct Children<'a>(pub(super) crate::slice::Iter<'a, Diagnostic>);
 
-        fn next(&mut self) -> Option<Self::Item> {
-            self.0.next()
+        impl<'a> Iterator for Children<'a> {
+            type Item = &'a Diagnostic;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                self.0.next()
+            }
         }
     }
+    use self::children::Children;
 
     impl Diagnostic {
         #[unstable(feature = "proc_macro_diagnostic")]
@@ -1124,6 +1129,7 @@ pub mod proc_macro {
 
         /// Expands macros until the compiler has no more. `run` gets the name of a function, the
         /// arguments, and what an attribute applies to.
+        #[unstable(feature = "proc_macro_internals")]
         pub fn serve(run: fn(&str, TokenStream, TokenStream) -> TokenStream) {
             __pipe::open();
             while let Some(message) = __pipe::receive() {

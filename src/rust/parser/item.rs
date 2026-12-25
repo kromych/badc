@@ -11,7 +11,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::expand::{Invoked, MacroCall, misplaced_macro};
-use super::old_checker::{self, OldBounds};
 use super::scan::scan;
 use super::{Parser, Place, is_segment};
 use crate::rust::ast::*;
@@ -376,10 +375,7 @@ impl<'a> Parser<'a> {
         let blocks = self.blocks.borrow_mut().split_off(outer);
         let (mut kind, span) = item?;
         match &mut kind {
-            ItemKind::Fn(decl) => {
-                decl.unstable = unstable_feature(&attrs);
-                old_checker::legacy_consts(decl, &attrs);
-            }
+            ItemKind::Fn(decl) => decl.unstable = unstable_feature(&attrs),
             ItemKind::Trait(decl) => decl.message = unimplemented_message(&attrs),
             _ => {}
         }
@@ -426,12 +422,11 @@ impl<'a> Parser<'a> {
         if self.at_kw(Kw::Type) {
             self.advance();
             let (name, _) = self.expect_ident()?;
-            let mut generics = self.parse_generic_params()?;
+            let generics = self.parse_generic_params()?;
             let mut where_clause = self.parse_where_clause()?;
             self.expect(&TokenKind::Eq)?;
             let ty = self.parse_type()?;
             where_clause.append(&mut self.parse_where_clause()?);
-            self.old_where_bounds(&where_clause, &mut generics);
             let end = self.expect(&TokenKind::Semi)?;
             let decl = TypeAliasDecl {
                 name,
@@ -775,10 +770,6 @@ impl<'a> Parser<'a> {
             None
         };
         let where_clause = self.parse_where_clause()?;
-        let WhereBounds {
-            assocs: where_assoc_bounds,
-            traits: where_trait_bounds,
-        } = self.old_where_bounds(&where_clause, &mut generics);
         let (body, end) = if is_extern_item || self.at(&TokenKind::Semi) {
             let end = self.expect(&TokenKind::Semi)?;
             (None, end)
@@ -836,8 +827,6 @@ impl<'a> Parser<'a> {
             name_span,
             generics,
             where_clause,
-            where_assoc_bounds,
-            where_trait_bounds,
             is_unsafe,
             is_const,
             abi,
@@ -877,7 +866,7 @@ impl<'a> Parser<'a> {
     fn parse_struct_decl(&mut self, start: Span) -> Result<StructDecl, RustError> {
         self.expect_kw(Kw::Struct)?;
         let (name, _) = self.expect_ident()?;
-        let mut generics = self.parse_generic_params()?;
+        let generics = self.parse_generic_params()?;
         let where_clause;
         let (kind, end) = if self.at(&TokenKind::LParen) {
             let (fields, _) = self.parse_tuple_fields()?;
@@ -894,12 +883,10 @@ impl<'a> Parser<'a> {
                 (StructKind::Unit, end)
             }
         };
-        let where_bounds = self.old_where_bounds(&where_clause, &mut generics);
         Ok(StructDecl {
             name,
             generics,
             where_clause,
-            where_bounds,
             kind,
             span: start.merge(end),
         })
@@ -969,9 +956,8 @@ impl<'a> Parser<'a> {
     fn parse_enum_decl(&mut self, start: Span) -> Result<EnumDecl, RustError> {
         self.expect_kw(Kw::Enum)?;
         let (name, _) = self.expect_ident()?;
-        let mut generics = self.parse_generic_params()?;
+        let generics = self.parse_generic_params()?;
         let where_clause = self.parse_where_clause()?;
-        let where_bounds = self.old_where_bounds(&where_clause, &mut generics);
         self.expect(&TokenKind::LBrace)?;
         let mut variants = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
@@ -1018,7 +1004,6 @@ impl<'a> Parser<'a> {
             name,
             generics,
             where_clause,
-            where_bounds,
             variants,
             span: start.merge(end),
         })
@@ -1027,15 +1012,13 @@ impl<'a> Parser<'a> {
     fn parse_union_decl(&mut self, start: Span) -> Result<UnionDecl, RustError> {
         self.advance(); // contextual keyword `union`
         let (name, _) = self.expect_ident()?;
-        let mut generics = self.parse_generic_params()?;
+        let generics = self.parse_generic_params()?;
         let where_clause = self.parse_where_clause()?;
-        let where_bounds = self.old_where_bounds(&where_clause, &mut generics);
         let (fields, end) = self.parse_named_fields()?;
         Ok(UnionDecl {
             name,
             generics,
             where_clause,
-            where_bounds,
             fields,
             span: start.merge(end),
         })
@@ -1128,7 +1111,6 @@ impl<'a> Parser<'a> {
                 name,
                 generics: Vec::new(),
                 where_clause: Vec::new(),
-                where_bounds: WhereBounds::default(),
                 kind: StructKind::Named(Vec::new()),
                 span,
             };
@@ -1152,15 +1134,13 @@ impl<'a> Parser<'a> {
     fn parse_trait_decl(&mut self, start: Span) -> Result<TraitDecl, RustError> {
         self.expect_kw(Kw::Trait)?;
         let (name, _) = self.expect_ident()?;
-        let mut generics = self.parse_generic_params()?;
+        let generics = self.parse_generic_params()?;
         let is_alias = self.eat(&TokenKind::Eq);
         let mut bounds = Vec::new();
         if is_alias || self.eat(&TokenKind::Colon) {
             bounds = self.parse_bounds()?;
         }
         let where_clause = self.parse_where_clause()?;
-        let mut where_bounds = self.old_where_bounds(&where_clause, &mut generics);
-        let supers = old_checker::supertraits(&bounds, start, &mut where_bounds);
         let mut items = Vec::new();
         let end = if is_alias {
             self.expect(&TokenKind::Semi)?
@@ -1178,11 +1158,6 @@ impl<'a> Parser<'a> {
             generics,
             bounds,
             where_clause,
-            supertraits: supers.traits,
-            supertrait_bound_args: supers.trait_args,
-            supertrait_assocs: supers.assocs,
-            supertrait_fn_bound: supers.fn_bound,
-            where_bounds,
             items,
             item_attrs,
             is_alias,
@@ -1201,32 +1176,21 @@ impl<'a> Parser<'a> {
         self.parse_vis()?;
         let item = if self.eat_kw(Kw::Type) {
             let (name, _) = self.expect_ident()?;
-            let mut generics = self.parse_generic_params()?;
-            let subject = TypeExpr::ident(&name, start);
+            let generics = self.parse_generic_params()?;
             let mut bounds = Vec::new();
             if self.eat(&TokenKind::Colon) {
                 bounds = self.parse_bounds()?;
-            }
-            let mut old = OldBounds::new(&subject, &bounds, &mut self.implied_bounds);
-            for path in old.traits {
-                if !old.trait_args.iter().any(|(p, _)| *p == path) {
-                    old.trait_args.push((path, Vec::new()));
-                }
             }
             let default = match self.eat(&TokenKind::Eq) {
                 true => Some(self.parse_type()?),
                 false => None,
             };
             let where_clause = self.parse_where_clause()?;
-            self.old_where_bounds(&where_clause, &mut generics);
             TraitItem::Type {
                 name,
                 generics,
                 bounds,
                 where_clause,
-                fn_bound: old.fn_bound.map(Box::new),
-                trait_bound_args: old.trait_args,
-                assoc_bounds: old.assocs,
                 default,
                 span: start.merge(self.expect(&TokenKind::Semi)?),
             }
@@ -1274,7 +1238,12 @@ impl<'a> Parser<'a> {
             *counter += 1;
             let bounds = core::mem::take(bounds);
             t.kind = TypeExpr::ident(&name, t.span).kind;
-            generics.push(OldBounds::default().param(name, bounds, None, t.span));
+            generics.push(GenericParam::Type(Box::new(TypeGenericParam {
+                name,
+                bounds,
+                default: None,
+                span: t.span,
+            })));
         });
         ty
     }
@@ -1285,7 +1254,7 @@ impl<'a> Parser<'a> {
         start: Span,
     ) -> Result<ImplBlock, RustError> {
         self.expect_kw(Kw::Impl)?;
-        let mut generics = self.parse_generic_params()?;
+        let generics = self.parse_generic_params()?;
         // `#![feature(const_trait_impl)]`: optional `const` / `[const]` trait impl qualifier.
         if self.at_kw(Kw::Const) {
             is_const_impl = true;
@@ -1320,10 +1289,6 @@ impl<'a> Parser<'a> {
             (None, first_ty)
         };
         let where_clause = self.parse_where_clause()?;
-        let WhereBounds {
-            assocs: where_assoc_bounds,
-            traits: where_trait_bounds,
-        } = self.old_where_bounds(&where_clause, &mut generics);
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items: Vec<Item> = Vec::new();
@@ -1344,8 +1309,6 @@ impl<'a> Parser<'a> {
             is_default: items.iter().any(|i| i.is_default),
             generics,
             where_clause,
-            where_assoc_bounds,
-            where_trait_bounds,
             trait_path,
             trait_span,
             target,

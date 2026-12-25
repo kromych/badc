@@ -175,7 +175,6 @@ pub(super) fn block_of(stmts: Vec<Stmt>, tail: Option<Expr>) -> Block {
 struct Header {
     generics: Vec<GenericParam>,
     where_clause: Vec<WherePredicate>,
-    where_bounds: WhereBounds,
     target: TypeExpr,
     /// The types of fields that are associated types of a parameter, `T::Name`. The derived
     /// trait must hold for them and for the parameters.
@@ -185,10 +184,10 @@ struct Header {
 impl Header {
     fn new(tpl: &GenericTypeTemplate, decl: &AdtDecl) -> Self {
         let (name, generics) = (&tpl.name, &tpl.generics);
-        let (where_clause, where_bounds) = match decl {
-            AdtDecl::Struct(s) => (&s.where_clause, &s.where_bounds),
-            AdtDecl::Enum(e) => (&e.where_clause, &e.where_bounds),
-            AdtDecl::Union(u) => (&u.where_clause, &u.where_bounds),
+        let where_clause = match decl {
+            AdtDecl::Struct(s) => &s.where_clause,
+            AdtDecl::Enum(e) => &e.where_clause,
+            AdtDecl::Union(u) => &u.where_clause,
         };
         let mut generics = generics.clone();
         let mut args = Vec::with_capacity(generics.len());
@@ -228,7 +227,6 @@ impl Header {
         Self {
             generics,
             where_clause: where_clause.clone(),
-            where_bounds: where_bounds.clone(),
             target: TypeExpr { kind, span: D },
             projections,
         }
@@ -246,7 +244,6 @@ impl Header {
         for g in &mut out.generics {
             if let GenericParam::Type(p) = g {
                 p.bounds.extend_from_slice(&bounds);
-                p.trait_bounds.extend_from_slice(traits);
             }
         }
         for ty in &self.projections {
@@ -254,11 +251,6 @@ impl Header {
                 ty: ty.clone(),
                 bounds: bounds.clone(),
             });
-        }
-        for t in traits {
-            let own = self.projections.iter();
-            let own = own.map(|p| (p.clone(), t.clone(), Vec::new()));
-            out.where_bounds.traits.extend(own);
         }
         out
     }
@@ -1169,10 +1161,6 @@ impl Sema {
                 generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name: String::from("$H"),
                     bounds: vec![trait_bound(path("hash", "Hasher"))],
-                    trait_bounds: vec![path("hash", "Hasher")],
-                    trait_bound_args: Vec::new(),
-                    assoc_bounds: Vec::new(),
-                    fn_bound: None,
                     default: None,
                     span: D,
                 })));
@@ -1182,8 +1170,6 @@ impl Sema {
                 name: String::from(method),
                 generics,
                 where_clause: Vec::new(),
-                where_assoc_bounds: Vec::new(),
-                where_trait_bounds: Vec::new(),
                 is_unsafe: false,
                 is_const: has_derive_const(&pd.attrs, name),
                 abi: None,
@@ -1224,8 +1210,6 @@ impl Sema {
                 is_default: false,
                 generics: header.generics,
                 where_clause: header.where_clause,
-                where_assoc_bounds: header.where_bounds.assocs,
-                where_trait_bounds: header.where_bounds.traits,
                 trait_path: Some((own, Vec::new())),
                 trait_span: Span::DUMMY,
                 target: header.target,

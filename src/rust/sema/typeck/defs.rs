@@ -6,9 +6,9 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 
-use super::super::constant::{ConstId, Queries};
+use super::super::constant::{ConstId, Queries, Query};
 use super::super::generics::{
     GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg,
 };
@@ -20,6 +20,7 @@ use super::opaque::Definers;
 use super::select::Lang;
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 use crate::rust::types::{TypeId, TypeKind};
@@ -53,6 +54,8 @@ pub(crate) struct Param {
     /// The type of a constant parameter.
     pub konst: Option<Ty>,
     pub is_sized: bool,
+    /// See [`TypeGenericParam::is_implicit`].
+    pub is_implicit: bool,
 }
 
 /// The parameters of an item, after those of the impl or trait that contains it.
@@ -110,8 +113,7 @@ pub(crate) struct Sig {
     pub ret: Ty,
     /// Whether the first parameter is `self`.
     pub has_self: bool,
-    pub is_c_abi: bool,
-    pub is_variadic: bool,
+    pub call: CallKind,
 }
 
 impl Sig {
@@ -121,8 +123,7 @@ impl Sig {
             params: Vec::new(),
             ret: ty,
             has_self: false,
-            is_c_abi: false,
-            is_variadic: false,
+            call: CallKind::default(),
         }
     }
 }
@@ -166,6 +167,8 @@ pub(crate) enum AdtKind {
     Struct,
     Union,
     Enum,
+    /// `type Name;` in an extern block. Its size is not known.
+    Foreign,
 }
 
 #[derive(Debug)]
@@ -245,11 +248,15 @@ pub(crate) struct DefTable {
     infos: Queries<DefId, Rc<DefInfo>>,
     adts: Queries<AdtId, Rc<AdtInfo>>,
     adt_preds: HashMap<AdtId, Rc<[Pred]>>,
+    pub trait_preds: HashMap<TraitId, Rc<[Pred]>>,
     traits: Queries<TraitId, Rc<TraitInfo>>,
     supers_with: Queries<(TraitId, Symbol), Rc<[TraitRef]>>,
     trait_impls: Queries<usize, Rc<ImplInfo>>,
     inherent_impls: Queries<usize, Rc<ImplInfo>>,
     impl_assocs: HashMap<(usize, Symbol), Option<Ty>>,
+    /// The bounds in where clauses that depend on no parameter of the item.
+    // TODO: `&'a T` and `&'static T` are one type here, and only a bound of the second is global.
+    pub global_bounds: HashSet<TraitRef>,
     assoc_bounds: HashMap<(TraitId, Symbol), Rc<[Pred]>>,
     by_trait: HashMap<TraitId, TraitImpls>,
     by_trait_len: usize,
@@ -269,6 +276,16 @@ pub(crate) struct DefTable {
     /// Whether a type has no values, from a module.
     pub(super) empty: HashMap<(usize, Ty), bool>,
     pub(crate) instances: Instances,
+}
+
+impl DefTable {
+    /// What is known of an item that something has asked for.
+    pub fn known_info(&self, id: DefId) -> Option<&DefInfo> {
+        match self.infos.get(&id)? {
+            Query::Done(Ok(info)) => Some(info),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) type Res<T> = Result<T, RustError>;
@@ -327,8 +344,7 @@ impl Sema {
             TypeKind::FnPtr(f) => TyKind::FnPtr(Rc::new(FnPtrTy {
                 params: f.params.iter().map(|&p| self.ty_of(p)).collect(),
                 ret: self.ty_of(f.ret),
-                is_c_abi: f.is_c_abi,
-                is_variadic: f.is_variadic,
+                call: f.call,
             })),
             TypeKind::DynTrait(d) => {
                 let principal = match d.fn_sig {
@@ -370,8 +386,16 @@ impl Sema {
             .collect()
     }
 
-    /// The type of the type table for one without parameters and without unnamed types.
+    /// The type of the type table for one without parameters. Its layout is known.
     pub(crate) fn type_id_of(&mut self, ty: Ty) -> Res<TypeId> {
+        let id = self.name_type(ty)?;
+        self.demand_layout(id, Span::DUMMY)?;
+        Ok(id)
+    }
+
+    /// As `type_id_of`, for the parts of a type and for what pointers point to: nothing is
+    /// known of the type but its name.
+    pub(crate) fn name_type(&mut self, ty: Ty) -> Res<TypeId> {
         use crate::rust::types::*;
         if let Some(&id) = self.defs.to_ids.get(&ty) {
             return Ok(id);
@@ -386,42 +410,38 @@ impl Sema {
             TyKind::Float(FloatKind::F64) => TY_F64,
             TyKind::Str => TY_STR,
             TyKind::Slice(t) => {
-                let t = self.type_id_of(t)?;
+                let t = self.name_type(t)?;
                 self.types.intern_slice(t)
             }
             TyKind::Array(t, Const::Value(n)) => {
-                let t = self.type_id_of(t)?;
+                let t = self.name_type(t)?;
                 self.types.intern_array(t, n as u64)
             }
             TyKind::Ptr(m, t) => {
-                let t = self.type_id_of(t)?;
+                let t = self.name_type(t)?;
                 self.types.intern_ptr(m, t)
             }
             TyKind::Ref(m, t) => {
-                let t = self.type_id_of(t)?;
+                let t = self.name_type(t)?;
                 self.types.intern_ref(m, t)
             }
             TyKind::Tuple(ts) if ts.is_empty() => TY_UNIT,
             TyKind::Tuple(ts) => {
-                let ts = self.type_ids_of(&ts)?;
+                let ts = self.name_types(&ts)?;
                 self.types.intern_tuple(ts)
             }
             TyKind::FnPtr(f) => {
                 let f = FnPtrType {
-                    params: self.type_ids_of(&f.params)?,
-                    ret: self.type_id_of(f.ret)?,
-                    is_c_abi: f.is_c_abi,
-                    is_variadic: f.is_variadic,
+                    params: self.name_types(&f.params)?,
+                    ret: self.name_type(f.ret)?,
+                    call: f.call,
                 };
                 self.types.intern_fn_ptr(f)
             }
-            TyKind::Adt(AdtId::Plain(id), _) => {
-                self.demand_type(id)?;
-                id
-            }
+            TyKind::Adt(AdtId::Plain(id), _) => id,
             TyKind::Adt(AdtId::Generic(gid), args) => {
                 let args = self.mono_args_of(&args)?;
-                self.adt_instance(gid, args)?
+                self.name_instance(gid, args)?
             }
             TyKind::FnDef(..) | TyKind::Closure(..) | TyKind::Coroutine(..)
                 if !self
@@ -435,10 +455,10 @@ impl Sema {
                     Principal::Trait(t, args) => {
                         let types: Vec<Ty> = args.iter().filter_map(Arg::ty).collect();
                         let name = self.traits[t.0 as usize].decl.name.clone();
-                        (t.0 as usize, name, self.type_ids_of(&types)?, None)
+                        (t.0 as usize, name, self.name_types(&types)?, None)
                     }
                     Principal::Fn(k, params, ret) => {
-                        let sig = (self.type_ids_of(params)?, self.type_id_of(*ret)?);
+                        let sig = (self.name_types(params)?, self.name_type(*ret)?);
                         (
                             usize::MAX,
                             String::from(k.trait_name()),
@@ -453,7 +473,7 @@ impl Sema {
                 let autos = autos.collect();
                 let mut assoc_bindings = Vec::with_capacity(d.assocs.len());
                 for (n, t) in &d.assocs {
-                    let t = self.type_id_of(*t)?;
+                    let t = self.name_type(*t)?;
                     assoc_bindings.push((String::from(self.tys.name(*n)), t));
                 }
                 self.types.intern_dyn_trait(DynTraitType {
@@ -471,20 +491,45 @@ impl Sema {
         Ok(id)
     }
 
-    fn type_ids_of(&mut self, ts: &[Ty]) -> Res<Vec<TypeId>> {
-        ts.iter().map(|&t| self.type_id_of(t)).collect()
+    fn name_types(&mut self, ts: &[Ty]) -> Res<Vec<TypeId>> {
+        ts.iter().map(|&t| self.name_type(t)).collect()
     }
 
     pub(crate) fn mono_args_of(&mut self, args: &[Arg]) -> Res<Vec<MonoArg>> {
         args.iter()
             .map(|a| match a {
-                Arg::Ty(t) => Ok(MonoArg::Type(self.type_id_of(*t)?)),
+                Arg::Ty(t) => Ok(MonoArg::Type(self.name_type(*t)?)),
                 Arg::Const(Const::Value(v)) => Ok(MonoArg::Const(*v)),
                 Arg::Const(_) => {
                     Err(self.type_error("the constant is not evaluated", self.tys.error))
                 }
             })
             .collect()
+    }
+
+    /// Whether a type with these bounds in its declaration has the bound `Sized` as well. It
+    /// has none if another trait says how much is known of the size.
+    pub(super) fn is_sized_by_default<'b>(
+        &mut self,
+        bounds: impl IntoIterator<Item = &'b Bound>,
+        mod_id: usize,
+    ) -> bool {
+        let lang = self.lang();
+        !bounds.into_iter().any(|b| match b {
+            Bound::Relaxed(_) => true,
+            Bound::Trait(t) => {
+                let id = self.resolve_trait_path(&t.path, mod_id);
+                id.is_some_and(|id| lang.always.contains(&id))
+            }
+            Bound::Fn(_) => false,
+        })
+    }
+
+    /// `ty: Sized`
+    pub(super) fn sized_bound(&mut self, ty: Ty) -> Option<Pred> {
+        let trait_id = self.lang().sized?;
+        let args = Rc::new([Arg::Ty(ty)]);
+        Some(Pred::Trait(TraitRef { trait_id, args }))
     }
 
     /// The generics of `params` after `parent`, and a scope with their bounds.
@@ -503,11 +548,12 @@ impl Sema {
             outer.generics.parent
         };
         for gp in &decls.generics {
+            let is_implicit = matches!(gp, GenericParam::Type(p) if p.is_implicit);
             let (name, konst, is_sized) = match gp {
                 GenericParam::Type(p) => {
-                    let mut bounds = decls.bounds_of(&p.name);
-                    let may_be_unsized = bounds.any(|b| matches!(b, Bound::MaybeUnsized));
-                    (&p.name, None, !may_be_unsized)
+                    let bounds = decls.bounds_of(&p.name);
+                    let is_sized = self.is_sized_by_default(bounds, decls.mod_id);
+                    (&p.name, None, is_sized)
                 }
                 GenericParam::Const(p) => (&p.name, Some(&p.ty), true),
             };
@@ -520,6 +566,7 @@ impl Sema {
                 name,
                 konst,
                 is_sized,
+                is_implicit,
             });
         }
         scope.generics = Rc::new(Generics { params, parent });
@@ -592,9 +639,7 @@ impl Sema {
             }
             Def::Extern(eid) => {
                 let (mod_id, decl) = self.extern_decls[eid.0 as usize].clone();
-                let mut info = self.decl_info(id, &decl, &Scope::default(), mod_id)?;
-                info.sig.is_c_abi = true;
-                Ok(info)
+                self.decl_info(id, &decl, &Scope::default(), mod_id)
             }
             Def::Free(gfid) => {
                 let tpl = self.generic_fns[gfid.0 as usize].clone();
@@ -632,8 +677,7 @@ impl Sema {
                         params: v.fields.iter().map(|f| f.ty).collect(),
                         ret: self.tys.adt(adt, args),
                         has_self: false,
-                        is_c_abi: false,
-                        is_variadic: false,
+                        call: CallKind::default(),
                     },
                     preds: self.adt_preds(adt)?,
                     opaques: Vec::new(),
@@ -713,8 +757,7 @@ impl Sema {
                 params,
                 ret,
                 has_self,
-                is_c_abi: is_c_abi(decl.abi.as_deref()),
-                is_variadic: decl.is_variadic,
+                call: decl.call,
             },
             preds,
             opaques,
@@ -750,12 +793,27 @@ impl Sema {
             for gp in &decls.generics {
                 if let GenericParam::Type(p) = gp {
                     let ty = lower.param(&p.name, p.span)?;
+                    let params = &scope.generics.params;
+                    let is_sized = matches!(lower.sema.tys.kind(ty), TyKind::Param(i, _)
+                        if params[*i as usize].is_sized);
+                    out.extend(lower.sema.sized_bound(ty).filter(|_| is_sized));
                     lower.bounds(ty, &p.bounds, &mut out)?;
                 }
             }
             for w in &decls.where_clause {
                 let ty = lower.ty(&w.ty)?;
+                let first = out.len();
                 lower.bounds(ty, &w.bounds, &mut out)?;
+                if w.has_lifetime {
+                    continue;
+                }
+                for p in &out[first..] {
+                    if let Pred::Trait(t) = p
+                        && !p.has(&lower.sema.tys, HAS_PARAM)
+                    {
+                        lower.sema.defs.global_bounds.insert(t.clone());
+                    }
+                }
             }
         }
         Ok(out.into())
@@ -857,6 +915,7 @@ impl Sema {
                     name,
                     konst: None,
                     is_sized: false,
+                    is_implicit: false,
                 }],
                 parent: 0,
             }),
@@ -906,6 +965,8 @@ impl Sema {
             let scope = self.extend_scope(&info.scope, decls, true)?;
             let args = scope.generics.identity(&mut self.tys);
             let ty = self.tys.mk(TyKind::Proj(tid, name, args.into()));
+            let is_sized = self.is_sized_by_default(bounds, scope.mod_id);
+            out.extend(self.sized_bound(ty).filter(|_| is_sized));
             Lower::new(self, &scope).bounds(ty, bounds, &mut out)?;
         }
         let out: Rc<[Pred]> = out.into();
@@ -939,8 +1000,9 @@ impl Sema {
         let mut scope = Scope::clone(&*scope);
         scope.self_ty = Some(self_ty);
         if let (Some(trait_id), Some((_, args))) = (tid, &block.trait_path) {
-            let args =
-                Lower::new(self, &Rc::new(scope.clone())).trait_args(trait_id, self_ty, args)?;
+            let mut lower = Lower::new(self, &Rc::new(scope.clone()));
+            let args = lower.trait_args(trait_id, self_ty, args);
+            let args = args.map_err(|e| e.or_at(block.trait_span))?;
             scope.self_trait = Some(TraitRef { trait_id, args });
         }
         let scope = Rc::new(scope);
@@ -1183,7 +1245,7 @@ impl Sema {
             generics: decl.generics.clone(),
             where_clause: match &decl.kind {
                 GenericTypeKind::Adt { where_clause, .. } => where_clause.clone(),
-                GenericTypeKind::Alias(_) => Vec::new(),
+                GenericTypeKind::Alias(_) | GenericTypeKind::Foreign => Vec::new(),
             },
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;
@@ -1248,7 +1310,8 @@ impl Sema {
                 body: AdtBody::Enum(_),
                 ..
             } => AdtKind::Enum,
-            _ => return Err(no_item()),
+            GenericTypeKind::Foreign => AdtKind::Foreign,
+            GenericTypeKind::Alias(_) => return Err(no_item()),
         };
         let mut variants = Vec::new();
         for v in decl.variants() {

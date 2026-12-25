@@ -84,7 +84,7 @@ mod tests {
         ] {
             let sources = SourceMap::default();
             sources.add_library(&LibrarySources::default()).unwrap();
-            for text in parse_library(&sources, target).unwrap() {
+            for text in parse_library(&sources, target).unwrap().0 {
                 let mut errors = Vec::new();
                 check(&text.items, &mut errors);
                 let repeated: Vec<_> = errors.iter().map(|e| e.render(&sources)).collect();

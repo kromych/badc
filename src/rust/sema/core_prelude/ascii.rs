@@ -2,6 +2,37 @@
 pub mod ascii {
     use crate::option::Option;
 
+    /// The methods of these types, from before they had them themselves.
+    #[deprecated]
+    pub trait AsciiExt {
+        type Owned;
+        fn is_ascii(&self) -> bool;
+        fn to_ascii_uppercase(&self) -> Self::Owned;
+        fn to_ascii_lowercase(&self) -> Self::Owned;
+        fn eq_ignore_ascii_case(&self, other: &Self) -> bool;
+        fn make_ascii_uppercase(&mut self);
+        fn make_ascii_lowercase(&mut self);
+    }
+    macro_rules! ascii_ext {
+        ($($ty:ty: $owned:ty;)*) => { $(
+            impl AsciiExt for $ty {
+                type Owned = $owned;
+                fn is_ascii(&self) -> bool { self.is_ascii() }
+                fn to_ascii_uppercase(&self) -> $owned { self.to_ascii_uppercase() }
+                fn to_ascii_lowercase(&self) -> $owned { self.to_ascii_lowercase() }
+                fn eq_ignore_ascii_case(&self, other: &Self) -> bool { self.eq_ignore_ascii_case(other) }
+                fn make_ascii_uppercase(&mut self) { self.make_ascii_uppercase() }
+                fn make_ascii_lowercase(&mut self) { self.make_ascii_lowercase() }
+            }
+        )* };
+    }
+    ascii_ext! {
+        u8: u8;
+        char: char;
+        [u8]: crate::vec::Vec<u8>;
+        str: crate::string::String;
+    }
+
     pub struct EscapeDefault {
         buf: [u8; 4],
         start: usize,

@@ -239,8 +239,9 @@ impl Lowerer<'_> {
     }
 
     fn align_of_val(&mut self, ptr: HirExpr, span: Span) -> Res<HirExpr> {
+        let ty = self.sema.types.deref_inner(ptr.ty).unwrap_or(ptr.ty);
+        self.sema.demand_layout(ty, span)?;
         let types = &self.sema.types;
-        let ty = types.deref_inner(ptr.ty).unwrap_or(ptr.ty);
         let Some((_, prefix, cap)) = types.dst_dyn_tail_layout(ty) else {
             let ty = types.fat_ptr_elem(ptr.ty).unwrap_or(ty);
             let align = hir(HirExprKind::AlignOf(ty), TY_USIZE, span);
@@ -254,8 +255,9 @@ impl Lowerer<'_> {
     }
 
     fn size_of_val(&mut self, ptr: HirExpr, span: Span) -> Res<HirExpr> {
+        let ty = self.sema.types.deref_inner(ptr.ty).unwrap_or(ptr.ty);
+        self.sema.demand_layout(ty, span)?;
         let types = &self.sema.types;
-        let ty = types.deref_inner(ptr.ty).unwrap_or(ptr.ty);
         let int = |v: u64| HirExpr::int(i128::from(v), TY_USIZE, span);
         let add = |a, b| HirExpr::wrapping(BuiltinIntOp::WrappingAdd, a, b);
         // `size` rounded up to the power of two `align`.

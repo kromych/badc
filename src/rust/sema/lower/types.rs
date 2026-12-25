@@ -9,6 +9,7 @@ use super::super::Sema;
 use super::super::generics::{GenericTypeId, MAX_MONO_INSTANCES, MonoArg};
 use super::super::typeck::defs::*;
 use super::super::typeck::ty::*;
+use crate::rust::span::Span;
 use crate::rust::types::*;
 
 /// The length from which the name of a type is replaced by a number.
@@ -20,24 +21,29 @@ const MAX_NESTING: u32 = 1024;
 impl Sema {
     /// The generic struct, enum, or union `gid` for the arguments `args`.
     pub(crate) fn adt_instance(&mut self, gid: GenericTypeId, args: Vec<MonoArg>) -> Res<TypeId> {
+        let id = self.name_instance(gid, args)?;
+        self.demand_layout(id, Span::DUMMY)?;
+        Ok(id)
+    }
+
+    /// As `adt_instance`, without the parts of the type.
+    pub(crate) fn name_instance(&mut self, gid: GenericTypeId, args: Vec<MonoArg>) -> Res<TypeId> {
         let key = (gid, args);
         if let Some(&id) = self.mono_types.get(&key) {
             return Ok(id);
         }
-        let ty = AdtId::Generic(gid);
         let ty_args: Args = self.args_of(&key.1).into();
-        let ty = self.tys.mk(TyKind::Adt(ty, Rc::clone(&ty_args)));
+        let ty = self.tys.mk(TyKind::Adt(AdtId::Generic(gid), ty_args));
         self.check_nesting(ty)?;
-        let info = self.adt_info(AdtId::Generic(gid))?;
         let decl = &self.generic_types[gid.0 as usize];
         let mut name = self.format_mono_name(&decl.name, &key.1);
         if name.len() > MAX_NAME {
             name = format!("{}<#{}>", decl.name, self.types.len());
         }
-        self.new_instance(key, name, |sema, _, (variant, i), _| {
-            let ty = sema.instance_ty(info.variants[variant].fields[i].ty, &ty_args)?;
-            sema.type_id_of(ty)
-        })
+        let id = self.types.declare(decl.named_type(name));
+        self.mono_types.insert(key.clone(), id);
+        self.mono_type_origin.insert(id, key);
+        Ok(id)
     }
 
     /// An error if types nest without end, as in a function that calls itself for `Option<T>`.
@@ -53,54 +59,43 @@ impl Sema {
     /// item, the captures of a closure, or the state of an `async` block.
     pub(crate) fn unnamed_type(&mut self, ty: Ty) -> Res<TypeId> {
         self.check_nesting(ty)?;
-        let (name, state, fields, args) = match self.tys.kind(ty).clone() {
-            TyKind::FnDef(..) => (self.show_ty(ty), None, Vec::new(), Rc::default()),
-            TyKind::Closure(id, args) => {
-                let name = format!("{{closure#{id}}}");
-                (name, None, self.capture_types(id), args)
-            }
-            TyKind::Coroutine(id, args) => {
-                let name = format!("{{async block#{id}}}");
-                (name, Some(TY_U32), self.capture_types(id), args)
-            }
+        let name = match self.tys.kind(ty) {
+            TyKind::FnDef(..) => self.show_ty(ty),
+            TyKind::Closure(id, _) => format!("{{closure#{id}}}"),
+            TyKind::Coroutine(id, _) => format!("{{async block#{id}}}"),
             _ => return Err(self.type_error("the type is not concrete", ty)),
         };
         // The poll function finds the captures at the places that they have in this order.
         let repr = Repr {
-            is_c: state.is_some(),
+            is_c: matches!(self.tys.kind(ty), TyKind::Coroutine(..)),
             ..Repr::default()
         };
-        let empty = TypeKind::empty_struct(name, true, repr);
-        let id = self.types.declare(empty);
-        self.types.expect(id);
-        self.defs.to_ids.insert(ty, id);
+        let id = self.types.declare(TypeKind::named_struct(name, true, repr));
         self.defs.from_ids.insert(id, ty);
-        match self.fields_of_captures(state, &fields, &args) {
-            Ok(fields) => self.types.complete(id, Parts::Fields(fields)),
-            Err(e) => {
-                self.types.abandon(id);
-                self.defs.to_ids.remove(&ty);
-                self.defs.from_ids.remove(&id);
-                return Err(e);
-            }
-        }
         Ok(id)
     }
 
-    fn fields_of_captures(
-        &mut self,
-        state: Option<TypeId>,
-        captures: &[Ty],
-        args: &Args,
-    ) -> Res<Vec<StructFieldInfo>> {
+    /// What the named type `id` consists of.
+    pub(crate) fn parts_of(&mut self, id: TypeId) -> Res<Parts> {
+        let ty = self.ty_of(id);
+        let (state, captures, args) = match self.tys.kind(ty).clone() {
+            TyKind::Adt(adt, args) => {
+                let parts = self.declared_parts(id, adt, &args);
+                let span = self.adt_decl(adt)?.span;
+                return parts.map_err(|e| e.or_at(span));
+            }
+            TyKind::Closure(id, args) => (None, self.capture_types(id), args),
+            TyKind::Coroutine(id, args) => (Some(TY_U32), self.capture_types(id), args),
+            _ => (None, Vec::new(), Args::default()),
+        };
         let mut fields = Vec::with_capacity(captures.len() + 1);
         fields.extend(state.map(|ty| field((String::from("$state"), ty))));
-        for &ty in captures {
-            let ty = self.instance_ty(ty, args)?;
+        for ty in captures {
+            let ty = self.instance_ty(ty, &args)?;
             let name = format!("{}", fields.len());
-            fields.push(field((name, self.type_id_of(ty)?)));
+            fields.push(field((name, self.name_type(ty)?)));
         }
-        Ok(fields)
+        Ok(Parts::Fields(fields))
     }
 
     /// The fields of a struct or a union, or of the variant `variant` of an enum.

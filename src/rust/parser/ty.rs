@@ -10,9 +10,10 @@ use super::expand::{CallSite, Invoked, misplaced_macro};
 use super::path::PathStyle;
 use super::{GenericArgList, Parser};
 use crate::rust::ast::*;
+use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
-use crate::rust::token::{FragGroup, Kw, TokenKind};
+use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
 
 /// The type of the trait objects with these bounds.
 fn dyn_type(bounds: Vec<Bound>, span: Span) -> TypeExpr {
@@ -203,22 +204,16 @@ impl<'a> Parser<'a> {
             || (self.at_kw(Kw::Unsafe)
                 && matches!(self.peek(1).kind, TokenKind::Kw(Kw::Fn | Kw::Extern)))
         {
-            let _is_unsafe = self.eat_kw(Kw::Unsafe);
-            let abi = if self.eat_kw(Kw::Extern) {
-                if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) = &self.cur().kind {
-                    let a = s.clone();
-                    self.advance();
-                    Some(a)
-                } else {
-                    Some(String::from("C"))
-                }
-            } else {
-                None
+            let mut call = CallKind {
+                is_unsafe: self.eat_kw(Kw::Unsafe),
+                ..CallKind::default()
             };
+            if self.eat_kw(Kw::Extern) {
+                call.abi = self.parse_abi()?;
+            }
             self.expect_kw(Kw::Fn)?;
             self.expect(&TokenKind::LParen)?;
             let mut params = Vec::new();
-            let mut is_variadic = false;
             while !self.at(&TokenKind::RParen) && !self.at_eof() {
                 let pattrs = self.parse_outer_attrs()?;
                 let param_enabled = self.env.cfg.attrs_enabled(&pattrs);
@@ -229,7 +224,7 @@ impl<'a> Parser<'a> {
                 if self.eat(&TokenKind::DotDotDot) {
                     self.skip_macros = prev_skip;
                     if param_enabled {
-                        is_variadic = true;
+                        call.is_variadic = true;
                     }
                     break;
                 }
@@ -259,12 +254,7 @@ impl<'a> Parser<'a> {
                 None
             };
             return Ok(TypeExpr {
-                kind: TypeExprKind::FnPtr(Box::new(FnPtrTypeExpr {
-                    params,
-                    ret,
-                    abi,
-                    is_variadic,
-                })),
+                kind: TypeExprKind::FnPtr(Box::new(FnPtrTypeExpr { params, ret, call })),
                 span: start.merge(end),
             });
         }
@@ -453,6 +443,7 @@ impl<'a> Parser<'a> {
                 };
                 params.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name,
+                    is_implicit: false,
                     bounds,
                     default,
                     span: pstart.merge(end),
@@ -487,11 +478,18 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else {
+                let first = self.cursor.mark();
                 self.skip_binder()?;
                 let ty = self.parse_type()?;
                 self.expect(&TokenKind::Colon)?;
                 let bounds = self.parse_bounds()?;
-                out.push(WherePredicate { ty, bounds });
+                let is_named =
+                    |t: &Token| matches!(&t.kind, TokenKind::Lifetime(n) if n != "static");
+                out.push(WherePredicate {
+                    ty,
+                    bounds,
+                    has_lifetime: self.cursor.since(first).iter().any(is_named),
+                });
             }
             if !self.eat(&TokenKind::Comma) {
                 break;
@@ -504,7 +502,7 @@ impl<'a> Parser<'a> {
     fn parse_dyn_bounds(&mut self, start: Span) -> Result<TypeExpr, RustError> {
         let bounds = self.parse_bounds()?;
         let span = start.merge(self.prev_span());
-        if bounds.iter().all(|b| matches!(b, Bound::MaybeUnsized)) {
+        if bounds.iter().all(|b| matches!(b, Bound::Relaxed(_))) {
             let msg = "at least one trait is required for an object type";
             return Err(RustError::new(Phase::Parse, span, msg));
         }
@@ -595,13 +593,14 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::RParen)?;
             } else if self.eat(&TokenKind::Question) {
                 let start = self.prev_span();
-                let is_sized = |b: &TraitBound| b.path.last().is_some_and(|s| s == "Sized");
                 match self.parse_bound()? {
-                    Bound::Trait(b) if is_sized(&b) => out.push(Bound::MaybeUnsized),
+                    Bound::Trait(mut b) => {
+                        b.span = start.merge(b.span);
+                        out.push(Bound::Relaxed(b));
+                    }
                     _ => {
-                        let msg = "bound modifier `?` can only be applied to `Sized`";
                         let span = start.merge(self.prev_span());
-                        return Err(RustError::new(Phase::Parse, span, msg));
+                        return Err(RustError::new(Phase::Parse, span, Bound::WRONGLY_RELAXED));
                     }
                 }
             } else if self.at(&TokenKind::FragOpen(FragGroup::Ty)) || self.is_path_start() {

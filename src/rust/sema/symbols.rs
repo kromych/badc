@@ -10,7 +10,7 @@ use super::typeck::defs::Res;
 use crate::badc_codegen::init_table::{InitTable, init_table};
 use crate::badc_codegen::mach_o_name::{MachOSection, name as mach_o_name};
 use crate::badc_codegen::target::BinaryFormat;
-use crate::rust::ast::{Attr, FnDecl, is_c_abi};
+use crate::rust::ast::{Attr, FnDecl};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::{FnHead, LinkName, Placement};
 use crate::rust::names;
@@ -118,7 +118,7 @@ impl Sema {
             name: decl.name.clone(),
             link_name: self.link_name(path, &decl.name, attrs),
             link_section: self.code_section(attrs, decl.name_span)?,
-            is_c_abi: is_c_abi(decl.abi.as_deref()),
+            is_c_abi: decl.call.abi.is_c(),
             inline: inline_of(attrs),
             is_cold: has_attr(attrs, "cold"),
             is_promotable: has_attr(attrs, "rustc_promotable"),

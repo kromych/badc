@@ -1,5 +1,6 @@
 /// Characters. Their classes and case mappings are in `unicode_tables`.
 pub mod char {
+    use crate::fmt;
     use crate::iter::FusedIterator;
     use crate::unicode_tables as tables;
 
@@ -82,7 +83,7 @@ pub mod char {
     }
 
     /// Up to `N` characters.
-    #[derive(Clone, Debug)]
+    #[derive(Clone)]
     struct Sequence<const N: usize> {
         chars: [char; N],
         start: usize,
@@ -122,7 +123,7 @@ pub mod char {
 
     macro_rules! sequences {
         ($($name:ident($n:literal) $($double_ended:ident)?;)*) => { $(
-            #[derive(Clone, Debug)]
+            #[derive(Clone)]
             pub struct $name(Sequence<$n>);
 
             impl Iterator for $name {
@@ -151,6 +152,14 @@ pub mod char {
             sequences!(@$($double_ended)? $name);
         )* };
         (@double_ended $name:ident) => {
+            impl fmt::Debug for $name {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    let left = &self.0.chars[self.0.start..self.0.end];
+                    let left = fmt::from_fn(|f| f.debug_tuple("IntoIter").field(&left).finish());
+                    let left = fmt::from_fn(|f| f.debug_tuple("CaseMappingIter").field(&left).finish());
+                    f.debug_tuple(stringify!($name)).field(&left).finish()
+                }
+            }
             impl DoubleEndedIterator for $name {
                 fn next_back(&mut self) -> Option<char> {
                     if self.0.start == self.0.end {
@@ -161,7 +170,15 @@ pub mod char {
                 }
             }
         };
-        (@ $name:ident) => {};
+        (@ $name:ident) => {
+            impl fmt::Debug for $name {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    let left = format_args!("'{self}'");
+                    let left = fmt::from_fn(|f| f.debug_tuple("EscapeIterInner").field(&left).finish());
+                    f.debug_tuple(stringify!($name)).field(&left).finish()
+                }
+            }
+        };
     }
     sequences! {
         EscapeUnicode(10);

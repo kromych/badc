@@ -78,7 +78,7 @@ pub enum Origin {
 }
 
 /// The edition of the language that a crate is written in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum Edition {
     E2015,
     E2018,
@@ -88,6 +88,8 @@ pub enum Edition {
 }
 
 impl Edition {
+    pub const ALL: [Self; 4] = [Self::E2015, Self::E2018, Self::E2021, Self::E2024];
+
     pub fn named(year: &str) -> Option<Self> {
         Some(match year {
             "2015" => Self::E2015,
@@ -358,6 +360,25 @@ impl SourceMap {
         Span {
             start: span.start + start as u32,
             end: span.start + end as u32,
+        }
+    }
+
+    /// The place of the name before a list of generic arguments with the first one at `first`.
+    pub fn name_of_args(&self, first: Span) -> Span {
+        let Some((_, source)) = self.find(first.start) else {
+            return first;
+        };
+        let text = &source.text[..(first.start - source.start) as usize];
+        let text = text.trim_end().trim_end_matches('<').trim_end();
+        let text = text.trim_end_matches("::").trim_end();
+        let is_part = |c: char| c.is_alphanumeric() || c == '_';
+        let start = text.trim_end_matches(is_part).len();
+        if start == text.len() {
+            return first;
+        }
+        Span {
+            start: source.start + start as u32,
+            end: source.start + text.len() as u32,
         }
     }
 

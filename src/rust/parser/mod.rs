@@ -165,7 +165,7 @@ impl<'a> ParseEnv<'a> {
                 self.note_root(name);
             }
             UseTree::Group(list) => list.iter().for_each(|t| self.note_imports(t)),
-            UseTree::Glob => {}
+            UseTree::Glob(_) => {}
         }
     }
 
@@ -193,6 +193,7 @@ impl<'a> ParseEnv<'a> {
         match parsed {
             Ok(item::Contents { attrs, items }) if errors.is_empty() => {
                 return Ok(Crate {
+                    edition: self.part.edition,
                     attrs,
                     items,
                     path_roots: self.path_roots(),

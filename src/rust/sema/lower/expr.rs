@@ -341,7 +341,8 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         let ty = self.sema.instance_ty(ty, &self.args)?;
-        let id = self.sema.type_id_of(ty)?;
+        // The layout can depend on the value.
+        let id = self.sema.name_type(ty)?;
         let declared = self.sema.declaration(id).filter(|_| id != to);
         let Some(ty) = declared.map(|d| d.discriminant_ty()) else {
             return Ok(None);

@@ -528,7 +528,8 @@ pub mod string {
                 match res {
                     crate::result::Result::Ok(c) => out.push(c),
                     crate::result::Result::Err(_) => {
-                        return crate::result::Result::Err(FromUtf16Error::__new());
+                        let kind = __FromUtf16ErrorKind::LoneSurrogate;
+                        return crate::result::Result::Err(FromUtf16Error::__new(kind));
                     }
                 }
             }
@@ -643,109 +644,31 @@ pub mod string {
         }
     }
 
-    impl crate::iter::FromIterator<char> for String {
-        fn from_iter<I: crate::iter::IntoIterator<Item = char>>(iter: I) -> String {
-            let mut it = iter.into_iter();
-            let mut out = String::new();
-            while let Option::Some(ch) = it.next() {
-                out.push(ch);
+    /// The items of which an iterator makes a string, and how one is added.
+    macro_rules! collected {
+        ($($item:ty, $push:expr;)*) => { $(
+            impl<'a> crate::iter::Extend<$item> for String {
+                fn extend<I: crate::iter::IntoIterator<Item = $item>>(&mut self, iter: I) {
+                    let push: fn(&mut String, $item) = $push;
+                    iter.into_iter().for_each(|item| push(self, item));
+                }
             }
-            out
-        }
+            impl<'a> crate::iter::FromIterator<$item> for String {
+                fn from_iter<I: crate::iter::IntoIterator<Item = $item>>(iter: I) -> String {
+                    let mut text = String::new();
+                    text.extend(iter);
+                    text
+                }
+            }
+        )* };
     }
-
-    impl crate::iter::FromIterator<&str> for String {
-        fn from_iter<I: crate::iter::IntoIterator<Item = &str>>(iter: I) -> String {
-            let mut it = iter.into_iter();
-            let mut out = String::new();
-            while let Option::Some(s) = it.next() {
-                out.push_str(s);
-            }
-            out
-        }
-    }
-
-    impl crate::iter::FromIterator<String> for String {
-        fn from_iter<I: crate::iter::IntoIterator<Item = String>>(iter: I) -> String {
-            let mut it = iter.into_iter();
-            let mut out = String::new();
-            while let Option::Some(s) = it.next() {
-                out.push_str(s.as_str());
-            }
-            out
-        }
-    }
-
-    impl crate::iter::FromIterator<crate::borrow::Cow<str>> for String {
-        fn from_iter<I: crate::iter::IntoIterator<Item = crate::borrow::Cow<str>>>(
-            iter: I,
-        ) -> String {
-            let mut it = iter.into_iter();
-            let mut out = String::new();
-            while let Option::Some(s) = it.next() {
-                out.push_str(s.as_ref());
-            }
-            out
-        }
-    }
-
-    impl crate::iter::Extend<crate::borrow::Cow<str>> for String {
-        fn extend<I: crate::iter::IntoIterator<Item = crate::borrow::Cow<str>>>(
-            &mut self,
-            iter: I,
-        ) {
-            let mut it = iter.into_iter();
-            while let Option::Some(s) = it.next() {
-                self.push_str(s.as_ref());
-            }
-        }
-    }
-
-    impl crate::iter::Extend<char> for String {
-        fn extend<I: crate::iter::IntoIterator<Item = char>>(&mut self, iter: I) {
-            let mut it = iter.into_iter();
-            while let Option::Some(ch) = it.next() {
-                self.push(ch);
-            }
-        }
-    }
-
-    impl crate::iter::Extend<&char> for String {
-        fn extend<I: crate::iter::IntoIterator<Item = &char>>(&mut self, iter: I) {
-            let mut it = iter.into_iter();
-            while let Option::Some(ch) = it.next() {
-                self.push(*ch);
-            }
-        }
-    }
-
-    impl crate::iter::FromIterator<&char> for String {
-        fn from_iter<I: crate::iter::IntoIterator<Item = &char>>(iter: I) -> String {
-            let mut it = iter.into_iter();
-            let mut out = String::new();
-            while let Option::Some(ch) = it.next() {
-                out.push(*ch);
-            }
-            out
-        }
-    }
-
-    impl crate::iter::Extend<&str> for String {
-        fn extend<I: crate::iter::IntoIterator<Item = &str>>(&mut self, iter: I) {
-            let mut it = iter.into_iter();
-            while let Option::Some(s) = it.next() {
-                self.push_str(s);
-            }
-        }
-    }
-
-    impl crate::iter::Extend<String> for String {
-        fn extend<I: crate::iter::IntoIterator<Item = String>>(&mut self, iter: I) {
-            let mut it = iter.into_iter();
-            while let Option::Some(s) = it.next() {
-                self.push_str(s.as_str());
-            }
-        }
+    collected! {
+        char, |to, c| to.push(c);
+        &'a char, |to, c| to.push(*c);
+        &'a str, |to, s| to.push_str(s);
+        String, |to, s| to.push_str(&s);
+        crate::boxed::Box<str>, |to, s| to.push_str(&s);
+        crate::borrow::Cow<'a, str>, |to, s| to.push_str(&s);
     }
 
     impl crate::convert::From<&str> for String {
@@ -890,14 +813,24 @@ pub mod string {
     }
     impl crate::error::Error for FromUtf8Error {}
 
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub struct FromUtf16Error(());
+    #[derive(Debug)]
+    pub struct FromUtf16Error {
+        kind: __FromUtf16ErrorKind,
+    }
+    #[derive(Debug)]
+    pub(crate) enum __FromUtf16ErrorKind {
+        LoneSurrogate,
+        OddBytes,
+    }
     impl FromUtf16Error {
-        pub(crate) const fn __new() -> Self { FromUtf16Error(()) }
+        pub(crate) const fn __new(kind: __FromUtf16ErrorKind) -> Self { FromUtf16Error { kind } }
     }
     impl crate::fmt::Display for FromUtf16Error {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "invalid utf-16: lone surrogate found")
+            crate::fmt::Display::fmt(match self.kind {
+                __FromUtf16ErrorKind::LoneSurrogate => "invalid utf-16: lone surrogate found",
+                __FromUtf16ErrorKind::OddBytes => "invalid utf-16: odd number of bytes",
+            }, f)
         }
     }
     impl crate::error::Error for FromUtf16Error {}

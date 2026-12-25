@@ -24,3 +24,4 @@ mod path;
 mod recursion;
 pub(crate) mod select;
 pub(crate) mod ty;
+mod well_formed;

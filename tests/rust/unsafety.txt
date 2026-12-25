@@ -1,0 +1,128 @@
+== a call of an unsafe function
+unsafe fn f() {}
+fn main() { f(); }
+-- error
+2:13 call to unsafe function `f` is unsafe and requires unsafe function or block
+== a call of an unsafe method
+struct S;
+impl S { unsafe fn m(&self) {} }
+fn main() { S.m(); }
+-- error
+3:13 call to unsafe function `S::m` is unsafe and requires unsafe function or block
+== a call of an unsafe function of a type
+struct S;
+impl S { unsafe fn n() -> S { S } }
+fn main() { let s = S::n(); }
+-- error
+3:21 call to unsafe function `S::n` is unsafe and requires unsafe function or block
+== a call through a pointer to an unsafe function
+fn main() { let f: unsafe fn() = || {}; f(); }
+-- error
+1:41 call to unsafe function is unsafe and requires unsafe function or block
+== a call of a foreign function
+unsafe extern "C" { fn abs(x: i32) -> i32; }
+fn main() { println!("{}", abs(-1)); }
+-- error
+2:28 call to unsafe function `abs` is unsafe and requires unsafe function or block
+== a dereference of a raw pointer
+fn main() { let x = 1; let p = &raw const x; println!("{}", *p); }
+-- error
+1:61 dereference of raw pointer is unsafe and requires unsafe function or block
+== an assignment through a raw pointer
+fn main() { let mut x = 1; let p = &raw mut x; *p = 2; }
+-- error
+1:48 dereference of raw pointer is unsafe and requires unsafe function or block
+== a field of what a raw pointer points to
+struct S { a: u8 }
+fn main() { let s = S { a: 1 }; let p = &raw const s; let a = (*p).a; }
+-- error
+2:63 dereference of raw pointer is unsafe and requires unsafe function or block
+== a use of a mutable static
+static mut N: u8 = 1;
+fn main() { let n = N; }
+-- error
+2:21 use of mutable static is unsafe and requires unsafe function or block
+== an assignment to a mutable static
+static mut N: u8 = 1;
+fn main() { N = 2; }
+-- error
+2:13 use of mutable static is unsafe and requires unsafe function or block
+== a use of a foreign static
+unsafe extern "C" { static environ: *const u8; }
+fn main() { let e = environ; }
+-- error
+2:21 use of extern static is unsafe and requires unsafe function or block
+== a read of a field of a union
+union U { a: u8, b: i8 }
+fn main() { let u = U { a: 1 }; let b = u.b; }
+-- error
+2:41 access to union field is unsafe and requires unsafe function or block
+== a field of a union in a pattern
+union U { a: u8, b: i8 }
+fn main() { let u = U { a: 1 }; let U { b } = u; }
+-- error
+2:41 access to union field is unsafe and requires unsafe function or block
+== an unsafe operation in a function that is nested in an unsafe block
+unsafe fn f() {}
+fn main() { unsafe { fn g() { f() } g() } }
+-- error
+2:31 call to unsafe function `f` is unsafe and requires unsafe function or block
+== an unsafe operation in the initial value of a constant
+const unsafe fn f() -> u8 { 1 }
+const N: u8 = f();
+fn main() {}
+-- error
+2:15 call to unsafe function `f` is unsafe and requires unsafe function or block
+== an unsafe block does not reach what follows it
+unsafe fn f() {}
+fn main() { unsafe { f() }; f(); }
+-- error
+2:29 call to unsafe function `f` is unsafe and requires unsafe function or block
+== assembly outside of an unsafe block
+use std::arch::asm;
+fn main() { asm!("nop"); }
+-- error
+2:13 use of inline assembly is unsafe and requires unsafe function or block
+== operations that need no unsafe block, and those in one
+union U { a: u8, b: i8 }
+static mut N: u8 = 1;
+unsafe extern "C" { safe fn abs(x: i32) -> i32; }
+unsafe fn f(x: u8) -> u8 { *(&raw const x) + g(x) }
+unsafe fn g(x: u8) -> u8 { x }
+const C: u8 = unsafe { h() };
+const unsafe fn h() -> u8 { 5 }
+trait T { unsafe fn t(&self) -> u8; }
+impl T for u8 { unsafe fn t(&self) -> u8 { *self } }
+fn main() {
+    let mut u = U { a: 1 };
+    u.a = 200;
+    let p = &raw mut N;
+    let q = std::ptr::addr_of!(u.b);
+    let x = unsafe {
+        *p += 1;
+        let add = |x: u8| *p + g(x);
+        add(3) + f(1) + 4u8.t()
+    };
+    println!("{x} {} {} {}", unsafe { *q }, abs(-3), C);
+    let v = vec![1, 2];
+    println!("{} {:?}", unsafe { v.get_unchecked(1) }, unsafe { std::ptr::read(p) });
+}
+-- prints
+11 -56 3 5
+2 2
+== a function that is unsafe since 2024 is safe before, edition 2021
+fn main() {
+    std::env::set_var("BADC_TEST_NAME", "1");
+    println!("{:?}", std::env::var("BADC_TEST_NAME"));
+    std::env::remove_var("BADC_TEST_NAME");
+    println!("{:?}", std::env::var("BADC_TEST_NAME"));
+}
+-- prints
+Ok("1")
+Err(NotPresent)
+== a function that is unsafe since 2024
+fn main() {
+    std::env::set_var("BADC_TEST_NAME", "1");
+}
+-- error
+2:5 call to unsafe function `set_var` is unsafe and requires unsafe function or block

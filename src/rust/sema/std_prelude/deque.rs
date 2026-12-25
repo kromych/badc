@@ -14,6 +14,7 @@ pub mod __deque {
 
     /// A ring buffer: element `i` is at position `head + i` modulo the capacity of `buf`,
     /// which owns the allocation and has length 0 as a vector.
+    #[badc_allocator_parameter]
     pub struct VecDeque<T> {
         buf: Vec<T>,
         head: usize,
@@ -621,6 +622,7 @@ pub mod __deque {
     __deque_iter!(IterMut, &'a mut T);
 
     /// The deque has only the elements before the drained range until the iterator is dropped.
+    #[badc_allocator_parameter]
     pub struct Drain<'a, T> {
         deque: *mut VecDeque<T>,
         next: usize,
@@ -707,6 +709,7 @@ pub mod __deque {
     }
 
     #[derive(Clone)]
+    #[badc_allocator_parameter]
     pub struct IntoIter<T> {
         inner: VecDeque<T>,
     }

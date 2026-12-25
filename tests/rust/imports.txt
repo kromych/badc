@@ -1,0 +1,105 @@
+== an import of a name that a module does not have
+use std::collections::HashSat;
+fn main() {}
+-- error
+1:5 unresolved import `std::collections::HashSat`
+== an import from a module that does not exist
+use std::colections::HashMap;
+fn main() {}
+-- error
+1:10 unresolved import `std::colections`
+== an import from a crate that does not exist
+use nosuch::thing;
+fn main() {}
+-- error
+1:5 unresolved import `nosuch`
+== an import in a group that finds nothing
+mod shapes {
+    pub mod round { pub struct Circle; }
+}
+use shapes::{round::{Circle, Oval}, round};
+fn main() {}
+-- error
+4:30 unresolved import `shapes::round::Oval`
+== an import of all names of a module that does not exist
+mod a {}
+use a::b::*;
+fn main() {}
+-- error
+2:8 unresolved import `a::b`
+== an import of a private function
+mod a { fn f() {} }
+use a::f;
+fn main() {}
+-- error
+2:8 function `f` is private
+== an import through a private module
+mod a { mod b { pub fn f() {} } }
+use crate::a::b::f;
+fn main() {}
+-- error
+2:15 module `b` is private
+== an import inside a function that finds nothing
+mod a { pub fn f() {} }
+fn main() {
+    use a::{f, g as h};
+    f();
+}
+-- error
+3:16 unresolved import `a::g`
+== imports of macros and names of several kinds
+mod tools {
+    macro_rules! twice { ($e:expr) => { $e + $e }; }
+    pub(crate) use twice;
+    pub(crate) use twice as double;
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Unit;
+    pub fn unit() -> Unit { Unit }
+    pub enum Kind { A, B }
+}
+use std::{fmt::{self, Debug as Show}, format as text, println as say, vec};
+use tools::{Kind::*, Unit, double, twice as again, unit as make};
+use std::prelude::rust_2021::*;
+use std::fmt::Write as _;
+fn show(x: impl Show) -> Result<String, fmt::Error> {
+    let mut s = String::new();
+    write!(s, "{x:?}")?;
+    Ok(s)
+}
+fn main() {
+    let k = A;
+    say!("{} {} {}", double!(2), again!(3), text!("{:?}", make()));
+    say!("{} {:?} {}", show(Unit).unwrap(), vec![1, 2], matches!(k, A) && !matches!(k, B));
+}
+-- prints
+4 6 Unit
+Unit [1, 2] true
+== the later editions have more traits in scope, edition 2018
+use std::convert::TryFrom;
+trait Convert { fn try_into(self) -> &'static str; }
+impl Convert for u8 { fn try_into(self) -> &'static str { "own" } }
+trait Future {}
+impl Future for u8 {}
+fn main() {
+    println!("{} {:?}", 1u8.try_into(), u8::try_from(300i32).is_err());
+}
+-- prints
+own true
+== the edition of 2018 does not have `TryFrom` in scope, edition 2018
+fn main() {
+    println!("{:?}", u8::try_from(300i32).is_err());
+}
+-- error
+2:26 no associated function or constant named `try_from` found for type `u8` in the current scope
+== the later edition alone has `IntoFuture` in scope, edition 2018
+trait TryFuture { type Ok; fn poll(&self) -> Self::Ok; }
+trait TryStream { type Ok; fn next(&self) -> Self::Ok; }
+trait Ext: TryFuture { fn into_future(self) -> u32 where Self: Sized { 7 } }
+impl<F: TryFuture + ?Sized> Ext for F {}
+fn first<S>(s: S) -> u32 where S: TryStream, S::Ok: TryFuture + std::future::Future { s.next().into_future() }
+struct F; impl TryFuture for F { type Ok = u8; fn poll(&self) -> u8 { 1 } }
+impl std::future::Future for F { type Output = (); fn poll(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<()> { std::task::Poll::Ready(()) } }
+struct St; impl TryStream for St { type Ok = F; fn next(&self) -> F { F } }
+fn main() { println!("{}", first(St)); }
+-- prints
+7

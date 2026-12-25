@@ -3,6 +3,7 @@
 use super::super::generics::MonoArg;
 use super::super::typeck::ty::{AdtId, Principal, TyKind};
 use super::*;
+use crate::rust::call_kind::CallKind;
 
 /// How a pointer to a sized value becomes a pointer to an unsized one.
 enum Unsize {
@@ -28,7 +29,7 @@ impl Lowerer<'_> {
         }
         match (self.kind(from), self.kind(to)) {
             (TypeKind::Ref { inner: a, .. }, TypeKind::Ref { mutable, inner: b }) => {
-                if let Some(u) = self.unsizing(a, b) {
+                if let Some(u) = self.unsizing(a, b)? {
                     return self.unsize(v, u, to);
                 }
                 if a == b {
@@ -47,12 +48,14 @@ impl Lowerer<'_> {
             (
                 TypeKind::Ref { inner: a, .. } | TypeKind::Ptr { inner: a, .. },
                 TypeKind::Ptr { inner: b, .. },
-            ) => match self.unsizing(a, b) {
+            ) => match self.unsizing(a, b)? {
                 Some(u) => self.unsize(v, u, to),
                 None if a == b => Ok(cast(v, to)),
                 None => self.mismatch(from, to, v.span),
             },
             (TypeKind::Struct(_), TypeKind::FnPtr(_)) => self.fn_pointer(v, to),
+            // A pointer to a safe function becomes one to an unsafe one.
+            (TypeKind::FnPtr(_), TypeKind::FnPtr(_)) => Ok(cast(v, to)),
             (TypeKind::Struct(_), TypeKind::Struct(_)) => self.coerce_struct(v, to),
             // Only a diverging expression before `v` lets the checker expect `!`.
             (_, TypeKind::Never) => {
@@ -73,11 +76,13 @@ impl Lowerer<'_> {
     }
 
     /// How a pointer to `a` coerces to a pointer to the unsized `b`.
-    fn unsizing(&self, a: TypeId, b: TypeId) -> Option<Unsize> {
+    fn unsizing(&mut self, a: TypeId, b: TypeId) -> Res<Option<Unsize>> {
         if a == b {
-            return None;
+            return Ok(None);
         }
-        match (self.sema.types.get(a), self.sema.types.get(b)) {
+        self.sema.demand_layout(a, Span::DUMMY)?;
+        self.sema.demand_layout(b, Span::DUMMY)?;
+        Ok(match (self.sema.types.get(a), self.sema.types.get(b)) {
             (TypeKind::Array { elem, len }, TypeKind::Slice(e)) if elem == e => {
                 Some(Unsize::Slice(*len))
             }
@@ -90,13 +95,14 @@ impl Lowerer<'_> {
             }
             (TypeKind::Struct(s), TypeKind::Struct(t)) => {
                 let origin = |id| self.sema.mono_type_origin.get(&id).map(|(gid, _)| *gid);
-                let (x, y) = (s.fields.last()?, t.fields.last()?);
-                (origin(a).is_some() && origin(a) == origin(b))
-                    .then(|| self.unsizing(x.ty, y.ty))
-                    .flatten()
+                let is_same = origin(a).is_some() && origin(a) == origin(b);
+                match (s.fields.last(), t.fields.last()) {
+                    (Some(x), Some(y)) if is_same => return self.unsizing(x.ty, y.ty),
+                    _ => None,
+                }
             }
             _ => None,
-        }
+        })
     }
 
     fn unsize(&mut self, v: HirExpr, how: Unsize, to: TypeId) -> Res<HirExpr> {
@@ -202,24 +208,19 @@ impl Lowerer<'_> {
 impl Sema {
     /// The function pointer type to which a function item or a closure coerces.
     pub(super) fn fn_pointer_type(&mut self, ty: Ty) -> Res<TypeId> {
-        let (params, ret, is_c_abi, is_variadic) = match self.tys.kind(ty).clone() {
+        let (params, ret, call) = match self.tys.kind(ty).clone() {
             TyKind::FnDef(def, args) => {
                 let info = self.def_info(def)?;
                 let (params, ret) = self.fn_types(def, &args)?;
-                (params, ret, info.sig.is_c_abi, info.sig.is_variadic)
+                (params, ret, info.sig.call)
             }
             TyKind::Closure(id, args) => {
                 let (params, ret) = self.closure_types(id, &args)?;
-                (params, ret, false, false)
+                (params, ret, CallKind::default())
             }
             _ => return Err(self.type_error("the type is not a function", ty)),
         };
-        Ok(self.types.intern_fn_ptr(FnPtrType {
-            params,
-            ret,
-            is_c_abi,
-            is_variadic,
-        }))
+        Ok(self.types.intern_fn_ptr(FnPtrType { params, ret, call }))
     }
 
     /// The function that does the coercion of the struct `from` to `to`. The coerced value is an

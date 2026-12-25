@@ -172,6 +172,7 @@ impl<'a> Loader<'a> {
             crates,
             extern_crates,
             crate_names: crate_names.collect(),
+            macros: self.names.borrow().all_names(),
         };
         Ok((graph, stats))
     }

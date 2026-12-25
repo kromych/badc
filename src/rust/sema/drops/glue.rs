@@ -189,6 +189,7 @@ impl Sema {
         ty: TypeId,
         span: Span,
     ) -> Result<Option<FnId>, RustError> {
+        self.demand_layout(ty, span)?;
         if !self.type_needs_drop(ty) {
             return Ok(None);
         }

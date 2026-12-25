@@ -1,0 +1,82 @@
+== function types that differ in how they are called are different types
+trait Kind { fn kind(self) -> &'static str; }
+impl<R> Kind for fn() -> R { fn kind(self) -> &'static str { "safe" } }
+impl<R> Kind for unsafe fn() -> R { fn kind(self) -> &'static str { "unsafe" } }
+impl<R> Kind for extern "C" fn() -> R { fn kind(self) -> &'static str { "C" } }
+impl<R> Kind for unsafe extern "C" fn() -> R { fn kind(self) -> &'static str { "unsafe C" } }
+impl<R> Kind for extern "C-unwind" fn() -> R { fn kind(self) -> &'static str { "C-unwind" } }
+impl<R> Kind for extern "system" fn() -> R { fn kind(self) -> &'static str { "system" } }
+fn a() -> u8 { 1 }
+unsafe fn b() -> u8 { 2 }
+extern "C" fn c() -> u8 { 3 }
+unsafe extern "C" fn d() -> u8 { 4 }
+extern "C-unwind" fn e() -> u8 { 5 }
+extern "system" fn f() -> u8 { 6 }
+fn main() {
+    let list = [
+        (a as fn() -> u8).kind(), (b as unsafe fn() -> u8).kind(), (c as extern "C" fn() -> u8).kind(),
+        (d as unsafe extern "C" fn() -> u8).kind(), (e as extern "C-unwind" fn() -> u8).kind(), (f as extern "system" fn() -> u8).kind(),
+    ];
+    println!("{list:?}");
+    use std::any::{TypeId, type_name};
+    println!("{} {}", TypeId::of::<fn()>() == TypeId::of::<unsafe fn()>(), TypeId::of::<extern "C" fn()>() == TypeId::of::<extern "system" fn()>());
+    println!("{} | {} | {}", type_name::<unsafe extern "C" fn(u8, ...) -> u8>(), type_name::<fn(u8, char)>(), type_name::<extern "C-unwind" fn()>());
+}
+-- prints
+["safe", "unsafe", "C", "unsafe C", "C-unwind", "system"]
+false false
+unsafe extern "C" fn(u8, ...) -> u8 | fn(u8, char) | extern "C-unwind" fn()
+== a safe function where an unsafe one is expected
+fn a(x: u8) -> u8 { x + 1 }
+struct Table { f: unsafe fn(u8) -> u8 }
+fn call(f: unsafe fn(u8) -> u8) -> u8 { unsafe { f(1) } }
+fn main() {
+    let p: fn(u8) -> u8 = a;
+    let t = Table { f: p };
+    let list: [unsafe fn(u8) -> u8; 3] = [a, p, |x| x + 2];
+    println!("{} {} {} {}", call(a), call(p), call(|x| x + 5), unsafe { (t.f)(7) });
+    println!("{:?}", list.iter().map(|f| unsafe { f(10) }).collect::<Vec<_>>());
+}
+-- prints
+2 2 6 8
+[11, 11, 12]
+== an unsafe function where a safe one is expected
+unsafe fn a() {}
+fn main() { let f: fn() = a; }
+-- error
+2:27 mismatched types
+== a pointer to an unsafe function where a safe one is expected
+fn main() { let f: unsafe fn() = || {}; let g: fn() = f; }
+-- error
+1:55 mismatched types
+== a function of C where one of the language is expected
+extern "C" fn a() {}
+fn main() { let f: fn() = a; }
+-- error
+2:27 mismatched types
+== a closure is no function of C
+fn main() { let f: extern "C" fn() = || {}; }
+-- error
+1:38 mismatched types
+== an unsafe function does not have the function traits
+unsafe fn a() {}
+fn call(f: impl Fn()) { f() }
+fn main() { call(a); }
+-- error
+3:18 expected an `Fn()` closure, found `unsafe fn() {a}`
+== a function of C does not have the function traits
+extern "C" fn a(x: u8) -> u8 { x }
+fn main() { let v: Vec<u8> = [1u8].into_iter().map(a).collect(); }
+-- error
+2:52 expected an `FnMut(u8)` closure, found `extern "C" fn(u8) -> u8 {a}`
+== a calling convention that does not exist
+extern "D" fn a() {}
+fn main() {}
+-- error
+1:8 invalid ABI: found `D`
+== a method with another calling convention than that of C
+trait T { extern "C-unwind" fn f(); }
+impl T for u8 { extern "C" fn f() {} }
+fn main() {}
+-- error
+2:17 method `f` has an incompatible type for trait

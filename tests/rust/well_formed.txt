@@ -1,0 +1,310 @@
+== a parameter type needs a bound
+struct S<T: Copy>(T);
+fn f(x: S<String>) {}
+fn main() {}
+-- error
+2:9 the trait bound `String: Copy` is not satisfied
+== a result type needs a bound
+struct S<T: Copy>(T);
+fn f() -> S<String> { loop {} }
+fn main() {}
+-- error
+2:11 the trait bound `String: Copy` is not satisfied
+== a field type needs a bound
+struct S<T: Copy>(T);
+struct U { a: S<String> }
+fn main() {}
+-- error
+2:15 the trait bound `String: Copy` is not satisfied
+== the type of an associated type needs a bound
+struct S<T: Copy>(T);
+trait T { type A; }
+impl T for u8 { type A = S<String>; }
+fn main() {}
+-- error
+3:26 the trait bound `String: Copy` is not satisfied
+== the type of an inherent impl needs a bound
+struct S<T: Copy>(T);
+impl S<String> {}
+fn main() {}
+-- error
+2:6 the trait bound `String: Copy` is not satisfied
+== a parameter without the bound of the type
+struct S<T: Copy>(T);
+fn f<T>(x: &S<T>) {}
+fn main() {}
+-- error
+2:13 the trait bound `T: Copy` is not satisfied
+== an impl without the bound of the type
+struct S<T: Copy>(T);
+impl<T> S<T> {}
+fn main() {}
+-- error
+2:9 the trait bound `T: Copy` is not satisfied
+== an associated type keeps the bounds of the trait
+trait A { type X: Copy; }
+impl A for u8 { type X = String; }
+fn main() {}
+-- error
+2:26 the trait bound `String: Copy` is not satisfied
+== a static needs a bound
+struct S<T: Copy>(T);
+static X: Option<S<String>> = None;
+fn main() {}
+-- error
+2:18 the trait bound `String: Copy` is not satisfied
+== an impl of a trait needs its supertraits
+trait B: Copy {}
+impl B for String {}
+fn main() {}
+-- error
+2:12 the trait bound `String: Copy` is not satisfied
+== an impl of a trait needs the bounds of its parameters
+trait B<T: Copy> {}
+impl B<String> for u8 {}
+fn main() {}
+-- error
+2:6 the trait bound `String: Copy` is not satisfied
+== a bound names a trait with a bound
+trait B<T: Copy> {}
+fn f<T: B<String>>(x: T) {}
+fn main() {}
+-- error
+2:9 the trait bound `String: Copy` is not satisfied
+== a bound without parameters that does not hold
+fn f() where String: Copy {}
+fn main() {}
+-- error
+1:14 the trait bound `String: Copy` is not satisfied
+== a struct literal needs the bounds of its type
+struct S<T: Copy> { a: T }
+fn main() { let s = S { a: String::new() }; }
+-- error
+2:28 the trait bound `String: Copy` is not satisfied
+== a derived impl of Copy needs Clone
+#[derive(Copy)]
+struct S;
+fn main() {}
+-- error
+2:8 the trait bound `S: Clone` is not satisfied
+== a supertrait names a type with a bound
+struct S<T: Copy>(T);
+trait B: Into<S<String>> {}
+fn main() {}
+-- error
+2:10 the trait bound `String: Copy` is not satisfied
+== a projection of a type without the trait
+trait A { type X; }
+struct S { a: <String as A>::X }
+fn main() {}
+-- error
+2:15 the trait bound `String: A` is not satisfied
+== a generic associated type keeps its bounds
+trait A { type X<T: Copy>: Default; }
+impl A for u8 { type X<T: Copy> = Option<T>; }
+impl A for u16 { type X<T: Copy> = T; }
+fn main() {}
+-- error
+3:36 the trait bound `T: Default` is not satisfied
+== the size of a type without one
+fn main() { println!("{}", size_of::<str>()); }
+-- error
+1:38 the size for values of type `str` cannot be known at compilation time
+== a variable holds a value of a size
+fn main() { let s = *"abc"; }
+-- error
+1:17 the size for values of type `str` cannot be known at compilation time
+== a parameter holds a value of a size
+fn f(x: str) {}
+fn main() {}
+-- error
+1:9 the size for values of type `str` cannot be known at compilation time
+== a function returns a value of a size
+fn f() -> str { todo!() }
+fn main() {}
+-- error
+1:11 the size for values of type `str` cannot be known at compilation time
+== a type parameter with `?Sized` where one with a size is needed
+fn a<T: ?Sized>(_: &T) -> usize { size_of::<T>() }
+fn main() { a("x"); }
+-- error
+1:45 the size for values of type `T` cannot be known at compilation time
+== only the last field can be without a size
+struct S { a: str, b: u8 }
+fn main() {}
+-- error
+1:15 the size for values of type `str` cannot be known at compilation time
+== an argument of a type in a signature has no size
+struct S<T>(T);
+fn f(_: &S<str>) {}
+fn main() {}
+-- error
+2:10 the size for values of type `str` cannot be known at compilation time
+== the type of a variable names one without a size
+fn main() { let v: Vec<str> = Vec::new(); }
+-- error
+1:20 the size for values of type `str` cannot be known at compilation time
+== a method that takes `self` by value with a body
+trait T { fn by(self) {} }
+fn main() {}
+-- error
+1:17 the size for values of type `Self` cannot be known at compilation time
+== an associated type without a size
+trait T { type A; }
+impl T for u8 { type A = str; }
+fn main() {}
+-- error
+2:26 the size for values of type `str` cannot be known at compilation time
+== a function returns a parameter that can be without a size
+fn f<T: ?Sized>(x: &T) -> T { loop {} }
+fn main() {}
+-- error
+1:27 the size for values of type `T` cannot be known at compilation time
+== a field of a variant has a size
+enum E { A(str) }
+fn main() {}
+-- error
+1:12 the size for values of type `str` cannot be known at compilation time
+== elements of a tuple have a size
+fn main() { let t: (str, u8); }
+-- error
+1:20 the size for values of type `str` cannot be known at compilation time
+== a struct that ends in a parameter that can be without a size
+struct S<T: ?Sized>(T);
+fn f<T: ?Sized>(x: S<T>) {}
+fn main() {}
+-- error
+2:20 the size for values of type `T` cannot be known at compilation time
+== elements of a slice have a size
+fn main() { let x: &[str]; }
+-- error
+1:20 the size for values of type `str` cannot be known at compilation time
+== an associated type that can be without a size
+trait A { type T: ?Sized; }
+fn f<X: A>(x: X::T) {}
+fn main() {}
+-- error
+2:15 the size for values of type `<X as A>::T` cannot be known at compilation time
+== a static has a size
+static X: str = *"a";
+fn main() {}
+-- error
+1:1 the size for values of type `str` cannot be known at compilation time
+== a constant has a size
+const X: [u8] = [1, 2];
+fn main() {}
+-- error
+1:10 the size for values of type `[u8]` cannot be known at compilation time
+== an opaque type that can be without a size
+use std::fmt::Debug;
+fn f() -> Box<impl Debug + ?Sized> { Box::new(1) as Box<dyn Debug> }
+fn main() { let x = *f(); }
+-- error
+3:17 the size for values of type `impl Debug + ?Sized` cannot be known at compilation time
+== assignment to a place without a size
+fn main() { let (mut a, b) = ([1u8, 2], [3u8, 4]); let x: &mut [u8] = &mut a; *x = *(&b as &[u8]); }
+-- error
+1:79 the size for values of type `[u8]` cannot be known at compilation time
+== a relaxed bound of another trait
+fn f<T: ?Copy>(x: T) {}
+fn main() {}
+-- error
+1:9 bound modifier `?` can only be applied to `Sized`
+== a trait of the program named Sized cannot be relaxed
+mod m { pub trait Sized {} }
+fn f<T: ?m::Sized>(x: &T) {}
+fn main() {}
+-- error
+2:9 bound modifier `?` can only be applied to `Sized`
+== types without a size where they are allowed
+use std::fmt::Debug;
+struct Tail<T: ?Sized> { len: u8, tail: T }
+trait Shape { fn name(&self) -> String; fn by(self) where Self: Sized; fn new() -> Self where Self: Sized; }
+impl Shape for u8 { fn name(&self) -> String { format!("u8 {self}") } fn by(self) {} fn new() -> u8 { 4 } }
+trait Out { type T: ?Sized + Debug; fn out(&self) -> &Self::T; }
+impl Out for String { type T = str; fn out(&self) -> &str { self } }
+impl Out for Vec<u8> { type T = [u8]; fn out(&self) -> &[u8] { self } }
+impl<O: Out + ?Sized> Out for Box<O> { type T = O::T; fn out(&self) -> &O::T { (**self).out() } }
+fn show<T: ?Sized + Debug>(x: &T) -> String { format!("{x:?}") }
+fn boxed<T: ?Sized>(x: Box<T>, f: impl Fn(&T) -> usize) -> usize { f(&x) }
+fn len<T: AsRef<[U]> + ?Sized, U>(x: &T) -> usize { x.as_ref().len() }
+fn sum<I: IntoIterator<Item = u8> + ?Sized>(x: I) -> u8 where I: Sized { x.into_iter().sum() }
+struct Phantom<T: ?Sized>(std::marker::PhantomData<T>);
+type Row = [u8];
+fn first(x: &Row) -> Option<&u8> { x.first() }
+fn main() {
+    let t: &Tail<[u8]> = &Tail { len: 2, tail: [5, 6] };
+    println!("{} {:?} {}", t.len, &t.tail, size_of_val(t));
+    let all: [Box<dyn Shape>; 2] = [Box::new(3u8), Box::new(<u8 as Shape>::new())];
+    println!("{:?}", all.iter().map(|s| s.name()).collect::<Vec<_>>());
+    println!("{} {} {}", show("a"), show(&[1, 2][..]), show(Box::new(String::from("b")).out()));
+    println!("{} {}", boxed("abc".into(), str::len), boxed::<[u8]>(Box::new([1, 2]), |x| x.len()));
+    println!("{} {} {:?}", len(&[1u8, 2][..]), sum([1, 2]), first(&[7]));
+    let p = Phantom::<str>(std::marker::PhantomData);
+    println!("{} {}", size_of_val(&p), match *"xy" { ref s => s.len() });
+}
+-- prints
+2 [5, 6] 3
+["u8 3", "u8 4"]
+"a" [1, 2] "b"
+3 2
+2 3 Some(7)
+0 2
+== declarations that keep the bounds of what they name
+use std::collections::HashMap;
+use std::hash::Hash;
+struct Map<K: Eq + Hash, V>(HashMap<K, V>);
+impl<K: Eq + Hash, V: Clone> Map<K, V> { fn get(&self, k: &K) -> Option<V> { self.0.get(k).cloned() } }
+trait Key: Eq + Hash + Copy { type Of: Default + Clone; }
+impl Key for u8 { type Of = String; }
+impl Key for char { type Of = Vec<u8>; }
+struct Table<K: Key> { map: Map<K, K::Of> }
+impl<K: Key> Table<K> where K::Of: PartialEq { fn is_empty_at(&self, k: K) -> bool { self.map.get(&k).unwrap_or_default() == K::Of::default() } }
+trait Lend { type Item<'a, T: Copy + 'a>: Iterator<Item = T> where Self: 'a; fn lend<'a, T: Copy>(&'a self, x: &'a [T]) -> Self::Item<'a, T>; }
+struct Twice;
+impl Lend for Twice { type Item<'a, T: Copy + 'a> = std::iter::Copied<std::slice::Iter<'a, T>>; fn lend<'a, T: Copy>(&'a self, x: &'a [T]) -> Self::Item<'a, T> { x.iter().copied() } }
+trait Tree: Sized { type Child: Tree<Child = Self::Child>; fn depth(&self) -> u8 { 1 } }
+struct Leaf;
+impl Tree for Leaf { type Child = Leaf; }
+enum List<T: Copy> { Nil, Cons(T, Box<List<T>>) }
+impl<T: Copy + std::ops::Add<Output = T> + Default> List<T> { fn sum(&self) -> T { match self { List::Nil => T::default(), List::Cons(x, l) => *x + l.sum() } } }
+fn main() {
+    let t = Table { map: Map(HashMap::from([(1u8, String::from("a")), (2, String::new())])) };
+    println!("{} {} {}", t.is_empty_at(1), t.is_empty_at(2), t.is_empty_at(3));
+    println!("{:?} {}", Twice.lend(&[1, 2]).collect::<Vec<_>>(), Leaf.depth());
+    println!("{}", List::Cons(1, Box::new(List::Cons(2, Box::new(List::Nil)))).sum());
+    let u = Table::<char> { map: Map(HashMap::new()) };
+    println!("{}", u.is_empty_at('x'));
+}
+-- prints
+false true true
+[1, 2] 1
+3
+true
+== the result of a callable parameter has a size
+use std::future::Future;
+use std::rc::Rc;
+struct S(u8);
+impl S {
+    fn on<R>(&self, f: impl Future<Output = R>) -> R { block(f) }
+    fn with<R>(f: impl AsyncFnOnce(Rc<S>) -> R) -> R { let s = Rc::new(S(3)); let fut = f(s.clone()); s.on(fut) }
+}
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let waker = std::task::Waker::noop();
+    loop { if let std::task::Poll::Ready(x) = f.as_mut().poll(&mut std::task::Context::from_waker(waker)) { return x; } }
+}
+struct T<X>(X);
+impl<X: 'static> T<X> {
+    fn spawn<F, R>(&mut self, f: F) -> R where F: AsyncFnOnce(&mut T<X>, &mut u8) -> R + 'static, R: 'static { let mut n = 1; block(f(self, &mut n)) }
+}
+fn twice<F: Fn(u8) -> R, R>(f: F) -> (R, R) { let a = f(1); (a, f(2)) }
+fn main() {
+    println!("{}", S::with(async |s| s.0 + 1));
+    println!("{}", T(5).spawn(async |t, n| { *n += 1; t.0 + *n }));
+    println!("{:?}", twice(|x| x * 2));
+}
+-- prints
+4
+7
+(2, 4)

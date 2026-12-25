@@ -1046,7 +1046,8 @@ pub mod os {
                 where
                     F: FnMut() -> io::Result<()> + Send + Sync + 'static;
                 #[deprecated(note = "should be unsafe, use `pre_exec` instead")]
-                fn before_exec<F>(&mut self, f: F) -> &mut Command
+                #[rustc_deprecated_safe_2024]
+                unsafe fn before_exec<F>(&mut self, f: F) -> &mut Command
                 where
                     F: FnMut() -> io::Result<()> + Send + Sync + 'static,
                 {
@@ -1136,6 +1137,12 @@ pub mod os {
 
     #[cfg(target_os = "macos")]
     pub mod macos {
+        pub mod fs {
+            pub use crate::os::darwin::fs::{FileTimesExt, MetadataExt};
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub mod darwin {
         pub mod fs {
             /// The fields of `struct stat`, which `os::unix::fs::MetadataExt` also has.
             pub trait MetadataExt: crate::os::unix::fs::MetadataExt {

@@ -325,6 +325,7 @@ impl Lowerer<'_> {
 
     /// The pattern `p` for the place that `n` pointers from a place of type `ty` lead to.
     fn pat_through(&mut self, p: &Pat, n: usize, ty: TypeId, mode: Option<bool>) -> Res<HirPat> {
+        self.sema.demand_layout(ty, p.span)?;
         if n == 0 {
             return self.own_pat(p, ty, mode);
         }

@@ -67,9 +67,11 @@ impl Sema {
         let index = match step {
             Step::Deref => {
                 if let Some(inner) = self.types.deref_inner(base.ty) {
+                    self.demand_layout(inner, span)?;
                     return Ok(unary(UnaryOp::Deref, base, inner));
                 }
                 if let Some(inner) = self.box_inner_ty(base.ty) {
+                    self.demand_layout(inner, span)?;
                     let ty = self.types.intern_ptr(true, inner);
                     let ptr = field(base, 0, ty);
                     return Ok(unary(UnaryOp::Deref, ptr, inner));
@@ -393,10 +395,9 @@ impl Lowerer<'_> {
 
     /// The type of `*x` for an `x` of type `ty`.
     fn deref_ty(&mut self, ty: TypeId) -> Res<TypeId> {
-        if let Some(inner) = self.sema.types.deref_inner(ty) {
-            return Ok(inner);
-        }
-        if let Some(inner) = self.sema.box_inner_ty(ty) {
+        let inner = self.sema.types.deref_inner(ty);
+        if let Some(inner) = inner.or_else(|| self.sema.box_inner_ty(ty)) {
+            self.sema.demand_layout(inner, Span::DUMMY)?;
             return Ok(inner);
         }
         let from = self.sema.ty_of(ty);

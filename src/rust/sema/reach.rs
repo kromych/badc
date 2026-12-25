@@ -88,19 +88,9 @@ impl Walk<'_> {
             self.function(future.drop);
         }
         match sema.types.get(ty) {
-            TypeKind::Ref { inner, .. }
-            | TypeKind::Ptr { inner, .. }
-            | TypeKind::Slice(inner)
-            | TypeKind::Array { elem: inner, .. } => self.visit_type(*inner),
-            TypeKind::Tuple(t) => self.types(t.elems.iter().copied()),
-            TypeKind::Struct(s) => self.types(s.fields.iter().map(|f| f.ty)),
-            TypeKind::Union(u) => self.types(u.fields.iter().map(|f| f.ty)),
-            TypeKind::Enum(e) => {
-                let fields = e.variants.iter().flat_map(|v| &v.fields);
-                self.types(fields.map(|f| f.ty));
-            }
+            TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => self.visit_type(*inner),
             TypeKind::FnPtr(f) => self.types(f.params.iter().copied().chain([f.ret])),
-            _ => {}
+            _ => self.types(sema.types.parts(ty)),
         }
     }
 

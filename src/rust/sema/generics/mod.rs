@@ -50,10 +50,24 @@ pub(crate) enum MonoArg {
 #[derive(Debug, Clone)]
 pub(crate) enum GenericTypeKind {
     Adt {
+        name_span: Span,
         where_clause: Vec<WherePredicate>,
         body: AdtBody,
     },
     Alias(TypeExpr),
+    /// `type Name;` in an extern block
+    Foreign,
+}
+
+impl GenericTypeKind {
+    /// What messages call such an item.
+    pub fn name(&self) -> &'static str {
+        match self {
+            GenericTypeKind::Adt { body, .. } => body.kind(),
+            GenericTypeKind::Alias(_) => "type alias",
+            GenericTypeKind::Foreign => "foreign type",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

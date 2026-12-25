@@ -1,6 +1,7 @@
 //! Overlapping trait impls. Selection expects at most one impl for a type.
 
 use alloc::collections::BTreeSet;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::super::{Sema, TraitId};
@@ -83,6 +84,13 @@ impl Sema {
         let args = cx.infer.resolve_args(&mut cx.sema.tys, &any.args).into();
         let common = TraitRef { trait_id, args };
         let second = cx.match_impl(b, &common)?;
+        // A parameter of the first can stand for an unsized type of the second.
+        for (idx, args) in [(a, &first), (b, &second)] {
+            let generics = Rc::clone(&cx.sema.trait_impl(idx).ok()?.generics);
+            if !cx.sized_args(&generics, args) {
+                return None;
+            }
+        }
         if cx.impls_hold(&[(a, first), (b, second)]) == Holds::No {
             return None;
         }

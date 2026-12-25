@@ -1,0 +1,116 @@
+== a struct with too many generic arguments
+struct S<T>(T);
+fn main() { let s: S<i32, u8> = S(1); }
+-- error
+2:20 struct takes 1 generic argument but 2 generic arguments were supplied
+== a struct with too few generic arguments
+struct S<A, B>(A, B);
+fn f(s: S<i32>) {}
+fn main() {}
+-- error
+2:9 struct takes 2 generic arguments but 1 generic argument was supplied
+== a struct without its generic arguments
+struct S<A>(A);
+fn f(s: S) {}
+fn main() {}
+-- error
+2:9 missing generics for struct `S`
+== a struct without its generic arguments in a body
+struct S<A>(A);
+fn main() { let s: S = S(1); }
+-- error
+2:20 missing generics for struct `S`
+== a struct with defaults and too many generic arguments
+struct S<A, B = u8>(A, B);
+fn f(s: S<i32, u8, u8>) {}
+fn main() {}
+-- error
+2:9 struct takes at most 2 generic arguments but 3 generic arguments were supplied
+== an enum in an expression with too many generic arguments
+fn main() { let s = Option::<u8, u8>::None; }
+-- error
+1:21 enum takes 1 generic argument but 2 generic arguments were supplied
+== a plain struct with generic arguments
+struct S;
+fn f(s: S<u8>) {}
+fn main() {}
+-- error
+2:9 struct takes 0 generic arguments but 1 generic argument was supplied
+== generic arguments of a type of the language
+fn f(s: i32<u8>) {}
+fn main() {}
+-- error
+1:13 type arguments are not allowed on builtin type `i32`
+== generic arguments of a type parameter
+fn f<T>(t: T<u8>) {}
+fn main() {}
+-- error
+1:14 type arguments are not allowed on type parameter `T`
+== a trait with too many generic arguments
+trait T<A> {}
+fn f(x: impl T<u8, u8>) {}
+fn main() {}
+-- error
+2:14 trait takes 1 generic argument but 2 generic arguments were supplied
+== a trait without its generic arguments
+trait T<A> {}
+struct S;
+impl T for S {}
+fn main() {}
+-- error
+3:6 missing generics for trait `T`
+== a type alias with too many generic arguments
+type L<T> = Vec<T>;
+fn f(x: L<u8, u8>) {}
+fn main() {}
+-- error
+2:9 type alias takes 1 generic argument but 2 generic arguments were supplied
+== an associated type with too many generic arguments
+trait T { type A<X>; }
+fn f<X: T>(x: X::A<u8, u8>) {}
+fn main() {}
+-- error
+2:18 associated type takes 1 generic argument but 2 generic arguments were supplied
+== a function with too many generic arguments
+fn f<T>(t: T) {}
+fn main() { f::<u8, u8>(1); }
+-- error
+2:13 function takes 1 generic argument but 2 generic arguments were supplied
+== a function with too few generic arguments
+fn f<A, B>(a: A, b: B) {}
+fn main() { f::<u8>(1, 2); }
+-- error
+2:13 function takes 2 generic arguments but 1 generic argument was supplied
+== a method with too many generic arguments
+struct S;
+impl S { fn m<T>(&self, t: T) {} }
+fn main() { S.m::<u8, u8>(1); }
+-- error
+3:15 method takes 1 generic argument but 2 generic arguments were supplied
+== an associated function with too many generic arguments
+struct S;
+impl S { fn n<T>(t: T) {} }
+fn main() { S::n::<u8, u8>(1); }
+-- error
+3:16 associated function takes 1 generic argument but 2 generic arguments were supplied
+== arguments that can be left out
+use std::collections::HashMap;
+use std::marker::PhantomData;
+struct Map<K, V = u8, const N: usize = 2>(PhantomData<(K, V)>);
+impl<K, V, const N: usize> Map<K, V, N> { fn n() -> usize { N } fn new() -> Self { Map(PhantomData) } }
+fn show<T: std::fmt::Debug>(a: impl std::fmt::Debug, t: T) -> String { format!("{a:?}{t:?}") }
+fn main() {
+    let m: Map<u8> = Map::new();
+    let h = HashMap::<u8, u8>::new();
+    let v = Vec::<u8>::new();
+    let e = None::<u8>;
+    let f = Option::Some::<u8>(3);
+    println!("{} {} {}", Map::<u8, u16, 5>::n(), Map::<u8>::n(), Map::<u8, i8>::n());
+    println!("{} {} {} {e:?} {f:?}", show::<u8>("a", 1), h.len(), v.len());
+    let c = "1,2".split(',').map(str::parse::<u8>).collect::<Result<Vec<_>, _>>();
+    println!("{c:?} {}", size_of_val(&m));
+}
+-- prints
+5 2 2
+"a"1 0 0 None Some(3)
+Ok([1, 2]) 0

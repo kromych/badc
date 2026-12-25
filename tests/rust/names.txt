@@ -174,3 +174,31 @@ use m::*;
 fn main() { let P(x) = P::new(); }
 -- error
 3:17 cannot match against a tuple struct which contains private fields
+== a function in a method sees the trait of the impl
+use std::fmt;
+enum Entry { All(Vec<Entry>), Bool(bool) }
+impl fmt::Display for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn list(entries: &[Entry], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for e in entries { e.fmt(f)?; f.write_str(";")?; }
+            Ok(())
+        }
+        match self { Entry::All(l) => list(l, f), Entry::Bool(b) => write!(f, "{b}") }
+    }
+}
+fn main() { println!("{}", Entry::All(vec![Entry::Bool(true), Entry::All(vec![Entry::Bool(false)])])); }
+-- prints
+true;false;;
+== a function in a method of an inner type does not see the trait of the outer impl
+mod shown { pub trait Show { fn show(&self) -> u8; } impl Show for u8 { fn show(&self) -> u8 { *self } } }
+struct S;
+impl shown::Show for S {
+    fn show(&self) -> u8 {
+        struct T;
+        impl T { fn get(&self) -> u8 { 1u8.show() } }
+        T.get()
+    }
+}
+fn main() {}
+-- error
+6:44 no method named `show` found for type `u8` in the current scope

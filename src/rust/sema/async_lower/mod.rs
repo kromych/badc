@@ -52,26 +52,25 @@ impl Sema {
 
     /// The type of the value in a `Box`.
     pub(crate) fn box_inner_ty(&self, ty: TypeId) -> Option<TypeId> {
-        let (id, args) = self.mono_type_origin.get(&ty)?;
-        match args.first()? {
-            MonoArg::Type(inner) if self.core_box_gid() == Some(*id) => Some(*inner),
-            _ => None,
-        }
+        self.argument_of(ty, self.core_box_gid())
     }
 
     pub(crate) fn core_context_ty(&mut self) -> Option<TypeId> {
         self.core_plain("task", "Context")
     }
 
-    /// If `ty` is `core::pin::Pin<P>`, return `Some(P)`.
+    /// The type of the pointer in a `Pin`.
     pub(crate) fn pin_inner_ty(&self, ty: TypeId) -> Option<TypeId> {
-        if let TypeKind::Struct(st) = self.types.get(ty)
-            && st.name.starts_with("Pin<")
-            && st.fields.len() == 1
-        {
-            return Some(st.fields[0].ty);
+        self.argument_of(ty, self.core_pin_gid())
+    }
+
+    /// The first argument of the type `ty` if that is an instance of `gid`.
+    fn argument_of(&self, ty: TypeId, gid: Option<GenericTypeId>) -> Option<TypeId> {
+        let (id, args) = self.mono_type_origin.get(&ty)?;
+        match args.first()? {
+            MonoArg::Type(inner) if gid == Some(*id) => Some(*inner),
+            _ => None,
         }
-        None
     }
 
     /// Extract `(ready_idx, pending_idx, output_ty)` from a concrete `core::task::Poll<T>`.

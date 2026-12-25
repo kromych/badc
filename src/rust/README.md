@@ -39,6 +39,7 @@ the time to parse; each crate of macros takes about twice as long to build, once
 | Names | `sema/scope.rs`, `sema/collect.rs` | A table for each namespace of each module |
 | Check | `sema/typeck/` | The types of each body, checked once with its parameters left abstract |
 | Lowering | `sema/lower/` | HIR of each instance that the program needs |
+| Layouts | `types/layout.rs`, `sema/declare.rs` | Sizes and the places of fields, computed when something asks for them |
 | Constants | `sema/interpret/`, `sema/constant.rs` | Values, computed when something asks for them |
 | Destructors | `sema/drops/` | Drop flags, and the calls of destructors |
 | Coroutines | `sema/async_lower/` | A struct and a function for each `async` body |
@@ -91,11 +92,10 @@ BADC_RUST_REFERENCE=$(rustup which rustc --toolchain 1.100.1) \
   uninitialized variables and writes to immutable ones are errors.
 - **Unwinding.** `catch_unwind` returns the payload of a panic, but the destructors
   between the panic and the call do not run.
-- **Errors that rustc reports and badc does not.** Among them: overlapping impls
-  (E0119), items missing from an impl (E0046) or different from the trait's
-  (E0053), traits that are not dyn compatible (E0038), too many generic arguments
-  (E0107), unsafe operations outside `unsafe` (E0133), and imports that name
-  nothing (E0432).
+- **Errors that rustc reports and badc does not.** Among them: borrow errors, traits
+  that are not dyn compatible (E0038), generic parameters with the name of an outer
+  one (E0403), and language features without their feature gate (E0658). Errors in
+  the declarations of a dependency are not reported either.
 - **Library.** Allocator parameters of collections, `VaList`, backtraces, and the
   vector functions of x86-64.
 - **`gen` blocks** run to their end when they are created.

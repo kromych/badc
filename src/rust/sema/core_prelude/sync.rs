@@ -20,12 +20,14 @@ macro_rules! __shared_pointer {
 
         #[repr(transparent)]
         #[rustc_layout_scalar_valid_range_start(1)]
+        #[badc_allocator_parameter]
         pub struct $Rc<T: ?Sized> {
             $ptr: *mut $Inner<T>,
         }
 
         /// `Weak::new` has no allocation; its address is `usize::MAX`.
         #[repr(transparent)]
+        #[badc_allocator_parameter]
         pub struct Weak<T: ?Sized> {
             $ptr: *mut $Inner<T>,
         }
@@ -1361,6 +1363,7 @@ pub mod sync {
 
     impl<T: ?Sized + crate::error::Error> crate::error::Error for Arc<T> {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> { (**self).source() }
+        fn cause(&self) -> crate::option::Option<&dyn crate::error::Error> { (**self).cause() }
     }
 
     pub use crate::__mpsc as mpsc;

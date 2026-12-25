@@ -1,0 +1,131 @@
+== the size of a type does not depend on what its pointers point to
+trait Erased { type Storage: Copy; }
+macro_rules! erase { ($($t:ty),*) => { $(impl Erased for $t { type Storage = [u8; size_of::<$t>()]; })* } }
+#[derive(Clone, Copy)]
+struct Ty<'a>(&'a Kind<'a>);
+enum Kind<'a> { Ref(Ty<'a>), All(&'a All<'a>), Unit }
+struct All<'a> { one: Cache<Ty<'a>>, both: Cache<Option<(u64, Ty<'a>)>> }
+struct Cache<T: Erased> { at: Option<T::Storage> }
+erase!(Ty<'_>, Option<(u64, Ty<'_>)>);
+const _: () = assert!(size_of::<Ty<'static>>() == size_of::<<Ty<'static> as Erased>::Storage>());
+struct Node { next: Option<&'static Node>, data: [u8; size_of::<Option<&'static Node>>()] }
+struct Last { at: &'static Tail, len: u8 }
+struct Tail { first: [u16; size_of::<Last>()], last: str }
+fn main() {
+    let all = All { one: Cache { at: Some([0; 8]) }, both: Cache { at: None } };
+    let kind = Kind::All(&all);
+    let ty = Ty(&kind);
+    println!("{} {} {}", size_of_val(&ty), size_of_val(&all.one), size_of_val(&all.both));
+    let Kind::All(back) = ty.0 else { return };
+    println!("{:?} {}", back.one.at, back.both.at.is_none());
+    println!("{} {}", matches!(Kind::Ref(ty), Kind::Ref(Ty(Kind::All(_)))), matches!(Kind::Unit, Kind::Unit));
+    static NODE: Node = Node { next: None, data: [1; 8] };
+    println!("{} {:?} {}", size_of::<Node>(), NODE.data, NODE.next.is_none());
+    println!("{} {}", size_of::<Last>(), size_of::<&Tail>());
+}
+-- prints
+8 9 17
+Some([0, 0, 0, 0, 0, 0, 0, 0]) true
+true true
+16 [1, 1, 1, 1, 1, 1, 1, 1] true
+24 16
+== a type whose size depends on itself
+struct A { a: [u8; size_of::<A>()] }
+fn main() {}
+-- error
+1:20 cycle detected when evaluating type-level constant
+== discriminants that name earlier variants
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum E { A = 3, B = E::A as u8 + 1, C, D = E::C as u8 * 2 }
+fn main() { println!("{} {} {} {}", E::A as u8, E::B as u8, E::C as u8, E::D as u8); }
+-- prints
+3 4 5 10
+== pointers to a type that ends in a foreign type are thin
+#![feature(extern_types)]
+unsafe extern "C" { type Opaque; }
+struct Head { len: usize, rest: Opaque }
+trait Which { fn which(&self) -> &'static str; }
+impl<T> Which for &T { fn which(&self) -> &'static str { "sized" } }
+impl Which for &Head { fn which(&self) -> &'static str { "head" } }
+fn main() {
+    println!("{} {}", size_of::<&Head>(), size_of::<*const Opaque>());
+    let data = [7usize, 8];
+    let head = unsafe { &*(data.as_ptr() as *const Head) };
+    println!("{} {} {}", head.len, head.which(), (&1).which());
+}
+-- prints
+8 8
+7 head sized
+== a struct with an unsized associated type at its end
+trait Part { type Last: ?Sized; }
+struct One; struct Many; struct Text;
+impl Part for One { type Last = u16; }
+impl Part for Many { type Last = [u16]; }
+impl Part for Text { type Last = str; }
+struct Whole<P: Part> { len: u32, last: P::Last }
+fn main() {
+    println!("{} {} {}", size_of::<&Whole<One>>(), size_of::<&Whole<Many>>(), size_of::<&Whole<Text>>());
+    let x = Whole::<One> { len: 1, last: 2 };
+    println!("{} {}", x.len, x.last);
+}
+-- prints
+8 16 16
+1 2
+== a type that contains itself by way of an associated type
+trait Next { type Out; }
+struct A { b: <u8 as Next>::Out }
+impl Next for u8 { type Out = Option<A>; }
+fn main() { println!("{}", size_of::<A>()); }
+-- error
+2:1 cycle detected when computing layout of `A`
+== two types that contain each other
+struct A { b: Option<B> }
+struct B { a: Option<A> }
+fn main() {}
+-- error
+1:1 recursive types `A` and `B` have infinite size
+== a user type named like one of the library
+struct Pin<T> { pointer: T }
+impl<T> Pin<T> { fn get(&self) -> &T { &self.pointer } }
+trait Speak { fn speak(&self) -> u8; }
+impl Speak for u8 { fn speak(&self) -> u8 { *self } }
+fn main() {
+    let p = Pin { pointer: &5u8 as &dyn Speak };
+    println!("{} {}", p.get().speak(), size_of_val(&p));
+}
+-- prints
+5 16
+== an enum whose discriminants depend on its size
+enum E { A = size_of::<E>() as isize, B }
+fn main() { println!("{}", E::B as isize); }
+-- error
+1:14 cycle detected when
+== a foreign type has no size
+#![feature(extern_types)]
+unsafe extern "C" { type Opaque; }
+struct Head { len: usize, rest: Opaque }
+fn main() { println!("{}", size_of::<Head>()); }
+-- error
+4:38 the size for values of type `Opaque` cannot be known at compilation time
+== patterns through pointers to types without values
+enum Kind<T> { Pair(u8, T), One(Box<Kind<T>>), Never }
+struct Named<T> { a: u8, b: Option<Box<Named<T>>>, c: T }
+type Row = (u8, [u16; 2]);
+fn kind(x: Option<&Kind<u16>>) -> u16 {
+    match x { Some(Kind::Pair(a, b)) => *a as u16 + b, Some(Kind::One(k)) => kind(Some(k)), _ => 1 }
+}
+fn named(x: Option<&&mut Named<i64>>) -> u8 {
+    match x { Some(Named { a, b: Some(n), .. }) => a + n.a, Some(Named { a, .. }) => *a, None => 2 }
+}
+fn row(x: Option<&Row>) -> u16 { match x { Some(&(a, [b, c])) => a as u16 + b + c, None => 3 } }
+fn boxed(x: Option<Box<Kind<u32>>>) -> u16 { match x.map(|k| *k) { Some(Kind::Pair(..)) => 5, _ => 4 } }
+fn sum(x: &[Named<u8>]) -> u8 { x.iter().map(|&Named { a, .. }| a).sum() }
+fn at(x: *const Kind<bool>) -> bool { !x.is_null() && unsafe { matches!(*x, Kind::Never) } }
+fn main() {
+    println!("{} {} {} {}", kind(None), named(None), row(None), boxed(None));
+    println!("{} {}", sum(&[]), at(std::ptr::null()));
+}
+-- prints
+1 2 3 4
+0 false

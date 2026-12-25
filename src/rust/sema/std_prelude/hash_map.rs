@@ -360,6 +360,7 @@ mod __hash_map {
     use crate::mem;
     use crate::ops::Index;
 
+    #[badc_allocator_parameter]
     pub struct HashMap<K, V, S = RandomState> {
         table: Table<(K, V)>,
         hash_builder: S,
@@ -1053,6 +1054,7 @@ mod __hash_set {
     use crate::mem;
     use crate::ops::{BitAnd, BitOr, BitXor, Sub};
 
+    #[badc_allocator_parameter]
     pub struct HashSet<T, S = RandomState> {
         table: Table<T>,
         hash_builder: S,

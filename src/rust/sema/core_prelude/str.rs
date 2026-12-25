@@ -1247,6 +1247,18 @@ pub mod str {
                 }
             }
         )* };
+        ($($name:ident(_))*) => { $(
+            impl<'a, P: Pattern<Searcher<'a>: Clone>> Clone for $name<'a, P> {
+                fn clone(&self) -> Self {
+                    $name(self.0.clone())
+                }
+            }
+            impl<'a, P: Pattern<Searcher<'a>: crate::fmt::Debug>> crate::fmt::Debug for $name<'a, P> {
+                fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                    f.debug_tuple(stringify!($name)).field(&self.0).finish()
+                }
+            }
+        )* };
     }
 
     pattern_iterator_traits! {
@@ -1282,7 +1294,7 @@ pub mod str {
             impl<'a, P: Pattern> FusedIterator for $forward<'a, P> {}
             impl<'a, P: Pattern<Searcher<'a>: ReverseSearcher<'a>>> FusedIterator for $reverse<'a, P> {}
             pattern_iterators!(@$($double_ended)? $forward, $reverse, $item, $it, $next, $next_back);
-            pattern_iterator_traits! { $forward { 0 } $reverse { 0 } }
+            pattern_iterator_traits! { $forward(_) $reverse(_) }
         )* };
         (@double_ended $forward:ident, $reverse:ident, $item:ty, $it:ident, $next:expr, $next_back:expr) => {
             impl<'a, P: Pattern<Searcher<'a>: DoubleEndedSearcher<'a>>> DoubleEndedIterator for $forward<'a, P> {

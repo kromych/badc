@@ -15,7 +15,6 @@ pub mod marker {
     #[diagnostic::on_unimplemented(message = "the type `{Self}` does not `#[derive(PartialEq)]`")]
     pub trait StructuralPartialEq {}
     /// The type of the discriminants of `Self`. The compiler implements it for every type.
-    pub use crate::ops::FnPtr;
     pub trait DiscriminantKind {
         type Discriminant: crate::clone::Clone
             + Copy
@@ -148,7 +147,7 @@ pub mod cmp {
     }
 
     #[diagnostic::on_unimplemented(message = "can't compare `{Self}` with `{Rhs}`")]
-    pub trait PartialEq<Rhs = Self> {
+    pub trait PartialEq<Rhs: ?Sized = Self> {
         fn eq(&self, other: &Rhs) -> bool;
         fn ne(&self, other: &Rhs) -> bool {
             !<Self as PartialEq<Rhs>>::eq(self, other)
@@ -158,7 +157,7 @@ pub mod cmp {
     pub trait Eq: PartialEq<Self> {}
 
     #[diagnostic::on_unimplemented(message = "can't compare `{Self}` with `{Rhs}`")]
-    pub trait PartialOrd<Rhs = Self>: PartialEq<Rhs> {
+    pub trait PartialOrd<Rhs: ?Sized = Self>: PartialEq<Rhs> {
         fn partial_cmp(&self, other: &Rhs) -> Option<Ordering>;
         fn lt(&self, other: &Rhs) -> bool {
             match self.partial_cmp(other) {
@@ -733,29 +732,30 @@ pub mod mem {
         }
     }
 
+    #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[repr(transparent)]
-    pub struct ManuallyDrop<T> {
-        __md_value: T,
+    pub struct ManuallyDrop<T: ?Sized> {
+        value: T,
     }
 
     impl<T> ManuallyDrop<T> {
         #[inline(always)]
         pub const fn new(value: T) -> ManuallyDrop<T> {
-            ManuallyDrop { __md_value: value }
+            ManuallyDrop { value }
         }
         #[inline(always)]
         pub const fn into_inner(slot: ManuallyDrop<T>) -> T {
-            slot.__md_value
+            slot.value
         }
         #[inline]
         pub const unsafe fn take(slot: &mut ManuallyDrop<T>) -> T {
-            unsafe { crate::ptr::read(&slot.__md_value as *const T) }
+            unsafe { crate::ptr::read(&slot.value) }
         }
+    }
+    impl<T: ?Sized> ManuallyDrop<T> {
         #[inline]
         pub const unsafe fn drop(slot: &mut ManuallyDrop<T>) {
-            unsafe {
-                crate::ptr::drop_in_place(&mut slot.__md_value as *mut T);
-            }
+            unsafe { crate::ptr::drop_in_place(&mut slot.value) }
         }
     }
     unsafe impl<T: ?Sized> crate::ops::DerefPure for ManuallyDrop<T> {}
@@ -763,41 +763,15 @@ pub mod mem {
         type Target = T;
         #[inline(always)]
         fn deref(&self) -> &T {
-            &self.__md_value
+            &self.value
         }
     }
     const impl<T: ?Sized> crate::ops::DerefMut for ManuallyDrop<T> {
         #[inline(always)]
         fn deref_mut(&mut self) -> &mut T {
-            &mut self.__md_value
+            &mut self.value
         }
     }
-    impl<T: crate::marker::Copy> crate::marker::Copy for ManuallyDrop<T> {}
-    unsafe impl<T: crate::clone::TrivialClone> crate::clone::TrivialClone for ManuallyDrop<T> {}
-    impl<T: crate::clone::Clone> crate::clone::Clone for ManuallyDrop<T> {
-        #[inline]
-        fn clone(&self) -> ManuallyDrop<T> {
-            ManuallyDrop::new(crate::clone::Clone::clone(&self.__md_value))
-        }
-    }
-    impl<T: crate::default::Default> crate::default::Default for ManuallyDrop<T> {
-        #[inline]
-        fn default() -> ManuallyDrop<T> {
-            ManuallyDrop::new(crate::default::Default::default())
-        }
-    }
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for ManuallyDrop<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(&self.__md_value, f)
-        }
-    }
-    impl<T: crate::cmp::PartialEq> crate::cmp::PartialEq for ManuallyDrop<T> {
-        #[inline]
-        fn eq(&self, other: &ManuallyDrop<T>) -> bool {
-            crate::cmp::PartialEq::eq(&self.__md_value, &other.__md_value)
-        }
-    }
-    impl<T: crate::cmp::Eq> crate::cmp::Eq for ManuallyDrop<T> {}
 
     #[repr(transparent)]
     #[lang = "maybe_uninit"]
@@ -814,7 +788,8 @@ pub mod mem {
     }
     impl<T> crate::fmt::Debug for MaybeUninit<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
-            f.write_str("MaybeUninit")
+            let name = crate::any::type_name::<Self>();
+            f.pad(&name[name.find("MaybeUninit").unwrap()..])
         }
     }
 

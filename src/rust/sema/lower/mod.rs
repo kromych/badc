@@ -271,8 +271,6 @@ impl Lowerer<'_> {
         }
         let concrete = self.sema.instance_ty(ty, &self.args)?;
         let id = self.sema.type_id_of(concrete)?;
-        // What follows reads the fields and the offsets.
-        self.sema.demand_layout(id, Span::DUMMY)?;
         self.ids.insert(ty, id);
         Ok(id)
     }

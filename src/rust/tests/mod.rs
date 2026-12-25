@@ -7,7 +7,7 @@ mod generics_closures;
 mod hygiene;
 mod layout;
 mod patterns;
-mod reference;
+pub(crate) mod reference;
 mod regressions;
 mod traits_const_dyn;
 

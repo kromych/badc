@@ -1,7 +1,8 @@
 //! The layouts of types: sizes, alignments, the places of fields, and niches.
 //!
-//! A type gets its layout after the types that it contains by value. If the fields of one of
-//! them are not known yet, it waits until they are.
+//! A type gets its layout when something asks for it, after the types that it contains by
+//! value. `lay_out` tells what has to be known for that, so that nothing else is computed: the
+//! layout of a type does not depend on those of the types to which it only points.
 
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
@@ -12,8 +13,8 @@ use super::*;
 
 /// How much is known of the layout of a type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Progress {
-    /// The fields are not known.
+pub(super) enum Progress {
+    /// Only the name is known.
     Declared,
     /// The fields are known, but not their places.
     Open,
@@ -33,16 +34,17 @@ pub struct Niche {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Layout {
     progress: Progress,
-    is_unsized: bool,
+    /// Of pointers to a struct, if that is known. Those of other types follow from the kind.
+    metadata: Option<Metadata>,
     is_uninhabited: bool,
     niche: Option<Niche>,
 }
 
 impl Layout {
-    const fn new(progress: Progress) -> Self {
+    pub(super) const fn new(progress: Progress) -> Self {
         Self {
             progress,
-            is_unsized: false,
+            metadata: None,
             is_uninhabited: false,
             niche: None,
         }
@@ -50,6 +52,15 @@ impl Layout {
 
     /// Of the types without fields, whose layout follows from the kind.
     pub(super) const LEAF: Self = Self::new(Progress::Done);
+}
+
+/// What has to be known before a type has a layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// The parts of this type.
+    Parts(TypeId),
+    /// The metadata of pointers to this struct.
+    Metadata(TypeId),
 }
 
 /// The fields of a type before they have places.
@@ -109,81 +120,29 @@ struct PlacedEnum {
 }
 
 impl TypeTable {
-    /// Adds a type whose fields `complete` gives after `expect`, if something needs them.
+    /// Adds a type that is only named.
     pub fn declare(&mut self, kind: TypeKind) -> TypeId {
         self.push(kind, Layout::new(Progress::Declared))
     }
 
-    /// Tells that `complete` follows for the declared type `id`. The types that contain it wait
-    /// for their layouts until then.
-    pub fn expect(&mut self, id: TypeId) {
-        debug_assert!(self.is_declared(id), "the type has its fields");
-        self.unknown += 1;
-    }
-
-    /// Gives the type `id` its fields.
+    /// Gives the named type `id` its parts.
     pub fn complete(&mut self, id: TypeId, parts: Parts) {
-        if self.is_declared(id) {
-            self.unknown -= 1;
-        }
         match (&mut self.kinds[id.0 as usize], parts) {
-            (TypeKind::Struct(s), Parts::Fields(fields)) => Rc::make_mut(s).fields = fields,
-            (TypeKind::Union(u), Parts::Fields(fields)) => u.fields = fields,
+            (TypeKind::Struct(s), Parts::Fields(fields)) => Rc::make_mut(s).fields = fields.into(),
+            (TypeKind::Union(u), Parts::Fields(fields)) => u.fields = fields.into(),
             (TypeKind::Enum(e), Parts::Variants(tag_ty, variants)) => {
                 let e = Rc::make_mut(e);
                 e.has_payload = variants.iter().any(|v| !v.fields.is_empty());
-                (e.tag_ty, e.variants) = (tag_ty, variants);
+                (e.tag_ty, e.variants) = (tag_ty, variants.into());
             }
             _ => unreachable!("the type was declared as another kind"),
         }
-        self.add_open(id);
-        if self.unknown == 0 {
-            self.lay_out_open();
-        }
+        self.layouts[id.0 as usize].progress = Progress::Open;
     }
 
-    /// Leaves the declared type `id` without fields.
-    pub fn abandon(&mut self, id: TypeId) {
-        let parts = match self.get(id) {
-            TypeKind::Enum(_) => Parts::Variants(TY_UNIT, Vec::new()),
-            _ => Parts::Fields(Vec::new()),
-        };
-        self.complete(id, parts);
-    }
-
-    /// Adds a struct without a declaration in the source, such as the captures of a closure.
-    pub fn add_struct(
-        &mut self,
-        name: String,
-        is_tuple: bool,
-        repr: Repr,
-        fields: Vec<(String, TypeId)>,
-    ) -> TypeId {
-        let id = self.declare(TypeKind::empty_struct(name, is_tuple, repr));
-        self.expect(id);
-        self.complete(id, Parts::Fields(fields.into_iter().map(field).collect()));
-        id
-    }
-
-    /// Tells the type of the last field of the declared struct `id`, which decides whether
-    /// pointers to the struct are wide.
-    pub fn set_last_field(&mut self, id: TypeId, ty: TypeId) {
-        if let TypeKind::Struct(s) = &mut self.kinds[id.0 as usize] {
-            Rc::make_mut(s).fields = vec![field((String::new(), ty))];
-        }
-    }
-
-    /// The variants of the declared enum `id` that are known so far.
-    pub fn known_variants(&mut self, id: TypeId) -> &mut Vec<EnumVariantInfo> {
-        match &mut self.kinds[id.0 as usize] {
-            TypeKind::Enum(e) => &mut Rc::make_mut(e).variants,
-            _ => unreachable!("the type is no enum"),
-        }
-    }
-
-    /// Whether the fields of the struct, enum, or union `id` are not known yet.
-    pub fn is_declared(&self, id: TypeId) -> bool {
-        self.layout(id).progress == Progress::Declared
+    /// Tells the metadata of pointers to the struct `id`.
+    pub fn set_metadata(&mut self, id: TypeId, metadata: Metadata) {
+        self.layouts[id.0 as usize].metadata = Some(metadata);
     }
 
     /// Adds what the coroutine state `id` keeps between its suspension points.
@@ -227,87 +186,64 @@ impl TypeTable {
         &self.layouts[id.0 as usize]
     }
 
-    /// Lays out a type with fields, now or when the types that it contains are known.
-    pub(super) fn add_open(&mut self, id: TypeId) {
-        self.layouts[id.0 as usize].progress = Progress::Open;
-        if !self.lay_out(id) {
-            self.open.push(id);
-        }
-    }
-
-    /// Lays out the types that wait, if the types that they contain are known by now.
-    pub fn lay_out_open(&mut self) {
-        let mut open = core::mem::take(&mut self.open);
-        open.retain(|&id| !self.lay_out(id));
-        self.open = open;
-    }
-
     /// Lays out all types with fields again, because of new frames.
     pub fn lay_out_again(&mut self) {
-        for i in 0..self.kinds.len() {
+        let mut open = Vec::new();
+        for (i, kind) in self.kinds.iter().enumerate() {
             let has_places = matches!(
-                self.kinds[i],
+                kind,
                 TypeKind::Tuple(_) | TypeKind::Struct(_) | TypeKind::Union(_) | TypeKind::Enum(_)
             );
             if has_places && self.layouts[i].progress == Progress::Done {
                 self.layouts[i].progress = Progress::Open;
-                self.open.push(TypeId(i as u32));
+                open.push(TypeId(i as u32));
             }
         }
-        self.lay_out_open();
+        for id in open {
+            let known = self.lay_out(id);
+            debug_assert!(known.is_ok(), "the locals of a function have layouts");
+        }
     }
 
-    /// Lays out the type after those that it contains by value. False if the fields of one of
-    /// them are not known.
-    pub fn lay_out(&mut self, id: TypeId) -> bool {
+    pub fn is_laid_out(&self, id: TypeId) -> bool {
+        self.layout(id).progress == Progress::Done
+    }
+
+    /// Lays out the type after those that it contains by value.
+    pub fn lay_out(&mut self, id: TypeId) -> Result<(), Missing> {
         match *self.get(id) {
             TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => return self.lay_out(elem),
             TypeKind::Ptr { inner, .. } | TypeKind::Ref { inner, .. } => {
-                return self.knows_tail(inner);
+                let is_open = matches!(self.get(inner), TypeKind::Struct(_))
+                    && self.layout(inner).metadata.is_none();
+                return match is_open {
+                    true => Err(Missing::Metadata(inner)),
+                    false => Ok(()),
+                };
             }
             _ => {}
         }
         match self.layout(id).progress {
-            Progress::Done => return true,
-            Progress::Declared => return false,
+            Progress::Done => return Ok(()),
+            Progress::Declared => return Err(Missing::Parts(id)),
             Progress::Active => {
                 let start = self.active.iter().rposition(|&ty| ty == id).unwrap_or(0);
                 self.endless.push(self.active[start..].to_vec());
                 self.clear_fields(id);
-                return true;
+                return Ok(());
             }
             Progress::Open => {}
         }
         self.layouts[id.0 as usize].progress = Progress::Active;
         self.active.push(id);
-        let is_known = self.parts(id).into_iter().all(|ty| self.lay_out(ty));
+        let mut parts = self.parts(id).into_iter();
+        let result = parts.try_for_each(|ty| self.lay_out(ty));
         self.active.pop();
-        if is_known {
-            self.place_fields(id);
-        } else {
-            self.layouts[id.0 as usize].progress = Progress::Open;
+        match result {
+            Ok(()) => self.place_fields(id),
+            Err(_) => self.layouts[id.0 as usize].progress = Progress::Open,
         }
-        is_known
-    }
-
-    /// A type whose fields are not known although the layout of `id` depends on them.
-    pub fn unknown_part(&self, id: TypeId) -> Option<TypeId> {
-        let (mut seen, mut left) = (BTreeSet::new(), vec![id]);
-        while let Some(id) = left.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            match *self.get(id) {
-                TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => left.push(elem),
-                TypeKind::Ptr { inner, .. } | TypeKind::Ref { inner, .. } => {
-                    left.extend(self.open_tail(inner));
-                }
-                _ if self.is_declared(id) => return Some(id),
-                _ if self.layout(id).progress == Progress::Done => {}
-                _ => left.extend(self.parts(id)),
-            }
-        }
-        None
+        result
     }
 
     /// Takes the fields of a type that contains itself, so that all types have an end.
@@ -322,9 +258,13 @@ impl TypeTable {
         }
     }
 
-    /// The types that a type contains by value.
-    fn parts(&self, id: TypeId) -> Vec<TypeId> {
+    /// The types that a type contains by value. None if it is only named.
+    pub fn parts(&self, id: TypeId) -> Vec<TypeId> {
+        if self.layout(id).progress == Progress::Declared {
+            return Vec::new();
+        }
         let mut parts: Vec<TypeId> = match self.get(id) {
+            TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => vec![*elem],
             TypeKind::Tuple(t) => t.elems.clone(),
             TypeKind::Struct(s) => types_of(&s.fields),
             TypeKind::Union(u) => types_of(&u.fields),
@@ -348,38 +288,26 @@ impl TypeTable {
         })
     }
 
-    /// Whether it is known if pointers to the type are wide.
-    fn knows_tail(&self, id: TypeId) -> bool {
-        self.open_tail(id).is_none()
+    /// What pointers to the type hold besides the address.
+    pub fn metadata(&self, id: TypeId) -> Metadata {
+        match self.get(id) {
+            TypeKind::Str | TypeKind::Slice(_) => Metadata::Length,
+            TypeKind::DynTrait(_) => Metadata::Vtable,
+            TypeKind::Struct(_) => self.layout(id).metadata.unwrap_or_else(|| {
+                self.asked_early.set(Some(id));
+                Metadata::None
+            }),
+            _ => Metadata::None,
+        }
     }
 
-    /// The struct whose last field decides if pointers to the type are wide, but is not known.
-    fn open_tail(&self, id: TypeId) -> Option<TypeId> {
-        let is_open = |ty: &TypeId| match self.get(*ty) {
-            TypeKind::Struct(s) => self.is_declared(*ty) && s.fields.is_empty(),
-            _ => false,
-        };
-        // Types that contain themselves have no end before they are laid out.
-        self.tails(id).take(self.kinds.len()).find(is_open)
-    }
-
+    /// Whether pointers to the type are wide.
     pub fn is_unsized(&self, id: TypeId) -> bool {
-        let last = match self.get(id) {
-            TypeKind::Struct(_) if self.layout(id).progress == Progress::Done => {
-                return self.layout(id).is_unsized;
-            }
-            TypeKind::Struct(_) => self.tails(id).take(self.kinds.len()).last(),
-            _ => Some(id),
-        };
-        last.is_some_and(|ty| {
-            use TypeKind::{DynTrait, Slice, Str};
-            matches!(self.get(ty), Str | Slice(_) | DynTrait(_))
-        })
+        self.metadata(id) != Metadata::None
     }
 
     pub fn unsized_tail_is_dyn(&self, id: TypeId) -> bool {
-        let last = self.tails(id).last();
-        last.is_some_and(|ty| matches!(self.get(ty), TypeKind::DynTrait(_)))
+        self.metadata(id) == Metadata::Vtable
     }
 
     /// The offset of the elements of a type that ends in a slice or a `str`, their type, and
@@ -466,7 +394,7 @@ impl TypeTable {
     /// Gives the fields of the type their places. The types that it contains have layouts.
     fn place_fields(&mut self, id: TypeId) {
         let i = id.0 as usize;
-        let mut is_unsized = false;
+        let mut metadata = None;
         match &self.kinds[i] {
             TypeKind::Tuple(t) => {
                 let p = self.place(&t.elems, Order::Declared, 0, None);
@@ -476,8 +404,12 @@ impl TypeTable {
                 }
             }
             TypeKind::Struct(s) => {
-                is_unsized = s.fields.last().is_some_and(|f| self.is_unsized(f.ty));
-                let fixed = is_unsized || s.repr.keeps_last;
+                let of_last = s
+                    .fields
+                    .last()
+                    .map_or(Metadata::None, |f| self.metadata(f.ty));
+                metadata = Some(of_last);
+                let fixed = of_last != Metadata::None || s.repr.keeps_last;
                 let mut p = self.place_struct(&s.fields, s.repr, fixed);
                 if let Some(mut frame) = self.frames.remove(&id) {
                     self.place_frame(&mut p, &mut frame);
@@ -516,7 +448,7 @@ impl TypeTable {
         }
         self.layouts[i] = Layout {
             progress: Progress::Done,
-            is_unsized,
+            metadata,
             is_uninhabited: self.has_no_value(id),
             niche: self.find_niche(id),
         };
@@ -795,18 +727,29 @@ impl TypeTable {
         Some(Niche { offset, ty, value })
     }
 
+    /// Whether `is_it` holds for the type or for one that its values hold outside of pointers.
+    pub fn holds(&self, id: TypeId, is_it: impl Fn(TypeId) -> bool) -> bool {
+        let (mut seen, mut left) = (BTreeSet::new(), vec![id]);
+        while let Some(id) = left.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if is_it(id) {
+                return true;
+            }
+            if !matches!(self.get(id), TypeKind::Array { len: 0, .. }) {
+                left.extend(self.parts(id));
+            }
+        }
+        false
+    }
+
     /// Whether a value of the type holds an `UnsafeCell` outside of any pointer.
     pub fn has_interior_mutability(&self, id: TypeId) -> bool {
-        let any =
-            |fields: &[StructFieldInfo]| fields.iter().any(|f| self.has_interior_mutability(f.ty));
-        match self.get(id) {
-            TypeKind::Struct(s) => s.repr.is_cell || any(&s.fields),
-            TypeKind::Union(u) => any(&u.fields),
-            TypeKind::Enum(e) => e.variants.iter().any(|v| any(&v.fields)),
-            TypeKind::Tuple(t) => t.elems.iter().any(|&ty| self.has_interior_mutability(ty)),
-            TypeKind::Array { elem, len } => *len > 0 && self.has_interior_mutability(*elem),
-            _ => false,
-        }
+        self.holds(
+            id,
+            |id| matches!(self.get(id), TypeKind::Struct(s) if s.repr.is_cell),
+        )
     }
 }
 

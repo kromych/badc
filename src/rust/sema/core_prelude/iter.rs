@@ -1589,9 +1589,15 @@ mod __iter_adapters {
         }
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone)]
     pub struct Cloned<I> {
         iter: I,
+    }
+
+    impl<I: fmt::Debug> fmt::Debug for Cloned<I> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Cloned").field("it", &self.iter).finish()
+        }
     }
 
     impl<I> Cloned<I> {
@@ -1627,9 +1633,15 @@ mod __iter_adapters {
 
     impl<'a, I: FusedIterator<Item = &'a T>, T: Clone + 'a> FusedIterator for Cloned<I> {}
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone)]
     pub struct Copied<I> {
         iter: I,
+    }
+
+    impl<I: fmt::Debug> fmt::Debug for Copied<I> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Copied").field("it", &self.iter).finish()
+        }
     }
 
     impl<I> Copied<I> {
@@ -3298,7 +3310,7 @@ mod __iter_sources {
 mod __trusted_len {
     use crate::iter::*;
     use crate::ops::{Range, RangeFrom, RangeInclusive};
-    use crate::{array, option, result, slice, vec};
+    use crate::{array, option, result, slice};
 
     macro_rules! ranges {
         ($($t:ty)*) => { $(
@@ -3343,5 +3355,4 @@ mod __trusted_len {
     unsafe impl<T> TrustedLen for slice::ChunksExactMut<'_, T> {}
     unsafe impl<T> TrustedLen for slice::RChunks<'_, T> {}
     unsafe impl<T> TrustedLen for slice::RChunksMut<'_, T> {}
-    unsafe impl<T> TrustedLen for vec::IntoIter<T> {}
 }

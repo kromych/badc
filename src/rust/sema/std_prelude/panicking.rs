@@ -451,6 +451,9 @@ mod __std_panicking {
 
     #[inline(never)]
     pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> thread::Result<R> {
+        // After the jump back, a local that has changed since `setjmp` has no certain value, so
+        // none tells whether `f` was called.
+        let f = mem::ManuallyDrop::new(f);
         let outer = STATE.frame.get();
         let mut frame = Frame { registers: [0; 64], outer, payload: None };
         let this = &raw mut frame;
@@ -465,7 +468,7 @@ mod __std_panicking {
             #[cfg(all(windows, target_arch = "aarch64"))]
             let caught = __c5_aarch64_setjmp(registers);
             if caught == 0 {
-                let value = f();
+                let value = ptr::read(&*f)();
                 STATE.frame.set((*this).outer);
                 return Ok(value);
             }

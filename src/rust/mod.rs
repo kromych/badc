@@ -4,6 +4,7 @@
 //! `source -> lexer::lex (ra-ap-rustc_lexer) -> parser::parse (+ macro_rules!) -> sema::analyze (+ exhaustiveness) -> irgen::lower_to_program -> badc::Program`
 
 pub mod ast;
+pub mod call_kind;
 mod cursor;
 pub mod diag;
 pub mod hir;
@@ -47,6 +48,8 @@ pub struct CompileOptions {
     pub debug_assertions: bool,
     pub freestanding: bool,
     pub no_fp_regs: bool,
+    /// The program describes its types and variables to a debugger.
+    pub debug_info: bool,
     pub library: LibrarySources,
     pub cfg_flags: BTreeSet<String>,
     pub cfg_kvs: BTreeMap<String, Vec<String>>,
@@ -61,6 +64,7 @@ impl Default for CompileOptions {
             debug_assertions: true,
             freestanding: false,
             no_fp_regs: false,
+            debug_info: true,
             library: LibrarySources::default(),
             cfg_flags: BTreeSet::new(),
             cfg_kvs: BTreeMap::new(),
@@ -135,6 +139,8 @@ pub struct CrateGraph {
     pub extern_crates: BTreeMap<String, usize>,
     /// The names by which a crate, or the one to compile (`None`), knows others.
     pub crate_names: BTreeMap<Option<String>, CrateNames>,
+    /// See [`MacroNames::all_names`].
+    pub macros: BTreeSet<String>,
 }
 
 /// The names of other crates that the paths of one crate can begin with.
@@ -149,18 +155,21 @@ pub struct CrateNames {
 /// Parses `source` as a crate without dependencies.
 pub fn parse_source(source: &str, opts: &CompileOptions) -> Result<CrateGraph, Errors> {
     let sources = Rc::new(SourceMap::default());
-    let parse = || -> Result<ast::Crate, Vec<RustError>> {
+    let parse = || -> Result<(ast::Crate, BTreeSet<String>), Vec<RustError>> {
         sources.add_library(&opts.library)?;
         let source = sources.add("<rust>", source, Origin::Own)?;
         let names = RefCell::new(MacroNames::new(&sources)?);
-        ParseEnv::new(&sources, &names, &opts.cfg_context()).parse(&source)
+        let krate = ParseEnv::new(&sources, &names, &opts.cfg_context()).parse(&source)?;
+        let macros = names.borrow().all_names();
+        Ok((krate, macros))
     };
     match parse() {
-        Ok(ast) => Ok(CrateGraph {
+        Ok((ast, macros)) => Ok(CrateGraph {
             sources,
             crates: vec![ast],
             extern_crates: BTreeMap::new(),
             crate_names: BTreeMap::new(),
+            macros,
         }),
         Err(list) => Err(Errors { list, sources }),
     }
@@ -192,16 +201,10 @@ pub fn compile_source(source: &str) -> Result<Program, Errors> {
 /// Compiles a Rust source.
 pub fn compile_source_with_options(source: &str, opts: &CompileOptions) -> Result<Program, Errors> {
     let mut hir = analyze_graph(parse_source(source, opts)?, opts)?;
-    let lower = LowerOptions {
-        runtime_checks: opts.runtime_checks,
-        freestanding: opts.freestanding,
-        no_fp_regs: opts.no_fp_regs,
-        debug_info: true,
-    };
     Ok(irgen::lower_to_program_consuming(
         &mut hir,
         opts.target,
-        lower,
+        opts.into(),
     ))
 }
 

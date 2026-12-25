@@ -6,7 +6,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use super::span::Span;
+use super::call_kind::CallKind;
+use super::span::{Edition, Span};
 use super::token::{FloatSuffix, IntSuffix};
 
 /// Heap-boxed vector stored as a single nullable pointer (8 bytes on 64-bit),
@@ -258,6 +259,7 @@ impl PathArgs {
 
 #[derive(Debug, Clone)]
 pub struct Crate {
+    pub edition: Edition,
     pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
     /// The names with which its paths begin, also those that macros make. Those of other crates
@@ -427,13 +429,28 @@ pub enum ItemKind {
     Mod(Box<ModDecl>),
     Use(Box<UseTree>),
     GlobalAsm(Box<NakedAsmExpr>),
+    /// `type Name;` in an extern block
+    ForeignType(Box<ForeignTypeDecl>),
+}
+
+#[derive(Debug, Clone)]
+pub struct ForeignTypeDecl {
+    pub name: String,
 }
 
 #[derive(Debug, Clone)]
 pub enum UseTree {
-    Path { prefix: String, rest: Box<UseTree> },
-    Name { name: String, alias: Option<String> },
-    Glob,
+    Path {
+        prefix: String,
+        rest: Box<UseTree>,
+    },
+    /// The place is that of the path from the start of the innermost group.
+    Name {
+        name: String,
+        alias: Option<String>,
+        span: Span,
+    },
+    Glob(Span),
     Group(Vec<UseTree>),
 }
 
@@ -487,8 +504,8 @@ impl FnBound {
 pub enum Bound {
     Trait(TraitBound),
     Fn(Box<FnBound>),
-    /// `?Sized`.
-    MaybeUnsized,
+    /// `?Trait`, which takes back a bound that a declaration has without saying so.
+    Relaxed(TraitBound),
 }
 
 #[derive(Debug, Clone)]
@@ -519,9 +536,13 @@ pub enum AssocConstraintKind {
 pub struct WherePredicate {
     pub ty: TypeExpr,
     pub bounds: Vec<Bound>,
+    /// Whether it names a lifetime other than `'static`.
+    pub has_lifetime: bool,
 }
 
 impl Bound {
+    pub const WRONGLY_RELAXED: &str = "bound modifier `?` can only be applied to `Sized`";
+
     fn any(&self, f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool {
         match self {
             Bound::Trait(t) => {
@@ -535,7 +556,7 @@ impl Bound {
                     })
             }
             Bound::Fn(b) => b.any(f),
-            Bound::MaybeUnsized => false,
+            Bound::Relaxed(_) => false,
         }
     }
 
@@ -557,7 +578,7 @@ impl Bound {
                 let types = b.params.iter_mut().chain(b.ret.as_deref_mut());
                 types.for_each(|t| t.for_each_type(f));
             }
-            Bound::MaybeUnsized => {}
+            Bound::Relaxed(_) => {}
         }
     }
 }
@@ -565,6 +586,8 @@ impl Bound {
 #[derive(Debug, Clone)]
 pub struct TypeGenericParam {
     pub name: String,
+    /// Whether it stands for an `impl Trait` type of a function's parameters.
+    pub is_implicit: bool,
     pub bounds: Vec<Bound>,
     pub default: Option<TypeExpr>,
     pub span: Span,
@@ -590,18 +613,25 @@ pub enum GenericArg {
     Const(Expr),
 }
 
+impl GenericArg {
+    pub fn span(&self) -> Span {
+        match self {
+            GenericArg::Type(t) => t.span,
+            GenericArg::Const(e) => e.span,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FnDecl {
     pub name: String,
     pub name_span: Span,
     pub generics: Vec<GenericParam>,
     pub where_clause: Vec<WherePredicate>,
-    pub is_unsafe: bool,
+    pub call: CallKind,
     pub is_const: bool,
-    pub abi: Option<String>,
     /// Shared by the clones of the declaration, as the body is.
     pub params: alloc::rc::Rc<[FnParam]>,
-    pub is_variadic: bool,
     pub ret: Option<TypeExpr>,
     pub body: Option<alloc::rc::Rc<Block>>,
     /// The feature that crates other than the library must turn on to use the function.
@@ -649,6 +679,7 @@ pub enum FnParam {
 #[derive(Debug, Clone)]
 pub struct AdtDecl {
     pub name: String,
+    pub name_span: Span,
     pub generics: Vec<GenericParam>,
     pub where_clause: Vec<WherePredicate>,
     pub body: AdtBody,
@@ -659,6 +690,17 @@ pub enum AdtBody {
     Struct(StructKind),
     Enum(Vec<VariantDecl>),
     Union(Vec<FieldDecl>),
+}
+
+impl AdtBody {
+    /// What messages call such a type.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            AdtBody::Struct(_) => "struct",
+            AdtBody::Enum(_) => "enum",
+            AdtBody::Union(_) => "union",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -744,6 +786,8 @@ pub struct ConstDecl {
 pub struct StaticDecl {
     pub name: String,
     pub is_mut: bool,
+    /// Whether it is a foreign one without `safe`.
+    pub is_unsafe: bool,
     pub ty: TypeExpr,
     pub init: Option<alloc::rc::Rc<Expr>>,
     pub span: Span,
@@ -751,7 +795,6 @@ pub struct StaticDecl {
 
 #[derive(Debug, Clone)]
 pub struct ExternBlock {
-    pub abi: Option<String>,
     pub items: Vec<Item>,
     pub span: Span,
 }
@@ -931,31 +974,11 @@ pub struct QualifiedTypeExpr {
     pub args: Vec<GenericArg>,
 }
 
-/// Whether an ABI string names a calling convention of C functions.
-pub fn is_c_abi(abi: Option<&str>) -> bool {
-    matches!(
-        abi.map(|a| a.strip_suffix("-unwind").unwrap_or(a)),
-        Some(
-            "C" | "system"
-                | "cdecl"
-                | "stdcall"
-                | "fastcall"
-                | "thiscall"
-                | "vectorcall"
-                | "win64"
-                | "sysv64"
-                | "efiapi"
-                | "aapcs"
-        )
-    )
-}
-
 #[derive(Debug, Clone)]
 pub struct FnPtrTypeExpr {
     pub params: Vec<TypeExpr>,
     pub ret: Option<Box<TypeExpr>>,
-    pub abi: Option<String>,
-    pub is_variadic: bool,
+    pub call: CallKind,
 }
 
 #[derive(Debug, Clone)]

@@ -1,18 +1,19 @@
 pub mod ptr {
+    pub use self::metadata::{DynMetadata, Pointee, Thin, from_raw_parts, from_raw_parts_mut, metadata};
     pub use self::non_null::NonNull;
     pub use crate::mem::Alignment;
     use crate::hash::{Hash, Hasher};
-    use crate::marker::FnPtr;
+    use crate::ops::FnPtr;
     use crate::mem::{self, ManuallyDrop, MaybeUninit};
 
     #[inline(always)]
     #[rustc_promotable]
-    pub const fn null<T>() -> *const T {
+    pub const fn null<T: ?Sized + Thin>() -> *const T {
         0 as *const T
     }
     #[inline(always)]
     #[rustc_promotable]
-    pub const fn null_mut<T>() -> *mut T {
+    pub const fn null_mut<T: ?Sized + Thin>() -> *mut T {
         0 as *mut T
     }
     #[inline(always)]
@@ -191,6 +192,117 @@ pub mod ptr {
         missing.wrapping_mul(inverse(stride, align)) & (align - 1)
     }
 
+    mod metadata {
+        use crate::alloc::Layout;
+        use crate::clone::TrivialClone;
+        use crate::cmp::Ordering;
+        use crate::fmt;
+        use crate::hash::{Hash, Hasher};
+        use crate::marker::{PhantomData, PointeeSized, Unpin};
+        use crate::mem;
+        use crate::ptr::{self, NonNull};
+
+        /// What pointers to `Self` hold besides the address. The compiler implements it for
+        /// every type.
+        #[unstable(feature = "ptr_metadata")]
+        pub trait Pointee: PointeeSized {
+            type Metadata: fmt::Debug + Copy + Send + Sync + Ord + Hash + Unpin;
+        }
+        #[unstable(feature = "ptr_metadata")]
+        pub trait Thin = Pointee<Metadata = ()> + PointeeSized;
+
+        /// A pointer and what it consists of.
+        #[repr(C)]
+        union Repr<T: ?Sized> {
+            pointer: *const T,
+            parts: Parts<T>,
+        }
+        #[repr(C)]
+        struct Parts<T: ?Sized> {
+            address: *const (),
+            metadata: <T as Pointee>::Metadata,
+        }
+        impl<T: ?Sized> Copy for Parts<T> {}
+        impl<T: ?Sized> Clone for Parts<T> {
+            fn clone(&self) -> Self { *self }
+        }
+
+        #[unstable(feature = "ptr_metadata")]
+        #[inline]
+        pub const fn metadata<T: ?Sized>(ptr: *const T) -> <T as Pointee>::Metadata {
+            unsafe { Repr { pointer: ptr }.parts.metadata }
+        }
+        #[unstable(feature = "ptr_metadata")]
+        #[inline]
+        pub const fn from_raw_parts<T: ?Sized>(
+            data_pointer: *const impl Thin,
+            metadata: <T as Pointee>::Metadata,
+        ) -> *const T {
+            let address = data_pointer as *const ();
+            unsafe { Repr { parts: Parts { address, metadata } }.pointer }
+        }
+        #[unstable(feature = "ptr_metadata")]
+        #[inline]
+        pub const fn from_raw_parts_mut<T: ?Sized>(
+            data_pointer: *mut impl Thin,
+            metadata: <T as Pointee>::Metadata,
+        ) -> *mut T {
+            from_raw_parts::<T>(data_pointer as *const (), metadata) as *mut T
+        }
+
+        /// The vtable of a type for the objects `Dyn`.
+        #[unstable(feature = "ptr_metadata")]
+        pub struct DynMetadata<Dyn: ?Sized> {
+            vtable: NonNull<()>,
+            object: PhantomData<Dyn>,
+        }
+        impl<Dyn: ?Sized> DynMetadata<Dyn> {
+            /// A pointer that holds the vtable, and no address of an object.
+            fn pointer(self) -> *const Dyn {
+                #[repr(C)]
+                union Object<Dyn: ?Sized> {
+                    parts: (*const (), DynMetadata<Dyn>),
+                    pointer: *const Dyn,
+                }
+                unsafe { Object { parts: (ptr::null(), self) }.pointer }
+            }
+            #[inline]
+            pub fn size_of(self) -> usize { unsafe { mem::size_of_val_raw(self.pointer()) } }
+            #[inline]
+            pub fn align_of(self) -> usize { unsafe { mem::align_of_val_raw(self.pointer()) } }
+            #[inline]
+            pub fn layout(self) -> Layout {
+                unsafe { Layout::from_size_align_unchecked(self.size_of(), self.align_of()) }
+            }
+        }
+        unsafe impl<Dyn: ?Sized> Send for DynMetadata<Dyn> {}
+        unsafe impl<Dyn: ?Sized> Sync for DynMetadata<Dyn> {}
+        impl<Dyn: ?Sized> Unpin for DynMetadata<Dyn> {}
+        impl<Dyn: ?Sized> Copy for DynMetadata<Dyn> {}
+        unsafe impl<Dyn: ?Sized> TrivialClone for DynMetadata<Dyn> {}
+        impl<Dyn: ?Sized> Clone for DynMetadata<Dyn> {
+            fn clone(&self) -> Self { *self }
+        }
+        impl<Dyn: ?Sized> Eq for DynMetadata<Dyn> {}
+        impl<Dyn: ?Sized> PartialEq for DynMetadata<Dyn> {
+            fn eq(&self, other: &Self) -> bool { self.vtable == other.vtable }
+        }
+        impl<Dyn: ?Sized> Ord for DynMetadata<Dyn> {
+            fn cmp(&self, other: &Self) -> Ordering { self.vtable.cmp(&other.vtable) }
+        }
+        impl<Dyn: ?Sized> PartialOrd for DynMetadata<Dyn> {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
+        }
+        impl<Dyn: ?Sized> Hash for DynMetadata<Dyn> {
+            fn hash<H: Hasher>(&self, state: &mut H) { self.vtable.hash(state) }
+        }
+        impl<Dyn: ?Sized> fmt::Debug for DynMetadata<Dyn> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple("DynMetadata").field(&self.vtable).finish()
+            }
+        }
+    }
+
     mod non_null {
         use crate::clone::TrivialClone;
         use crate::cmp::Ordering;
@@ -258,6 +370,19 @@ pub mod ptr {
         }
 
         impl<T: ?Sized> NonNull<T> {
+            #[unstable(feature = "ptr_metadata")]
+            #[inline]
+            pub const fn from_raw_parts(
+                data_pointer: NonNull<impl ptr::Thin>,
+                metadata: <T as ptr::Pointee>::Metadata,
+            ) -> Self {
+                NonNull { pointer: ptr::from_raw_parts(data_pointer.pointer, metadata) }
+            }
+            #[unstable(feature = "ptr_metadata")]
+            #[inline]
+            pub const fn to_raw_parts(self) -> (NonNull<()>, <T as ptr::Pointee>::Metadata) {
+                (self.cast(), ptr::metadata(self.pointer))
+            }
             #[inline(always)]
             pub const unsafe fn new_unchecked(ptr: *mut T) -> Self {
                 NonNull { pointer: ptr as *const T }

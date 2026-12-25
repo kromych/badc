@@ -921,7 +921,10 @@
       <p>
         Click <strong>Share</strong> to encode your code and settings into a compressed URL hash (<code>#v1z=...</code>).
         Shared links in <em>Run</em> mode pause before executing so you can review untrusted code first (or inspect <em>Asm</em>/<em>SSA</em> passively).
-        A saved project, or a link that carries its source, holds at most <strong id="help-saved-limit"></strong>, and a compile takes at most <strong id="help-project-limit"></strong>; the worker is stopped after the time limit set in <strong>Settings</strong> (<strong>20 s</strong> unless changed; use <strong>Stop</strong> to abort immediately).
+        Editing a large example saves a new project. Use <strong>Reset example</strong> to restore the original.
+        A link can carry <strong id="help-saved-limit"></strong>. For large examples only the changed files count.
+        The original example must still match its saved version. Export a ZIP to keep all source files.
+        A compile takes at most <strong id="help-project-limit"></strong>. Set the time limit in <strong>Settings</strong> (default <strong>20 s</strong>) or use <strong>Stop</strong> to abort immediately.
       </p>
     </div>
     <div class="modal-foot">

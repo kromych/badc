@@ -19,28 +19,25 @@ export function createProjectContext(host) {
     return proj.files[0];
   }
 
-  // An example that stays a preview: too large to save, or to share by a link
-  // that carries its source, or a program of downloaded data (`data`), which
-  // neither would name.
-  function isPreviewOnly(proj) {
-    return Boolean(proj.data) || !fitsSavedProject(proj.files);
+  function needsExampleBase(proj) {
+    return Boolean(proj.base || proj.data) || !fitsSavedProject(proj.files);
   }
 
   const SAVED_LIMITS = `${MAX_SAVED_BYTES / 1024} KiB in ${MAX_SAVED_FILES} files`;
 
   function maxProjectFiles(proj) {
-    return isPreviewOnly(proj) ? MAX_PROJECT_FILES : MAX_SAVED_FILES;
+    return needsExampleBase(proj) ? MAX_PROJECT_FILES : MAX_SAVED_FILES;
   }
 
   function maxProjectBytes(proj) {
-    return isPreviewOnly(proj) ? MAX_PROJECT_BYTES : MAX_SAVED_BYTES;
+    return needsExampleBase(proj) ? MAX_PROJECT_BYTES : MAX_SAVED_BYTES;
   }
 
   // The bytes the file `name` of `proj` may have. An edit does not take a
   // project that can be saved past the size of one.
   function maxFileBytes(proj, name) {
     const left = Math.max(0, maxProjectBytes(proj) - otherFilesBytes(proj, name));
-    return Math.min(MAX_SAVED_BYTES, left);
+    return proj.base ? left : Math.min(MAX_SAVED_BYTES, left);
   }
 
   function otherFilesBytes(proj, excludeName) {
@@ -82,9 +79,9 @@ export function createProjectContext(host) {
 
   function defaultEditorNotice() {
     const proj = currentProject();
-    if (isPreviewOnly(proj)) {
-      const why = proj.data ? "runs with downloaded data" : `past the ${SAVED_LIMITS} of a saved project`;
-      return `${proj.files.length} file${proj.files.length === 1 ? "" : "s"} \u00b7 ${why}: edits are not saved`;
+    if (proj.base) {
+      const what = host.loadedFromShare ? "Editing saves a new project" : "Only changed files are saved";
+      return `${proj.files.length} file${proj.files.length === 1 ? "" : "s"} \u00b7 ${what}`;
     }
     if (proj.files.length > 1) {
       const compCount = proj.files.filter((f) => isCompilableFilename(f.name)).length;
@@ -102,7 +99,7 @@ export function createProjectContext(host) {
   return {
     currentProject,
     currentFile,
-    isPreviewOnly,
+    needsExampleBase,
     SAVED_LIMITS,
     maxProjectFiles,
     maxProjectBytes,

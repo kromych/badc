@@ -5,6 +5,7 @@
 // bundled example travels by name: #ex=<id>&l=<lang>, with the settings that
 // differ from the example's own.
 
+import { exampleBase } from "./example_edits.js";
 import { LANGUAGES } from "./highlight.js";
 import { MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import { fitsSavedProject, openExampleProject, projectSources, sanitizeFilename, sanitizeProjectName } from "./projects.js";
@@ -383,6 +384,7 @@ export async function decodeExampleHash(hash) {
       projectName: ex.name,
       exampleId: ex.id,
       data: ex.data,
+      base: ex.data || !fitsSavedProject(files) ? exampleBase(ex, loaded, target) : undefined,
     },
   };
 }

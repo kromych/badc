@@ -7,6 +7,7 @@ import {
   SUSP_PRESENT,
   createRenderer,
 } from "./gfx.js";
+import { exampleBase } from "./example_edits.js";
 import { DataFiles, clearDataFiles, savedDataFiles } from "./data.js";
 import { LANGUAGES, highlightCode } from "./highlight.js";
 import { canRunWasm } from "./program.js";
@@ -1884,8 +1885,8 @@ function clearShareHash() {
 }
 
 // A project shown beside the saved ones; `data` is what its example downloads.
-function makePreviewProject({ data, ...fields }) {
-  return { ...makeDefaultProject({ ...fields, id: "__shared__" }), data };
+function makePreviewProject({ base, data, ...fields }) {
+  return { ...makeDefaultProject({ ...fields, id: "__shared__" }), base, data };
 }
 
 function leaveSharePreview() {
@@ -1910,30 +1911,30 @@ function uniqueProjectName(baseName, excludeId = null) {
 
 function adoptSharedPreviewAsProject(preferredName = "Shared Snippet") {
   if (!loadedFromShare || !sharedPreviewProject) return false;
-  const name = uniqueProjectName(preferredName);
-  const savedCopy = makeDefaultProject({
-    ...sharedPreviewProject,
-    id: undefined,
-    name,
-    files: sharedPreviewProject.files.map((f) => ({ name: f.name, content: f.content })),
-  });
   if (projectStore.projects.length >= MAX_PROJECTS) {
-    projectStore.projects.pop();
+    flashNotice(`Cannot save edits. Delete a project to make room (limit ${MAX_PROJECTS}).`, true);
+    return false;
   }
+  const name = uniqueProjectName(preferredName);
+  const savedCopy = makeDefaultProject({ ...sharedPreviewProject, id: undefined, name });
+  if (sharedPreviewProject.base) {
+    savedCopy.base = sharedPreviewProject.base;
+    savedCopy.data = sharedPreviewProject.data;
+  }
+  if (loadedExample?.project === sharedPreviewProject) loadedExample.project = savedCopy;
   projectStore.projects.unshift(savedCopy);
   projectStore.activeProjectId = savedCopy.id;
   leaveSharePreview();
   renderProjectSelect();
-  saveState();
-  return true;
+  renderExampleBar();
+  if (!noticeTimer) els.editorNotice.textContent = projectContext.defaultEditorNotice();
+  return saveState();
 }
 
 function markUserChange() {
   els.shareBar.classList.add("hidden");
   examplePicker?.setValue("");
-  if (loadedFromShare && projectContext.isPreviewOnly(sharedPreviewProject)) {
-    clearShareHash();
-  } else if (loadedFromShare) {
+  if (loadedFromShare) {
     adoptSharedPreviewAsProject(sharedPreviewProject?.name || "Shared Snippet");
   } else {
     clearShareHash();
@@ -1963,6 +1964,7 @@ function saveState() {
     flashNotice(`Could not save to localStorage (${res.error})`, true);
   }
   assistant.schedulePush();
+  return res.ok;
 }
 
 function scheduleSaveState() {
@@ -2359,7 +2361,8 @@ function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
   syncControlsFromFlags();
   renderProjectSelect();
   renderFileTabs();
-  renderExampleBar();
+  if (proj.base) setLoadedExample(proj.base.id, proj, proj.base.files);
+  else renderExampleBar();
   const rawMode = !loadedFromShare && proj.mode === "debug" ? "run" : proj.mode || "run";
   const bootMode =
     projectContext.projectHasAsmUnits() && (rawMode === "run" || rawMode === "debug")
@@ -2446,15 +2449,23 @@ async function loadExample(id, autoRun = true, lang = activeLang) {
 function openExample(ex, variant, target, autoRun) {
   closeProjectNameForm();
   closeNewFileForm();
-  if (projectContext.isPreviewOnly({ files: variant.files, data: ex.data })) {
+  if (projectContext.needsExampleBase({ files: variant.files, data: ex.data })) {
     openExamplePreview(ex, variant, target, autoRun);
     return;
   }
   debugSession.resetDebugState({ keepBreakpoints: false, notifyWorker: true });
   const nextFiles = variant.files.map((f) => ({ name: f.name, content: f.content }));
-  // The example takes the place of one that is no saved project.
-  if (loadedFromShare && projectContext.isPreviewOnly(sharedPreviewProject)) {
-    sharedPreviewProject = makePreviewProject({ name: ex.name, files: nextFiles });
+  // Keep the edited example, its data and its version together.
+  if (projectContext.currentProject().base) {
+    if (projectStore.projects.length >= MAX_PROJECTS) {
+      flashNotice(`Maximum of ${MAX_PROJECTS} saved projects reached`, true);
+      return;
+    }
+    if (!loadedFromShare) saveState();
+    leaveSharePreview();
+    const fresh = makeDefaultProject({ name: uniqueProjectName(ex.name), files: nextFiles });
+    projectStore.projects.unshift(fresh);
+    projectStore.activeProjectId = fresh.id;
   }
   markUserChange();
   const proj = projectContext.currentProject();
@@ -2473,19 +2484,19 @@ function openExample(ex, variant, target, autoRun) {
   selectMode(variant.mode, autoRun);
 }
 
-// Opens an example that cannot be saved as its link does: a preview beside the
-// saved projects, with the link in the address.
+// A large example opens beside the saved projects until the first edit.
 function openExamplePreview(ex, variant, target, autoRun) {
   if (loadedFromShare) leaveSharePreview();
   else saveState();
   const { lang, mode, binaryKind, flags } = variant;
-  const files = variant.files.map((f) => ({ ...f }));
   loadedFromShare = true;
   previewExampleId = ex.id;
-  sharedPreviewProject = makePreviewProject({ name: ex.name, files, target, binaryKind, mode, flags, lang, data: ex.data });
+  sharedPreviewProject = makePreviewProject({
+    name: ex.name, files: variant.files, target, binaryKind, mode, flags, lang, data: ex.data,
+    base: exampleBase(ex, variant, target),
+  });
   history.replaceState(null, "", encodeExampleHash({ exampleId: ex.id, lang }));
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: autoRun, persist: false });
-  setLoadedExample(ex.id, sharedPreviewProject, files);
   examplePicker?.setValue(ex.id);
 }
 
@@ -2498,7 +2509,8 @@ function setLoadedExample(id, project, files) {
 // downloads with their license: shown in every view while its project, edited
 // or not, is open.
 function renderExampleBar() {
-  const id = loadedExample?.project === projectContext.currentProject() ? loadedExample.id : null;
+  const proj = projectContext.currentProject();
+  const id = loadedExample?.project === proj ? loadedExample.id : null;
   const { name, links = [], data = [] } = EXAMPLES.find((e) => e.id === id) || {};
   const link = (label, url) =>
     Object.assign(document.createElement("a"), { textContent: label, href: url, target: "_blank", rel: "noopener noreferrer" });
@@ -2509,8 +2521,30 @@ function renderExampleBar() {
   };
   const parts = links.length ? [group(name, ...links.map((l) => link(l.label, l.url)))] : [];
   for (const d of data) parts.push(d.license ? group(d.label, link("license", d.license)) : d.label);
+  if (proj.base && !loadedFromShare) {
+    const reset = Object.assign(document.createElement("button"), {
+      type: "button", id: "reset-example-btn", className: "btn btn-sm btn-secondary", textContent: "Reset example",
+    });
+    reset.addEventListener("click", () => resetExample(proj));
+    parts.push(reset);
+  }
   els.exampleBar.replaceChildren(...parts);
   els.exampleBar.classList.toggle("hidden", parts.length === 0);
+}
+
+function resetExample(proj) {
+  const { base } = proj;
+  const ex = EXAMPLES.find((e) => e.id === base.id);
+  if (!window.confirm(`Discard all edits to "${proj.name}" and restore "${ex.name}"?`)) return;
+  const variant = exampleVariant(ex, base.lang, base.target);
+  Object.assign(proj, makeDefaultProject({
+    ...variant, id: proj.id, name: proj.name, target: base.target,
+  }));
+  clearShareHash();
+  els.shareBar.classList.add("hidden");
+  loadProjectIntoUI(proj, { persist: true });
+  examplePicker?.setValue(base.id);
+  flashNotice(`Restored "${ex.name}"`);
 }
 
 // The example the current project still holds unchanged, or null.
@@ -2587,17 +2621,11 @@ async function createAndCopyShareLink() {
       flags: els.flagsInput.value,
     };
     const match = exampleInProject();
-    if (!match && projectContext.isPreviewOnly(proj)) {
-      const why = proj.data
-        ? "a link to changed source does not name the data the program reads"
-        : `a link carries at most ${projectContext.SAVED_LIMITS}`;
-      flashNotice(`Cannot share: ${why}`, true);
-      return;
-    }
     const hash = match
       ? encodeExampleHash({ exampleId: match.ex.id, lang: match.lang, ...settingsNow })
       : await encodeShareHash({
         source: projectContext.currentFile().content,
+        base: proj.base,
         files: proj.files,
         activeFile: proj.activeFile,
         projectName: proj.name,
@@ -2608,7 +2636,7 @@ async function createAndCopyShareLink() {
     history.replaceState(null, "", hash);
 
     els.shareUrlInput.value = url;
-    els.shareSaveProjectBtn.classList.toggle("hidden", !loadedFromShare || projectContext.isPreviewOnly(proj));
+    els.shareSaveProjectBtn.classList.toggle("hidden", !loadedFromShare);
     els.shareBar.classList.remove("hidden");
     els.shareUrlInput.focus();
     els.shareUrlInput.select();
@@ -2632,15 +2660,17 @@ async function createAndCopyShareLink() {
 // message an invalid link was rejected with, or null without a link.
 async function applyShareFromHash(triggerRun) {
   const hash = window.location.hash;
+  const load = ++projectLoads;
   const fromExample = hasExampleHash(hash);
   const res = await (fromExample ? decodeExampleHash(hash) : decodeShareHash(hash));
-  if (!res) return null;
+  if (!res || load !== projectLoads || hash !== window.location.hash) return null;
   if (!res.ok) {
     const message = `Invalid ${fromExample ? "example" : "share"} link: ${res.reason}`;
     flashNotice(message, true);
     return message;
   }
   const s = res.state;
+  if (saveTimer) saveState();
   loadedFromShare = true;
   previewExampleId = s.exampleId ?? null;
   sharedPreviewProject = makePreviewProject({
@@ -2653,6 +2683,7 @@ async function applyShareFromHash(triggerRun) {
     flags: s.flags,
     lang: s.lang,
     data: s.data,
+    base: s.base,
   });
   // A share preview, which is not saved, keeps a link's "debug" mode until the user runs it.
   if (s.mode === "debug") sharedPreviewProject.mode = "debug";
@@ -2660,7 +2691,7 @@ async function applyShareFromHash(triggerRun) {
   const waits = (mode) => mode === "debug" || (mode === "run" && !previewExampleId);
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: triggerRun && !waits(s.mode), persist: false });
   if (previewExampleId) {
-    setLoadedExample(previewExampleId, sharedPreviewProject, s.files);
+    if (!s.base) setLoadedExample(previewExampleId, sharedPreviewProject, s.files);
     examplePicker?.setValue(previewExampleId);
   }
   const pausedRun = waits(activeMode) && projectContext.isCompilableLang();
@@ -2674,7 +2705,7 @@ async function applyShareFromHash(triggerRun) {
     ? `example "${s.projectName}" in ${LANGUAGES[s.lang].label}`
     : s.files.length > 1 ? `shared ${s.files.length}-file project` : "shared snippet";
   els.shareStatus.textContent = `Viewing ${what}${pausedNote}`;
-  els.shareSaveProjectBtn.classList.toggle("hidden", projectContext.isPreviewOnly(sharedPreviewProject));
+  els.shareSaveProjectBtn.classList.remove("hidden");
   els.shareBar.classList.remove("hidden");
   flashNotice(`Loaded ${what} from link`);
   return true;
@@ -2689,6 +2720,11 @@ function exampleInProject() {
   const target = els.targetSelect.value;
   const same = (v) => v?.files && v.files.length === files.length &&
     v.files.every((f, i) => f.name === files[i].name && f.content === files[i].content);
+  if (proj.base) {
+    const ex = EXAMPLES.find((e) => e.id === proj.base.id);
+    const lang = proj.base.lang;
+    return ex && same(exampleVariant(ex, lang, target)) ? { ex, lang } : null;
+  }
   const first = EXAMPLES.find((e) => e.id === loadedExample?.id);
   for (const ex of first ? [first, ...EXAMPLES] : EXAMPLES) {
     const lang = exampleLanguages(ex).find((l) => same(exampleVariant(ex, l, target)));

@@ -11,13 +11,16 @@ shows how to save the same program as a `.wasm` file.
 
 ## What it does
 
-* **Editor:** a project of several files (`#include "local.h"` and `#embed`
-  resolve among them), up to 256 KiB of source in 32 files, kept in `localStorage`;
-  a larger example, or one whose program reads downloaded data, opens as a
-  preview, whose edits are not saved or shared;
-  a saved project the page cannot open is named, stays stored, and can be downloaded;
-  projects export and import as `.badc.json` or `.zip`, and a link carries a
-  project or names a bundled example (below).
+* **Editor** -- A project holds up to 256 KiB of source in 32 files in
+  `localStorage`. Local includes and `#embed` resolve among them. Export and
+  import projects as `.badc.json` or `.zip`.
+* **Large examples** -- Editing a larger example or one with downloaded data
+  saves a new project. *Reset example* restores the original files and settings.
+  The browser, JSON backups, and *Share* links keep the example's language and
+  version, the changed files, and references to unchanged files. If the bundled
+  source or data changes, the page reports the mismatch and keeps the saved
+  edits available for download. Export a ZIP to keep all source files
+  independently of the site's version. Downloaded data stays separate.
 * **Links:** *Share* copies a link to the project. While the project holds
   a bundled example's files unchanged, the link names the example:
   `#ex=<example>&l=<language>`, where `<example>` is the example's directory
@@ -288,7 +291,9 @@ WebAssembly and need Node 26.
   `<playground.h>`, runs that stop at each frame in the module and in
   `worker.js`, the debugger across `pg_frame()`, the resource limits, and the
   page's renderers over mock contexts; each run is repeated as WebAssembly.
-* `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
+* `node playground/check_projects.mjs` -- example edits, backups, share links,
+  size limits, and changes to the original files.
+* `node playground/check_ui.mjs [--shots DIR] [--example-projects]` -- the debugger's page in a
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
   the editor lock, touch target sizes, forced colors, the 150% scale, the
@@ -297,6 +302,7 @@ WebAssembly and need Node 26.
   open, and examples in files of their own and with downloaded data.
   The glyph atlas check reads pixels from WebGL2. In CI the headless
   browser uses SwiftShader so the check can run without a GPU.
+  Use `--example-projects` to run only the example project checks.
   Needs Node 22 or later.
 * `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
   the `Host` and `Origin` checks, and the sync with a page in the headless
@@ -350,9 +356,10 @@ itself, and uses what the page does and also:
 ## Limits
 
 * `site/limits.js` has the limits the page, the module and the MCP server
-  share: a compile takes at most 4 MiB of source in 512 files, and a saved
-  project or a link that carries its source holds at most 256 KiB in 32. A run is
-  stopped after 20 s unless Settings or the MCP server set another limit,
+  share. A compile takes at most 4 MiB of source in 512 files. A link carries
+  up to 256 KiB in 32 files. For large examples only the changed files count
+  toward the link limit. Local saves of those edits use the browser's remaining
+  storage quota. A run is stopped after 20 s unless Settings or the MCP server set another limit,
   from 1 to 120 s. In the page the limit starts anew at each frame, so it
   bounds the time a graphics program takes for one frame and not its run.
 * While the canvas has the focus, Tab, the arrows, Page Up, Page Down, Space

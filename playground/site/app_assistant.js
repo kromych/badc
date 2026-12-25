@@ -1,6 +1,7 @@
 import { bpKey } from "./debugger_ui.js";
 import { MAX_PROJECT_BYTES } from "./limits.js";
 import {
+  MAX_PROJECTS,
   langForFilename,
   makeDefaultProject,
   normalizeProjectMode,
@@ -288,6 +289,7 @@ export function createAssistant(host) {
           mode: host.activeMode,
           lang: host.activeLang,
           data: proj.data,
+          base: proj.base,
         };
       },
 
@@ -298,8 +300,8 @@ export function createAssistant(host) {
         if (host.debugSession.isDebugActive()) {
           return { ok: false, error: "Stop the active debug session before undoing AI edits." };
         }
-        if (!host.loadedFromShare && host.projectContext.isPreviewOnly(snap)) {
-          return { ok: false, error: "These edits were to an example that is not saved. Open it again instead." };
+        if (snap.base !== host.projectContext.currentProject().base) {
+          return { ok: false, error: "Open the original project before undoing these edits." };
         }
         const proj = host.projectContext.currentProject();
         proj.files = snap.files.map((f) => ({ name: f.name, content: f.content }));
@@ -951,7 +953,7 @@ export function createAssistant(host) {
       return {
         cliOpen: host.cliOpen,
         activeProjectId: host.projectStore.activeProjectId,
-        projects: host.projectStore.projects.map((p) => ({
+        projects: host.projectStore.projects.filter((p) => !p.base).map((p) => ({
           id: p.id,
           name: p.name,
           files: p.files.map((f) => ({ name: f.name, content: f.content })),
@@ -979,7 +981,7 @@ export function createAssistant(host) {
     }
 
     async function pushNow() {
-      if (applying) return;
+      if (applying || host.projectContext.currentProject().base) return;
       try {
         const res = await fetch("/_mcp_state", {
           method: "POST",
@@ -1022,6 +1024,9 @@ export function createAssistant(host) {
     function applySnapshot(ev) {
       const snap = ev?.snapshot;
       if (!snap || !Array.isArray(snap.projects) || !snap.projects.length) return;
+      // The server cannot hold an example's data or the full expanded source.
+      const local = host.projectStore.projects.filter((p) => p.base);
+      if (host.projectContext.currentProject().base || snap.projects.length + local.length > MAX_PROJECTS) return;
       if (ev.reason === "hello") {
         if (host.loadedFromShare) {
           lastRev = snap.rev;
@@ -1044,7 +1049,7 @@ export function createAssistant(host) {
         if (wasShared) host.leaveSharePreview();
         else host.syncCurrentProjectFromUI();
         const prevSig = wasShared ? "" : projectSig(host.projectContext.currentProject());
-        host.projectStore.projects = snap.projects.map((p) => makeDefaultProject(p));
+        host.projectStore.projects = [...snap.projects.map((p) => makeDefaultProject(p)), ...local];
         host.projectStore.activeProjectId = host.projectStore.projects.some((p) => p.id === snap.activeProjectId)
           ? snap.activeProjectId
           : host.projectStore.projects[0].id;

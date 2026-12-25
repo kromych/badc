@@ -85,7 +85,7 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn leave_fn(&mut self, value: Option<Box<HirExpr>>, span: Span) -> HirExpr {
         let kind = match self.inlined.last() {
             Some(f) => {
-                self.scopes[0].breaks += 1;
+                self.scopes[0].breaks.push((self.ret_ty, Some(span)));
                 HirExprKind::Break {
                     label: f.label,
                     value,
@@ -340,17 +340,10 @@ impl<'a> FnAnalyzer<'a> {
         };
         let rl = self.scopes[sidx].break_rl.clone();
         let target_ty = rl.ty();
-        self.scopes[sidx].breaks += 1;
         let val = value.map(|ve| {
             let h = self.check_operand(ve, &rl, comptime);
-            let (prev_at, at) = (self.scopes[sidx].break_at, Some(self.expr_span(ve)));
-            let elems = rl.elems();
-            let bty = match self.scopes[sidx].break_ty {
-                Some(prev) => self.merge_in(target_ty, span, (prev, prev_at), (h.ty, at), elems),
-                None => h.ty,
-            };
-            self.scopes[sidx].break_ty = Some(bty);
-            self.scopes[sidx].break_at = prev_at.or(at);
+            let at = self.expr_span(ve);
+            self.scopes[sidx].breaks.push((h.ty, Some(at)));
             // Without a result type, the operand is coerced once, to the peer
             // type of all the `break`s, where its block or loop ends.
             Box::new(match self.result_type(target_ty) {
@@ -409,15 +402,7 @@ impl<'a> FnAnalyzer<'a> {
     /// `break`'s operand, coerced.
     pub(super) fn void_break(&mut self, sidx: usize, span: Span) -> Option<Box<HirExpr>> {
         let target_ty = self.scopes[sidx].break_rl.ty();
-        let (at, sc) = (Some(span), &self.scopes[sidx]);
-        let prev_at = sc.break_at;
-        let bty = match sc.break_ty {
-            Some(p) => self.merge_type(target_ty, span, (p, prev_at), (TypeId::VOID, at)),
-            None => TypeId::VOID,
-        };
-        let sc = &mut self.scopes[sidx];
-        sc.break_ty = Some(bty);
-        sc.break_at = prev_at.or(at);
+        self.scopes[sidx].breaks.push((TypeId::VOID, Some(span)));
         let t = self.result_type(target_ty).filter(|&t| t != TypeId::VOID)?;
         self.void_under(Some(t), span).map(Box::new)
     }

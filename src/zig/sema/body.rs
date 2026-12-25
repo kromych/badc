@@ -63,10 +63,6 @@ struct SwitchArmOperand<'h> {
 /// The most values one `inline` prong is expanded to.
 const MAX_INLINE_PRONG_VALUES: i128 = 1 << 16;
 
-/// A label's break type, when a `break` to it has a value, and the span of
-/// the `break` that gave it.
-type LabelBreaks = (Option<TypeId>, Option<Span>);
-
 /// What a pass over the `break`s to a label makes of each one's operand,
 /// given the operand, if any, and the `break`'s span.
 type BreakOperandFn<'a, 'f> =
@@ -85,12 +81,9 @@ struct Scope {
     is_loop: bool,
     /// Where the scope's `break` operands go.
     break_rl: ResultLoc,
-    /// The peer type of the `break` operands checked so far.
-    break_ty: Option<TypeId>,
-    /// Where the first `break` operand is.
-    break_at: Option<Span>,
-    /// The `break`s that target this scope.
-    breaks: u32,
+    /// Every operand that breaks to this scope, including implicit voids.
+    /// Resolve them together when all the exits are known.
+    breaks: Vec<Peer>,
     /// The `continue`s that target this scope.
     continues: u32,
 }
@@ -111,9 +104,7 @@ impl Scope {
             switch_operand: None,
             is_loop: false,
             break_rl: ResultLoc::None,
-            break_ty: None,
-            break_at: None,
-            breaks: 0,
+            breaks: Vec::new(),
             continues: 0,
         }
     }
@@ -1423,6 +1414,18 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// A result type fixes the merge at runtime. Otherwise a later peer
+    /// can change how earlier values join, so keep all their original types.
+    fn merge_peers(&mut self, rl: &ResultLoc, at: Span, mut peers: Vec<Peer>) -> Option<TypeId> {
+        if let Some(t) = rl.ty() {
+            if !self.sema.comptime_only(t) {
+                return Some(t);
+            }
+            peers.insert(0, (t, None));
+        }
+        (!peers.is_empty()).then(|| self.sema.peer_types_in(self.file, at, &peers, rl.elems()))
+    }
+
     /// The peer type of `a` and `b`, reported as incompatible at `at`.
     fn peer(&mut self, at: Span, a: Peer, b: Peer) -> TypeId {
         self.sema.peer_type_at(self.file, at, a, b)
@@ -2324,7 +2327,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         if let (Some(name), Some(id)) = (label, lid) {
             sc.label = Some((String::from(name), id));
-            (sc.break_rl, sc.break_ty) = (rl.clone(), rl.ty());
+            sc.break_rl = rl.clone();
         }
         self.scopes.push(sc);
         let mut hir_stmts = Vec::new();
@@ -2336,7 +2339,6 @@ impl<'a> FnAnalyzer<'a> {
         // A labeled block whose end is reachable leaves it as `break :l {}`.
         if let Some(id) = lid.filter(|_| !diverged) {
             let value = self.void_break(scope_idx, span);
-            self.scopes[scope_idx].breaks += 1;
             hir_stmts.push(HirStmt::Expr(HirExpr {
                 kind: HirExprKind::Break { label: id, value },
                 ty: TypeId::NORETURN,
@@ -2358,27 +2360,25 @@ impl<'a> FnAnalyzer<'a> {
         mut hir_stmts: Vec<HirStmt>,
         span: Span,
     ) -> HirExpr {
-        if let Some(id) = lid.filter(|_| popped.breaks == 1) {
+        let breaks = popped.breaks.len();
+        if let Some(id) = lid.filter(|_| breaks == 1) {
             self.sole_break_labels.insert(id);
         }
-        // A `break` with no operand leaves the block with `{}`.
-        let bty = if lid.is_some() {
-            popped
-                .break_ty
-                .unwrap_or(if diverged && popped.breaks == 0 {
-                    TypeId::NORETURN
-                } else {
-                    TypeId::VOID
-                })
-        } else if diverged {
+        let fallback = if diverged && breaks == 0 {
             TypeId::NORETURN
         } else {
             TypeId::VOID
         };
+        let bty = if lid.is_some() {
+            self.merge_peers(&popped.break_rl, span, popped.breaks)
+                .unwrap_or(fallback)
+        } else {
+            fallback
+        };
         // Zig takes the operand of a sole trailing `break` as the block's
         // value; merged `break`s of a comptime-only type are an error.
         let comptime_ty = matches!(bty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT);
-        if let Some(id) = lid.filter(|_| popped.breaks == 1) {
+        if let Some(id) = lid.filter(|_| breaks == 1) {
             if comptime_ty && let Some(v) = sole_trailing_break(&mut hir_stmts, id) {
                 let block = HirBlock {
                     label: None,
@@ -2398,7 +2398,7 @@ impl<'a> FnAnalyzer<'a> {
                 return followed_by(labeled_void(hir_stmts, id, span), v, span);
             }
         }
-        if popped.breaks > 1 && self.sema.comptime_only(bty) {
+        if breaks > 1 && self.sema.comptime_only(bty) {
             self.err_runtime_merge(bty, span, None);
         }
         if let Some(id) = lid

@@ -133,11 +133,19 @@ impl Sema {
     /// any lengths; it is taken first, before two such pointers meet as a
     /// slice. Reports as [`Self::peer_type_at`] does.
     pub fn peer_types_at(&mut self, file: FileId, at: Span, peers: &[Peer]) -> TypeId {
+        self.peer_types_in(file, at, peers, false)
+    }
+
+    /// Resolve a whole merge, joining destructured values by element.
+    pub fn peer_types_in(&mut self, file: FileId, at: Span, peers: &[Peer], elems: bool) -> TypeId {
+        if let [p] = peers {
+            return p.0;
+        }
         let many = |s: &Self, t: TypeId| matches!(s.types.get(t), TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C));
         let (first, rest): (Vec<Peer>, Vec<Peer>) = peers.iter().partition(|p| many(self, p.0));
         let mut res: Peer = (TypeId::NORETURN, None);
         for p in first.into_iter().chain(rest) {
-            let ty = self.peer_type_at(file, at, res, p);
+            let ty = self.peer_type_in(file, at, res, p, elems);
             res = (ty, res.1.or(p.1).filter(|_| ty != TypeId::NORETURN));
         }
         res.0

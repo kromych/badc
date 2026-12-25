@@ -1,8 +1,8 @@
 //! Switch dispatch, prong coverage, and payload captures.
 
+use super::super::Peer;
 use super::super::comptime_val::*;
 use super::super::eval::EvalEnv;
-use super::super::{Peer, Sema};
 use super::{
     FnAnalyzer, LocalEntry, MAX_INLINE_PRONG_VALUES, ResultLoc, Scope, SwitchArmOperand,
     take_sole_constant,
@@ -77,7 +77,7 @@ impl<'a> FnAnalyzer<'a> {
                 let mut sc = Scope::new();
                 if let (Some(name), Some(id)) = (label, lid) {
                     sc.label = Some((String::from(name), id));
-                    (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
+                    sc.break_rl = rl.clone();
                 }
                 self.scopes.push(sc);
                 if let Some(ref cap) = p.capture
@@ -111,10 +111,12 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 let res = self.check_expr_rl(p.body, rl);
                 let popped = self.scopes.pop().unwrap();
-                return match lid.filter(|_| popped.breaks > 0) {
+                return match lid.filter(|_| !popped.breaks.is_empty()) {
                     Some(id) => {
-                        let brk = (popped.break_ty, popped.break_at);
-                        self.labeled_value(id, brk, res, rl.elems(), span)
+                        let mut peers = popped.breaks;
+                        peers.push((res.ty, Some(res.span)));
+                        let ty = self.merge_peers(rl, span, peers).unwrap_or(TypeId::VOID);
+                        self.labeled_value(id, ty, res, span)
                     }
                     None => res,
                 };
@@ -178,14 +180,12 @@ impl<'a> FnAnalyzer<'a> {
             cond_ref.clone()
         };
 
-        // A destructuring passes on its prongs' and `break`s' values.
-        let elems = rl.elems();
         let sw_label = label.map(|_| self.sema.fresh_label());
         if let (Some(name), Some(id)) = (label, sw_label) {
             let mut sc = Scope::new();
             sc.label = Some((String::from(name), id));
             sc.is_loop = true;
-            (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
+            sc.break_rl = rl.clone();
             sc.continue_ty = Some(cond_ty);
             sc.switch_operand = Some((operand_loc, has_ptr_cap));
             self.scopes.push(sc);
@@ -195,20 +195,6 @@ impl<'a> FnAnalyzer<'a> {
         self.validate_switch(cond_ty, prongs, &env, span);
         let mut cases = Vec::new();
         let mut else_hir = None;
-        let mut res_ty: Option<TypeId> = target_ty;
-        let fixed = self.result_type(target_ty);
-        let (file, mut res_at) = (self.file, None);
-        let mut peer = |sema: &mut Sema, b: &HirExpr| {
-            res_ty = Some(match (fixed, res_ty) {
-                (Some(t), _) => t,
-                (None, Some(rt)) => {
-                    sema.peer_type_in(file, span, (rt, res_at), (b.ty, Some(b.span)), elems)
-                }
-                (None, None) => b.ty,
-            });
-            res_at = res_at.or(Some(b.span));
-        };
-
         let arm = SwitchArmOperand {
             cond_ref: &cond_ref,
             disc: &sw_disc,
@@ -238,7 +224,6 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     self.check_switch_arm(p, &arm, field, &ranges, rl)
                 };
-                peer(self.sema, &body);
                 cases.push(HirSwitchCase { ranges, body });
             }
         }
@@ -263,7 +248,6 @@ impl<'a> FnAnalyzer<'a> {
                         } else {
                             self.check_switch_arm(p, &arm, field, &ranges, rl)
                         };
-                        peer(self.sema, &body);
                         cases.push(HirSwitchCase {
                             ranges: ranges.into(),
                             body,
@@ -284,37 +268,37 @@ impl<'a> FnAnalyzer<'a> {
                         };
                         self.check_switch_arm(p, &arm, None, &[], rl)
                     };
-                    peer(self.sema, &body);
                     else_hir = Some(body);
                 }
             }
         }
 
-        // The values `break`s to the label give are results too, `{}` for a
-        // `break` with no operand.
+        // Prongs, labeled breaks and the payload of a handled error all
+        // contribute to one merge. In particular, do not collapse two array
+        // pointers into a slice before seeing a later many-item pointer.
+        let mut peers: Vec<Peer> = cases
+            .iter()
+            .map(|c| &c.body)
+            .chain(else_hir.as_ref())
+            .map(|b| (b.ty, Some(b.span)))
+            .collect();
         let mut breaks = 0;
-        if label.is_some()
-            && let Some(sc) = self.scopes.pop()
-            && sc.breaks > 0
-        {
-            let bt = sc.break_ty.unwrap_or(TypeId::VOID);
-            breaks = sc.breaks;
-            res_ty = Some(match res_ty {
-                Some(rt) => self.merge_in(fixed, span, (rt, res_at), (bt, sc.break_at), elems),
-                None => bt,
-            });
+        if label.is_some() {
+            let sc = self.scopes.pop().unwrap();
+            breaks = sc.breaks.len();
+            peers.extend(sc.breaks);
         }
-
-        // The other branch's value merges with the prongs' when one completes.
-        let completes = res_ty.is_some_and(|t| t != TypeId::NORETURN);
-        let merged = other.is_some() && target_ty.is_none() && completes;
-        if let (Some(o), Some(rt), true) = (other, res_ty, merged) {
-            res_ty = Some((self.sema).peer_type_in(file, span, o, (rt, res_at), elems));
+        let completes = peers.iter().any(|p| p.0 != TypeId::NORETURN);
+        let other = other.filter(|_| target_ty.is_none() && completes);
+        let merged = other.is_some();
+        if let Some(peer) = other {
+            peers.insert(0, peer);
         }
+        let res_ty = self.merge_peers(rl, span, peers);
         let results = (cases.iter().map(|c| c.body.ty))
             .chain(else_hir.iter().map(|e| e.ty))
             .map(|t| t != TypeId::NORETURN)
-            .chain(core::iter::repeat_n(true, breaks as usize))
+            .chain(core::iter::repeat_n(true, breaks))
             .chain(merged.then_some(true));
         if let Some(ty) = res_ty {
             self.check_runtime_merge(ty, results, cond_expr, span);

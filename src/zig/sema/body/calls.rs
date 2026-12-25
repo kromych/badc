@@ -481,7 +481,7 @@ impl<'a> FnAnalyzer<'a> {
     fn enter_body(&mut self, key: &FnTemplateKey, ret_ty: TypeId, label: u32) -> CallerState {
         let mut root = Scope::new();
         root.label = Some((String::from("return"), label));
-        (root.break_rl, root.break_ty) = (ResultLoc::Ty(ret_ty), Some(ret_ty));
+        root.break_rl = ResultLoc::Ty(ret_ty);
         use core::mem::take;
         CallerState {
             file: core::mem::replace(&mut self.file, key.file),

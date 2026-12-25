@@ -15512,6 +15512,48 @@ pub fn main() u8 {
     );
 }
 
+/// Different-length array pointers join a later many-item pointer at each
+/// kind of merge, including when it arrives through a labeled break.
+#[test]
+fn pointer_peers_resolve_over_every_exit() {
+    run_zig_both(
+        r#"
+var a2 = [2]u8{1, 2};
+var a3 = [3]u8{3, 4, 5};
+var a1 = [1]u8{6};
+fn get(s: u8) u8 {
+    const mp: [*]u8 = &a1;
+    const sw = switch (s) { 0 => &a2, 1 => &a3, else => mp };
+    const labeled = pick: switch (s) { 0 => &a2, 1 => &a3, else => break :pick mp };
+    const blk = value: {
+        if (s == 0) break :value &a2;
+        if (s == 1) break :value &a3;
+        break :value mp;
+    };
+    const w = while (s < 2) {
+        if (s == 0) break &a2;
+        break &a3;
+    } else mp;
+    const f = for (0..1) |_| {
+        if (s == 0) break &a2;
+        if (s == 1) break &a3;
+    } else mp;
+    const e = outer: while (s < 2) {
+        if (s == 0) break &a2;
+        break &a3;
+    } else break :outer mp;
+    if (@TypeOf(sw) != [*]u8 or @TypeOf(labeled) != [*]u8 or @TypeOf(blk) != [*]u8 or
+        @TypeOf(w) != [*]u8 or @TypeOf(f) != [*]u8 or @TypeOf(e) != [*]u8) return 0;
+    return sw[0] + labeled[0] + blk[0] + w[0] + f[0] + e[0];
+}
+pub fn main() u8 {
+    return get(0) + get(1) + get(2);
+}
+"#,
+        60,
+    );
+}
+
 /// `@compileLog` fails the build at its first call, with what each call
 /// analyzed printed, once per call: a speculative evaluation that is taken
 /// back prints nothing.

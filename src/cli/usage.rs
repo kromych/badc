@@ -158,7 +158,8 @@ Multi-TU knobs:
                            Searched in the -L directories, then in the
                            standard directories under --sysroot; no
                            other directory is read.
-  -F <dir>                 Framework search path for `-framework`,
+  -F <dir>                 Search framework headers after -I. For
+                           -framework, search this directory
                            ahead of System/Library/Frameworks and
                            Library/Frameworks under --sysroot.
   -framework <name>        Link the Mach-O framework `<name>`: its

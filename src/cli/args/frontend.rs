@@ -50,6 +50,16 @@ impl Parser {
                 .undefines
                 .push(operand(iter, "badc: error: -U requires a NAME")?),
             s if s.starts_with("-U") && s.len() > 2 => front.undefines.push(s[2..].to_string()),
+            // A driver -F applies to both phases. A linker-only -Wl,-F
+            // goes straight to link_option and leaves header lookup alone.
+            s if s.starts_with("-F") => {
+                let dir = match &s[2..] {
+                    "" => operand(iter, "badc: error: -F requires a directory")?,
+                    dir => dir.to_string(),
+                };
+                front.framework_include_paths.push(dir.clone());
+                self.link.framework_paths.push(dir);
+            }
             "-I" => front
                 .include_paths
                 .push(operand(iter, "badc: error: -I requires a path argument")?),

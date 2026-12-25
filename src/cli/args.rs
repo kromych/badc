@@ -166,6 +166,7 @@ pub(crate) struct FrontEnd {
     pub(crate) defines: Vec<(String, String)>,
     pub(crate) undefines: Vec<String>,
     pub(crate) include_paths: Vec<String>,
+    pub(crate) framework_include_paths: Vec<String>,
     pub(crate) quote_include_paths: Vec<String>,
     pub(crate) embed_paths: Vec<String>,
     pub(crate) isystem_paths: Vec<String>,
@@ -1576,6 +1577,7 @@ impl FrontEnd {
             .with_defines(tu_defines(self.source_kind(label), &self.defines))
             .with_undefines(self.undefines.clone())
             .with_include_paths(self.include_paths.clone())
+            .with_framework_paths(self.framework_include_paths.clone())
             .with_quote_include_paths(self.quote_include_paths.clone())
             .with_embed_paths(self.embed_paths.clone())
             .with_isystem_paths(self.isystem_paths.clone())

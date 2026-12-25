@@ -159,6 +159,8 @@ pub(crate) struct Preprocessor {
     /// under `cfg(feature = "std")`; the no_std build keeps the field
     /// and resolves from the embedded set.
     search_paths: SearchPaths,
+    /// User framework roots (`-F`), after `-I` and before `-isystem`.
+    framework_paths: SearchPaths,
     /// On-disk copies of the compiler's own header set, probed by name
     /// ahead of the in-binary bodies. See `add_own_header_root`.
     own_header_roots: SearchPaths,
@@ -1246,6 +1248,7 @@ impl Preprocessor {
             open_files: Vec::new(),
             msvc_include_search: false,
             search_paths: SearchPaths::default(),
+            framework_paths: SearchPaths::default(),
             own_header_roots: SearchPaths::default(),
             files: alloc::collections::BTreeMap::new(),
             quote_search_paths: SearchPaths::default(),
@@ -1640,6 +1643,11 @@ impl Preprocessor {
     /// to repeat them on every invocation.
     pub fn add_search_path(&mut self, path: &str) {
         self.search_paths.add(path);
+    }
+
+    /// Search `path/Name.framework/{Headers,PrivateHeaders}` for `Name/Header.h`.
+    pub fn add_framework_path(&mut self, path: &str) {
+        self.framework_paths.add(path);
     }
 
     /// Append an on-disk copy of the compiler's own header set (the

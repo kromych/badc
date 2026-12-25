@@ -279,6 +279,8 @@ pub struct CompileOptions {
     /// `-I path` -- filesystem search paths probed before the
     /// bundled in-binary headers on `#include`.
     pub include_paths: Vec<String>,
+    /// `-F path` roots for framework headers, searched after `-I`.
+    pub framework_paths: Vec<String>,
     /// Files `#include` and `#embed` read ahead of the filesystem, by path
     /// (see [`CompileOptions::with_files`]).
     pub files: alloc::collections::BTreeMap<String, Vec<u8>>,
@@ -890,6 +892,11 @@ impl CompileOptions {
         self
     }
     /// Replace the `-iquote` (quoted-include-only) search-path list.
+    pub fn with_framework_paths(mut self, paths: Vec<String>) -> Self {
+        self.framework_paths = paths;
+        self
+    }
+
     pub fn with_embed_paths(mut self, paths: Vec<String>) -> Self {
         self.embed_paths = paths;
         self

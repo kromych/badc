@@ -35,7 +35,7 @@ impl IncludeForm {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IncludeOrigin {
     /// The including file's own directory, an `-iquote` directory or
-    /// an `-I` directory.
+    /// an `-I` directory or a user framework (`-F`).
     User,
     /// The compiler's own header set: an `own_header_roots` file, or
     /// an in-binary body with no filesystem path.
@@ -54,6 +54,7 @@ pub(super) enum SearchStep {
     SourceDir,
     Quote(usize),
     Path(usize),
+    Framework(usize),
     Isystem(usize),
     /// The compiler's own header set.
     Own,
@@ -68,7 +69,8 @@ impl SearchStep {
             SearchStep::Absolute
             | SearchStep::SourceDir
             | SearchStep::Quote(_)
-            | SearchStep::Path(_) => IncludeOrigin::User,
+            | SearchStep::Path(_)
+            | SearchStep::Framework(_) => IncludeOrigin::User,
             SearchStep::Own | SearchStep::OwnFolded => IncludeOrigin::Own,
             SearchStep::Isystem(_) | SearchStep::System(_) => IncludeOrigin::System,
         }
@@ -526,7 +528,7 @@ impl Preprocessor {
 
     /// Look `name` up from `start`, visiting the [`SearchStep`]s in order:
     /// the including file's directory and the `-iquote` paths for the
-    /// quoted form, the `-I` and `-isystem` paths, then, unless `-nostdinc`,
+    /// quoted form, the `-I`, `-F` and `-isystem` paths, then, unless `-nostdinc`,
     /// the own set (its compiler headers alone under `-nostdlibinc`) and the
     /// sysroot's system directories. `#include_next` visits only the steps
     /// past the one that supplied the current file.
@@ -551,6 +553,16 @@ impl Preprocessor {
             };
             if !runs(step) || supplier.as_ref().is_some_and(alias) {
                 return None;
+            }
+            if let SearchStep::Framework(_) = step {
+                let (framework, header) = name.split_once('/')?;
+                if framework.is_empty() || header.is_empty() {
+                    return None;
+                }
+                return ["Headers", "PrivateHeaders"].into_iter().find_map(|kind| {
+                    let path = format!("{framework}.framework/{kind}/{header}");
+                    self.probe_dir(&path, dir, step)
+                });
             }
             self.probe_dir(name, dir, step)
         };
@@ -602,8 +614,10 @@ impl Preprocessor {
                 return Some(found);
             }
             let paths = self.search_paths.iter().enumerate();
+            let frameworks = self.framework_paths.iter().enumerate();
             let isystem = self.isystem_paths.iter().enumerate();
             let dirs = (paths.map(|(i, d)| (SearchStep::Path(i), d)))
+                .chain(frameworks.map(|(i, d)| (SearchStep::Framework(i), d)))
                 .chain(isystem.map(|(i, d)| (SearchStep::Isystem(i), d)));
             for (step, dir) in dirs {
                 // The directory `-print-file-name=include` names serves the
@@ -622,7 +636,7 @@ impl Preprocessor {
                 };
                 // Another compiler's intrinsic header is written against its
                 // builtins and can never compile here; the name binds badc's.
-                let user_dir = matches!(step, SearchStep::Path(_));
+                let user_dir = step.origin() == IncludeOrigin::User;
                 if crate::c5::headers::replaces_found_copy(name, user_dir)
                     && let Some(own) = self.own_header(name, false)
                 {

@@ -149,6 +149,9 @@ impl Compiler {
         for path in &opts.include_paths {
             pp.add_search_path(path);
         }
+        for path in &opts.framework_paths {
+            pp.add_framework_path(path);
+        }
         for path in &opts.quote_include_paths {
             pp.add_quote_path(path);
         }

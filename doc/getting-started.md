@@ -172,7 +172,7 @@ that run the program.
 | `-D NAME[=VALUE]`, `-U NAME` | define or undefine a macro |
 | `-I <dir>`, `-iquote <dir>`, `-isystem <dir>`, `-include <file>` | header search and forced includes |
 | `-L <dir>`, `-l <name>` | library search path and library |
-| `-F <dir>`, `-framework <name>` | Mach-O framework search path and framework, linked as ld64 links one |
+| `-F <dir>`, `-framework <name>` | Search `<dir>/Name.framework/Headers` then `PrivateHeaders` for `#include <Name/Header.h>` after `-I`. The linker uses the same framework roots for `-framework`. |
 | `-M`, `-MM`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | make dependency rules; also `-Wp,-MD,<file>` and `-Wp,-MMD,<file>` |
 | `-H`, `--show-includes` | print the path of every included header to stderr |
 | `--gnu` | define the GNU C identity macros (`__GNUC__` and the rest); off by default |

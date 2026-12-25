@@ -595,26 +595,15 @@ impl Sema {
         items.insert(String::from("INTEGER16"), Sym::Type(self.types.ty_int16));
         items.insert(String::from("INTEGER32"), Sym::Type(self.types.ty_integer));
         items.insert(String::from("INTEGER64"), Sym::Type(self.types.ty_longint));
-        items.insert(String::from("REAL32"), Sym::Type(self.types.ty_shortreal));
-        items.insert(
-            String::from("REAL64"),
-            Sym::Type(if self.types.wide_real(self.types.ty_longreal) {
-                self.types.ty_real
-            } else {
-                self.types.ty_longreal
-            }),
-        );
+        items.insert(String::from("REAL32"), Sym::Type(self.types.ty_real32));
+        items.insert(String::from("REAL64"), Sym::Type(self.types.ty_real64));
         items.insert(
             String::from("COMPLEX32"),
-            Sym::Type(self.types.ty_shortcomplex),
+            Sym::Type(self.types.ty_complex32),
         );
         items.insert(
             String::from("COMPLEX64"),
-            Sym::Type(if self.types.wide_real(self.types.ty_longreal) {
-                self.types.ty_complex
-            } else {
-                self.types.ty_longcomplex
-            }),
+            Sym::Type(self.types.ty_complex64),
         );
         for (name, hi, width, sz) in [
             ("BITSET8", 7i128, IntWidth::I8, 1u64),

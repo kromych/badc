@@ -643,6 +643,13 @@ dialects. Compile the importing module with `--m2-dialect=gm2-iso` or
 `--m2-dialect=gm2-pim`, or use a C wrapper taking and returning `double`.
 Use the same `LONGREAL` format in all units that share these types.
 
+The fixed-width types in `SYSTEM` have their own identities. For example,
+`REAL64` and `REAL` share a representation and can be assigned to each
+other, but a `REAL64` variable cannot be passed to a `VAR REAL` parameter
+or compared directly with a `REAL`. `COMPLEX32` and `COMPLEX64` pair
+`REAL32` and `REAL64` components respectively. Converting between complex
+types requires constructing the destination with `CMPLX(T, re, im)`.
+
 Composite and user-defined types:
 
 - **Enumerations**: 1 byte for `<= 256` enumerators, 2 bytes for `<= 65536`,

@@ -6543,6 +6543,74 @@ fn exec_an_implementation_sees_unexported_definitions() {
     );
 }
 
+/// Isolate the procedure signature in gm2's badproctype.mod. An unrelated
+/// assignment between distinct named arrays also fails in the full sample.
+#[test]
+fn open_array_formals_distinguish_shortreal_from_real() {
+    let src = "MODULE P;\nTYPE Op = PROCEDURE (VAR ARRAY OF REAL);\nVAR f: Op;\n\
+               PROCEDURE G(VAR x: ARRAY OF SHORTREAL); BEGIN END G;\n\
+               BEGIN f := G END P.\n";
+    for dialect in [Dialect::Pim, Dialect::Iso, Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let errs = compile_with_options(src, opts.clone()).unwrap_err();
+        assert_eq!(errs.len(), 1, "{dialect:?}: {errs:?}");
+        assert!(
+            errs[0].message.contains("not assignment-compatible"),
+            "{errs:?}"
+        );
+        compile_with_options(&src.replace("SHORTREAL", "REAL"), opts).unwrap();
+    }
+}
+
+#[test]
+fn fixed_width_real_and_complex_types_have_distinct_identities() {
+    let decls = r#"MODULE P;
+FROM SYSTEM IMPORT REAL32, REAL64, COMPLEX32, COMPLEX64;
+VAR y4: REAL32; y8: REAL64; c4: COMPLEX32; c8: COMPLEX64;
+    s: SHORTREAL; r: REAL; l: LONGREAL; b: BOOLEAN;
+    sc: SHORTCOMPLEX; co: COMPLEX; lc: LONGCOMPLEX;
+PROCEDURE VL(VAR x: LONGREAL); BEGIN END VL;
+PROCEDURE VR(VAR x: REAL); BEGIN END VR;
+BEGIN
+"#;
+    let accepted = format!(
+        "{decls}
+  s := 1.25; y4 := s; r := y4; y8 := r; l := y8; y8 := l;
+  c4 := CMPLX(y4, 2.0); c8 := CMPLX(y8, 3.0);
+  c8 := CMPLX(COMPLEX64, RE(c4), IM(c8));
+  IF (RE(c4) = y4) AND (RE(c8) = y8) THEN HALT(TRUNC(IM(c4) + 0.5) + TRUNC(IM(c8))) END;
+  HALT(0)
+END P."
+    );
+    let refused = [
+        "b := y4 = s",
+        "b := y8 = r",
+        "b := y8 = l",
+        "b := y4 = y8",
+        "b := c4 = sc",
+        "b := c8 = co",
+        "b := c8 = lc",
+        "b := c4 = c8",
+        "VL(y8)",
+        "VR(y8)",
+        "c4 := sc",
+        "c8 := co",
+        "c8 := lc",
+        "c4 := CMPLX(y4, s)",
+        "c8 := CMPLX(r, y8)",
+    ];
+    for dialect in [Dialect::Pim, Dialect::Iso, Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, &accepted, 5);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for stmt in refused {
+            let src = format!("{decls}  {stmt}\nEND P.");
+            let errs = compile_with_options(&src, opts.clone()).expect_err(stmt);
+            assert_eq!(errs.len(), 1, "{dialect:?}: {stmt}: {errs:?}");
+            assert_eq!(errs[0].kind, ErrorKind::Type, "{stmt}: {errs:?}");
+        }
+    }
+}
+
 /// gm2's SHORTCOMPLEX is the complex type of SHORTREAL components.
 #[test]
 fn exec_shortcomplex_is_a_pair_of_shortreal() {

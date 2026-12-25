@@ -141,7 +141,7 @@ impl Sema {
                 .into_iter()
                 .filter(|&(_, lit)| !lit)
                 .map(|(t, _)| self.types.base_type(t))
-                .filter(|&t| self.types.real_rank(t).is_some())
+                .filter(|&t| self.types.is_real(t))
                 .collect();
             let comp_ty = match typed[..] {
                 [a, b] if !self.types.same_type(a, b) => {

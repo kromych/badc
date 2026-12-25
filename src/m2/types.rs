@@ -289,6 +289,10 @@ pub struct TypeTable {
     pub ty_shortcomplex: M2TypeId,
     pub ty_complex: M2TypeId,
     pub ty_longcomplex: M2TypeId,
+    pub ty_real32: M2TypeId,
+    pub ty_real64: M2TypeId,
+    pub ty_complex32: M2TypeId,
+    pub ty_complex64: M2TypeId,
     pub ty_bitset: M2TypeId,
     pub ty_proc: M2TypeId,
     pub ptr_width: u64,
@@ -443,6 +447,12 @@ impl TypeTable {
         let ty_shortcomplex = push(M2TypeKind::Complex(RealWidth::F32), 8, 4);
         let ty_complex = push(M2TypeKind::Complex(RealWidth::F64), 16, 8);
         let ty_longcomplex = push(M2TypeKind::Complex(long), 2 * size, size);
+        // SYSTEM's fixed-width types have their own identities even when a
+        // pervasive type has the same representation on this target.
+        let ty_real32 = push(M2TypeKind::Real(RealWidth::F32), 4, 4);
+        let ty_real64 = push(M2TypeKind::Real(RealWidth::F64), 8, 8);
+        let ty_complex32 = push(M2TypeKind::Complex(RealWidth::F32), 8, 4);
+        let ty_complex64 = push(M2TypeKind::Complex(RealWidth::F64), 16, 8);
         let ty_complex_lit = push(M2TypeKind::ComplexLit, 2 * size, size);
         let bitset_range = push(
             M2TypeKind::Subrange {
@@ -518,6 +528,10 @@ impl TypeTable {
             ty_shortcomplex,
             ty_complex,
             ty_longcomplex,
+            ty_real32,
+            ty_real64,
+            ty_complex32,
+            ty_complex64,
             ty_bitset,
             ty_proc,
             ty_address,
@@ -719,11 +733,13 @@ impl TypeTable {
     }
 
     /// Each complex type and its component type.
-    fn complex_pairs(&self) -> [(M2TypeId, M2TypeId); 4] {
+    fn complex_pairs(&self) -> [(M2TypeId, M2TypeId); 6] {
         [
             (self.ty_shortcomplex, self.ty_shortreal),
             (self.ty_complex, self.ty_real),
             (self.ty_longcomplex, self.ty_longreal),
+            (self.ty_complex32, self.ty_real32),
+            (self.ty_complex64, self.ty_real64),
             (self.ty_complex_lit, self.ty_longreal),
         ]
     }
@@ -746,7 +762,7 @@ impl TypeTable {
             .map(|(c, _)| c)
     }
 
-    /// The name of a pervasive real or complex type.
+    /// The name of a pervasive or SYSTEM real or complex type.
     pub fn real_type_name(&self, id: M2TypeId) -> Option<&'static str> {
         [
             (self.ty_shortreal, "SHORTREAL"),
@@ -755,6 +771,10 @@ impl TypeTable {
             (self.ty_shortcomplex, "SHORTCOMPLEX"),
             (self.ty_complex, "COMPLEX"),
             (self.ty_longcomplex, "LONGCOMPLEX"),
+            (self.ty_real32, "REAL32"),
+            (self.ty_real64, "REAL64"),
+            (self.ty_complex32, "COMPLEX32"),
+            (self.ty_complex64, "COMPLEX64"),
         ]
         .into_iter()
         .find(|&(t, _)| t == id)

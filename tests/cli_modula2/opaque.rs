@@ -115,8 +115,7 @@ const REFERENCES: &[(&str, &str, &str)] = &[
     ("pv := HVP", "--++", "--++"),
     ("TakePA(HP)", "--++", "--++"),
     ("TakePA(HT)", "--++", "--++"),
-    // TODO(#3271): gm2 -fpim takes a CARDINAL formal for an ADDRESS one.
-    ("pa1 := HC", "----", "----"),
+    ("pa1 := HC", "+-+-", "+-+-"),
 ];
 
 #[test]

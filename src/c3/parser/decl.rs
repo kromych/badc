@@ -988,6 +988,18 @@ impl Parser {
         }
     }
 
+    /// A field or associated value is always a lower-case identifier.
+    /// The lexer also uses Ident for the placeholder and untypedlist.
+    fn expect_member_name(&mut self, msg: &str) -> String {
+        let token = self.peek_kind();
+        if token.as_ident_str().is_some()
+            && !matches!(token, TokenKind::Ident(name) if name != "_" && name != "untypedlist")
+        {
+            self.err(self.peek().span, msg);
+        }
+        self.expect_any_ident("member name").0
+    }
+
     fn parse_struct_members(&mut self) -> Vec<StructMember> {
         if *self.peek_kind() != TokenKind::LBrace {
             self.expect(&TokenKind::LBrace, "`{`");
@@ -1005,8 +1017,11 @@ impl Parser {
             if *self.peek_kind() == TokenKind::Struct || *self.peek_kind() == TokenKind::Union {
                 let sub_union = *self.peek_kind() == TokenKind::Union;
                 self.bump();
-                let name = if matches!(self.peek_kind(), TokenKind::Ident(_)) {
-                    Some(self.expect_any_ident("member name").0)
+                let name = if matches!(
+                    self.peek_kind(),
+                    TokenKind::Ident(_) | TokenKind::TypeIdent(_) | TokenKind::ConstIdent(_)
+                ) {
+                    Some(self.expect_member_name("The name of an inner struct or union must be a name starting with a lowercase letter."))
                 } else {
                     None
                 };
@@ -1023,11 +1038,17 @@ impl Parser {
                 continue;
             }
             if self.eat(&TokenKind::Bitstruct) {
-                let name = if matches!(self.peek_kind(), TokenKind::Ident(_)) {
-                    Some(self.expect_any_ident("bitstruct member name").0)
-                } else {
-                    None
-                };
+                let name =
+                    if matches!(
+                        self.peek_kind(),
+                        TokenKind::Ident(_) | TokenKind::TypeIdent(_) | TokenKind::ConstIdent(_)
+                    ) {
+                        Some(self.expect_member_name(
+                            "Expected a field name with an initial lower case.",
+                        ))
+                    } else {
+                        None
+                    };
                 self.expect(&TokenKind::Colon, "`:`");
                 let backing = self.parse_type();
                 let battrs = self.parse_attributes();
@@ -1046,8 +1067,13 @@ impl Parser {
             let ty = self.parse_type();
             let mut names = Vec::new();
             loop {
-                let (fname, _) = self.expect_any_ident("field name");
-                names.push(fname);
+                let msg =
+                    if !names.is_empty() && matches!(self.peek_kind(), TokenKind::TypeIdent(_)) {
+                        "Did you accidentally use ',' rather than ';' between your declarations?"
+                    } else {
+                        "A valid member name was expected here."
+                    };
+                names.push(self.expect_member_name(msg));
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -1098,7 +1124,8 @@ impl Parser {
             if self.eat(&TokenKind::LParen) {
                 while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
                     let pty = self.parse_type();
-                    let (pname, _) = self.expect_any_ident("associated value name");
+                    let pname = self
+                        .expect_member_name("Expected a name starting with a lower-case letter.");
                     assoc_params.push((pty, pname));
                     if !self.eat(&TokenKind::Comma) {
                         break;
@@ -1232,7 +1259,8 @@ impl Parser {
             let before = self.pos;
             let fstart = self.peek().span;
             let ty = self.parse_type();
-            let (fname, _) = self.expect_any_ident("bitstruct field");
+            let fname =
+                self.expect_member_name("Expected a field name with an initial lower case.");
             let (bit_lo, bit_hi) = if self.eat(&TokenKind::Colon) {
                 let lo = self.parse_expr();
                 let hi = if self.eat(&TokenKind::DotDot) {

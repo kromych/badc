@@ -2834,6 +2834,44 @@ fn declaration_names_observe_their_lexical_class() {
 }
 
 #[test]
+fn member_declarations_take_lower_case_names() {
+    for (decl, msg) in [
+        (
+            "struct Foo { int MEMBER; }",
+            "A valid member name was expected here.",
+        ),
+        (
+            "union Foo { int MEMBER; }",
+            "A valid member name was expected here.",
+        ),
+        (
+            "struct Foo { union MEMBER { int x; } }",
+            "The name of an inner struct or union must be a name starting with a lowercase letter.",
+        ),
+        (
+            "bitstruct Foo : int { int MEMBER : 0..3; }",
+            "Expected a field name with an initial lower case.",
+        ),
+        (
+            "enum Ee : int (int MEMBER) { ONE { 1 } }",
+            "Expected a name starting with a lower-case letter.",
+        ),
+    ] {
+        for name in ["ABC", "Val"] {
+            let src = decl.replace("MEMBER", name);
+            let errors = analyze(&src).expect_err(&src);
+            assert_eq!(errors[0].message, msg, "{src}");
+        }
+        for name in ["value", "_value"] {
+            let src = decl.replace("MEMBER", name);
+            analyze(&src).expect(&src);
+        }
+    }
+    let errs = analyze("struct Foo { int first, Second; }").expect_err("case of second field");
+    assert!(errs[0].message.contains("Did you accidentally use ','"));
+}
+
+#[test]
 fn shared_variable_declarations_and_reserved_size_type() {
     for (src, message) in [
         ("int a = 1, b;", "Expected ';'"),

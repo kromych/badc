@@ -996,9 +996,9 @@ procedure marks (14), and a PIM module body's `FINALLY` (2).
 
 ## Limitations and Unimplemented Features
 
-- **GNU Modula-2 extensions**: of gm2's own implementation modules, 60 of
-  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 43 of the 44 in
-  `gm2-libs` under `gm2-pim`; the extensions listed under
+- **GNU Modula-2 extensions**: of gm2's own implementation modules, 72 of
+  the 75 in `gm2-libs-iso` compile under `gm2-iso -fextended-opaque`, and
+  all 44 in `gm2-libs` under `gm2-pim`. The extensions listed under
   [Other Modula-2 Sources](#other-modula-2-sources) stop the others.
 
 - **Cooperative `IOTRANSFER` and `LISTEN`**: `IOTRANSFER` performs a cooperative

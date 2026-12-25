@@ -69,8 +69,8 @@ TIMEOUT = 30
 CHECKS = (
     ("gm2-libs-iso", "lib", "iso", "m2/gm2-libs-iso", ("m2/gm2-libs",)),
     ("gm2-libs-iso@gm2", "lib", "gm2-iso", "m2/gm2-libs-iso", ("m2/gm2-libs",)),
-    ("gm2-libs", "lib", "pim", "m2/gm2-libs", ()),
-    ("gm2-libs@gm2", "lib", "gm2-pim", "m2/gm2-libs", ()),
+    ("gm2-libs", "lib", "pim", "m2/gm2-libs", ("m2/gm2-libs-iso",)),
+    ("gm2-libs@gm2", "lib", "gm2-pim", "m2/gm2-libs", ("m2/gm2-libs-iso",)),
     ("pim/pass", "syntax", "gm2-pim", "testsuite/gm2/pim/pass", ()),
     ("iso/pass", "syntax", "gm2-iso", "testsuite/gm2/iso/pass", ()),
     ("cse/pass", "syntax", "gm2-pim", "testsuite/gm2/cse/pass", ()),

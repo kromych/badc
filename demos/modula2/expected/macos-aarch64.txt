@@ -537,6 +537,7 @@ gm2-libs@gm2 NumberIO.mod
 gm2-libs@gm2 OptLib.mod
 gm2-libs@gm2 PushBackInput.mod
 gm2-libs@gm2 RTExceptions.mod
+gm2-libs@gm2 RTint.mod
 gm2-libs@gm2 SArgs.mod
 gm2-libs@gm2 SCmdArgs.mod
 gm2-libs@gm2 SEnvironment.mod

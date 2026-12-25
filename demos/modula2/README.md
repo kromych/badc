@@ -39,6 +39,10 @@ checks for 19. badc gives 27 and 19, and both miss.
 The gm2 libraries are compiled in the plain dialects and in the gm2
 dialects (`--m2-dialect=gm2-iso`, `gm2-pim`). The `gm2-libs-iso@gm2` check
 also passes `-fextended-opaque`, as libgm2 does when building `libm2iso`.
+Each library check searches its own directory first, then the other
+library for shared definitions. For example, PIM's `RTint.mod` imports
+`RTco.def` from the ISO library. Compiling that object needs only the
+definition, so it works without libgm2's C++ implementation of `RTco`.
 The testsuite runs in the gm2 dialect of its directory, and ACK's
 sources in PIM. Each file's key
 is its check's name and its path under the check's directory, and

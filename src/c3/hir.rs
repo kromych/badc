@@ -112,6 +112,7 @@ pub struct TypedGlobal {
     pub is_external_linkage: bool,
     /// `@nostrip`: kept in its unit's object when nothing references it.
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     /// The name as C3 qualifies it, `module::name`; a static local's is its
     /// identifier.
@@ -193,6 +194,7 @@ pub struct TypedFn {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     pub is_noreturn: bool,
     pub is_test: bool,

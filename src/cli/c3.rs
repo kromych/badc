@@ -626,10 +626,11 @@ fn compile_c3_sources_with_siblings(
     }
     let use_bundled_stdlib = !cli.front.c3_no_stdlib && stdlib_dir.is_none();
 
+    let freestanding = cli.freestanding || cli.front.freestanding;
     // Recursively discover imported `.c3` / `.c3i` files from search dirs and `--c3-stdlib`.
     let stdlib_index = stdlib_dir
         .as_deref()
-        .map(|sd| build_stdlib_index(sd, cli.freestanding));
+        .map(|sd| build_stdlib_index(sd, freestanding));
     let search_dirs = collect_search_dirs(cli, c3_sources, extra_search_dirs);
     let mut queue: VecDeque<String> = VecDeque::new();
     if stdlib_dir.is_some() && !cli.front.c3_no_stdlib {
@@ -663,12 +664,8 @@ fn compile_c3_sources_with_siblings(
             found_files = lookup_stdlib_index(idx, &mod_path);
         }
         if found_files.is_empty() && !defined_mods.contains(&mod_path) {
-            found_files = find_module_files(
-                &mod_path,
-                &search_dirs,
-                stdlib_dir.as_deref(),
-                cli.freestanding,
-            );
+            found_files =
+                find_module_files(&mod_path, &search_dirs, stdlib_dir.as_deref(), freestanding);
         }
         if !found_files.is_empty() {
             for found in found_files {
@@ -765,7 +762,7 @@ fn compile_c3_sources_with_siblings(
         }
         opts = opts.with_removed_feature(name.clone());
     }
-    if cli.freestanding && !opts.features.contains("LIBC") {
+    if freestanding && !opts.features.contains("LIBC") {
         opts = opts.with_feature("NO_LIBC");
     }
     for lu in &loaded {

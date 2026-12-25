@@ -54,6 +54,7 @@ impl ReachableSet {
         for f in &typed.fns {
             let is_root = !f.is_stdlib
                 || f.is_exported
+                || f.is_nostrip
                 || f.init_priority.is_some()
                 || f.finalizer_priority.is_some()
                 || (test_mode && f.is_test);
@@ -64,7 +65,7 @@ impl ReachableSet {
         // 2. Seed root globals: the named non-stdlib globals and the exported
         // ones. A compiler-made global is live only through a reference.
         for g in &typed.globals {
-            if (!g.is_stdlib && !g.artificial) || g.is_exported {
+            if (!g.is_stdlib && !g.artificial) || g.is_exported || g.is_nostrip {
                 ctx.enqueue_glob(g.id);
             }
         }

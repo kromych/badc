@@ -1751,6 +1751,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
+            is_weak: false,
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             is_noreturn: false,
             is_nodiscard: false,

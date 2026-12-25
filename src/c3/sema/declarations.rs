@@ -1182,6 +1182,7 @@ impl Analyzer {
                 TopDecl::GlobalVar(gv) => {
                     let ty = gv.ty.as_ref().map_or(TypeId::INT, |t| self.resolve_type(t));
                     let gv_attrs = self.expand_attrs(&gv.attrs);
+                    let is_weak = has_attr(&gv_attrs, "weak") || has_attr(&sec.attrs, "weak");
                     if !self.check_global_var_validation(mname, &gv, &gv_attrs, &sec.attrs, ty) {
                         continue;
                     }
@@ -1193,13 +1194,14 @@ impl Analyzer {
                     let is_exported = self.is_export(&gv_attrs, &sec.attrs);
                     let vis = visibility_of(&gv_attrs, &sec.attrs);
                     let is_tu_public = vis == Visibility::Public
-                        && !self.unit_is_stdlib(self.cur_unit_idx)
+                        && (is_weak || !self.unit_is_stdlib(self.cur_unit_idx))
                         && !self.generic_inst_mods.contains(mname);
                     let ext_only = self
                         .unit_external_only
                         .get(self.cur_unit_idx)
                         .copied()
                         .unwrap_or(false);
+                    let ext_only = ext_only && !(is_weak && self.unit_is_stdlib(self.cur_unit_idx));
                     let is_extern = gv.is_extern
                         || self.in_interface()
                         || (ext_only && (is_exported || is_tu_public));
@@ -1226,6 +1228,7 @@ impl Analyzer {
                         is_extern,
                         is_exported: is_exported && !ext_only,
                         is_external_linkage: !ext_only && is_tu_public && !is_extern,
+                        is_weak,
                         is_nostrip: has_attr(&gv_attrs, "nostrip"),
                         is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
                         qualified_name: format!("{mname}::{}", gv.name),
@@ -1429,10 +1432,12 @@ impl Analyzer {
             .copied()
             .unwrap_or(false);
         let f_attrs = self.expand_attrs(&f.attrs);
+        let is_weak = has_attr(&f_attrs, "weak") || has_attr(sec_attrs, "weak");
+        let ext_only = ext_only && !(is_weak && self.unit_is_stdlib(self.cur_unit_idx));
         let is_exported = self.is_export(&f_attrs, sec_attrs);
         let vis = visibility_of(&f_attrs, sec_attrs);
         let is_tu_public = vis == Visibility::Public
-            && !self.unit_is_stdlib(self.cur_unit_idx)
+            && (is_weak || !self.unit_is_stdlib(self.cur_unit_idx))
             && !self.generic_inst_mods.contains(mname);
         let is_extern_effective =
             f.is_extern || f.body.is_none() || (ext_only && (is_exported || is_tu_public));
@@ -1519,6 +1524,7 @@ impl Analyzer {
                 && !is_extern_effective
                 && !is_main
                 && !skip_benchtest_body,
+            is_weak,
             is_nostrip: has_attr(&f_attrs, "nostrip"),
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             is_noreturn,
@@ -1556,7 +1562,6 @@ impl Analyzer {
             }
         }
 
-        let is_weak = has_attr(&f_attrs, "weak") || has_attr(sec_attrs, "weak");
         if let Some(recv) = receiver {
             if !is_weak || !self.methods.contains_key(&(recv, f.name.clone())) {
                 self.methods.insert((recv, f.name.clone()), fid);

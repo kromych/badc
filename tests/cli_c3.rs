@@ -2416,3 +2416,83 @@ fn c3_half_conversions_round_once_and_quiet_a_nan() {
         assert_eq!(run.status.code(), Some(42), "{tag}");
     }
 }
+
+#[test]
+fn freestanding_library_keeps_weak_nostrip_stubs() {
+    let dir = TempDir::new("badc-c3-weak-stubs");
+    std::fs::write(
+        dir.join("m.c3"),
+        r#"module m;
+           import libc;
+           fn void* entry(usz n) @export("entry") { return libc::malloc(n); }"#,
+    )
+    .unwrap();
+    for (flag, freestanding) in [
+        ("-ffreestanding", true),
+        ("--freestanding", true),
+        ("-fhosted", false),
+    ] {
+        let out = badc()
+            .current_dir(&dir)
+            .args(["--target=linux-x64", flag, "-c", "m.c3"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let obj = badc::parse_native_elf(&std::fs::read(dir.join("m.o")).unwrap()).unwrap();
+        for name in ["malloc", "strlen", "__stack_chk_fail"] {
+            let weak = obj.symbols.iter().any(|s| {
+                s.name == name && s.binding == 2 && s.section == badc::NativeSymSection::Text
+            });
+            assert_eq!(weak, freestanding, "{flag}: {name}");
+        }
+    }
+}
+
+#[test]
+fn library_nostrip_retains_weak_code_and_data() {
+    let dir = TempDir::new("badc-c3-nostrip");
+    let stdlib = dir.join("custom/std/util");
+    std::fs::create_dir_all(&stdlib).unwrap();
+    std::fs::write(
+        stdlib.join("stubs.c3"),
+        r#"module std::util;
+        fn int stub() @weak @nostrip @cname("stub") { return 4; }
+        int fallback @weak @nostrip @cname("fallback") = 8;
+        fn int unused_fn() @cname("absent") { return 3; }
+    "#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("use.c3"),
+        r#"module caller; import std::util;
+        fn int run() @export("run") => 1;"#,
+    )
+    .unwrap();
+    let out = badc()
+        .current_dir(&dir)
+        .args([
+            "--target=linux-x64",
+            "--c3-stdlib=custom/std",
+            "-c",
+            "use.c3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let obj = badc::parse_native_elf(&std::fs::read(dir.join("use.o")).unwrap()).unwrap();
+    for name in ["stub", "fallback"] {
+        assert!(
+            obj.symbols.iter().any(|s| s.name == name && s.binding == 2),
+            "{name}"
+        );
+    }
+    assert!(!obj.symbols.iter().any(|s| s.name == "absent"));
+}

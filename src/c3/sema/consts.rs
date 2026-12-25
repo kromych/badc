@@ -844,6 +844,7 @@ impl Analyzer {
             artificial: false,
             const_init: None,
             is_nostrip: false,
+            is_weak: false,
         });
         self.global_inits.push(Some(GlobalInit::Zero));
         self.const_table.update(id, |s| s.storage = Some(gid));

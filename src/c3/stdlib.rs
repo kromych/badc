@@ -1255,7 +1255,7 @@ extern fn int snprintf(char* buf, usz size, char* fmt, ...);
 extern fn int puts(char* s);
 extern fn int putchar(int c);
 extern fn int getchar();
-extern fn usz strlen(char* s);
+extern fn usz strlen(char* s) @if(env::LIBC);
 extern fn int strcmp(char* a, char* b);
 extern fn int strncmp(char* a, char* b, usz n);
 extern fn char* strcpy(char* dst, char* src);
@@ -1267,10 +1267,10 @@ extern fn void* memcpy(void* dst, void* src, usz n);
 extern fn void* memmove(void* dst, void* src, usz n);
 extern fn void* memset(void* dst, int c, usz n);
 extern fn int memcmp(void* a, void* b, usz n);
-extern fn void* malloc(usz size);
-extern fn void* calloc(usz nmemb, usz size);
-extern fn void* realloc(void* ptr, usz size);
-extern fn void free(void* ptr);
+extern fn void* malloc(usz size) @if(env::LIBC);
+extern fn void* calloc(usz nmemb, usz size) @if(env::LIBC);
+extern fn void* realloc(void* ptr, usz size) @if(env::LIBC);
+extern fn void free(void* ptr) @if(env::LIBC);
 extern fn int atoi(char* s);
 extern fn CLong atol(char* s);
 extern fn double atof(char* s);
@@ -1290,6 +1290,18 @@ extern fn CLong ftell(void* f);
 extern fn int fflush(void* f);
 extern fn char* getenv(char* name);
 extern fn int system(char* cmd);
+
+module libc @feat(NO_LIBC);
+fn usz strlen(char* s) @cname("strlen") @weak @nostrip {
+    usz n = 0;
+    while (s[n] != 0) n++;
+    return n;
+}
+fn void __stack_chk_fail() @cname("__stack_chk_fail") @weak @nostrip @noreturn { $$trap(); }
+fn void* malloc(usz size) @cname("malloc") @weak @nostrip { $$trap(); }
+fn void* calloc(usz nmemb, usz size) @cname("calloc") @weak @nostrip { $$trap(); }
+fn void* realloc(void* ptr, usz size) @cname("realloc") @weak @nostrip { $$trap(); }
+fn void free(void* ptr) @cname("free") @weak { $$trap(); }
 "#;
 
 const STD_ATOMIC_SRC: &str = r#"

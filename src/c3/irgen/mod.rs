@@ -595,6 +595,7 @@ impl<'a> ModuleIrGen<'a> {
             Linkage::Internal
         };
         sym.is_used = g.is_nostrip;
+        sym.is_weak = g.is_weak && sym.linkage == Linkage::External;
         let exported = if g.is_exported {
             Some(g.link_name.clone())
         } else {
@@ -823,6 +824,7 @@ impl<'a> ModuleIrGen<'a> {
                 Linkage::Internal
             };
             sym.is_used = f.is_nostrip;
+            sym.is_weak = f.is_weak && sym.linkage == Linkage::External;
             sym.is_noreturn = f.is_noreturn;
             sym.is_constructor = f.init_priority.is_some();
             sym.is_destructor = f.finalizer_priority.is_some();
@@ -1136,6 +1138,7 @@ impl<'a> ModuleIrGen<'a> {
                 is_exported: false,
                 is_external_linkage: false,
                 is_nostrip: false,
+                is_weak: false,
                 is_stdlib: false,
                 is_noreturn: false,
                 is_test: false,
@@ -1304,6 +1307,7 @@ impl<'a> ModuleIrGen<'a> {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
+            is_weak: false,
             is_stdlib: false,
             is_noreturn: false,
             is_test: false,

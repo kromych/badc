@@ -102,7 +102,7 @@ fn byte_alignment_refusals() {
         ),
         (
             "PROCEDURE P(x: CHAR <* bytealignment (8) *>); END P;",
-            "found '<*'",
+            "only pragma 'unused' is allowed here, found 'bytealignment'",
         ),
         (
             "TYPE R = RECORD a: CHAR <* bytealignment (8), *> END;",
@@ -118,7 +118,7 @@ fn byte_alignment_refusals() {
         ),
         (
             "TYPE R = RECORD a: CHAR <* bytealignment (8), nosuch *> END;",
-            "cannot use pragma 'nosuch' on a record field",
+            "unknown pragma 'nosuch'",
         ),
         (
             "TYPE R = RECORD a: CHAR <* bytealignment (8) unused *> END;",

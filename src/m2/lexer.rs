@@ -127,7 +127,7 @@ pub fn lex_for_target(
         errors: Vec::new(),
         cond_stack: Vec::new(),
         pragma_env,
-        layout_pragma: None,
+        declaration_pragma: None,
     };
     lexer.run();
     LexOutput {
@@ -174,8 +174,8 @@ struct Lexer<'a> {
     errors: Vec<ParseError>,
     cond_stack: Vec<CondFrame>,
     pragma_env: BTreeMap<String, PragmaVal>,
-    /// Where the open layout pragma, read as tokens, starts.
-    layout_pragma: Option<usize>,
+    /// Where the open declaration pragma, read as tokens, starts.
+    declaration_pragma: Option<usize>,
 }
 
 impl<'a> Lexer<'a> {
@@ -253,9 +253,9 @@ impl<'a> Lexer<'a> {
                     self.pos += 1;
                     self.push(TokenKind::Minus, start);
                 }
-                b'*' if self.layout_pragma.is_some() && self.peek(1) == Some(b'>') => {
+                b'*' if self.declaration_pragma.is_some() && self.peek(1) == Some(b'>') => {
                     self.pos += 2;
-                    self.layout_pragma = None;
+                    self.declaration_pragma = None;
                     self.push(TokenKind::PragmaEnd, start);
                 }
                 b'*' => {
@@ -405,7 +405,7 @@ impl<'a> Lexer<'a> {
                 "unterminated conditional pragma '<* IF ... *>'",
             );
         }
-        if let Some(start) = self.layout_pragma {
+        if let Some(start) = self.declaration_pragma {
             let span = Span::new(start as u32, self.bytes.len() as u32);
             self.push_error(ErrorKind::Lex, span, "unterminated pragma");
         }
@@ -772,10 +772,10 @@ impl<'a> Lexer<'a> {
         self.pos += 2;
         let body_start = self.pos;
         if self.is_active()
-            && self.layout_pragma.is_none()
-            && lists_byte_alignment(&self.bytes[body_start..])
+            && self.declaration_pragma.is_none()
+            && lists_decl_attribute(&self.bytes[body_start..], self.dialect)
         {
-            self.layout_pragma = Some(start);
+            self.declaration_pragma = Some(start);
             self.push(TokenKind::PragmaOpen, start);
             return;
         }
@@ -992,9 +992,8 @@ enum Directive {
     Other,
 }
 
-/// Whether the pragma body that `rest` starts lists gm2's `bytealignment`
-/// as an item of its comma list.
-fn lists_byte_alignment(rest: &[u8]) -> bool {
+/// A declaration attribute needs its position in the token stream.
+fn lists_decl_attribute(rest: &[u8], dialect: Dialect) -> bool {
     let Some(end) = rest.windows(2).position(|w| w == b"*>") else {
         return false;
     };
@@ -1007,7 +1006,10 @@ fn lists_byte_alignment(rest: &[u8]) -> bool {
             let word = body[i..]
                 .iter()
                 .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_');
-            if body[i..i + word.count()] == *b"bytealignment" {
+            let name = &body[i..i + word.count()];
+            if name == b"bytealignment"
+                || (dialect.gm2() && matches!(name, b"noreturn" | b"unused"))
+            {
                 return true;
             }
         }

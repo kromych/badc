@@ -2226,3 +2226,40 @@ fn sema_warnings_become_program_diagnostics() {
         (Level::Warning, "w")
     );
 }
+
+#[test]
+fn gm2_declaration_attributes_follow_their_declarations() {
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let check = |decl: &str| {
+            let src = format!("MODULE M; {decl} END M.");
+            parse_with_options(
+                &src,
+                ParseOptions {
+                    dialect,
+                    ..ParseOptions::iso()
+                },
+            )
+        };
+        for decl in [
+            "VAR a: INTEGER; <* noreturn *> VAR b: INTEGER;",
+            "PROCEDURE P <* unused *>; END P;",
+            "PROCEDURE P(x: INTEGER <* noreturn *>); END P;",
+            "PROCEDURE P(x: INTEGER <* unused(2) *>); END P;",
+            "TYPE R = RECORD x: INTEGER <* noreturn *> END;",
+            "TYPE T = INTEGER <* noreturn *>;",
+            "VAR v: CHAR <* unused *>;",
+            "VAR x: INTEGER; BEGIN x := 1; <* unused *>",
+        ] {
+            let errs = check(decl).expect_err(decl);
+            assert_eq!(errs[0].kind, ErrorKind::Syntax, "{decl}: {errs:?}");
+        }
+        for decl in [
+            "PROCEDURE P <* noreturn *>; BEGIN HALT END P;",
+            "PROCEDURE P(x: INTEGER <* unused *>): INTEGER <* noreturn *>; BEGIN HALT END P;",
+            "TYPE R = RECORD x: INTEGER <* unused *> END;",
+            "<* IF FALSE THEN *> <* noreturn *> <* END *>",
+        ] {
+            check(decl).expect(decl);
+        }
+    }
+}

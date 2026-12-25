@@ -1041,6 +1041,9 @@ impl<'a> Parser<'a> {
             end = attr_end;
             c_name |= c;
         }
+        if let Some(attr_end) = self.heading_attribute("noreturn")? {
+            end = attr_end;
+        }
 
         Ok(ProcHeading {
             name,
@@ -1163,6 +1166,27 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Only noreturn applies to a heading, and only unused to a parameter.
+    fn heading_attribute(&mut self, allowed: &str) -> Result<Option<Span>, ()> {
+        if !self.options.dialect.gm2() || !self.at(TokenKind::PragmaOpen) {
+            return Ok(None);
+        }
+        self.advance();
+        let name = self.expect_ident()?;
+        if name.name != allowed {
+            self.error(
+                ErrorKind::Syntax,
+                name.span,
+                format!(
+                    "only pragma '{allowed}' is allowed here, found '{}'",
+                    name.name
+                ),
+            );
+            return Err(());
+        }
+        Ok(Some(self.expect(TokenKind::PragmaEnd)?.span))
+    }
+
     fn parse_formal_type(&mut self) -> Result<FormalType, ()> {
         let start = self.current().span;
         let mut dims: u32 = 0;
@@ -1171,7 +1195,8 @@ impl<'a> Parser<'a> {
             dims += 1;
         }
         let base = self.parse_qual_ident()?;
-        let span = start.merge(base.span);
+        let end = self.heading_attribute("unused")?.unwrap_or(base.span);
+        let span = start.merge(end);
         if dims > 1 && self.options.dialect.pim() {
             self.error(
                 ErrorKind::Dialect,
@@ -1261,7 +1286,10 @@ impl<'a> Parser<'a> {
                 ("unused", Some(_)) => Some(String::from(
                     "not expecting pragma 'unused' to contain an expression",
                 )),
-                (other, _) => Some(format!("cannot use pragma '{other}' on a record field")),
+                ("noreturn", _) => Some(String::from(
+                    "cannot use pragma 'noreturn' on a record field",
+                )),
+                (other, _) => Some(format!("unknown pragma '{other}'")),
             };
             if let Some(msg) = refused {
                 self.error(ErrorKind::Syntax, name.span, msg);

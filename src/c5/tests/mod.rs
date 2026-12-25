@@ -25,6 +25,7 @@ mod aarch64_simd;
 // `full`. The host-only `--features std` build gates them out.
 #[cfg(feature = "linker")]
 mod atomics;
+mod attributes;
 mod auto_var_init;
 #[cfg(feature = "linker")]
 mod block_plan;

@@ -1479,7 +1479,6 @@ fn a_statement_attribute_is_diagnosed_as_on_a_block_item() {
         ),
         ("[[gnu::packed]]", &["packed"]),
         ("[[fallthrough]]", &["fallthrough"]),
-        ("[[unknown(hot, unused)]]", &[]),
     ] {
         for prefix in ["", "if (x)", "while (x)", "for (;;)"] {
             let src = format!(

@@ -1217,12 +1217,47 @@ impl Compiler {
         r
     }
 
+    fn bracket_attribute(
+        &mut self,
+    ) -> Result<Option<(&'static str, crate::c5::attr::Attr)>, C5Error> {
+        let identifier = |c: &Self| {
+            let i = c.lex.curr_id_idx;
+            if c.symbols.get(i).is_some_and(|s| s.token == c.lex.tk.raw()) {
+                Ok(i)
+            } else {
+                Err(c.compile_err(Code::SYNTAX, "attribute name expected"))
+            }
+        };
+        let at = self.site();
+        let first = identifier(self)?;
+        let (prefix, id) = if self.lex.peek_after_whitespace(b':') {
+            self.next()?;
+            self.consume(b':', "`::` expected after attribute prefix")?;
+            self.consume(b':', "`::` expected after attribute prefix")?;
+            (Some(first), identifier(self)?)
+        } else {
+            (None, first)
+        };
+        let name = &self.symbols[id].name;
+        let prefix = prefix.map(|i| self.symbols[i].name.as_str());
+        let item = crate::c5::attr::bracket_attribute(prefix, name, self.target);
+        if item.is_none() {
+            let text = match prefix {
+                Some(p) => format!("unknown attribute `{p}::{name}` ignored"),
+                None => format!("unknown attribute `{name}` ignored"),
+            };
+            self.warn_at(Code::ATTRIBUTES, at, text);
+        }
+        Ok(item)
+    }
+
     /// One attribute of a `__attribute__((...))` or `[[...]]` list, at its
     /// name: its effect on the declaration and the operands this parser
     /// models. Another attribute's operands are left to the caller, which
     /// skips them as a balanced run.
     fn parse_attribute_item(
         &mut self,
+        bracketed: bool,
         attrs: &mut AttrFlags,
         stmt: Option<&mut StmtAttrs>,
         align: &mut i64,
@@ -1230,7 +1265,9 @@ impl Compiler {
         init_priority: &mut Option<u32>,
     ) -> Result<(), C5Error> {
         use crate::c5::attr::{Attr, attribute};
-        let item = if self.lex.tk == Token::Id {
+        let item = if bracketed {
+            self.bracket_attribute()?
+        } else if self.lex.tk == Token::Id {
             attribute(&self.symbols[self.lex.curr_id_idx].name)
         } else if self.lex.tk == Token::Noreturn {
             // <stdnoreturn.h> expands `noreturn` to the keyword.
@@ -1609,6 +1646,7 @@ impl Compiler {
                             listed = true;
                         }
                         self.parse_attribute_item(
+                            false,
                             &mut attrs,
                             stmt.as_deref_mut(),
                             &mut align,
@@ -1621,10 +1659,7 @@ impl Compiler {
                 // C23 6.7.13 `[[ ... ]]` attribute. The opening `[[` and
                 // closing `]]` are each two bracket tokens; argument
                 // lists use balanced parentheses, so a `]` closes only at
-                // paren depth zero. The `gnu::` / `clang::` namespace
-                // prefixes lex as separate tokens and need no special
-                // handling -- the `packed` name is detected wherever it
-                // appears.
+                // paren depth zero.
                 self.next()?; // first `[`
                 self.next()?; // second `[`
                 let mut depth = 0i32;
@@ -1636,7 +1671,7 @@ impl Compiler {
                     } else if self.lex.tk == ')' {
                         depth -= 1;
                         self.next()?;
-                    } else if depth == 0 && (self.lex.tk == ',' || self.lex.tk == ':') {
+                    } else if depth == 0 && self.lex.tk == ',' {
                         listed = false;
                         self.next()?;
                     } else if self.lex.tk == ']' && depth == 0 {
@@ -1659,6 +1694,7 @@ impl Compiler {
                         }
                         listed = true;
                         self.parse_attribute_item(
+                            true,
                             &mut attrs,
                             stmt.as_deref_mut(),
                             &mut align,

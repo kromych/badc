@@ -991,6 +991,7 @@ impl QualifierTable {
                         .map(|b| alloc::format!("@{}:{}", b.before, b.width)),
                 )
                 .collect();
+            s.promoted_alignment_classes(structs, &mut members);
             context.open.borrow_mut().pop();
             if s.is_union {
                 members.sort();
@@ -2047,6 +2048,25 @@ impl SveType {
 }
 
 impl StructDef {
+    /// The class lists promoted fields by name, but an `_Alignas` on
+    /// their declaration belongs to the group. Identify that group by
+    /// its names so reordering union members keeps the same class.
+    fn promoted_alignment_classes(&self, structs: &[StructDef], members: &mut Vec<String>) {
+        for group in &self.anon_members {
+            let inner = &structs[group.inner];
+            if group.alignas != 0 {
+                let mut names: Vec<_> = inner.fields.iter().map(|f| f.name.as_str()).collect();
+                names.sort_unstable();
+                members.push(alloc::format!(
+                    "@alignas({}):{}",
+                    group.alignas,
+                    names.join(",")
+                ));
+            }
+            inner.promoted_alignment_classes(structs, members);
+        }
+    }
+
     /// A tag declared without its body: an incomplete type (C99 6.7.2.3).
     pub(crate) fn incomplete_tag(name: &str, is_union: bool, is_enum: bool) -> Self {
         StructDef {
@@ -2163,6 +2183,12 @@ pub struct AnonMember {
     pub offset: usize,
     pub size: usize,
     pub inner: usize,
+    /// The declaration's C alignment specifier, independent of packing.
+    pub alignas: u32,
+    /// The alignment which survives an aggregate `packed` attribute.
+    pub explicit_align: u32,
+    /// The group's placement alignment, including any pack pragma.
+    pub align: u32,
 }
 
 #[derive(Debug, Clone)]

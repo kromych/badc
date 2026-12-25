@@ -79,6 +79,70 @@ const NLS: &str = "the Windows SDK's since Windows 8; mingw-w64 has the three-me
 
 const WINDOWS: &[Target] = &[Target::WindowsX64, Target::WindowsAarch64];
 
+#[test]
+fn alignas_places_the_anonymous_member_as_one_group() {
+    let src = r#"
+        struct T { char c; _Alignas(16) struct { int x; char y; }; char tail; };
+        _Static_assert(_Alignof(struct T) == 16 && sizeof(struct T) == 32, "group");
+        _Static_assert(__builtin_offsetof(struct T, x) == 16, "start");
+        _Static_assert(__builtin_offsetof(struct T, y) == 20, "inner padding");
+        _Static_assert(__builtin_offsetof(struct T, tail) == 24, "inner size");
+        struct P { char c; _Alignas(16) union { int x; char y; }; char tail; }
+            __attribute__((packed));
+        _Static_assert(_Alignof(struct P) == 16 && sizeof(struct P) == 32, "packed");
+        _Static_assert(__builtin_offsetof(struct P, y) == 16, "union start");
+        _Static_assert(__builtin_offsetof(struct P, tail) == 20, "union size");
+        union __attribute__((packed)) U { char c; _Alignas(16) struct { int x; }; };
+        _Static_assert(_Alignof(union U) == 16 && sizeof(union U) == 16, "union");
+        struct B { char c; _Alignas(16) struct { unsigned char : 3; }; char tail; };
+        _Static_assert(__builtin_offsetof(struct B, tail) == 17, "no promoted names");
+    "#;
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(src.into(), target, opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+    }
+}
+
+#[test]
+fn pragma_pack_caps_anonymous_member_alignas_only_outside_ms_layout() {
+    // Under Clang's MS layout, explicit alignment survives the pragma.
+    // A bit-field before the group exercises the separate re-layout pass.
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let (align, size) = if target.is_windows() {
+            (16, 32)
+        } else {
+            (2, 6)
+        };
+        for lead in ["char c", "unsigned b:3"] {
+            let src = format!(
+                r#"
+                #pragma pack(2)
+                struct T {{ {lead}; _Alignas(16) struct {{ char x, y; }}; char tail; }};
+                _Static_assert(_Alignof(struct T) == {align} && sizeof(struct T) == {size}, "group");
+                _Static_assert(__builtin_offsetof(struct T, x) == {align}, "start");
+                _Static_assert(__builtin_offsetof(struct T, tail) == {align} + 2, "end");
+            "#
+            );
+            let opts = CompileOptions::default().with_no_entry_point(true);
+            Compiler::with_options(src, target, opts)
+                .compile()
+                .unwrap_or_else(|e| panic!("{target:?}, {lead}: {e}"));
+        }
+    }
+}
+
 /// The entries badc lays out differently from the reference on purpose.
 /// Each must still differ, or the list is stale.
 const DEPARTURES: &[(&[Target], &str, &str)] = &[

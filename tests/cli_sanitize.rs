@@ -794,6 +794,21 @@ fn function_sanitizer_compares_untagged_member_declarations() {
         ("int (*p)[0];", "int (*p)[1];", false),
         ("int (*p)[][2];", "int (*p)[4][3];", false),
         ("int (*p)[][2];", "int (*p)[4][2];", true),
+        (
+            "_Alignas(16) struct { int x; };",
+            "struct { int x; };",
+            false,
+        ),
+        (
+            "struct { _Alignas(16) union { int x; long y; }; };",
+            "struct { union { int x; long y; }; };",
+            false,
+        ),
+        (
+            "_Alignas(16) union { int x; long y; };",
+            "_Alignas(16) union { int x; long y; };",
+            true,
+        ),
     ];
     let (mut declarations, mut definitions) = (String::new(), String::new());
     let mut main = String::from("int main(void) {\n");

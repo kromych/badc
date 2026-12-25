@@ -218,7 +218,14 @@ impl Compiler {
             if let Some(inner_id) = base.anon_aggregate_inner_id
                 && self.lex.tk == ';'
             {
-                self.promote_unnamed_member(struct_id, inner_id, is_union, packed, &mut layout)?;
+                self.promote_unnamed_member(
+                    struct_id,
+                    inner_id,
+                    &base,
+                    is_union,
+                    packed,
+                    &mut layout,
+                )?;
                 self.next()?; // consume `;`
                 continue;
             }
@@ -813,12 +820,9 @@ impl Compiler {
             // alignment still applies: an empty type carrying
             // `aligned(N)` places the member, and raises the
             // containing type, at N. MSVC gives the type storage.
-            let is_empty_aggregate = is_struct_value_ty(field_ty)
-                && self.structs[struct_id_of(field_ty)].fields.is_empty()
-                && !self.target.ms_layout();
-            let field_storage = if is_empty_aggregate {
-                0
-            } else if field_array_size > 0 {
+            // Use the recorded size: even an aggregate with no named
+            // fields can occupy storage through unnamed bit-fields.
+            let field_storage = if field_array_size > 0 {
                 self.element_count(field_array_size, elem_size as i64)? as usize
             } else if field_array_size < 0 {
                 // Flexible array member (`T v[]`, C99
@@ -1199,6 +1203,7 @@ impl Compiler {
         &mut self,
         struct_id: usize,
         inner_id: usize,
+        base: &MemberBase,
         is_union: bool,
         packed: bool,
         layout: &mut AggregateLayout,
@@ -1209,35 +1214,19 @@ impl Compiler {
                 "unnamed field has incomplete type",
             ));
         }
-        // Seal any pending bitfield run -- the
-        // anonymous aggregate is a regular field
-        // from the cursor's perspective.
-        layout.bf_active = false;
-
-        let inner_size = self.structs[inner_id].size;
-        let pack = if packed { 1 } else { self.lex.current_pack() };
-        let mut inner_align = self.structs[inner_id].align.min(pack);
-        if self.target.ms_layout() {
-            inner_align = inner_align.max(self.structs[inner_id].explicit_align as usize);
-        }
-        if inner_align > layout.align {
-            layout.align = inner_align;
-        }
-        layout.explicit = layout
-            .explicit
-            .max((self.structs[inner_id].explicit_align as usize).min(inner_align.max(1)));
-        layout.natural = layout.natural.max(self.structs[inner_id].natural_align);
-        let base_offset = if is_union {
-            0
-        } else {
-            layout.offset = round_up(layout.offset, inner_align);
-            let off = layout.offset;
-            layout.offset += inner_size;
-            off
+        // The declaration places one member. Its alignment request
+        // applies to the group, leaving the inner type's layout intact.
+        let shape = MemberShape {
+            is_union,
+            bit_width: 0,
+            attr_packed: packed || base.group_packed,
+            group_align: base.group_align,
+            decl_align: 0,
+            type_align_override: base.type_align_override,
         };
-        if is_union && inner_size > layout.offset {
-            layout.offset = inner_size;
-        }
+        let placement = self.place_member_field(base.field_base, 0, &shape, layout)?;
+        let base_offset = placement.offset;
+        let inner_size = self.structs[inner_id].size;
 
         // Copy each inner field into the outer
         // struct's field list, rebased onto
@@ -1254,6 +1243,9 @@ impl Compiler {
             offset: base_offset,
             size: inner_size,
             inner: inner_id,
+            alignas: base.group_alignas as u32,
+            explicit_align: placement.required as u32,
+            align: placement.align as u32,
         });
         for inner_field in inner_fields {
             // Reject name collisions early -- C11
@@ -1519,10 +1511,12 @@ impl Compiler {
             // requests do not reach this aggregate.
             if mem_pos < members.len() && members[mem_pos].first as usize <= i {
                 let m = members[mem_pos];
-                let mut base = bit_cursor.div_ceil(8);
-                if let Packing::Pragma(pack) = packing {
-                    base = round_up(base, self.structs[m.inner].align.min(pack).max(1));
-                }
+                let align = match packing {
+                    Packing::Attribute => m.explicit_align,
+                    Packing::Pragma(_) => m.align,
+                };
+                max_explicit_align = max_explicit_align.max(m.explicit_align as usize);
+                let base = round_up(bit_cursor.div_ceil(8), align.max(1) as usize);
                 bit_cursor = self.move_anon_member(struct_id, mem_pos, base) * 8;
                 mem_pos += 1;
                 i = i.max(m.first as usize + m.count as usize);
@@ -1672,6 +1666,7 @@ impl Compiler {
                 let m = members[mem_pos];
                 mem_pos += 1;
                 size = size.max(m.offset + m.size);
+                max_explicit_align = max_explicit_align.max(m.explicit_align as usize);
                 i = i.max(m.first as usize + m.count as usize);
                 continue;
             }
@@ -1710,11 +1705,6 @@ impl Compiler {
     /// drops every alignment but a requested one to 1.
     fn ms_relayout(&mut self, struct_id: usize, packing: Option<Packing>) {
         let attr = packing == Some(Packing::Attribute);
-        let cap = match packing {
-            Some(Packing::Attribute) => 1,
-            Some(Packing::Pragma(pack)) => pack,
-            None => usize::MAX,
-        };
         let n = self.structs[struct_id].fields.len();
         let anon = self.structs[struct_id].anon_bitfields.clone();
         let members = self.structs[struct_id].anon_members.clone();
@@ -1745,9 +1735,8 @@ impl Compiler {
             }
             if mem_pos < members.len() && members[mem_pos].first as usize <= i {
                 let m = members[mem_pos];
-                let inner = &self.structs[m.inner];
-                let align = inner.align.min(cap).max(inner.explicit_align as usize);
-                let base = cur.member(m.size, align.max(1));
+                let align = if attr { m.explicit_align } else { m.align };
+                let base = cur.member(m.size, align.max(1) as usize);
                 self.move_anon_member(struct_id, mem_pos, base);
                 mem_pos += 1;
                 i = i.max(m.first as usize + m.count as usize);

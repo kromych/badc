@@ -8409,6 +8409,30 @@ fn vla_larger_than_reads_a_typedef_bound() {
     }
 }
 
+#[test]
+fn diagnostic_names_of_untagged_types_use_the_first_direct_typedef() {
+    let src = "typedef enum { A0, A1 } *APtr, a_t;\n\
+               typedef a_t alias_t; enum { B0, B1 };\n\
+               void f(a_t); void g(void) { f(B1); }\n\
+               int main(void) { typedef enum { L0 } local_t; local_t l = A1; return l; }";
+    let p = super::compile_str_bare_with_diags(src, &["enum-conversion"]);
+    let warnings: Vec<_> = p.warnings.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!(
+        warnings,
+        [
+            "implicit conversion from `enum <anonymous>` to `a_t`",
+            "implicit conversion from `a_t` to `local_t`",
+        ]
+    );
+    for kind in ["struct", "union"] {
+        let src = format!(
+            "typedef {kind} {{ int a; }} *Ptr, T; void f(T *); void f(int *); int main(void) {{return 0;}}"
+        );
+        let err = compile_for_target(&src, crate::Target::LinuxX64).unwrap_err();
+        assert!(err.contains("T*") && !err.contains("__anon_"), "{err}");
+    }
+}
+
 /// `-Wenum-conversion` (in `-Wextra`): an assignment, initializer,
 /// prototyped argument or return converting a value of one enumerated type
 /// to another, the type compared being the original one: an enumeration

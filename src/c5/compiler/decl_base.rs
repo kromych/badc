@@ -235,6 +235,28 @@ impl Compiler {
         Ok(true)
     }
 
+    /// A typedef of a pointer, array or function does not name its base.
+    pub(super) fn note_untagged_typedef(&mut self, idx: usize) {
+        let s = &self.symbols[idx];
+        let ty = s.type_;
+        if s.array_size != 0
+            || s.is_function_type
+            || s.fn_ptr_indirection != 0
+            || ptr_depth_of(ty) != 0
+        {
+            return;
+        }
+        let Some(id) = types::enum_id_of(ty)
+            .or_else(|| types::is_struct_value_ty(ty).then(|| types::struct_id_of(ty)))
+        else {
+            return;
+        };
+        let def = &self.structs[id];
+        if def.is_anonymous || def.name.is_empty() {
+            self.quals.name_untagged_type(id, &s.name);
+        }
+    }
+
     /// Flag the aggregate a cast type-name named, which the debug-info
     /// type catalog seeds from. Pointer decoration is irrelevant: the
     /// tag is the use.

@@ -1032,6 +1032,7 @@ impl Compiler {
             self.symbols[id_idx].fn_ptr_indirection = typedef_fpi;
             self.symbols[id_idx].fn_ptr_ret_indirection = fn_ptr_ret_indirection;
         }
+        self.note_untagged_typedef(id_idx);
         self.zig_note_typedef(id_idx, b.name_at);
         Ok(())
     }

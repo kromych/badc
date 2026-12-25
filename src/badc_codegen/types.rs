@@ -967,6 +967,14 @@ impl QualifierTable {
             );
         }
         if let Some(id) = enum_id_of(ty) {
+            if structs.get(id).is_some_and(|s| s.name.is_empty())
+                && let Some(alias) = self.tag_typedefs.get(&id)
+            {
+                return format!(
+                    "{base_const}{alias}{}",
+                    self.ptr_suffix(ty, ptr_depth_of(ty) as usize)
+                );
+            }
             let name = structs
                 .get(id)
                 .map(|s| s.name.as_str())
@@ -1008,6 +1016,11 @@ impl QualifierTable {
                     s.size,
                     self.ptr_suffix(ty, depth)
                 );
+            }
+            if structs.get(id).is_some_and(|s| s.is_anonymous)
+                && let Some(alias) = self.tag_typedefs.get(&id)
+            {
+                return format!("{base_const}{alias}{}", self.ptr_suffix(ty, depth));
             }
             let name = structs
                 .get(id)

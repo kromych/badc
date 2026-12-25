@@ -39,6 +39,9 @@ struct Entries {
 /// shares the finished unit. Only extended tags need a table lookup.
 #[derive(Debug, Default)]
 pub(crate) struct QualifierTable {
+    /// The first direct typedef of each untagged type. Keep the registry
+    /// keys intact for type identity, layout and cross-unit compatibility.
+    pub(super) tag_typedefs: BTreeMap<usize, alloc::string::String>,
     #[cfg(feature = "std")]
     entries: std::sync::Mutex<Entries>,
     #[cfg(not(feature = "std"))]
@@ -48,12 +51,17 @@ pub(crate) struct QualifierTable {
 impl Clone for QualifierTable {
     fn clone(&self) -> Self {
         Self {
+            tag_typedefs: self.tag_typedefs.clone(),
             entries: self.entries().clone().into(),
         }
     }
 }
 
 impl QualifierTable {
+    pub(crate) fn name_untagged_type(&mut self, id: usize, name: &str) {
+        self.tag_typedefs.entry(id).or_insert_with(|| name.into());
+    }
+
     fn entries(&self) -> impl core::ops::DerefMut<Target = Entries> + '_ {
         #[cfg(feature = "std")]
         {

@@ -940,6 +940,7 @@ impl Compiler {
             self.symbols[id_idx].fn_ptr_indirection = typedef_fpi;
             self.symbols[id_idx].fn_ptr_ret_indirection =
                 fn_ptr_ret_indirection * i64::from(typedef_fpi > 0);
+            self.note_untagged_typedef(id_idx);
             self.accept_declarator_separator()?;
         }
         self.next()?; // consume `;`

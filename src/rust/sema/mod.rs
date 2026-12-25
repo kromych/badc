@@ -40,7 +40,7 @@ use super::diag::{Phase, RustError};
 use super::hir::*;
 use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
-use super::{CfgContext, CrateGraph, MacroNames, ParseEnv};
+use super::{CfgContext, CrateGraph, MacroImports, MacroNames, ParseEnv};
 
 use derive::PendingDerive;
 use generics::*;
@@ -280,7 +280,7 @@ pub(crate) struct Sema {
     traits_item_index_len: usize,
     imports: Vec<scope::Import>,
     /// The names of all macros, for the imports that name one.
-    macros: BTreeSet<String>,
+    macro_imports: MacroImports,
     pending_global_asms: Vec<PendingGlobalAsm>,
     pub(crate) panic_handler: Option<FnId>,
     /// The functions of the library that report the failures of operators.
@@ -368,7 +368,7 @@ impl Sema {
             traits_by_item: HashMap::default(),
             traits_item_index_len: 0,
             imports: Vec::new(),
-            macros: BTreeSet::new(),
+            macro_imports: MacroImports::default(),
             pending_global_asms: Vec::new(),
             panic_handler: None,
             checks: BTreeMap::new(),
@@ -634,10 +634,10 @@ impl Sema {
             crates,
             extern_crates,
             crate_names,
-            macros,
+            macro_imports,
             ..
         } = graph;
-        self.macros = macros;
+        self.macro_imports = macro_imports;
         let mut errors = Vec::new();
         let mut crates = crates;
         for krate in &mut crates {
@@ -766,8 +766,8 @@ impl Sema {
         });
         self.core_mod_id = Some(core_mod);
         match parse_library(&self.sources, self.config.target) {
-            Ok((texts, macros)) => {
-                self.macros.extend(macros);
+            Ok((texts, imports)) => {
+                self.macro_imports.extend(imports);
                 for mut text in texts {
                     strip_informational_attrs(&mut text.items);
                     self.collect_module_items(core_mod, text.items);
@@ -841,7 +841,7 @@ fn strip_struct_kind_attrs(kind: &mut StructKind) {
 fn parse_library(
     sources: &SourceMap,
     target: Target,
-) -> Result<(Vec<Crate>, BTreeSet<String>), Vec<RustError>> {
+) -> Result<(Vec<Crate>, MacroImports), Vec<RustError>> {
     let names = RefCell::new(MacroNames::new(sources)?);
     let cfg = CfgContext::for_target(target);
     let mut texts = Vec::new();
@@ -855,8 +855,8 @@ fn parse_library(
         names.borrow_mut().set_std(env.root);
         texts.push(env.parse(&source)?);
     }
-    let macros = names.borrow().all_names();
-    Ok((texts, macros))
+    let imports = names.borrow().macro_imports();
+    Ok((texts, imports))
 }
 
 fn strip_informational_attrs(items: &mut [Item]) {

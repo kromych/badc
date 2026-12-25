@@ -34,7 +34,7 @@ use crate::badc_codegen::target::Target;
 pub use diag::{Errors, Phase, RustError};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
-pub use macro_names::{MacroKind, MacroNames, ProcMacro};
+pub use macro_names::{MacroImports, MacroKind, MacroNames, ProcMacro};
 pub use parser::{CfgContext, Next, ParseEnv, ParseHost};
 pub use sema::{SemaConfig, analyze};
 pub use span::{LineCol, Origin, Source, SourceMap, Span};
@@ -139,8 +139,7 @@ pub struct CrateGraph {
     pub extern_crates: BTreeMap<String, usize>,
     /// The names by which a crate, or the one to compile (`None`), knows others.
     pub crate_names: BTreeMap<Option<String>, CrateNames>,
-    /// See [`MacroNames::all_names`].
-    pub macros: BTreeSet<String>,
+    pub macro_imports: MacroImports,
 }
 
 /// The names of other crates that the paths of one crate can begin with.
@@ -155,21 +154,21 @@ pub struct CrateNames {
 /// Parses `source` as a crate without dependencies.
 pub fn parse_source(source: &str, opts: &CompileOptions) -> Result<CrateGraph, Errors> {
     let sources = Rc::new(SourceMap::default());
-    let parse = || -> Result<(ast::Crate, BTreeSet<String>), Vec<RustError>> {
+    let parse = || -> Result<(ast::Crate, MacroImports), Vec<RustError>> {
         sources.add_library(&opts.library)?;
         let source = sources.add("<rust>", source, Origin::Own)?;
         let names = RefCell::new(MacroNames::new(&sources)?);
         let krate = ParseEnv::new(&sources, &names, &opts.cfg_context()).parse(&source)?;
-        let macros = names.borrow().all_names();
-        Ok((krate, macros))
+        let imports = names.borrow().macro_imports();
+        Ok((krate, imports))
     };
     match parse() {
-        Ok((ast, macros)) => Ok(CrateGraph {
+        Ok((ast, macro_imports)) => Ok(CrateGraph {
             sources,
             crates: vec![ast],
             extern_crates: BTreeMap::new(),
             crate_names: BTreeMap::new(),
-            macros,
+            macro_imports,
         }),
         Err(list) => Err(Errors { list, sources }),
     }

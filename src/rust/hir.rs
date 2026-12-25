@@ -310,7 +310,7 @@ pub struct FnHead {
     pub link_name: LinkName,
     /// The section of `#[link_section]`.
     pub link_section: Option<String>,
-    pub abi: Abi,
+    pub call: CallKind,
     pub inline: Inline,
     pub is_cold: bool,
     /// A call with constant arguments is a constant, also outside of constants.
@@ -324,7 +324,7 @@ impl FnHead {
             name: name.into(),
             link_name: LinkName::Internal(name.into()),
             link_section: None,
-            abi: Abi::RUST,
+            call: CallKind::default(),
             inline: Inline::Auto,
             is_cold: false,
             is_promotable: false,
@@ -905,6 +905,7 @@ impl HirExpr {
             | K::FnRef(_)
             | K::ExternFnRef(_)
             | K::ConstBytes(_)
+            | K::VaStart
             | K::CallerLocation => false,
             K::Unary { expr, .. }
             | K::Cast { expr }
@@ -1168,6 +1169,10 @@ pub enum HirExprKind {
     ConstBytes(Box<HirConstBytes>),
     /// The `Location` of the caller in a function that is `tracked`, else of the expression.
     CallerLocation,
+    /// The variable arguments of a C-variadic function, as a `VaList`.
+    VaStart,
+    /// Takes the next one from the `VaList` that the reference points to.
+    VaArg(Box<HirExpr>),
     Block {
         label_id: Option<u32>,
         block: Box<HirBlock>,
@@ -1378,6 +1383,7 @@ macro_rules! each_part {
                     | K::ConstBytes(_)
                     | K::Panic(_)
                     | K::CallerLocation
+                    | K::VaStart
                     | K::Continue { .. }
                     | K::NakedAsm(_) => {}
                     K::Block { block, .. } | K::Loop { body: block, .. } => f($Part::Block(block)),
@@ -1410,6 +1416,7 @@ macro_rules! each_part {
                     K::Unary { expr: e, .. }
                     | K::Cast { expr: e }
                     | K::Transmute(e)
+                    | K::VaArg(e)
                     | K::UnsizeToDyn { expr: e, .. }
                     | K::DynUpcast { expr: e, .. }
                     | K::UnionInit(e)

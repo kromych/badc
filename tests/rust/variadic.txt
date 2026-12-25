@@ -1,0 +1,156 @@
+== functions with a variable number of arguments
+use std::ffi::{CStr, VaList, c_char, c_double, c_int, c_void};
+
+unsafe extern "C" {
+    fn vsnprintf(buf: *mut c_char, n: usize, fmt: *const c_char, ap: VaList<'_>) -> c_int;
+}
+
+/// Sums `n` pairs of an integer and a floating-point number.
+unsafe extern "C" fn sum(n: u32, scale: f64, mut ap: ...) -> f64 {
+    let mut total = 0.0;
+    for _ in 0..n {
+        let i = unsafe { ap.next_arg::<i32>() };
+        let x = unsafe { ap.next_arg::<c_double>() };
+        total += f64::from(i) * x;
+    }
+    total * scale
+}
+
+unsafe extern "C" fn mixed(mut ap: ...) {
+    unsafe {
+        println!("{}", ap.next_arg::<i64>());
+        println!("{}", ap.next_arg::<usize>());
+        println!("{}", CStr::from_ptr(ap.next_arg::<*const c_char>()).to_str().unwrap());
+        let mut copy = ap.clone();
+        println!("{} {}", ap.next_arg::<u32>(), ap.next_arg::<f64>());
+        println!("{} {}", copy.next_arg::<u32>(), copy.next_arg::<f64>());
+        println!("{}", ap.next_arg::<*mut c_void>().is_null());
+    }
+}
+
+unsafe extern "C" fn format(buf: *mut c_char, n: usize, fmt: *const c_char, ap: ...) -> c_int {
+    unsafe { vsnprintf(buf, n, fmt, ap) }
+}
+
+unsafe fn rest(mut list: VaList<'_>, n: usize) -> Vec<i32> {
+    (0..n).map(|_| unsafe { list.next_arg() }).collect()
+}
+
+unsafe extern "C" fn many(a: u8, b: f32, c: [u16; 2], n: usize, list: ...) -> usize {
+    let all = unsafe { rest(list, n) };
+    println!("{a} {b} {c:?} {all:?}");
+    all.len()
+}
+
+struct S;
+impl S {
+    unsafe extern "C" fn method(&self, n: usize, mut ap: ...) -> i32 {
+        (0..n).map(|_| unsafe { ap.next_arg::<i32>() }).sum()
+    }
+}
+
+trait First {
+    unsafe extern "C" fn first(ap: ...) -> i32;
+}
+impl First for S {
+    unsafe extern "C" fn first(mut ap: ...) -> i32 {
+        unsafe { ap.next_arg::<i32>() }
+    }
+}
+
+fn main() {
+    unsafe {
+        println!("{}", sum(2, 2.0, 3i32, 0.5f64, 4i32, 0.25f64));
+        println!(
+            "{}",
+            sum(10, 1.0, 1i32, 1.0, 2i32, 2.0, 3i32, 3.0, 4i32, 4.0, 5i32, 5.0, 6i32, 6.0, 7i32, 7.0, 8i32, 8.0, 9i32, 9.0, 10i32, 10.0)
+        );
+        mixed(-5i64, 7usize, c"text".as_ptr(), 9u32, 1.5f64, std::ptr::null_mut::<c_void>());
+        let mut buf = [0u8; 64];
+        let fmt = c"%d-%s-%.2f-%lld".as_ptr();
+        let n = format(buf.as_mut_ptr().cast(), buf.len(), fmt, 42i32, c"abc".as_ptr(), 2.5f64, 1i64 << 40);
+        println!("{n} {}", std::str::from_utf8(&buf[..n as usize]).unwrap());
+        println!("{}", many(1, 2.5, [3, 4], 12, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, 9i32, 10i32, 11i32, 12i32));
+        println!("{} {}", S.method(3, 1i32, 2i32, 3i32), S::first(8i32));
+        let f: unsafe extern "C" fn(u32, f64, ...) -> f64 = sum;
+        println!("{}", f(1, 1.0, 2i32, 3.0f64));
+    }
+}
+-- prints
+5
+385
+-5
+7
+text
+9 1.5
+9 1.5
+true
+25 42-abc-2.50-1099511627776
+1 2.5 [3, 4] [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+12
+6 8
+6
+== a list of arguments that nobody names
+trait First {
+    unsafe extern "C" fn first(...) -> i32;
+}
+fn main() {}
+-- error
+2:32 missing pattern for `...` argument
+== a list of arguments before a parameter
+unsafe extern "C" fn f(_: ..., _: ()) {}
+fn main() {}
+-- error
+1:24 `...` must be the last argument of a C-variadic function
+== a list of arguments of a Rust function
+unsafe fn f(_: ...) {}
+fn main() {}
+-- error
+1:13 `...` is not supported for non-extern functions
+== a list of arguments of a safe function
+extern "C" fn f(_: ...) {}
+fn main() {}
+-- error
+1:17 functions with a C variable argument list must be unsafe
+== a list of arguments of an async function
+async unsafe extern "C" fn f(_: ...) {}
+fn main() {}
+-- error
+1:1 functions cannot be both `async` and C-variadic
+== an argument of a type that C promotes is not read
+unsafe extern "C" fn f(mut ap: ...) {
+    let x: f32 = unsafe { ap.next_arg() };
+}
+fn main() {}
+-- error
+2:30 the trait bound `f32: VaArgSafe` is not satisfied
+== a variable argument of a type that C promotes
+unsafe extern "C" fn f(_: ...) {}
+fn main() {
+    let x = 1.5;
+    unsafe { f(1i32, x) };
+    let y: f32 = x;
+}
+-- error
+4:22 can't pass `f32` to variadic function
+== a small integer as a variable argument
+unsafe extern "C" fn f(_: ...) {}
+fn main() {
+    unsafe { f(1i32, 2u8) };
+}
+-- error
+3:22 can't pass `u8` to variadic function
+== a function as a variable argument
+unsafe extern "C" fn f(_: ...) {}
+fn main() {
+    unsafe { f(main) };
+}
+-- error
+3:16 can't pass a function item to a variadic function
+== fewer arguments than a variadic function names
+unsafe extern "C" fn f(_: u8, _: ...) {}
+fn main() {
+    unsafe { f() };
+}
+-- error
+3:14 this function takes at least 1 argument but 0 arguments were supplied

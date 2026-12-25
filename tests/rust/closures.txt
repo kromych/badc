@@ -830,3 +830,233 @@ after not called
 6
 after inner
   drop not called
+== functions that take and return async closures
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+fn block<T>(f: impl Future<Output = T>) -> T {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(value) = f.as_mut().poll(&mut cx) {
+            return value;
+        }
+    }
+}
+struct Later(u32);
+impl Future for Later {
+    type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u32> {
+        match self.0 {
+            0 => Poll::Ready(7),
+            _ => {
+                self.0 -= 1;
+                Poll::Pending
+            }
+        }
+    }
+}
+struct Loud(String);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+    }
+}
+fn loud(s: &str) -> Loud {
+    Loud(s.to_string())
+}
+
+async fn each<T, F>(items: &mut Vec<T>, mut f: F)
+where
+    F: AsyncFnMut(&mut T) -> bool,
+{
+    let mut i = 0;
+    while i < items.len() {
+        match f(&mut items[i]).await {
+            true => i += 1,
+            false => drop(items.remove(i)),
+        }
+    }
+}
+
+struct Handler<F> {
+    f: F,
+    calls: u32,
+}
+impl<F: AsyncFn(&str) -> Result<usize, String>> Handler<F> {
+    async fn call(&mut self, s: &str) -> Result<usize, String> {
+        self.calls += 1;
+        let n = (self.f)(s).await?;
+        Ok(n + self.calls as usize)
+    }
+}
+
+fn adder(n: usize) -> impl AsyncFn(usize) -> usize + Clone {
+    async move |x| {
+        Later(1).await;
+        x + n
+    }
+}
+
+trait Service {
+    async fn serve(&self, f: impl AsyncFnOnce(&Self) -> String) -> String {
+        format!("<{}>", f(self).await)
+    }
+}
+struct Named(String);
+impl Service for Named {}
+impl Named {
+    async fn twice(&mut self) -> usize {
+        let mut push = async |s: &str| {
+            self.0.push_str(s);
+            Later(2).await;
+            self.0.len()
+        };
+        push("a").await + push("bc").await
+    }
+}
+
+fn needs_send<T: Send>(t: T) -> T {
+    t
+}
+
+async fn retry<T, E>(mut f: impl AsyncFnMut(u32) -> Result<T, E>, n: u32) -> Result<T, E> {
+    let mut last = f(0).await;
+    for i in 1..n {
+        if last.is_ok() {
+            break;
+        }
+        last = f(i).await;
+    }
+    last
+}
+
+fn main() {
+    let mut items = vec![1, 2, 3, 4, 5, 6];
+    let mut seen = Vec::new();
+    block(each(&mut items, async |x: &mut i32| {
+        seen.push(*x);
+        *x *= 10;
+        Later(1).await;
+        *x % 20 == 0
+    }));
+    println!("{items:?} {seen:?}");
+
+    let limit = String::from("abc");
+    let mut h = Handler {
+        f: async |s: &str| {
+            if s.len() > limit.len() {
+                return Err(format!("{s} is longer than {limit}"));
+            }
+            let n: usize = s.parse().map_err(|e| format!("{e}"))?;
+            Ok(n)
+        },
+        calls: 0,
+    };
+    println!("{:?}", block(h.call("12")));
+    println!("{:?}", block(h.call("1234")));
+    println!("{:?}", block(h.call("x")));
+
+    let add = adder(5);
+    let copy = add.clone();
+    println!("{} {}", block(add(1)), block(async { copy(2).await + add(3).await }));
+
+    let mut named = Named(String::from("n"));
+    println!("{}", block(named.twice()));
+    println!("{}", block(named.serve(async |n| n.0.repeat(2))));
+
+    println!("futures in parts");
+    let v = loud("v");
+    let f = async move |w: Loud| {
+        println!("  first {}", v.0);
+        Later(1).await;
+        let u = loud("u");
+        Later(1).await;
+        println!("  second {} {}", w.0, u.0);
+    };
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut future = Box::pin(f(loud("w1")));
+        println!("{:?}", future.as_mut().poll(&mut cx));
+    }
+    {
+        let mut future = Box::pin(f(loud("w2")));
+        let _ = future.as_mut().poll(&mut cx);
+        println!("{:?}", future.as_mut().poll(&mut cx));
+    }
+    drop(f);
+
+    println!("nested");
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let outer = async |n: u32| {
+        let log = Rc::clone(&log);
+        let inner = async move |k: u32| {
+            log.borrow_mut().push((n, k));
+            Later(0).await
+        };
+        inner(1).await + inner(2).await
+    };
+    println!("{} {:?}", block(async { outer(1).await + outer(2).await }), log.borrow());
+
+    println!("patterns");
+    let sum = async |(a, b): (u32, u32), [c, .., d]: [u32; 4]| a + b + c + d;
+    println!("{}", block(sum((1, 2), [3, 4, 5, 6])));
+
+    let words = vec!["a", "b"];
+    let future = needs_send(async move || words.len());
+    println!("{}", block(needs_send(future())));
+
+    let mut tries = 0;
+    let r = block(retry(
+        async |i| {
+            tries += 1;
+            if i < 2 { Err(i) } else { Ok(i * 10) }
+        },
+        5,
+    ));
+    println!("{r:?} {tries}");
+    let r: Result<u32, u32> = block(retry(async |i| Err(i + 1), 3));
+    println!("{r:?}");
+
+    let mut table: HashMap<&str, Box<dyn Fn(u32) -> Pin<Box<dyn Future<Output = u32>>>>> = HashMap::new();
+    table.insert("later", Box::new(|n| Box::pin(async move { Later(n).await + n })));
+    println!("{}", block(async { table["later"](3).await }));
+    println!("sizes {}", size_of_val(&async || 1));
+    let x = [0u64; 8];
+    let by_ref = async || x[0];
+    let by_move = async move || x[0];
+    println!("{} {}", size_of_val(&by_ref), size_of_val(&by_move));
+    println!("end");
+}
+-- prints
+[20, 40, 60] [1, 2, 3, 4, 5, 6]
+Ok(13)
+Err("1234 is longer than abc")
+Err("invalid digit found in string")
+6 15
+6
+<nabcnabc>
+futures in parts
+  first v
+Pending
+  drop w1
+  first v
+Pending
+  drop u
+  drop w2
+  drop v
+nested
+28 [(1, 1), (1, 2), (2, 1), (2, 2)]
+patterns
+12
+2
+Ok(20) 3
+Err(3)
+10
+sizes 0
+8 64
+end

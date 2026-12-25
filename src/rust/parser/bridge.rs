@@ -1,6 +1,8 @@
 //! The exchange with the program that runs the procedural macros of a crate. The module
 //! `proc_macro::bridge` of the bundled library is the other end and describes the messages.
 
+use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,7 +14,7 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::{Context, Expansion, MacroId};
 use crate::rust::lexer;
 use crate::rust::span::Span;
-use crate::rust::token::{Delim, Kw, Token, TokenKind};
+use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind};
 
 /// The messages of the program, in the order of their numbers.
 const MESSAGES: [(&str, Message); 21] = [
@@ -153,7 +155,11 @@ impl<'p, 'a> Exchange<'p, 'a> {
             },
             Message::LexLiteral => result(check_literal(message.text()?).map(|()| ""), out),
             Message::Print => {
-                let tokens = self.tokens(message)?;
+                // A group without delimiters is printed like a fragment.
+                let group = FragGroup::Item;
+                let ends = (TokenKind::FragOpen(group), TokenKind::FragClose(group));
+                let place = |number| self.places.get(number as usize).copied();
+                let tokens = message.tokens(&place, Some(&ends))?;
                 out.text(&stringify(&tokens));
             }
             Message::Expand => {
@@ -175,12 +181,15 @@ impl<'p, 'a> Exchange<'p, 'a> {
             Message::Report => self.report(message)?,
             Message::Join => {
                 let ((a, context), (b, _)) = (self.place(message)?, self.place(message)?);
-                let source = |span: Span| self.parser.env.sources.find(span.start).map(|(i, _)| i);
+                let source =
+                    |span: Span| self.parser.env.sources.find(span.start()).map(|(i, _)| i);
                 let joined = (source(a) == source(b)).then(|| (a.merge(b), context));
                 self.optional_place(joined, out);
             }
             Message::ResolvedAt => {
-                let ((span, _), (_, context)) = (self.place(message)?, self.place(message)?);
+                // The edition belongs to the context.
+                let ((span, _), (other, context)) = (self.place(message)?, self.place(message)?);
+                let span = span.in_edition(other.edition());
                 self.optional_place(Some((span, context)), out);
             }
             Message::SameSpan => {
@@ -190,12 +199,10 @@ impl<'p, 'a> Exchange<'p, 'a> {
             Message::Subspan => {
                 let (span, context) = self.place(message)?;
                 let (start, end) = (message.number()?, message.number()?);
-                let len = span.end - span.start;
+                let len = span.size() as u32;
                 let end = if end == u32::MAX { len } else { end };
-                let part = (start < end && end <= len).then(|| {
-                    let at = |n: u32| (span.start + n) as usize;
-                    (Span::new(at(start), at(end)), context)
-                });
+                let part = (start < end && end <= len)
+                    .then(|| (span.part(start as usize, end as usize), context));
                 self.optional_place(part, out);
             }
             Message::Parent => self.optional_place(None, out),
@@ -206,28 +213,28 @@ impl<'p, 'a> Exchange<'p, 'a> {
             Message::Start | Message::End => {
                 let (span, context) = self.place(message)?;
                 let at = match kind {
-                    Message::Start => span.start,
-                    _ => span.end,
-                } as usize;
-                self.optional_place(Some((Span::new(at, at), context)), out);
+                    Message::Start => 0,
+                    _ => span.size(),
+                };
+                self.optional_place(Some((span.part(at, at), context)), out);
             }
             Message::ByteRange => {
                 let (span, _) = self.place(message)?;
-                let found = self.parser.env.sources.find(span.start);
-                let start = found.map_or(span.start, |(_, source)| source.start);
-                out.number(span.start - start);
-                out.number(span.end.saturating_sub(start));
+                let found = self.parser.env.sources.find(span.start());
+                let start = found.map_or(span.start(), |(_, source)| source.start);
+                out.number(span.start() - start);
+                out.number(span.end().saturating_sub(start));
             }
             Message::LineColumn => {
                 let (span, _) = self.place(message)?;
-                let found = self.parser.env.sources.find(span.start);
-                let at = found.map(|(_, source)| source.line_col(span.start));
+                let found = self.parser.env.sources.find(span.start());
+                let at = found.map(|(_, source)| source.line_col(span.start()));
                 out.number(at.as_ref().map_or(1, |at| at.line));
                 out.number(at.map_or(1, |at| at.col));
             }
             Message::File | Message::LocalFile | Message::SourceText => {
                 let (span, _) = self.place(message)?;
-                let found = self.parser.env.sources.find(span.start);
+                let found = self.parser.env.sources.find(span.start());
                 let text = found.as_ref().and_then(|(_, source)| match kind {
                     Message::File => Some(source.name.as_str()),
                     Message::LocalFile => {
@@ -235,14 +242,14 @@ impl<'p, 'a> Exchange<'p, 'a> {
                     }
                     _ => {
                         let at = |pos: u32| pos.checked_sub(source.start).map(|n| n as usize);
-                        source.text.get(at(span.start)?..at(span.end)?)
+                        source.text.get(at(span.start())?..at(span.end())?)
                     }
                 });
                 result(text.ok_or_else(String::new), out);
             }
             Message::DebugSpan => {
                 let (span, context) = self.place(message)?;
-                let text = format!("{context:?} bytes({}..{})", span.start, span.end);
+                let text = format!("{context:?} bytes({}..{})", span.start(), span.end());
                 result(Ok(&text), out);
             }
         }
@@ -339,7 +346,7 @@ impl<'p, 'a> Exchange<'p, 'a> {
     /// Writes tokens. All of them have the place `fixed`, if there is one.
     fn stream(&mut self, tokens: &[Token], fixed: Option<u32>, out: &mut Writer) {
         let number = &mut |place| fixed.unwrap_or_else(|| self.number_of(place));
-        out.tokens(tokens, number);
+        out.tokens(&single_groups(tokens), number);
     }
 
     fn tokens(&self, message: &mut Reader<'_>) -> Res<Vec<Token>> {
@@ -400,6 +407,37 @@ fn is_punct(kind: &TokenKind) -> bool {
     !is_other
 }
 
+/// `tokens` with one pair of borders around a fragment that consists of another one.
+fn single_groups(tokens: &[Token]) -> Cow<'_, [Token]> {
+    let is_open = |i: usize| matches!(tokens[i].kind, TokenKind::FragOpen(_));
+    let mut inner = (1..tokens.len()).filter(|&i| is_open(i - 1) && is_open(i));
+    if inner.next().is_none() {
+        return Cow::Borrowed(tokens);
+    }
+    let (mut open, mut doubled) = (Vec::new(), BTreeSet::new());
+    // The start of the fragment that ends before the current token.
+    let mut last = None;
+    for (i, token) in tokens.iter().enumerate() {
+        let before = last.take();
+        match token.kind {
+            TokenKind::FragOpen(_) => open.push(i),
+            TokenKind::FragClose(_) => {
+                let start = open.pop();
+                if start.is_some() && before == start.map(|start| start + 1) {
+                    doubled.extend(start.into_iter().chain([i]));
+                }
+                last = start;
+            }
+            _ => {}
+        }
+    }
+    let kept = tokens
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !doubled.contains(i));
+    Cow::Owned(kept.map(|(_, t)| t.clone()).collect())
+}
+
 /// The delimiters of a group, unless it has none.
 fn delimiters(number: u8) -> Option<(TokenKind, TokenKind)> {
     match number {
@@ -442,26 +480,18 @@ fn check_literal(text: &str) -> Res<()> {
         [minus, rest @ ..] if minus.kind == TokenKind::Minus => (true, rest),
         tokens => (false, tokens),
     };
-    let is_number = |kind: &TokenKind| {
-        matches!(
-            kind,
-            TokenKind::IntLit { .. }
-                | TokenKind::FloatLit { .. }
-                | TokenKind::UnknownSuffixedLit(_)
-        )
-    };
     let (Some(literal), Some(first)) =
         (rest.first().filter(|t| t.kind.is_literal()), tokens.first())
     else {
         return Err("not a literal".into());
     };
-    if (literal.span.end - first.span.start) as usize != text.len() {
+    if (literal.span.end() - first.span.start()) as usize != text.len() {
         return Err("comment or whitespace around literal".into());
     }
-    if is_negative && first.span.end != literal.span.start {
+    if is_negative && first.span.end() != literal.span.start() {
         return Err("comment or whitespace after minus".into());
     }
-    if is_negative && !is_number(&literal.kind) {
+    if is_negative && !TokenKind::is_number(&literal.kind) {
         return Err("non-numeric literal may not be negated".into());
     }
     Ok(())
@@ -536,7 +566,7 @@ impl Writer {
                 kind if is_punct(kind) => {
                     let text = token.to_source_string();
                     let next = tokens.get(i + 1).is_some_and(|t| is_punct(&t.kind));
-                    let (start, end) = (token.span.start as usize, token.span.end as usize);
+                    let is_whole = token.span.size() == text.len();
                     for (k, ch) in text.bytes().enumerate() {
                         let is_last = k + 1 == text.len();
                         let joint = if !is_last || token.is_joint && next {
@@ -545,10 +575,9 @@ impl Writer {
                             0
                         };
                         let touches = if is_last { touches } else { 0 };
-                        let span = if end - start == text.len() {
-                            Span::new(start + k, start + k + 1)
-                        } else {
-                            token.span
+                        let span = match is_whole {
+                            true => token.span.part(k, k + 1),
+                            false => token.span,
                         };
                         self.0.extend([PUNCT | joint | touches, ch]);
                         let place = (span, token.context);

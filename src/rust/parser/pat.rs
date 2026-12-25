@@ -31,6 +31,8 @@ pub(super) struct RestBinding {
 /// The number of patterns before `..`, and its binding.
 type Rest = (usize, Option<RestBinding>);
 
+const ARBITRARY: &str = "arbitrary expressions aren't allowed in patterns";
+
 /// What a pattern, or an end of a range in it, begins with.
 enum Head {
     Lit(LitPat),
@@ -312,6 +314,7 @@ impl<'a> Parser<'a> {
 
     fn parse_pat_head(&mut self) -> Result<Head, RustError> {
         if self.at(&TokenKind::FragOpen(FragGroup::Expr)) {
+            let first = self.cursor.mark();
             let start = self.advance();
             let head = self.parse_pat_head();
             if let Ok(Head::Lit(lit)) = head
@@ -319,8 +322,13 @@ impl<'a> Parser<'a> {
             {
                 return Ok(Head::Lit(lit));
             }
-            let msg = "arbitrary expressions aren't allowed in patterns";
-            return Err(RustError::new(Phase::Parse, start, msg));
+            // Another macro can still take the pattern as an expression.
+            if self.skip_macros {
+                self.cursor.reset(first);
+                self.cursor.skip_tree();
+                return Ok(Head::Lit(LitPat::Invalid(String::from(ARBITRARY))));
+            }
+            return Err(RustError::new(Phase::Parse, start, ARBITRARY));
         }
         if self.at(&TokenKind::FragOpen(FragGroup::Ty)) {
             return Err(self.misplaced_type("pattern"));
@@ -332,8 +340,9 @@ impl<'a> Parser<'a> {
             return Ok(Head::Qualified(q));
         }
         if self.is_path_start() {
+            let style = self.path_style();
             let (mut segs, _) = self.parse_simple_path()?;
-            let args = self.parse_path_args(&mut segs)?;
+            let args = self.parse_path_args(&mut segs, style)?;
             return Ok(Head::Path(segs, args));
         }
         let found = self.cur().kind.to_source_string();
@@ -467,7 +476,15 @@ impl<'a> Parser<'a> {
             return Ok(Pat { kind, span });
         }
         match self.invoke_macro(&call)? {
-            Invoked::Expansion(sub) => sub.parse_expansion(&call.path, Self::parse_pat),
+            Invoked::Expansion(mut sub) => {
+                // The variables are those of the whole pattern.
+                sub.bound = core::mem::take(&mut self.bound);
+                sub.parse_expansion(&call.path, |sub| {
+                    let pat = sub.parse_pat();
+                    self.bound = core::mem::take(&mut sub.bound);
+                    pat
+                })
+            }
             Invoked::Std(name) => {
                 let value = self.eval_std_macro(name, call.args.clone(), span)?;
                 let Some(lit) = LitPat::from_expr(value.kind) else {
@@ -483,7 +500,9 @@ impl<'a> Parser<'a> {
         let neg = if self.at(&TokenKind::Minus)
             && matches!(
                 self.peek(1).kind,
-                TokenKind::IntLit { .. } | TokenKind::FloatLit { .. }
+                TokenKind::IntLit { .. }
+                    | TokenKind::FloatLit { .. }
+                    | TokenKind::InvalidLit { .. }
             ) {
             self.advance();
             true
@@ -524,6 +543,10 @@ impl<'a> Parser<'a> {
                 self.advance();
                 LitPat::ByteStr(b)
             }
+            TokenKind::InvalidLit { reason, .. } => {
+                self.advance();
+                LitPat::Invalid(reason)
+            }
             _ => return Ok(None),
         };
         Ok(Some(pat))
@@ -543,6 +566,7 @@ impl LitPat {
             LitPat::Byte(b) => (false, ExprKind::ByteLit(b)),
             LitPat::Str(s) => (false, ExprKind::StrLit(s)),
             LitPat::ByteStr(b) => (false, ExprKind::ByteStrLit(b)),
+            LitPat::Invalid(reason) => (false, ExprKind::InvalidLit(reason)),
         };
         let lit = Expr { kind, span };
         if !is_neg {
@@ -560,6 +584,7 @@ impl LitPat {
             ExprKind::BoolLit(b) => LitPat::Bool(b),
             ExprKind::CharLit(c) => LitPat::Char(c),
             ExprKind::ByteLit(b) => LitPat::Byte(b),
+            ExprKind::InvalidLit(reason) => LitPat::Invalid(reason),
             ExprKind::IntLit { value, suffix } => LitPat::Int {
                 neg: false,
                 value: value.get(),

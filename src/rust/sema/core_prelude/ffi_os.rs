@@ -28,6 +28,86 @@ pub mod ffi {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("c_void").finish() }
     }
 
+    /// The `va_list` of C: AAPCS64 10.1.5 on Linux, the System V ABI 3.5.7 on x86-64, and
+    /// elsewhere the address of the next argument.
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    struct VaListInner {
+        stack: *const c_void,
+        gr_top: *const c_void,
+        vr_top: *const c_void,
+        gr_offs: i32,
+        vr_offs: i32,
+    }
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    #[badc_pass_by_address]
+    struct VaListInner {
+        gp_offset: i32,
+        fp_offset: i32,
+        overflow_arg_area: *const c_void,
+        reg_save_area: *const c_void,
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_os = "linux"),
+        all(target_arch = "x86_64", not(windows)),
+    )))]
+    #[repr(transparent)]
+    #[derive(Debug, Clone, Copy)]
+    struct VaListInner {
+        ptr: *const c_void,
+    }
+
+    /// The variable arguments of a C-variadic function. The parameter `...` makes one.
+    #[repr(transparent)]
+    pub struct VaList<'a> {
+        inner: VaListInner,
+        _marker: crate::marker::PhantomData<&'a ()>,
+    }
+    impl<'f> VaList<'f> {
+        /// Takes the next argument.
+        ///
+        /// # Safety
+        /// There has to be one, of a type that is compatible with `T`.
+        #[inline]
+        pub unsafe fn next_arg<T: VaArgSafe>(&mut self) -> T {
+            unsafe { crate::intrinsics::va_arg(self) }
+        }
+    }
+    impl fmt::Debug for VaList<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("VaList").field(&self.inner).finish()
+        }
+    }
+    impl Clone for VaList<'_> {
+        #[inline]
+        fn clone(&self) -> Self {
+            Self { inner: self.inner, _marker: self._marker }
+        }
+    }
+    impl Drop for VaList<'_> {
+        #[inline]
+        fn drop(&mut self) {}
+    }
+
+    /// The types that C passes as they are among variable arguments.
+    #[unstable(feature = "c_variadic_va_arg_safe")]
+    pub unsafe trait VaArgSafe: __Sealed {}
+    trait __Sealed {}
+    macro_rules! __va_arg_safe {
+        ($($t:ty)*) => { $(
+            impl __Sealed for $t {}
+            unsafe impl VaArgSafe for $t {}
+        )* };
+    }
+    __va_arg_safe! { i32 i64 isize u32 u64 usize f64 }
+    impl<T> __Sealed for *mut T {}
+    unsafe impl<T> VaArgSafe for *mut T {}
+    impl<T> __Sealed for *const T {}
+    unsafe impl<T> VaArgSafe for *const T {}
+
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     pub type c_char = u8;
     #[cfg(not(all(target_arch = "aarch64", target_os = "linux")))]

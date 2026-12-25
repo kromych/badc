@@ -111,6 +111,8 @@ impl<'a> Parser<'a> {
         }
         let start = self.cursor.mark();
         let (mut items, mut attrs) = (Vec::new(), None);
+        // Paths and imports name them. Other macros are only in scope behind their definitions.
+        let mut has_names = false;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let at = self.cursor.mark();
             if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
@@ -127,7 +129,8 @@ impl<'a> Parser<'a> {
                 TokenKind::Kw(Kw::Extern) => *next == TokenKind::Kw(Kw::Crate),
                 _ => self.at_decl_macro(),
             };
-            if is_item {
+            has_names |= is_item || self.at_macro_rules() && attrs.is_some();
+            if is_item || self.at_macro_rules() {
                 items.push(attrs.unwrap_or(at));
             }
             if !self.at_kw(Kw::Pub) {
@@ -139,10 +142,11 @@ impl<'a> Parser<'a> {
             }
         }
         self.cursor.reset(start);
-        if !items.is_empty() {
+        if has_names {
             self.place.module = self.env.names.borrow_mut().block(self.place.module);
             self.place.dirs = Rc::new(self.place.dirs.body());
-            scan_items(self, &items);
+            let rules = scan_items(self, &items);
+            self.rules.extend(rules);
         }
     }
 
@@ -175,7 +179,9 @@ impl<'a> Parser<'a> {
 
     fn parse_stmt(&mut self, body: &mut BlockBody) -> Result<(), RustError> {
         if self.at_kw(Kw::Let) || self.at_super_let() {
-            let stmt = self.parse_let_stmt(true)?;
+            // A substituted statement has no `;`.
+            let has_semi = !self.cursor.starts(FragGroup::Stmt);
+            let stmt = self.parse_let_stmt(has_semi)?;
             body.push(stmt.kind, stmt.span);
             return Ok(());
         }
@@ -249,7 +255,7 @@ impl<'a> Parser<'a> {
         self.parse_outer_attrs()?;
         if self.at_kw(Kw::Let) || self.at_super_let() {
             self.parse_let_stmt(false)?;
-        } else if self.is_stmt_item_start() {
+        } else if self.at_macro_rules() || self.is_stmt_item_start() {
             self.skip_item()?;
         } else {
             self.parse_expr_in_block()?;
@@ -624,6 +630,17 @@ impl<'a> Parser<'a> {
 
     fn parse_prefix_expr(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
         let start = self.cur().span;
+        // A substituted literal is a unit with its sign.
+        if self.at(&TokenKind::Minus) && self.cursor.starts(FragGroup::Literal) {
+            self.advance();
+            let expr = Box::new(self.parse_primary_expr(false)?);
+            let kind = ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            };
+            let span = start.merge(self.prev_span());
+            return self.parse_postfix_from(Expr { kind, span }, allow_struct);
+        }
         let op = match self.cur().kind {
             TokenKind::Minus => UnaryOp::Neg,
             TokenKind::Bang => UnaryOp::Not,
@@ -914,7 +931,7 @@ impl<'a> Parser<'a> {
         {
             self.advance();
             let _is_move = self.eat_kw(Kw::Move);
-            let buf_name = alloc::format!("$gen_buf_{}", start.start);
+            let buf_name = alloc::format!("$gen_buf_{}", start.start());
             let prev_gen = self.gen_buf_name.replace(buf_name.clone());
             let blk_res = self.parse_block();
             self.gen_buf_name = prev_gen;
@@ -1068,13 +1085,12 @@ impl<'a> Parser<'a> {
                     span: start,
                 })
             }
-            TokenKind::UnknownSuffixedLit(raw) => {
+            TokenKind::InvalidLit { reason, .. } => {
                 self.advance();
-                Err(RustError::new(
-                    Phase::Parse,
-                    start,
-                    format!("unknown numeric suffix in literal `{raw}`"),
-                ))
+                Ok(Expr {
+                    kind: ExprKind::InvalidLit(reason),
+                    span: start,
+                })
             }
             TokenKind::Kw(Kw::True) => {
                 self.advance();
@@ -1550,7 +1566,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_path_or_struct_or_macro(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
-        let context = self.cur().context;
+        let (context, style) = (self.cur().context, self.path_style());
         let (mut segs, mut pspan) = self.parse_simple_path()?;
 
         if self.at(&TokenKind::Bang) && self.peek(1).kind.is_open_delim().is_some() {
@@ -1567,7 +1583,7 @@ impl<'a> Parser<'a> {
             };
         }
 
-        let args = self.parse_path_args(&mut segs)?;
+        let args = self.parse_path_args(&mut segs, style)?;
         pspan = pspan.merge(self.prev_span());
 
         // Struct / struct-variant literal `Point { x: 1, y, ..base }` or `Pair::<i32> { a: 1, b: 2 }`.
@@ -1691,6 +1707,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::RawStrLit(_, _)
                 | TokenKind::ByteStrLit(_)
                 | TokenKind::CStrLit(_)
+                | TokenKind::InvalidLit { .. }
                 | TokenKind::Ident(_)
                 | TokenKind::Lifetime(_)
                 | TokenKind::ColonColon

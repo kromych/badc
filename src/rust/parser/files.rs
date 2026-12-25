@@ -203,7 +203,7 @@ impl ParseEnv<'_> {
 
     /// `path` as `include!` and its relatives at `span` see it: from the directory of the file.
     pub(super) fn beside(&self, path: &str, span: Span) -> String {
-        match self.sources.find(span.start) {
+        match self.sources.find(span.start()) {
             Some((_, source)) => join(parent(&source.name), path),
             None => String::from(path),
         }

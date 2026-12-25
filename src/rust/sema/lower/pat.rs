@@ -576,5 +576,7 @@ fn literal(l: &LitPat, ty: TypeId) -> HirPatKind {
         LitPat::Byte(b) => HirPatKind::IntLit(i128::from(*b)),
         LitPat::Str(s) => HirPatKind::StrLit(s.clone()),
         LitPat::ByteStr(b) => HirPatKind::ByteStrLit(b.clone()),
+        // The checker has rejected it.
+        LitPat::Invalid(_) => HirPatKind::Wildcard,
     }
 }

@@ -515,7 +515,7 @@ impl<'a> ModuleIrGen<'a> {
 
     /// The number of the file of `span` in the debug information, and the line there.
     pub(crate) fn place(&self, span: Span) -> Option<(u32, LineCol)> {
-        let (index, source) = self.hir.sources.find(span.start)?;
+        let (index, source) = self.hir.sources.find(span.start())?;
         let index = index as u32;
         // The root file of the program is the first one.
         let file = match index.cmp(&self.root_file) {
@@ -523,12 +523,12 @@ impl<'a> ModuleIrGen<'a> {
             Ordering::Equal => 0,
             Ordering::Greater => index,
         };
-        Some((file, source.line_col(span.start)))
+        Some((file, source.line_col(span.start())))
     }
 
     /// The constant `Location` for the start of `span`.
     pub(crate) fn location(&mut self, span: Span) -> i64 {
-        if let Some(&off) = self.locations.get(&span.start) {
+        if let Some(&off) = self.locations.get(&span.start()) {
             return off;
         }
         let hir = self.hir;
@@ -542,7 +542,7 @@ impl<'a> ModuleIrGen<'a> {
             None => HirConstBytes::location(&hir.types, ty, "", 0, 0),
         };
         let off = self.alloc_const_blob(&c.bytes, c.align, &c.relocs);
-        self.locations.insert(span.start, off);
+        self.locations.insert(span.start(), off);
         off
     }
 
@@ -767,7 +767,7 @@ impl<'a> ModuleIrGen<'a> {
             let abi = compute_abi_sig(
                 &self.hir.types,
                 self.target,
-                f.head.abi.conv(),
+                f.head.call.abi.conv(),
                 &param_tys,
                 f.ret,
             );

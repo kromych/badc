@@ -16,7 +16,7 @@ use super::select::{Answer, Callable, ClosureSig};
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::types::IntKind;
+use crate::rust::types::{FloatKind, IntKind};
 
 /// Whether `e` is `..`.
 pub(crate) fn is_rest(e: &Expr) -> bool {
@@ -95,6 +95,7 @@ impl Checker<'_> {
                 let array = self.sema.tys.mk(TyKind::Array(u8_ty, len));
                 Ok(self.sema.tys.reference(false, array))
             }
+            ExprKind::InvalidLit(reason) => self.err(reason.clone()),
             ExprKind::CStrLit(_) => {
                 let id = self.core_adt("ffi", "CStr")?;
                 let t = self.sema.tys.adt(id, Vec::new());
@@ -719,7 +720,7 @@ impl Checker<'_> {
                             .extend(c.params.iter().map(|&p| (p, callee.span)));
                         self.cx.sized.push((c.ret, callee.span));
                     }
-                    self.args(&c.params, c.ret, &values, is_variadic, exp)?;
+                    self.args("function", (&c.params, c.ret), &values, is_variadic, exp)?;
                     return Ok(c.ret);
                 }
                 Answer::Maybe => return self.err("type annotations needed for the callee"),
@@ -813,22 +814,31 @@ impl Checker<'_> {
         let (params, ret) = self.instantiate_sig(&info.sig, &found.args);
         let args = found.args.into();
         self.out.callees.insert(key, Callee { def, args, adjust });
-        self.args(&params[1..], ret, &m.args, false, exp)?;
+        let is_variadic = info.sig.call.is_variadic;
+        self.args("method", (&params[1..], ret), &m.args, is_variadic, exp)?;
         Ok(ret)
     }
 
-    /// Checks the arguments of a call whose signature is `formal` to `ret`.
+    /// Checks the arguments of a call of a `callee` with these parameters and this result.
     fn args(
         &mut self,
-        formal: &[Ty],
-        ret: Ty,
+        callee: &str,
+        (formal, ret): (&[Ty], Ty),
         args: &[impl Borrow<Expr>],
         is_variadic: bool,
         exp: Expect,
     ) -> Res<()> {
         if args.len() < formal.len() || args.len() > formal.len() && !is_variadic {
-            let (n, m) = (formal.len(), args.len());
-            return self.err(alloc::format!("expected {n} arguments, found {m}"));
+            let count = |n: usize| match n {
+                1 => String::from("1 argument"),
+                n => alloc::format!("{n} arguments"),
+            };
+            let least = if is_variadic { "at least " } else { "" };
+            let (takes, given) = (count(formal.len()), count(args.len()));
+            let verb = if args.len() == 1 { "was" } else { "were" };
+            return self.err(alloc::format!(
+                "this {callee} takes {least}{takes} but {given} {verb} supplied"
+            ));
         }
         // What the expected result says about the parameters.
         let mut expected = None;
@@ -854,7 +864,8 @@ impl Checker<'_> {
                     continue;
                 }
                 let Some(&f) = formal.get(i) else {
-                    self.expr(a, Expect::None)?;
+                    let ty = self.expr(a, Expect::None)?;
+                    self.variable_args.push((ty, a.span));
                     continue;
                 };
                 let want = expected.as_ref().map_or(f, |e| e[i]);
@@ -865,6 +876,29 @@ impl Checker<'_> {
                 self.coerce_expr(a, ty, to)?;
                 self.equate(f, to)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Checks that the variable arguments have types that C passes as they are. It promotes the
+    /// others, which the callee relies on.
+    pub(super) fn check_variable_args(&mut self) -> Res<()> {
+        for (ty, span) in core::mem::take(&mut self.variable_args) {
+            let ty = self.resolve(ty);
+            self.span = span;
+            let promoted = match self.kind(ty) {
+                TyKind::Float(FloatKind::F32) => "c_double",
+                TyKind::Bool | TyKind::Int(IntKind::I8 | IntKind::I16) => "c_int",
+                TyKind::Int(IntKind::U8 | IntKind::U16) => "c_uint",
+                TyKind::FnDef(..) => {
+                    return self.err("can't pass a function item to a variadic function");
+                }
+                _ => continue,
+            };
+            let ty = self.show(ty);
+            return self.err(alloc::format!(
+                "can't pass `{ty}` to variadic function, cast to `{promoted}`"
+            ));
         }
         Ok(())
     }

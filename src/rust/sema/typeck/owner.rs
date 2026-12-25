@@ -358,7 +358,7 @@ impl Sema {
                 errors.extend(self.check_signature(id));
             }
         }
-        errors.sort_by_key(|e| e.span.start);
+        errors.sort_by_key(|e| e.span.start());
         errors.dedup_by(|a, b| (a.span, &a.message) == (b.span, &b.message));
         errors
     }

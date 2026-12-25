@@ -4,10 +4,12 @@
 //! line, the column, and the start of the message of the first error, or `*` for any place.
 //! `-- tests` and arguments stand before the output of the program that runs the tests of the
 //! source, one at a time, without the times and the numbers of threads.
-//! Other crates can come before the program: `-- crate name` and the text of each, and then
-//! `-- program`. The edition is that of 2024 unless the name ends with `, edition <year>`. With
+//! Other crates can come before the program: `-- crate name`, or `-- macros name` for one of
+//! procedural macros, and the text of each, and then `-- program`. The edition is that of 2024 unless the name ends with `, edition <year>`; that
+//! of another crate is the one of the case unless its name ends so. With
 //! `BADC_RUST_REFERENCE=<rustc>` the reference compiler is checked instead of badc.
 
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -27,12 +29,27 @@ enum Expected {
     Tests(String, String),
 }
 
+struct Crate {
+    name: String,
+    has_proc_macros: bool,
+    edition: String,
+    text: String,
+}
+
 struct Case {
     name: String,
-    /// The names and the texts of the other crates. Each can use those before it.
-    crates: Vec<(String, String)>,
+    /// The other crates. Each can use those before it.
+    crates: Vec<Crate>,
     program: String,
     expected: Expected,
+}
+
+const LATEST: &str = "2024";
+
+/// A name without the edition at its end, and the edition.
+fn split_edition(name: &str) -> (&str, Option<&str>) {
+    let parts = name.rsplit_once(", edition ");
+    parts.map_or((name, None), |(name, year)| (name, Some(year)))
 }
 
 fn case(text: &str) -> Case {
@@ -45,11 +62,20 @@ fn case(text: &str) -> Case {
         }
     };
     let (mut crates, mut program) = (Vec::new(), first.map(|text| format!("{text}\n")));
+    let (_, edition) = split_edition(name);
     let mut expected = None;
     for part in rest.split("\n-- ") {
         let (kind, text) = part.split_once('\n').unwrap_or((part, ""));
         match kind.split_once(' ').unwrap_or((kind, "")) {
-            ("crate", name) => crates.push((name.to_string(), format!("{text}\n"))),
+            ("crate" | "macros", name) => {
+                let (name, own) = split_edition(name);
+                crates.push(Crate {
+                    name: name.to_string(),
+                    has_proc_macros: kind.starts_with("macros"),
+                    edition: own.or(edition).unwrap_or(LATEST).to_string(),
+                    text: format!("{text}\n"),
+                });
+            }
             ("program", _) => program = Some(format!("{text}\n")),
             ("prints", _) => expected = Some(Expected::Prints(text.trim_end().to_string())),
             ("error", _) => expected = Some(Expected::Error(text.trim_end().to_string())),
@@ -99,7 +125,7 @@ fn run(command: &mut Command) -> (bool, String, String) {
 
 impl Case {
     fn edition(&self) -> &str {
-        self.name.rsplit_once(", edition ").map_or("2024", |n| n.1)
+        split_edition(&self.name).1.unwrap_or(LATEST)
     }
 }
 
@@ -169,14 +195,19 @@ fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
     if reference().is_some() {
         args.push(format!("-L{}", dir.display()));
     }
-    for (name, text) in &case.crates {
+    for krate in &case.crates {
+        let name = &krate.name;
         let source = dir.join(format!("{name}.rs"));
-        std::fs::write(&source, text).unwrap();
+        std::fs::write(&source, &krate.text).unwrap();
         let mut file = source.clone();
         if let Some(mut rustc) = reference() {
-            file = dir.join(format!("lib{name}.rlib"));
-            rustc.args(["--edition", case.edition()]);
-            rustc.args(["--crate-type", "rlib", "--crate-name", name, "-o"]);
+            let (kind, prefix, suffix) = match krate.has_proc_macros {
+                true => ("proc-macro", DLL_PREFIX, DLL_SUFFIX),
+                false => ("rlib", "lib", ".rlib"),
+            };
+            file = dir.join(format!("{prefix}{name}{suffix}"));
+            rustc.args(["--edition", &krate.edition]);
+            rustc.args(["--crate-type", kind, "--crate-name", name, "-o"]);
             let (ok, _, messages) = run(rustc.arg(&file).arg(&source).args(&args));
             if !ok {
                 return Err(messages);
@@ -186,7 +217,7 @@ fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
         args.push(format!("{name}={}", file.display()));
         if reference().is_none() {
             args.push("--extern-edition".to_string());
-            args.push(format!("{name}:{}", case.edition()));
+            args.push(format!("{name}:{}", krate.edition));
         }
     }
     Ok(args)
@@ -327,4 +358,4 @@ fn every_file_is_a_topic() {
 }
 
 topics!(assembly auto_traits bounds closures constants crates declarations drops expressions function_types generics impls imports inference layouts library
-    macros moves names opaque_types panics patterns testing threads trait_objects unsafety well_formed);
+    macros moves names opaque_types panics patterns testing threads tokens trait_objects unsafety variadic well_formed);

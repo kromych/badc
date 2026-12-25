@@ -91,7 +91,8 @@ pub(crate) trait Space: Copy + PartialEq + 'static {
         Self: Sized;
     /// The variant `index` of the enum `adt`.
     fn variant(adt: AdtId, index: u32) -> Self;
-    fn module(m: usize) -> Option<Self>;
+    /// What `self` means after the path to a module, an enum, or a trait.
+    fn parent(owner: TypeName) -> Option<Self>;
     /// What messages call the item.
     fn kind(self, sema: &Sema) -> &'static str;
     /// What a name means that no module declares: a crate, or a type of the language.
@@ -110,8 +111,8 @@ impl Space for TypeName {
     fn variant(adt: AdtId, index: u32) -> Self {
         TypeName::Variant(adt, index)
     }
-    fn module(m: usize) -> Option<Self> {
-        Some(TypeName::Module(m))
+    fn parent(owner: TypeName) -> Option<Self> {
+        Some(owner)
     }
     fn kind(self, sema: &Sema) -> &'static str {
         match self {
@@ -155,7 +156,7 @@ impl Space for ValueName {
     fn variant(adt: AdtId, index: u32) -> Self {
         ValueName::Ctor(adt, index)
     }
-    fn module(_: usize) -> Option<Self> {
+    fn parent(_: TypeName) -> Option<Self> {
         None
     }
     fn kind(self, sema: &Sema) -> &'static str {
@@ -183,8 +184,6 @@ impl Space for ValueName {
 enum ImportKind {
     /// `use path as name`
     Name(Symbol),
-    /// `use path::{self}` imports the type namespace only.
-    Module(Symbol),
     /// `use path as _`
     Unnamed,
     /// `use path::*`
@@ -194,10 +193,7 @@ enum ImportKind {
 #[derive(Debug)]
 pub(super) struct Import {
     into: usize,
-    path: Vec<String>,
-    /// The place of the path without its first `outer` names, which precede a group.
-    span: Span,
-    outer: usize,
+    path: UsePath,
     kind: ImportKind,
     reach: Reach,
     /// The modules that the last attempt looked at, with their versions.
@@ -366,59 +362,24 @@ impl Sema {
     /// Records the imports of `tree`, which are resolved when all items are declared.
     pub(super) fn declare_imports(&mut self, m: usize, tree: &UseTree, vis: Vis) {
         let reach = self.reach_of(m, vis);
-        self.add_imports((m, reach), &mut Vec::new(), 0, tree);
-    }
-
-    fn add_imports(
-        &mut self,
-        (into, reach): (usize, Reach),
-        path: &mut Vec<String>,
-        outer: usize,
-        tree: &UseTree,
-    ) {
-        let (kind, path, span) = match tree {
-            UseTree::Path { prefix, rest } => {
-                path.push(prefix.clone());
-                self.add_imports((into, reach), path, outer, rest);
-                path.pop();
-                return;
-            }
-            UseTree::Group(list) => {
-                for t in list {
-                    self.add_imports((into, reach), path, path.len(), t);
-                }
-                return;
-            }
-            UseTree::Glob(span) => (ImportKind::Glob, path.clone(), *span),
-            UseTree::Name { name, alias, span } => {
-                let is_self = name == "self" && !path.is_empty();
-                let mut path = path.clone();
-                if !is_self {
-                    path.push(name.clone());
-                }
-                let last = path.last().map_or("", |n| names::written(n));
-                let bound = alias.as_deref().unwrap_or(last);
-                let kind = match bound {
-                    "_" => ImportKind::Unnamed,
-                    bound if is_self => ImportKind::Module(self.tys.symbol(bound)),
-                    bound => ImportKind::Name(self.tys.symbol(bound)),
-                };
-                (kind, path, *span)
-            }
-        };
-        let import = Some(self.imports.len() as u32);
-        self.imports.push(Import {
-            into,
-            path,
-            span,
-            outer,
-            kind,
-            reach,
-            seen: Seen {
-                import,
-                ..Seen::default()
-            },
-        });
+        for (path, binds) in tree.imports() {
+            let kind = match binds {
+                Binds::Name(name) => ImportKind::Name(self.tys.symbol(names::written(&name))),
+                Binds::Unnamed => ImportKind::Unnamed,
+                Binds::Glob => ImportKind::Glob,
+            };
+            let import = Some(self.imports.len() as u32);
+            self.imports.push(Import {
+                into: m,
+                path,
+                kind,
+                reach,
+                seen: Seen {
+                    import,
+                    ..Seen::default()
+                },
+            });
+        }
     }
 
     /// Binds the names of all imports. One is looked at again when a module changes that it has
@@ -481,7 +442,7 @@ impl Sema {
 
     fn apply_import(&mut self, import: &mut Import) -> bool {
         let (into, id) = (import.into, import.seen.import);
-        let (path, seen) = (&import.path, &mut import.seen);
+        let (path, seen) = (import.path.names(), &mut import.seen);
         let own = |reach| Binding {
             to: (),
             reach,
@@ -515,7 +476,6 @@ impl Sema {
                 }
                 _ => false,
             },
-            ImportKind::Module(name) => self.import_name::<TypeName>(name, import),
             ImportKind::Name(name) => {
                 let types = self.import_name::<TypeName>(name, import);
                 self.import_name::<ValueName>(name, import) || types
@@ -529,8 +489,7 @@ impl Sema {
         let imports = self.imports.iter();
         let imports = imports.filter(|i| (self.modules[i.into].crate_root == 0) == is_own);
         let errors = imports.filter_map(|i| {
-            let is_macro = |name: &String| self.macros.contains(names::written(name));
-            if i.path.last().is_some_and(is_macro) {
+            if self.macro_imports.has(&i.path) {
                 return None;
             }
             let failed = match i.kind {
@@ -545,19 +504,21 @@ impl Sema {
                 }
                 _ => self.failure::<TypeName>(i)?,
             };
-            // A name that does not exist is reported with the path that leads to it.
-            let (message, index, is_path) = match failed.private {
-                Some((what, index)) => (format!("{what} is private"), index, false),
+            let path = i.path.names();
+            let (message, span) = match failed.private {
+                Some((what, index)) => (format!("{what} is private"), i.path.place(index)),
                 None => {
-                    let index = failed.index;
-                    let path = names::path(&i.path[..=index]);
-                    let is_last = index == i.path.len() - 1 && !matches!(i.kind, ImportKind::Glob);
-                    (format!("unresolved import `{path}`"), index, is_last)
+                    // `self` cannot follow the name before it.
+                    let is_self = failed.index > 0 && path[failed.index] == "self";
+                    let index = failed.index - usize::from(is_self);
+                    let is_whole = index == path.len() - 1 && !matches!(i.kind, ImportKind::Glob);
+                    let span = match is_whole {
+                        true => i.path.place_up_to(index),
+                        false => i.path.place(index),
+                    };
+                    let path = names::path(&path[..=index]);
+                    (format!("unresolved import `{path}`"), span)
                 }
-            };
-            let span = match index.checked_sub(i.outer) {
-                Some(index) if !is_path => self.sources.segment(i.span, index),
-                _ => i.span,
             };
             Some(RustError::new(Phase::Sema, span, message))
         });
@@ -570,12 +531,13 @@ impl Sema {
             import: i.seen.import,
             ..Seen::default()
         };
-        let found = self.lookup::<T>(&i.path, i.into, &mut seen);
+        let found = self.lookup::<T>(i.path.names(), i.into, &mut seen);
         (found.is_none() || seen.private.is_some()).then_some(seen)
     }
 
     fn import_name<T: Space>(&mut self, name: Symbol, import: &mut Import) -> bool {
-        let Some((to, reach)) = self.find::<T>(&import.path, import.into, &mut import.seen) else {
+        let path = import.path.names();
+        let Some((to, reach)) = self.find::<T>(path, import.into, &mut import.seen) else {
             return false;
         };
         let reach = self.narrower(import.reach, reach);
@@ -735,7 +697,7 @@ impl Sema {
             _ => from,
         };
         if let Some(m) = self.module_path(path, from) {
-            return T::module(m).and_then(everywhere);
+            return T::parent(TypeName::Module(m)).and_then(everywhere);
         }
         let (name, owner) = path.split_last()?;
         let name = names::written(name);
@@ -753,6 +715,11 @@ impl Sema {
             },
         };
         seen.index = path.len() - 1;
+        if name == "self" {
+            let is_parent = matches!(owner, TypeName::Module(_) | TypeName::Trait(_))
+                || owner.kind(self) == "enum";
+            return T::parent(owner).filter(|_| is_parent).and_then(everywhere);
+        }
         match owner {
             TypeName::Module(m) => self.in_module(m, name, from, seen),
             TypeName::Adt(adt) => {

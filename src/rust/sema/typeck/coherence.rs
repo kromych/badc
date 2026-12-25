@@ -123,8 +123,8 @@ mod tests {
                     imp.block.target.kind
                 );
             }
-            let (_, source) = sema.sources.find(imp.block.span.start).unwrap();
-            let text = &source.text[(imp.block.span.start - source.start) as usize..];
+            let (_, source) = sema.sources.find(imp.block.span.start()).unwrap();
+            let text = &source.text[(imp.block.span.start() - source.start) as usize..];
             let head = text.split(['{', ';']).next().unwrap_or("").trim();
             let place = sema.sources.place(imp.block.span).unwrap_or_default();
             alloc::format!("{head} ({place})")

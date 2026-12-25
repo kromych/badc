@@ -911,6 +911,20 @@ pub mod iter {
     /// elements than `usize` can count.
     pub unsafe trait TrustedLen: Iterator {}
 
+    /// An iterator that makes at most one item of each element that a vector has given away. A
+    /// vector can take the items in the memory of the elements.
+    pub(crate) unsafe trait InPlace: Iterator {
+        type Element;
+        fn source(&mut self) -> &mut crate::vec::IntoIter<Self::Element>;
+    }
+    unsafe impl<I: InPlace<Item: Try<Residual = R>>, R> InPlace for Shunt<'_, I, R> {
+        type Element = I::Element;
+        #[inline]
+        fn source(&mut self) -> &mut crate::vec::IntoIter<I::Element> {
+            self.iter.source()
+        }
+    }
+
     impl<I: FusedIterator + ?Sized> FusedIterator for &mut I {}
 
     pub trait IntoIterator {
@@ -1311,8 +1325,8 @@ mod __iter_adapters {
     use crate::array;
     use crate::fmt;
     use crate::iter::{
-        DoubleEndedIterator, Empty, ExactSizeIterator, FusedIterator, IntoIterator, Iterator, Once,
-        OnceWith, Repeat, RepeatWith, remaining,
+        DoubleEndedIterator, Empty, ExactSizeIterator, FusedIterator, InPlace, IntoIterator,
+        Iterator, Once, OnceWith, Repeat, RepeatWith, remaining,
     };
     use crate::mem;
     use crate::num::NonZero;
@@ -2979,6 +2993,34 @@ mod __iter_adapters {
     }
 
     impl<I: FusedIterator, const N: usize> FusedIterator for ArrayChunks<I, N> {}
+
+    macro_rules! in_place {
+        ($($name:ident<I $(, $p:ident)*> $(($($b:ident)*))? $(where $f:ident: $bound:path)?;)*) => { $(
+            unsafe impl<I: InPlace $(, $p)* $($(, $b)*)?> InPlace for $name<I $(, $p)*>
+            $(where $f: $bound)?
+            {
+                type Element = I::Element;
+                #[inline]
+                fn source(&mut self) -> &mut crate::vec::IntoIter<I::Element> {
+                    self.iter.source()
+                }
+            }
+        )* };
+    }
+    in_place! {
+        Map<I, F> (B) where F: FnMut(I::Item) -> B;
+        Filter<I, F> where F: FnMut(&I::Item) -> bool;
+        FilterMap<I, F> (B) where F: FnMut(I::Item) -> Option<B>;
+        MapWhile<I, F> (B) where F: FnMut(I::Item) -> Option<B>;
+        Inspect<I, F> where F: FnMut(&I::Item);
+        TakeWhile<I, F> where F: FnMut(&I::Item) -> bool;
+        SkipWhile<I, F> where F: FnMut(&I::Item) -> bool;
+        Scan<I, St, F> (B) where F: FnMut(&mut St, I::Item) -> Option<B>;
+        Enumerate<I>;
+        Peekable<I>;
+        Skip<I>;
+        Take<I>;
+    }
 }
 
 /// Iterators that are not made from others.

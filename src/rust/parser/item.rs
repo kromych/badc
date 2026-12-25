@@ -22,7 +22,7 @@ use crate::rust::macro_names::{MacroRef, TextScope};
 use crate::rust::macros;
 use crate::rust::names;
 use crate::rust::span::Span;
-use crate::rust::token::{Delim, Kw, TokenKind};
+use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
 
 /// What a module contains.
 pub(super) struct Contents {
@@ -70,8 +70,15 @@ impl<'a> Parser<'a> {
         let (start, after) = (self.cur().span, self.cursor.mark());
         let vis = self.parse_vis()?;
         if self.at_macro_rules() {
-            let def = self.parse_macro_rules(&attrs)?;
-            self.place.text.define(Rc::new(def));
+            let scanned = self.rules.iter().position(|(start, _)| *start == first);
+            let def = match scanned {
+                Some(i) => {
+                    self.skip_item()?;
+                    self.rules.swap_remove(i).1
+                }
+                None => Rc::new(self.parse_macro_rules(&attrs)?),
+            };
+            self.place.text.define(def);
             return Ok(Vec::new());
         }
         if self.at_decl_macro() {
@@ -295,7 +302,9 @@ impl<'a> Parser<'a> {
         if delim != Delim::Brace {
             self.expect(&TokenKind::Semi)?;
         }
-        let mut def = macros::parse_macro_rules_body(name, &body, start.merge(end))?;
+        let edition = start.edition();
+        let span = start.merge(end);
+        let mut def = macros::parse_macro_rules_body(name, &body, span, edition)?;
         def.origin_crate = self.env.crate_name.map(String::from);
         let is_local_inner = |a: &Attr| {
             let AttrArgs::List(metas) = &a.args else {
@@ -324,11 +333,13 @@ impl<'a> Parser<'a> {
         let start = self.advance();
         let (name, _) = self.expect_ident()?;
         let (delim, pattern, end) = self.parse_delim_group()?;
+        let edition = start.edition();
         let mut def = if delim != Delim::Brace || self.at(&TokenKind::LBrace) {
             let (_, body, end) = self.parse_delim_group()?;
-            macros::parse_decl_macro_single_arm(name, &pattern, &body, start.merge(end))?
+            let span = start.merge(end);
+            macros::parse_decl_macro_single_arm(name, &pattern, &body, span, edition)?
         } else {
-            macros::parse_macro_rules_body(name, &pattern, start.merge(end))?
+            macros::parse_macro_rules_body(name, &pattern, start.merge(end), edition)?
         };
         def.origin_crate = self.env.crate_name.map(String::from);
         let is_transparency = |a: &&Attr| a.path == ["rustc_macro_transparency"];
@@ -385,7 +396,10 @@ impl<'a> Parser<'a> {
         let blocks = self.blocks.borrow_mut().split_off(outer);
         let (mut kind, span) = item?;
         match &mut kind {
-            ItemKind::Fn(decl) => decl.unstable = unstable_feature(&attrs),
+            ItemKind::Fn(decl) => {
+                Self::check_variadic(decl, &attrs)?;
+                decl.unstable = unstable_feature(&attrs);
+            }
             ItemKind::Trait(decl) => decl.message = unimplemented_message(&attrs),
             _ => {}
         }
@@ -584,6 +598,49 @@ impl<'a> Parser<'a> {
         self.parse_fn_decl_ex(is_extern_item, false, start)
     }
 
+    /// Takes the `...` that ends the parameters of a C-variadic function. The parameter begins
+    /// at `start`.
+    fn parse_variadic_end(&mut self, start: Span) -> Result<(), RustError> {
+        let span = start.merge(self.expect(&TokenKind::DotDotDot)?);
+        self.eat(&TokenKind::Comma);
+        if self.at(&TokenKind::RParen) {
+            return Ok(());
+        }
+        let message = "`...` must be the last argument of a C-variadic function";
+        Err(RustError::new(Phase::Parse, span, message))
+    }
+
+    /// Checks what a C-variadic function with these attributes has to be, unless it is an item of
+    /// an `extern` block.
+    fn check_variadic(decl: &FnDecl, attrs: &[Attr]) -> Result<(), RustError> {
+        let call = decl.call;
+        if !call.is_variadic {
+            return Ok(());
+        }
+        let abi = call.abi.name();
+        let has_list = match abi {
+            "C" | "C-unwind" => true,
+            "sysv64" | "win64" | "efiapi" | "aapcs" => has_attr(attrs, "naked"),
+            _ => false,
+        };
+        let message = if decl.is_const {
+            "c-variadic const function definitions are unstable".into()
+        } else if call.abi == Abi::RUST {
+            "`...` is not supported for non-extern functions".into()
+        } else if !has_list {
+            format!("`...` is not supported for `extern \"{abi}\"` functions")
+        } else if !call.is_unsafe {
+            "functions with a C variable argument list must be unsafe".into()
+        } else {
+            return Ok(());
+        };
+        let span = match decl.params.last() {
+            Some(FnParam::Variadic { span, .. }) if !decl.is_const => *span,
+            _ => decl.span,
+        };
+        Err(RustError::new(Phase::Parse, span, message))
+    }
+
     fn parse_fn_decl_ex(
         &mut self,
         is_extern_item: bool,
@@ -613,6 +670,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LParen)?;
 
         let mut params = Vec::new();
+        let mut unnamed_variadic = None;
         let mut impl_param_idx = 0usize;
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
             let pattrs = self.parse_outer_attrs()?;
@@ -621,12 +679,14 @@ impl<'a> Parser<'a> {
             if !param_enabled {
                 self.skip_macros = true;
             }
-            if self.eat(&TokenKind::DotDotDot) {
+            let pspan = self.cur().span;
+            if self.at(&TokenKind::DotDotDot) {
                 self.skip_macros = prev_skip;
                 call.is_variadic = true;
+                self.parse_variadic_end(pspan)?;
+                unnamed_variadic = Some(pspan);
                 break;
             }
-            let pspan = self.cur().span;
             // Self receiver: `self`, `mut self`, `&self`, `&mut self`.
             if params.is_empty() && self.is_self_param() {
                 let is_ref = self.eat(&TokenKind::And);
@@ -739,10 +799,14 @@ impl<'a> Parser<'a> {
                     }
                 } else {
                     let pat = parsed_pat.unwrap();
-                    if self.eat(&TokenKind::DotDotDot) {
+                    if self.at(&TokenKind::DotDotDot) {
                         self.skip_macros = prev_skip;
                         call.is_variadic = true;
-                        let _ = self.eat(&TokenKind::Comma);
+                        let span = pspan.merge(self.cur().span);
+                        self.parse_variadic_end(pspan)?;
+                        if !is_extern_item {
+                            params.push(FnParam::Variadic { pat, span });
+                        }
                         break;
                     }
                     let raw_ty = self.parse_type();
@@ -765,6 +829,14 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&TokenKind::RParen)?;
+        if let Some(span) = unnamed_variadic.filter(|_| !is_extern_item) {
+            let message = "missing pattern for `...` argument";
+            return Err(RustError::new(Phase::Parse, span, message));
+        }
+        if is_async && call.is_variadic {
+            let message = "functions cannot be both `async` and C-variadic";
+            return Err(RustError::new(Phase::Parse, start, message));
+        }
         let ret = if self.eat(&TokenKind::Arrow) {
             Some(self.parse_type()?)
         } else {
@@ -1228,6 +1300,7 @@ impl<'a> Parser<'a> {
             }
         } else {
             let mut decl = self.parse_fn_decl_ex(false, true, start)?;
+            Self::check_variadic(&decl, &attrs)?;
             decl.unstable = unstable_feature(&attrs);
             TraitItem::Fn(decl)
         };
@@ -1433,51 +1506,41 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
-        let tree = self.parse_use_subtree(true, None)?;
+        let tree = self.parse_use_subtree(true)?;
         self.env.note_imports(&tree);
         Ok(tree)
     }
 
-    /// Parses a part of an import. No segment comes before the first one.
-    /// Parses what follows the part of the path at `start`, if there is one in this group.
-    fn parse_use_subtree(
-        &mut self,
-        is_first: bool,
-        start: Option<Span>,
-    ) -> Result<UseTree, RustError> {
-        while matches!(
-            self.cur().kind,
-            TokenKind::FragOpen(_) | TokenKind::FragClose(_)
-        ) {
-            self.advance();
-        }
-        let start = start.unwrap_or(self.cur().span);
+    /// Parses a part of an import. No name comes before the first one.
+    fn parse_use_subtree(&mut self, is_first: bool) -> Result<UseTree, RustError> {
+        // The path can begin with a substituted type.
+        self.eat(&TokenKind::FragOpen(FragGroup::Ty));
+        let span = self.cur().span;
         let is_relative = matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Star);
         let root = match self.eat_path_root() {
-            None if is_first && is_relative && self.starts_at_root(self.cur().span) => {
+            None if is_first && is_relative && self.starts_at_root(span) => {
                 Some(String::from(names::ROOT))
             }
             root => root.filter(|_| is_first),
         };
-        let tree = self.parse_use_tree_after(is_first && root.is_none(), start)?;
+        let tree = self.parse_use_tree_after(is_first && root.is_none())?;
         Ok(match root {
-            Some(prefix) => UseTree::Path {
-                prefix,
+            Some(text) => UseTree::Path {
+                prefix: SpannedName { text, span },
                 rest: Box::new(tree),
             },
             None => tree,
         })
     }
 
-    fn parse_use_tree_after(&mut self, is_first: bool, start: Span) -> Result<UseTree, RustError> {
-        let span = start.merge(self.cur().span);
+    fn parse_use_tree_after(&mut self, is_first: bool) -> Result<UseTree, RustError> {
         if self.eat(&TokenKind::Star) {
-            return Ok(UseTree::Glob(span));
+            return Ok(UseTree::Glob);
         }
         if self.eat(&TokenKind::LBrace) {
             let mut list = Vec::new();
             while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                list.push(self.parse_use_subtree(is_first, None)?);
+                list.push(self.parse_use_subtree(is_first)?);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -1485,39 +1548,22 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::RBrace)?;
             return Ok(UseTree::Group(list));
         }
-        let mut root = self.eat_dollar_crate().unwrap_or_default();
-        let seg = match root.pop() {
-            Some(name) => name,
+        let span = self.cur().span;
+        let text = match self.eat_dollar_crate() {
+            Some(root) => root,
             None => self.expect_path_seg()?.0,
         };
-        while matches!(
-            self.cur().kind,
-            TokenKind::FragOpen(_) | TokenKind::FragClose(_)
-        ) {
-            self.advance();
-        }
+        let name = SpannedName { text, span };
+        self.eat(&TokenKind::FragClose(FragGroup::Ty));
         if self.eat(&TokenKind::ColonColon) {
-            let rest = Box::new(self.parse_use_subtree(false, Some(start))?);
-            let tree = UseTree::Path { prefix: seg, rest };
-            // The root of another crate has two segments.
-            Ok(root.into_iter().fold(tree, |tree, prefix| UseTree::Path {
-                prefix,
-                rest: Box::new(tree),
-            }))
-        } else if self.eat_kw(Kw::As) {
-            let (alias, _) = self.expect_ident()?;
-            Ok(UseTree::Name {
-                name: seg,
-                alias: Some(alias),
-                span,
-            })
-        } else {
-            Ok(UseTree::Name {
-                name: seg,
-                alias: None,
-                span,
-            })
+            let rest = Box::new(self.parse_use_subtree(false)?);
+            return Ok(UseTree::Path { prefix: name, rest });
         }
+        let alias = match self.eat_kw(Kw::As) {
+            true => Some(self.expect_ident()?.0),
+            false => None,
+        };
+        Ok(UseTree::Name { name, alias })
     }
 }
 
@@ -1536,7 +1582,9 @@ fn moved_params(params: &mut [FnParam]) -> Vec<Stmt> {
                 let mut pat = variable("self", is_mut, *span);
                 move_param(i, &mut pat, *span, &mut stmts);
             }
-            FnParam::Typed { pat, span, .. } => move_param(i, pat, *span, &mut stmts),
+            FnParam::Typed { pat, span, .. } | FnParam::Variadic { pat, span } => {
+                move_param(i, pat, *span, &mut stmts);
+            }
         }
     }
     stmts

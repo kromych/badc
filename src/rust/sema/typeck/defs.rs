@@ -777,6 +777,7 @@ impl Sema {
                         first && matches!(&pat.kind, PatKind::Ident { name, .. } if name == "self");
                     lower.ty(ty)?
                 }
+                FnParam::Variadic { .. } => break,
             });
         }
         lower.opaque_of = Some(id);

@@ -57,10 +57,10 @@ impl RustError {
 
     /// The message with its place and the line of the text there.
     pub fn render(&self, sources: &SourceMap) -> String {
-        let Some((_, source)) = sources.find(self.span.start) else {
+        let Some((_, source)) = sources.find(self.span.start()) else {
             return format!("error: {}\n", self.message);
         };
-        let at = source.line_col(self.span.start);
+        let at = source.line_col(self.span.start());
         let line = source.line(at.line);
         let mut out = format!(
             "{}:{}:{}: error: {}\n",
@@ -73,7 +73,11 @@ impl RustError {
         let margin = " ".repeat(number.len());
         let blank = |c: char| if c == '\t' { '\t' } else { ' ' };
         let indent: String = line.chars().take(at.col as usize - 1).map(blank).collect();
-        let width = self.span.end.saturating_sub(self.span.start).clamp(1, 40);
+        let width = self
+            .span
+            .end()
+            .saturating_sub(self.span.start())
+            .clamp(1, 40);
         let carets = "^".repeat(width as usize);
         out.push_str(&format!(
             "{margin} |\n{number} | {line}\n{margin} | {indent}{carets}\n"
@@ -90,7 +94,7 @@ impl From<RustError> for Vec<RustError> {
 
 impl fmt::Display for RustError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (at, phase) = (self.span.start, self.phase.as_str());
+        let (at, phase) = (self.span.start(), self.phase.as_str());
         write!(f, "{at} [{phase}]: {}", self.message)
     }
 }

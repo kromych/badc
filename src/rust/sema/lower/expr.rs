@@ -47,6 +47,7 @@ impl Lowerer<'_> {
             ExprKind::StrLit(s) => HirExprKind::StrLit(s.clone()),
             ExprKind::ByteStrLit(b) => HirExprKind::ByteStrLit(b.clone()),
             ExprKind::CStrLit(b) => HirExprKind::ByteStrLit([b.as_slice(), &[0]].concat()),
+            ExprKind::InvalidLit(reason) => return self.err(span, reason.clone()),
             ExprKind::Path { .. } | ExprKind::QualifiedPath(_) => return self.path_value(e),
             ExprKind::Block { label, block, .. } => match label {
                 None => return self.block_expr(block, ty),
@@ -84,7 +85,7 @@ impl Lowerer<'_> {
                     Some(x) => Some(Box::new(self.expr_to(x, ty)?)),
                     None => None,
                 };
-                if self.sema.sources.edition(span) >= Edition::E2024 {
+                if span.edition() >= Edition::E2024 {
                     HirExprKind::If {
                         cond: Box::new(matches(s.place, pat, lets, span)),
                         then_blk,
@@ -376,7 +377,7 @@ impl Lowerer<'_> {
             Some(t) => {
                 let tail = self.expr_to(t, to)?;
                 // Before the edition of 2024, its temporaries are those of the statement.
-                Some(Box::new(match self.sema.sources.edition(b.span) {
+                Some(Box::new(match b.span.edition() {
                     Edition::E2024 => scope(tail),
                     _ => tail,
                 }))

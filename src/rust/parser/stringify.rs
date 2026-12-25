@@ -21,7 +21,7 @@ enum Last<'a> {
 
 /// Tokens that touch in the source touch in the text. Between others there is a space, except
 /// where none is usual.
-// TODO: rustc breaks lines longer than 78 columns, and only some fragments are marked.
+// TODO: rustc breaks lines longer than 78 columns.
 pub(super) fn stringify(tokens: &[Token]) -> String {
     let mut out = String::new();
     // Whether the braces around the token have spaces inside.
@@ -95,7 +95,7 @@ fn is_punct(kind: &TokenKind) -> bool {
             | K::Lifetime(_)
             | K::IntLit { .. }
             | K::FloatLit { .. }
-            | K::UnknownSuffixedLit(_)
+            | K::InvalidLit { .. }
             | K::CharLit(_)
             | K::ByteLit(_)
             | K::StrLit(_)

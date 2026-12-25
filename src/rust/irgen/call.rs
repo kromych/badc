@@ -116,13 +116,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// The function `id` of the program.
     pub(super) fn callee(&mut self, id: FnId) -> Callee {
-        let params = &self.m.hir.fns[id.0 as usize].params;
+        let f = &self.m.hir.fns[id.0 as usize];
+        let is_variadic = f.head.call.is_variadic;
         Callee {
+            params: f.params.iter().map(|&(_, ty)| ty).collect(),
             target: CallTarget::Direct(self.m.entry_of(id)),
             abi: self.m.fn_abis[&id].clone(),
-            params: params.iter().map(|&(_, ty)| ty).collect(),
             first: None,
-            is_variadic: false,
+            is_variadic,
         }
     }
 

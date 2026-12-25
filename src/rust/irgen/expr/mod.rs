@@ -107,7 +107,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let abi = m.fn_abis[&f.id].clone();
 
     if let Some(asm_text) = extract_naked_asm_block(&f.body) {
-        let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+        let mut b = SsaBuilder::new(ent_pc, abi.params.len(), f.head.call.is_variadic);
         b.set_conv(abi.conv);
         b.set_name(f.symbol());
         let _ = b.inline_asm(
@@ -129,12 +129,14 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         return ssa;
     }
 
-    let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+    let is_variadic = f.head.call.is_variadic;
+    let mut b = SsaBuilder::new(ent_pc, abi.params.len(), is_variadic);
     b.set_conv(abi.conv);
     b.set_name(f.symbol());
     b.set_param_widths(abi.widths);
+    let is_int_only = is_variadic && m.target.abi_for(abi.conv).variadic_int_only;
     for (i, ap) in abi.params.iter().enumerate() {
-        if ap.is_fp {
+        if ap.is_fp && !is_int_only {
             b.mark_param_fp(i);
         }
     }
@@ -218,6 +220,11 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             continue;
         }
         let val = match plan.placements.get(i) {
+            // The prologue has saved the registers in the slots of the parameters.
+            _ if is_variadic => {
+                let v = b.load_local(2 + i as i64, ap.load);
+                if ap.is_f32 { b.mark_f32(v) } else { v }
+            }
             Some(ArgPlacement::IntReg(_)) => {
                 let rk = match ap.load {
                     k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
@@ -370,7 +377,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     pub(super) fn set_src(&mut self, span: Span) {
-        if span.start == 0 && span.end == 0 {
+        if span.start() == 0 && span.end() == 0 {
             return;
         }
         self.span = span;
@@ -382,7 +389,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 line: at.line,
                 col: at.col,
                 file,
-                offset: span.start,
+                offset: span.start(),
             });
         }
     }
@@ -1468,6 +1475,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.load_irval_from_addr(addr, ty, false)
             }
             HirExprKind::CallerLocation => IrVal::Scalar(self.caller_location()),
+            HirExprKind::VaStart => self.va_start(ty),
+            HirExprKind::VaArg(list) => self.va_arg(list, ty),
             HirExprKind::Block { label_id, block } => {
                 if let Some(lid) = *label_id {
                     let merge_bb = self.b.new_block();

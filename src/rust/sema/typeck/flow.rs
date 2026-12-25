@@ -293,7 +293,9 @@ impl Builder<'_, '_> {
                     let place = self.local(LocalId(0));
                     self.used(place, Access::Init, *span);
                 }
-                FnParam::Typed { pat, .. } => self.bind_value(pat)?,
+                FnParam::Typed { pat, .. } | FnParam::Variadic { pat, .. } => {
+                    self.bind_value(pat)?;
+                }
             }
         }
         Ok(())
@@ -871,6 +873,7 @@ impl Builder<'_, '_> {
             | ExprKind::StrLit(_)
             | ExprKind::ByteStrLit(_)
             | ExprKind::CStrLit(_)
+            | ExprKind::InvalidLit(_)
             | ExprKind::Path { .. }
             | ExprKind::QualifiedPath(_)
             | ExprKind::OffsetOf { .. } => {}
@@ -1242,7 +1245,7 @@ impl Builder<'_, '_> {
     /// Whether the function is safe in the edition of the code at `at`.
     fn was_safe(&self, def: DefId, at: Span) -> bool {
         let sema = &*self.cx.sema;
-        sema.sources.edition(at) < Edition::E2024
+        at.edition() < Edition::E2024
             && has_attr(sema.attrs_of(sema.def(def)), "rustc_deprecated_safe_2024")
     }
 
@@ -1474,7 +1477,7 @@ impl Builder<'_, '_> {
         let start = self.at.0;
         body(self)?;
         let points = start..self.flow.nodes.len() as u32;
-        let is_precise = self.cx.sema.sources.edition(e.span) >= Edition::E2021;
+        let is_precise = e.span.edition() >= Edition::E2021;
         self.flow.regions.push(Region {
             id,
             is_move,

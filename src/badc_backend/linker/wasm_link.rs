@@ -123,13 +123,14 @@ pub(crate) fn link_wasm_items(
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
     runtime: &dyn LinkRuntime,
+    prebuilt: Option<Vec<WasmArchiveMember>>,
 ) -> Result<Vec<u8>, C5Error> {
     validate_options(options)?;
 
     // 1. Ingest objects, pull needed archive members, and pull on-demand compiler-rt.
-    let (objs, on_demand_start) = collect_objects(runtime, items, options)?;
+    let (objs, on_demand_start) = collect_objects(runtime, items, options, prebuilt)?;
     let is_wasm64 = options.target.is_wasm64();
-    for obj in &objs[..on_demand_start] {
+    for obj in &objs {
         if obj.is_wasm64 != is_wasm64 {
             let obj_arch = if obj.is_wasm64 { "wasm64" } else { "wasm32" };
             let tgt_arch = if is_wasm64 { "wasm64" } else { "wasm32" };
@@ -313,6 +314,7 @@ fn collect_objects(
     runtime: &dyn LinkRuntime,
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
+    prebuilt: Option<Vec<WasmArchiveMember>>,
 ) -> Result<(Vec<WasmObject>, usize), C5Error> {
     let mut objs: Vec<WasmObject> = Vec::new();
     let mut defined: BTreeSet<String> = BTreeSet::new();
@@ -435,7 +437,19 @@ fn collect_objects(
     }
 
     let on_demand_start = objs.len();
-    if options.pull_wasi_libc || options.pull_compiler_rt {
+    if options.pull_wasi_libc
+        && options.target.is_wasi()
+        && let Some(members) = prebuilt
+    {
+        // Like the source pool, a precompiled runtime comes after the
+        // user's inputs. Its definitions remain weak even on a rescan.
+        let mut ar = PendingArchive {
+            path: String::from("wasi"),
+            pulled: vec![false; members.len()],
+            members,
+        };
+        pull_from_archive(&mut ar, &mut objs, &mut defined, &mut needed)?;
+    } else if options.pull_wasi_libc || options.pull_compiler_rt {
         pull_on_demand_objects(
             runtime,
             options.target,

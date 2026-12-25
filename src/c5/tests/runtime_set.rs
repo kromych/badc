@@ -5,12 +5,18 @@
 use crate::{RuntimeSet, Target, generate_runtime_set, runtime_variants};
 use std::sync::OnceLock;
 
-/// The sets of every target at both levels, generated once per test run.
+/// The runtime sets a release embeds, generated once per test run.
 fn sets() -> &'static [(Target, bool, Vec<u8>)] {
     static SETS: OnceLock<Vec<(Target, bool, Vec<u8>)>> = OnceLock::new();
     SETS.get_or_init(|| {
         let jobs: Vec<(Target, bool)> = (Target::NATIVE.iter())
             .flat_map(|&t| [(t, false), (t, true)])
+            .chain(
+                [Target::Wasm32Wasi, Target::Wasm64Wasi]
+                    .into_iter()
+                    .filter(|_| cfg!(all(feature = "target-wasm", feature = "optimizer")))
+                    .map(|t| (t, true)),
+            )
             .collect();
         let sets = crate::badc_backend::map_concurrently(&jobs, |&(t, optimize)| {
             generate_runtime_set(t, optimize).expect("generate the set")
@@ -51,4 +57,18 @@ fn a_set_is_generated_to_the_same_bytes() {
         let again = generate_runtime_set(*target, *optimize).expect("generate the set");
         assert!(&again == bytes, "{target:?}: two generations differ");
     }
+}
+
+#[cfg(all(feature = "target-wasm", feature = "optimizer"))]
+#[test]
+fn wasi_sets_reject_a_missing_index_and_a_damaged_object() {
+    let target = Target::Wasm32Wasi;
+    let (_, _, bytes) = sets().iter().find(|(t, _, _)| *t == target).unwrap();
+    let archive = crate::badc_backend::read_indexed_archive_at(bytes, None).unwrap();
+    let unindexed = crate::badc_backend::write_archive(&archive.members, &[]);
+    assert!(RuntimeSet::read(&unindexed, target, true).is_err());
+    let mut damaged = bytes.clone();
+    let i = damaged.windows(4).position(|w| w == b"\0asm").unwrap();
+    damaged[i] = 1;
+    assert!(RuntimeSet::read(&damaged, target, true).is_err());
 }

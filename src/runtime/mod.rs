@@ -209,7 +209,7 @@ impl RuntimeAbi {
             frame_larger_than: _,
             keep_local_labels: _,
             x86_features: _,
-            // Wasm code generation only: a Wasm link takes no runtime set.
+            // Wasm runtime objects use the default Wasm feature set.
             wasm_simd128: _,
             wasm_tail_call: _,
             wasm_exceptions: _,

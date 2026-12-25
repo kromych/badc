@@ -143,7 +143,6 @@ impl OnDemandSources {
     }
 
     /// The sources' labels and texts, in the link's order.
-    #[cfg(test)]
     pub(crate) fn sources(&self) -> &[(String, &'static str)] {
         &self.sources
     }

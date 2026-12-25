@@ -2345,7 +2345,16 @@ pub(super) fn link_wasm_image(
         });
     }
 
-    let wasm_bytes = match badc::link_wasm_items(items, &link_opts) {
+    // The bundled WASI library uses optimized objects even for a user's
+    // -O0 build, just as the source pool does.
+    let linked = if link_opts.pull_wasi_libc
+        && let Some(set) = super::runtime_sets::runtime_set(cli.target, true)
+    {
+        set.link_wasm_items(items, &link_opts)
+    } else {
+        badc::link_wasm_items(items, &link_opts)
+    };
+    let wasm_bytes = match linked {
         Ok(b) => b,
         Err(e) => {
             eprint_error("badc: ", &e);

@@ -514,6 +514,14 @@ directory, time, `<regex.h>`, and `<getopt.h>` interfaces over the
 32-bit addresses, so `wasm64-wasi` calls it through thunks and caps memory at
 4 GiB (65536 pages).
 
+Release binaries embed precompiled compiler-rt and C library objects for
+both WASI targets. The linker pulls only the members the program needs,
+using the same optimized library at `-O0` and `-O`. Startup code still
+uses the selected entry point. For a development build, set
+`BADC_RUNTIME_SETS_DIR` to cache the libraries across runs, or populate
+that directory with `badc --emit-runtime-sets <dir>`. Set
+`BADC_RUNTIME_SOURCE=1` to compile from the bundled sources for comparison.
+
 Calls follow the Tool Conventions' Basic C ABI: a struct or union of one
 scalar is passed as that scalar, any other aggregate by reference, and a
 variadic call passes its arguments in a buffer. Memory holds the shadow stack

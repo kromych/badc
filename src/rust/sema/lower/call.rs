@@ -9,6 +9,7 @@ use super::super::typeck::select::Answer;
 use super::super::typeck::ty::{Arg, TraitRef, TyKind};
 use super::vtable::Slot;
 use super::*;
+use crate::rust::call_kind::Abi;
 
 impl Sema {
     /// The parameters and the result of a call of a value of type `ty`.
@@ -226,14 +227,20 @@ impl Lowerer<'_> {
                 .sema
                 .type_error("the object does not have the method", ty));
         };
+        let method = &self.sema.traits[tr.trait_id.0 as usize].decl.items[item as usize];
+        let abi = match method {
+            TraitItem::Fn(f) => f.call.abi,
+            _ => Abi::RUST,
+        };
         let args = values.split_off(1);
-        self.object_call(values.remove(0), slot, args, params[1..].to_vec(), ret_ty)
+        let place = (values.remove(0), slot, abi);
+        self.object_call(place, args, params[1..].to_vec(), ret_ty)
     }
 
+    /// Calls the function in the slot of the vtable of `receiver`.
     fn object_call(
         &mut self,
-        receiver: HirExpr,
-        slot: usize,
+        (receiver, slot, abi): (HirExpr, usize, Abi),
         args: Vec<HirExpr>,
         param_tys: Vec<TypeId>,
         ret_ty: TypeId,
@@ -252,6 +259,7 @@ impl Lowerer<'_> {
             _ => TY_USIZE,
         };
         let kind = HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
+            abi,
             receiver: Box::new(receiver),
             slot,
             args,
@@ -351,7 +359,7 @@ impl Lowerer<'_> {
             return Err(self.sema.type_error("the object is not callable", ty));
         };
         let params = args.iter().map(|a| a.ty).collect();
-        self.object_call(receiver, slot, args, params, ret)
+        self.object_call((receiver, slot, Abi::RUST), args, params, ret)
     }
 
     /// The struct, union, or variant with these fields.

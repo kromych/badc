@@ -2380,6 +2380,16 @@ pub(crate) struct OwnedParam {
     pub align: u8,
 }
 
+/// The slots that share no storage without -O, where a debugger shows the
+/// variables in them.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Unshared {
+    /// The frontend does not tell its variables from its temporaries.
+    #[default]
+    All,
+    These(Vec<i64>),
+}
+
 /// An arm of a conditional branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arm {
@@ -2663,16 +2673,6 @@ pub(crate) struct FunctionSsa {
     /// repeat (case-value holes point at the default block). Empty
     /// for functions with no jump table.
     pub jump_tables: Stamped<Vec<BlockId>>,
-    /// Boundary between the parser's declared local slots and the SSA
-    /// builder's synthetic slots. `set_locals` records the declared-
-    /// plus-alloca count here; every slot reserved afterward by
-    /// `alloc_synthetic_local` / `alloc_synthetic_struct` has an offset
-    /// magnitude greater than this. The declared/synthetic boundary:
-    /// `slot_coalesce` confines itself to the synthetic range when
-    /// debug info is emitted (preserving per-local `DW_OP_fbreg`
-    /// locations); without debug info it coalesces the declared range
-    /// too. -1 for SSA built outside the walker, which disables coalescing.
-    pub synthetic_base: i64,
     /// `(base_offset, cells)` for each slot group -- a declared aggregate of
     /// any cell count / a multi-cell scalar (seeded from the parser) or a
     /// synthetic aggregate (`alloc_synthetic_struct`). The group occupies
@@ -2698,6 +2698,8 @@ pub(crate) struct FunctionSsa {
     /// Aggregate parameters the caller passes as the address of a copy the
     /// callee owns, copied into their slot groups on entry.
     pub owned_params: Vec<OwnedParam>,
+    /// The slots with storage of their own without -O.
+    pub unshared: Unshared,
     /// Automatic objects whose required alignment exceeds the 8-byte frame
     /// slot (C11 6.7.5 `_Alignas` / GNU `aligned`, or a type whose natural
     /// alignment is 16). The prologue reserves a `frame_align`-aligned
@@ -3292,11 +3294,11 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             computed_goto_targets: _,
             label_data_relocs,
             jump_tables: _,
-            synthetic_base: _,
             multi_cell_slots: _,
             array_slots: _,
             vector_objects: _,
             owned_params: _,
+            unshared: _,
             result_param: _,
             over_aligned: _,
             frame_align: _,

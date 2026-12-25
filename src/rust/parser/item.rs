@@ -1076,12 +1076,16 @@ impl<'a> Parser<'a> {
         let (TokenKind::StrLit(name) | TokenKind::RawStrLit(name, _)) = &self.cur().kind else {
             return Ok(Abi::C);
         };
-        let abi = Abi::named(name).ok_or_else(|| {
-            let message = format!("invalid ABI: found `{name}`");
-            RustError::new(Phase::Parse, self.cur().span, message)
-        });
+        let abi = match Abi::named(name) {
+            Some(abi) if abi.is_supported(self.env.cfg.target) => Ok(abi),
+            Some(_) => Err(format!(
+                "\"{name}\" is not a supported ABI for the current target"
+            )),
+            None => Err(format!("invalid ABI: found `{name}`")),
+        };
+        let span = self.cur().span;
         self.advance();
-        abi
+        abi.map_err(|message| RustError::new(Phase::Parse, span, message))
     }
 
     fn parse_extern_block(&mut self) -> Result<ExternBlock, RustError> {

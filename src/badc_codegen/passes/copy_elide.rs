@@ -76,7 +76,7 @@ fn base_of(f: &FunctionSsa, v: ValueId) -> Option<(i64, i64)> {
 }
 
 fn run_one(f: &mut FunctionSsa) {
-    if f.synthetic_base < 0 || !f.insts.iter().any(|i| matches!(i, Inst::Mcpy { .. })) {
+    if !f.insts.iter().any(|i| matches!(i, Inst::Mcpy { .. })) {
         return;
     }
     // Where each slot is named, and by what. A slot this pass may
@@ -724,7 +724,6 @@ mod tests {
         let n = insts.len() as u32;
         FunctionSsa {
             locals,
-            synthetic_base: 1,
             multi_cell_slots: groups,
             inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); n as usize],
             f32_values: alloc::vec![false; n as usize].into(),

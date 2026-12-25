@@ -34,7 +34,7 @@ pub use object::crt_defined::program_alias as crt_program_alias;
 #[cfg(all(
     test,
     feature = "debuginfo",
-    any(feature = "modula2", feature = "hare")
+    any(feature = "modula2", feature = "hare", feature = "rust")
 ))]
 pub(crate) use object::debug_model;
 #[cfg(all(test, feature = "debuginfo"))]

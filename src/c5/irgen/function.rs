@@ -50,6 +50,7 @@ pub(crate) fn walk_function(
         fun.n_locals
     };
     b.set_locals(effective_locals);
+    b.set_unshared(Vec::new());
     // A non-zero `alloca_top_slot` marks the function dynamic-sp for the
     // codegen: spill slots move to fp-based addressing and the epilogue
     // re-establishes sp.

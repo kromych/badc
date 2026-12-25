@@ -52,7 +52,7 @@
 //! `None` and its location is dropped, since no single frame address holds
 //! it for the whole scope.
 
-use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, RegionMember, ValueId};
+use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, RegionMember, Unshared, ValueId};
 use super::mem2reg::SuccGraph;
 use crate::badc_codegen::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -1001,20 +1001,19 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option
     // names is not, so such a function still drops its unreferenced slots and
     // renumbers the survivors one-to-one below.
     let dedicated = !shares_storage(f);
-    // A non-negative `synthetic_base` marks a walker-built function, one
-    // with no declared locals included; hand-built SSA (sys-trampolines)
-    // carries -1 and is left alone -- its slot model is not the walker's.
-    let synth_base = f.synthetic_base;
-    let total = f.locals;
-    if synth_base < 0 || total <= 0 {
-        return Moves::default();
-    }
     // The whole movable frame is coalesced; a slot at offset 0 is not movable.
+    let total = f.locals;
     let floor = 0;
     if total <= floor {
         return Moves::default();
     }
     let movable = |off: i64| off < 0 && -off > floor && -off <= total;
+    // Without -O a debugger finds each variable in its own storage.
+    let variables = match &f.unshared {
+        _ if compact => Vec::new(),
+        Unshared::All => return Moves::default(),
+        Unshared::These(slots) => slots.clone(),
+    };
 
     // A dynamic-sp function (alloca / VLA) coalesces like any other: the
     // runtime allocations are sp-carved below the frame, disjoint from the
@@ -1139,16 +1138,13 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option
     // instruction: the prologue stores of the indirect-result pointer, of a
     // narrow float parameter, and of a by-value aggregate parameter all
     // land here, so their lifetime starts at entry, as a filter funclet's
-    // access does.
+    // access does. The variables of an unoptimized frame stay with them.
     let mut field_slots: BTreeSet<i64> = BTreeSet::new();
     if movable(f.indirect_result_slot) {
         field_slots.insert(f.indirect_result_slot);
     }
-    for &s in f.param_local_slots.iter().chain(&f.funclet_slots) {
-        if movable(s) {
-            field_slots.insert(s);
-        }
-    }
+    let slots = f.param_local_slots.iter().chain(&f.funclet_slots);
+    field_slots.extend(slots.chain(&variables).filter(|&&s| movable(s)));
     // The alloca-top slot stays dedicated. Its `AllocaInit` operand is a
     // positive slot index the emit reads only as a dynamic-sp flag, so it
     // is not renumbered.
@@ -2129,8 +2125,8 @@ mod tests {
     fn one_block(insts: Vec<Inst>, ret: ValueId, locals: i64) -> FunctionSsa {
         let n = insts.len() as u32;
         FunctionSsa {
+            unshared: Unshared::These(Vec::new()),
             locals,
-            synthetic_base: 1,
             inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); n as usize],
             f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
@@ -3041,8 +3037,8 @@ mod tests {
     ) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
+            unshared: Unshared::These(Vec::new()),
             locals,
-            synthetic_base: 1,
             inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); n],
             f32_values: alloc::vec![false; n].into(),
             blocks: blocks

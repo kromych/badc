@@ -176,6 +176,7 @@ pub(crate) struct AbiParam {
 
 #[derive(Debug, Clone)]
 pub(crate) struct AbiSig {
+    pub conv: CallConv,
     pub params: Vec<AbiParam>,
     pub param_agg_descs: Vec<Option<AggDesc>>,
     pub fp_mask: FpMask,
@@ -763,7 +764,13 @@ impl<'a> ModuleIrGen<'a> {
                 self.try_unwind_ent_pc = Some(pc);
             }
             let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
-            let abi = compute_abi_sig(&self.hir.types, self.target, &param_tys, f.ret);
+            let abi = compute_abi_sig(
+                &self.hir.types,
+                self.target,
+                f.head.abi.conv(),
+                &param_tys,
+                f.ret,
+            );
             self.fn_abis.insert(f.id, abi);
 
             let mut sym = Symbol::named(f.symbol());
@@ -806,7 +813,13 @@ impl<'a> ModuleIrGen<'a> {
             {
                 continue;
             }
-            let abi = compute_abi_sig(&self.hir.types, self.target, &ef.params, ef.ret);
+            let abi = compute_abi_sig(
+                &self.hir.types,
+                self.target,
+                ef.call.abi.conv(),
+                &ef.params,
+                ef.ret,
+            );
             self.extern_fn_abis.insert(ef.id, abi);
             if let Some(&local_pc) = exported_fn_pcs.get(ef.link_name.as_str()) {
                 self.extern_fn_pcs.insert(ef.id, local_pc);
@@ -836,14 +849,14 @@ impl<'a> ModuleIrGen<'a> {
                 let sig = CSig {
                     params: &ef.params,
                     ret: ef.ret,
-                    is_variadic: ef.is_variadic,
+                    is_variadic: ef.call.is_variadic,
                 };
                 let binding = self.ensure_binding(export, &ef.link_name, Some(sig));
                 self.extern_fn_bindings.insert(ef.id, binding);
             } else {
                 let ret_tag = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
                 let placeholder_pc =
-                    self.ensure_extern_c_fn_pc(&ef.link_name, ret_tag, ef.is_variadic);
+                    self.ensure_extern_c_fn_pc(&ef.link_name, ret_tag, ef.call.is_variadic);
                 self.extern_fn_pcs.insert(ef.id, placeholder_pc);
             }
         }
@@ -1290,9 +1303,11 @@ impl<'a> ModuleIrGen<'a> {
 pub(crate) fn compute_abi_sig(
     types: &TypeTable,
     target: Target,
+    conv: CallConv,
     param_tys: &[TypeId],
     ret_ty: TypeId,
 ) -> AbiSig {
+    let target = target.abi_row(conv);
     let mut params = Vec::new();
     let mut param_agg_descs = Vec::new();
     let mut fp_mask = FpMask::EMPTY;
@@ -1361,6 +1376,7 @@ pub(crate) fn compute_abi_sig(
         };
 
     AbiSig {
+        conv,
         params,
         param_agg_descs,
         fp_mask,

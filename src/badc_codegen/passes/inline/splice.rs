@@ -1620,12 +1620,12 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
             })
             .collect(),
         jump_tables: merged_jump_tables.into(),
-        synthetic_base: original.synthetic_base,
         multi_cell_slots: frame.multi_cell_slots,
         array_slots: frame.array_slots,
         vector_objects: frame.vector_objects,
         // The callee's parameters are the call's arguments here.
         owned_params: original.owned_params,
+        unshared: original.unshared,
         over_aligned: frame.over_aligned,
         frame_align: frame.frame_align,
         realign_region_bytes: frame.realign_region_bytes,

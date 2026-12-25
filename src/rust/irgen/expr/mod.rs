@@ -17,15 +17,15 @@ use crate::badc_codegen::target::CallConv;
 use crate::badc_codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs};
 
 use crate::rust::ast::{BinOpKind, UnaryOp};
+use crate::rust::call_kind::Abi;
 use crate::rust::hir::*;
 use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::abi::RustReturnAbi;
-use super::call::CallTarget;
 use super::int128::*;
-use super::{ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
+use super::{ModuleIrGen, load_kind_for, store_kind_for};
 
 mod ops;
 mod variant;
@@ -108,6 +108,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     if let Some(asm_text) = extract_naked_asm_block(&f.body) {
         let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+        b.set_conv(abi.conv);
         b.set_name(f.symbol());
         let _ = b.inline_asm(
             alloc::boxed::Box::new(AsmBlock {
@@ -129,7 +130,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     }
 
     let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
-    b.set_locals(0);
+    b.set_conv(abi.conv);
     b.set_name(f.symbol());
     b.set_param_widths(abi.widths);
     for (i, ap) in abi.params.iter().enumerate() {
@@ -168,6 +169,11 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         }
     }
 
+    let locals = f.locals.iter().zip(&local_slots);
+    let variables =
+        locals.filter(|(l, slot)| matches!(l.name, LocalName::Source(_)) && **slot != 0);
+    b.set_unshared(variables.map(|(_, slot)| *slot).collect());
+
     let shift = usize::from(abi.ret_abi.is_out_ptr());
     let ret_out_slot = if abi.ret_abi.is_out_ptr() {
         b.set_result_param();
@@ -187,7 +193,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         }
         let pslot = local_slots[lid.0 as usize];
         if let Some(desc) = &abi.param_agg_descs[abi_idx] {
-            arg_aggs_for_plan[abi_idx] = Some(ArgAgg::new(desc, m.target.abi()));
+            arg_aggs_for_plan[abi_idx] = Some(ArgAgg::new(desc, m.target.abi_for(abi.conv)));
             param_agg_indices[abi_idx] = Some(b.intern_agg_desc(desc.clone()));
             param_local_slots[abi_idx] = pslot;
         }
@@ -201,7 +207,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let plan = plan_param_regs_aggs(
         abi.params.len(),
         &abi.fp_mask,
-        m.target.abi(),
+        m.target.abi_for(abi.conv),
         &arg_aggs_for_plan,
         abi.widths,
     );
@@ -573,21 +579,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Calls the function `drop_fn` for the value at `address`.
     fn emit_drop_at(&mut self, address: ValueId, drop_fn: FnId) {
-        let pc = self.m.fn_ent_pcs[&drop_fn];
-        let abi = self.m.fn_abis[&drop_fn].clone();
-        let params = &self.m.hir.fns[drop_fn.0 as usize].params;
-        let params: Vec<TypeId> = params.iter().map(|&(_, t)| t).collect();
-        let _ = self.emit_call_with_first_ptr(
-            CallTarget::Direct(pc),
-            &abi,
-            &params,
-            Some(address),
-            &[],
-            TY_UNIT,
-            false,
-            CallConv::Target,
-            None,
-        );
+        let mut callee = self.callee(drop_fn);
+        callee.first = Some(address);
+        self.emit_call(callee, &[], TY_UNIT, None);
     }
 
     /// Makes the innermost scope that of the variables of `pat`, unless they are declared.
@@ -1351,116 +1345,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 HirExprKind::ArrayRepeat { value, len } => {
                     return self.eval_array_repeat(value, *len, ty, Some(d));
                 }
-                HirExprKind::CallDirect { callee, args } => {
-                    if let AggDst::FreshSlot(slot) = d {
-                        let pc = self.m.entry_of(*callee);
-                        let abi = self.m.fn_abis[callee].clone();
-                        let param_tys: Vec<TypeId> = self.m.hir.fns[callee.0 as usize]
-                            .params
-                            .iter()
-                            .map(|&(_, t)| t)
-                            .collect();
-                        return self.emit_call_common(
-                            CallTarget::Direct(pc),
-                            &abi,
-                            &param_tys,
-                            args,
-                            ty,
-                            false,
-                            CallConv::Target,
-                            Some(slot),
-                        );
-                    }
-                }
-                HirExprKind::CallExtern { callee, args } => {
-                    if let AggDst::FreshSlot(slot) = d {
-                        let ef = self.m.hir.extern_fns[callee.0 as usize].clone();
-                        if crate::badc_codegen::ir::returns_twice_fn_name(&ef.link_name) {
-                            self.b.mark_returns_twice();
-                        }
-                        let abi = self.m.extern_fn_abis[callee].clone();
-                        let target = if let Some(&bidx) = self.m.extern_fn_bindings.get(callee) {
-                            CallTarget::ExtBinding(bidx)
-                        } else {
-                            let pc = self.m.extern_fn_pcs[callee];
-                            CallTarget::Direct(pc)
-                        };
-                        return self.emit_call_common(
-                            target,
-                            &abi,
-                            &ef.params,
-                            args,
-                            ty,
-                            ef.is_variadic,
-                            CallConv::Target,
-                            Some(slot),
-                        );
-                    }
-                }
-                HirExprKind::CallIndirect(ci) => {
-                    let HirCallIndirect { callee, args } = ci.as_ref();
-                    if let AggDst::FreshSlot(slot) = d {
-                        let cv = self.eval_expr(callee);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let fptr = self.as_scalar(cv, callee.ty);
-                        let TypeKind::FnPtr(fp) = self.types().get(callee.ty).clone() else {
-                            return IrVal::Void;
-                        };
-                        let abi = compute_abi_sig(self.types(), self.m.target, &fp.params, fp.ret);
-                        return self.emit_call_common(
-                            CallTarget::Indirect(fptr),
-                            &abi,
-                            &fp.params,
-                            args,
-                            ty,
-                            fp.call.is_variadic,
-                            CallConv::Target,
-                            Some(slot),
-                        );
-                    }
-                }
-                HirExprKind::DynMethodCall(dmc) => {
-                    let HirDynMethodCall {
-                        receiver,
-                        slot: vslot,
-                        args,
-                        self_param_ty,
-                        param_tys,
-                        ret_ty,
-                    } = dmc.as_ref();
-                    if let AggDst::FreshSlot(slot) = d {
-                        let rv = self.eval_expr(receiver);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let fat_addr = self.materialize_addr(rv, receiver.ty);
-                        let data_ptr = self.b.load(fat_addr, LoadKind::I64);
-                        let vt_addr = self.b.binop_imm(BinOp::Add, fat_addr, 8);
-                        let vt_ptr = self.b.load(vt_addr, LoadKind::I64);
-                        let slot_off = ((3 + *vslot) * 8) as i64;
-                        let slot_addr = self.b.binop_imm(BinOp::Add, vt_ptr, slot_off);
-                        let fn_ptr = self.b.load(slot_addr, LoadKind::I64);
-                        let mut full_params = Vec::with_capacity(1 + param_tys.len());
-                        full_params.push(*self_param_ty);
-                        full_params.extend_from_slice(param_tys);
-                        let abi =
-                            compute_abi_sig(self.types(), self.m.target, &full_params, *ret_ty);
-                        return self.emit_call_with_first_ptr(
-                            CallTarget::Indirect(fn_ptr),
-                            &abi,
-                            &full_params,
-                            Some(data_ptr),
-                            args,
-                            *ret_ty,
-                            false,
-                            CallConv::Target,
-                            Some(slot),
-                        );
-                    }
-                }
                 _ => {}
+            }
+            if let AggDst::FreshSlot(slot) = d
+                && let Some(value) = self.eval_call(expr, Some(slot))
+            {
+                return value;
             }
             let val = self.eval_expr_default(expr);
             if self.terminated {
@@ -1835,98 +1725,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirExprKind::Cast { expr: inner } => self.eval_cast(inner, ty),
-            HirExprKind::CallDirect { callee, args } => {
-                let pc = self.m.entry_of(*callee);
-                let abi = self.m.fn_abis[callee].clone();
-                let param_tys: Vec<TypeId> = self.m.hir.fns[callee.0 as usize]
-                    .params
-                    .iter()
-                    .map(|&(_, t)| t)
-                    .collect();
-                self.emit_call_common(
-                    CallTarget::Direct(pc),
-                    &abi,
-                    &param_tys,
-                    args,
-                    ty,
-                    false,
-                    CallConv::Target,
-                    None,
-                )
-            }
-            HirExprKind::CallExtern { callee, args } => {
-                let ef = self.m.hir.extern_fns[callee.0 as usize].clone();
-                if self.m.target == crate::badc_codegen::target::Target::WindowsAarch64 {
-                    if ef.link_name == "__c5_aarch64_setjmp" && args.len() == 1 {
-                        let av = self.eval_expr(&args[0]);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let env = self.as_scalar(av, args[0].ty);
-                        let res = self.b.intrinsic(Intrinsic::SetjmpAArch64 as i64, vec![env]);
-                        return IrVal::Scalar(res);
-                    }
-                    if ef.link_name == "__c5_aarch64_longjmp" && args.len() == 2 {
-                        let ev = self.eval_expr(&args[0]);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let env = self.as_scalar(ev, args[0].ty);
-                        let vv = self.eval_expr(&args[1]);
-                        if self.terminated {
-                            return IrVal::Void;
-                        }
-                        let val = self.as_scalar(vv, args[1].ty);
-                        let _ = self
-                            .b
-                            .intrinsic(Intrinsic::LongjmpAArch64 as i64, vec![env, val]);
-                        self.end_code();
-                        return IrVal::Void;
-                    }
-                }
-                if crate::badc_codegen::ir::returns_twice_fn_name(&ef.link_name) {
-                    self.b.mark_returns_twice();
-                }
-                let abi = self.m.extern_fn_abis[callee].clone();
-                let target = if let Some(&bidx) = self.m.extern_fn_bindings.get(callee) {
-                    CallTarget::ExtBinding(bidx)
-                } else {
-                    let pc = self.m.extern_fn_pcs[callee];
-                    CallTarget::Direct(pc)
-                };
-                self.emit_call_common(
-                    target,
-                    &abi,
-                    &ef.params,
-                    args,
-                    ty,
-                    ef.is_variadic,
-                    CallConv::Target,
-                    None,
-                )
-            }
-            HirExprKind::CallIndirect(ci) => {
-                let HirCallIndirect { callee, args } = ci.as_ref();
-                let cv = self.eval_expr(callee);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                let fptr = self.as_scalar(cv, callee.ty);
-                let TypeKind::FnPtr(fp) = self.types().get(callee.ty).clone() else {
-                    return IrVal::Void;
-                };
-                let abi = compute_abi_sig(self.types(), self.m.target, &fp.params, fp.ret);
-                self.emit_call_common(
-                    CallTarget::Indirect(fptr),
-                    &abi,
-                    &fp.params,
-                    args,
-                    ty,
-                    fp.call.is_variadic,
-                    CallConv::Target,
-                    None,
-                )
-            }
+            HirExprKind::CallDirect { .. }
+            | HirExprKind::CallExtern { .. }
+            | HirExprKind::CallIndirect(_)
+            | HirExprKind::DynMethodCall(_) => self.eval_call(expr, None).unwrap_or(IrVal::Void),
             HirExprKind::UnsizeToDyn { expr, vtable } => {
                 let v = self.eval_expr(expr);
                 if self.terminated {
@@ -1987,42 +1789,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         val
                     })
                 }
-            }
-            HirExprKind::DynMethodCall(dmc) => {
-                let HirDynMethodCall {
-                    receiver,
-                    slot,
-                    args,
-                    self_param_ty,
-                    param_tys,
-                    ret_ty,
-                } = dmc.as_ref();
-                let rv = self.eval_expr(receiver);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                let fat_addr = self.materialize_addr(rv, receiver.ty);
-                let data_ptr = self.b.load(fat_addr, LoadKind::I64);
-                let vt_addr = self.b.binop_imm(BinOp::Add, fat_addr, 8);
-                let vt_ptr = self.b.load(vt_addr, LoadKind::I64);
-                let slot_off = ((3 + *slot) * 8) as i64;
-                let slot_addr = self.b.binop_imm(BinOp::Add, vt_ptr, slot_off);
-                let fn_ptr = self.b.load(slot_addr, LoadKind::I64);
-                let mut full_params = Vec::with_capacity(1 + param_tys.len());
-                full_params.push(*self_param_ty);
-                full_params.extend_from_slice(param_tys);
-                let abi = compute_abi_sig(self.types(), self.m.target, &full_params, *ret_ty);
-                self.emit_call_with_first_ptr(
-                    CallTarget::Indirect(fn_ptr),
-                    &abi,
-                    &full_params,
-                    Some(data_ptr),
-                    args,
-                    *ret_ty,
-                    false,
-                    CallConv::Target,
-                    None,
-                )
             }
             HirExprKind::StructInit { fields } => self.eval_struct_init(fields, ty, None),
             HirExprKind::UnionInit(value) => self.eval_union_init(value, ty, None),
@@ -2419,50 +2185,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     ty: cx_ty,
                     span: expr.span,
                 };
-                let poll_res = if let Some(pfid) = poll_fn {
-                    let pc = self.m.fn_ent_pcs[pfid];
-                    let abi = self.m.fn_abis[pfid].clone();
-                    let p_tys: Vec<TypeId> = self.m.hir.fns[pfid.0 as usize]
-                        .params
-                        .iter()
-                        .map(|&(_, t)| t)
-                        .collect();
-                    self.emit_call_with_first_ptr(
-                        CallTarget::Direct(pc),
-                        &abi,
-                        &p_tys,
-                        Some(await_ptr),
-                        &[cx_arg],
-                        *poll_ret_ty,
-                        false,
-                        CallConv::Target,
-                        None,
-                    )
-                } else if let Some(slot) = poll_dyn_slot {
-                    let data_ptr = self.b.load(await_ptr, LoadKind::I64);
-                    let vt_addr = self.b.binop_imm(BinOp::Add, await_ptr, 8);
-                    let vt_ptr = self.b.load(vt_addr, LoadKind::I64);
-                    let slot_off = ((3 + *slot) * 8) as i64;
-                    let slot_addr = self.b.binop_imm(BinOp::Add, vt_ptr, slot_off);
-                    let fn_ptr = self.b.load(slot_addr, LoadKind::I64);
-                    let pin_pty = self.f.locals[meta.self_local.0 as usize].ty;
-                    let full_params = vec![pin_pty, cx_ty];
-                    let abi =
-                        compute_abi_sig(self.types(), self.m.target, &full_params, *poll_ret_ty);
-                    self.emit_call_with_first_ptr(
-                        CallTarget::Indirect(fn_ptr),
-                        &abi,
-                        &full_params,
-                        Some(data_ptr),
-                        &[cx_arg],
-                        *poll_ret_ty,
-                        false,
-                        CallConv::Target,
-                        None,
-                    )
-                } else {
-                    return IrVal::Void;
+                let callee = match (poll_fn, poll_dyn_slot) {
+                    (Some(f), _) => {
+                        let mut callee = self.callee(*f);
+                        callee.first = Some(await_ptr);
+                        callee
+                    }
+                    (None, Some(slot)) => {
+                        let pin_ty = self.f.locals[meta.self_local.0 as usize].ty;
+                        let params = vec![pin_ty, cx_ty];
+                        self.slot_callee(await_ptr, *slot, Abi::RUST, params, *poll_ret_ty)
+                    }
+                    (None, None) => return IrVal::Void,
                 };
+                let poll_res = self.emit_call(callee, &[cx_arg], *poll_ret_ty, None);
 
                 // The `Poll` of the future has the same variants as that of this coroutine.
                 let ready = meta.ready_variant_idx as usize;

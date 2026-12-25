@@ -214,3 +214,39 @@ fn poll_once<F: std::future::Future>(f: F) -> bool {
 fn main() { println!("{} {}", poll_once(one()), std::any::type_name::<dyn core::future::Future>().len() > 0); }
 -- prints
 true true
+== a convention that the target does not have
+extern "thiscall" fn f() {}
+
+fn main() {
+    f();
+}
+-- error
+1:8 "thiscall" is not a supported ABI for the current target
+== a convention of another architecture is only an error where it counts
+#[cfg(any())]
+extern "thiscall" fn f() {}
+
+#[cfg(any())]
+mod other {
+    pub extern "avr-interrupt" fn g() {}
+    unsafe extern "aapcs" {
+        fn h();
+    }
+}
+
+macro_rules! ignore {
+    ($($t:tt)*) => {
+        42
+    };
+}
+
+extern "system" fn system(x: u32) -> u32 {
+    x + 1
+}
+
+fn main() {
+    let call: extern "system" fn(u32) -> u32 = system;
+    println!("{} {}", ignore!(extern "gpu-kernel" fn i() {}), call(1));
+}
+-- prints
+42 2

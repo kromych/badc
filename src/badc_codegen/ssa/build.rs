@@ -350,11 +350,11 @@ impl SsaBuilder {
             computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
             jump_tables: Default::default(),
-            synthetic_base: -1,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
             vector_objects: Vec::new(),
             owned_params: Vec::new(),
+            unshared: Default::default(),
             result_param: false,
             over_aligned: Vec::new(),
             frame_align: 0,
@@ -405,6 +405,7 @@ impl SsaBuilder {
     ) -> (Self, i64) {
         let mut b = Self::new(ent_pc, 2, false);
         b.set_locals(own_slots);
+        b.set_unshared(Vec::new());
         b.parent_frame = Some(frame);
         let top = allocates.then(|| b.alloc_synthetic_local());
         b.alloca_init(top.and_then(|t| b.own_slot(t)).unwrap_or(0));
@@ -552,9 +553,6 @@ impl SsaBuilder {
     /// bytes. Consumed by the per-arch emit's frame layout.
     pub(crate) fn set_locals(&mut self, n: i64) {
         self.func.locals = n;
-        // Slots reserved after this point are synthetic; `slot_coalesce`
-        // reuses only those, leaving the declared range untouched.
-        self.func.synthetic_base = n;
     }
 
     /// One-past-the-last ent_pc the source function spans.
@@ -823,6 +821,23 @@ impl SsaBuilder {
     /// than 16 bytes.
     pub(crate) fn set_indirect_result_slot(&mut self, slot: i64) {
         self.func.indirect_result_slot = slot;
+    }
+
+    /// Record the slots of the variables, which share no storage without -O.
+    pub(crate) fn set_unshared(&mut self, slots: Vec<i64>) {
+        self.func.unshared = crate::badc_codegen::ir::Unshared::These(slots);
+    }
+
+    /// Record the convention of the call `v` of a library function.
+    #[cfg(feature = "rust")]
+    pub(crate) fn set_call_conv(
+        &mut self,
+        v: ValueId,
+        conv: crate::badc_codegen::target::CallConv,
+    ) {
+        if let Some(call) = self.func.insts[v as usize].call_operands_mut() {
+            call.callee_conv = conv;
+        }
     }
 
     /// Record that the first parameter is the address of the memory for the

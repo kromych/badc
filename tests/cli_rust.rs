@@ -300,6 +300,28 @@ fn status() -> i32 {
     assert_eq!(run.status.code(), Some(42));
 }
 
+/// The conventions of C for values that consist of several scalars, against the C frontend. The
+/// expected output is that of rustc and clang.
+#[test]
+fn aggregates_cross_to_c_functions_by_value() {
+    let dir = TempDir::new("badc-cli-rust-c-values");
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli_rust/c_values");
+    let lines = |text: &str| text.replace("\r\n", "\n");
+    let expected = lines(&std::fs::read_to_string(sources.join("values.out")).unwrap());
+    for flags in [&[][..], &["-O"]] {
+        let bin = exe_path(&dir, "values");
+        let files = [sources.join("values.rs"), sources.join("values.c")];
+        let mut build = badc();
+        build.args(["--edition", "2024"]).args(flags).args(files);
+        let out = build.arg("-o").arg(&bin).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        let run = Command::new(&bin).output().unwrap();
+        let printed = lines(&String::from_utf8_lossy(&run.stdout));
+        assert_eq!(printed, expected, "{flags:?}");
+    }
+}
+
 #[test]
 fn rust_compile_only_asm_and_syntax_only() {
     let dir = TempDir::new("badc-cli-rust-modes");

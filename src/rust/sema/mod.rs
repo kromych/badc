@@ -25,6 +25,7 @@ mod typeck;
 mod value;
 
 use crate::hash::{HashMap, HashSet};
+use crate::rust::call_kind::CallKind;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -99,7 +100,7 @@ pub(crate) struct ExternFnSig {
     pub link_name: String,
     pub params: Vec<TypeId>,
     pub ret: TypeId,
-    pub is_variadic: bool,
+    pub call: CallKind,
     pub link_lib: Option<String>,
     pub link_kind: Option<String>,
     /// See `HirExternFn::is_system`.
@@ -535,7 +536,7 @@ impl Sema {
                 link_name: e.link_name,
                 params: e.params,
                 ret: e.ret,
-                is_variadic: e.is_variadic,
+                call: e.call,
                 link_lib: e.link_lib,
                 link_kind: e.link_kind,
                 is_system: e.is_system,

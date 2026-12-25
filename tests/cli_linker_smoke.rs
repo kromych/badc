@@ -3945,6 +3945,62 @@ fn a_mach_o_library_starts_at_zero_without_pagezero_or_a_dynamic_linker() {
     }
 }
 
+/// ld64 defines `_objc_msgSend$<selector>`, which a compiler calls for a
+/// message and leaves undefined, as a stub that passes the selector as the
+/// second argument. The runtime binds the selectors of an image that has
+/// `__objc_imageinfo`.
+#[test]
+fn a_mach_o_link_makes_the_stubs_of_objective_c_messages() {
+    let dir = tempdir("macho-selector-stubs");
+    write_source(
+        &dir,
+        "messages.c",
+        "#include <stdio.h>\n\
+         typedef struct object *id;\n\
+         id objc_getClass(const char *name);\n\
+         id class_of(id self) __asm__(\"_objc_msgSend$class\");\n\
+         signed char is_kind(id self, void *selector, id c) __asm__(\"_objc_msgSend$isKindOfClass:\");\n\
+         signed char responds(id self, void *selector, void *asked)\n\
+             __asm__(\"_objc_msgSend$respondsToSelector:\");\n\
+         void *sel_registerName(const char *name);\n\
+         __attribute__((used, section(\"__DATA,__objc_imageinfo,regular,no_dead_strip\")))\n\
+         static int image_info[2] = {0, 64};\n\
+         int main(void) {\n\
+             id c = objc_getClass(\"NSObject\");\n\
+             printf(\"%d %d %d %d\\n\", class_of(c) == c, is_kind(c, 0, c),\n\
+                    responds(c, 0, sel_registerName(\"alloc\")), responds(c, 0, sel_registerName(\"no\")));\n\
+             return 0;\n\
+         }\n",
+    );
+    let sysroot = |c: &mut Command| {
+        let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
+        let sdk = sdk.ok().and_then(|o| String::from_utf8(o.stdout).ok());
+        let sdk = sdk.filter(|_| cfg!(target_os = "macos"));
+        c.args(sdk.map(|dir| format!("--sysroot={}", dir.trim())));
+    };
+    let mut link = Command::new(badc());
+    link.args([
+        "--target=macos-aarch64",
+        "messages.c",
+        "-o",
+        "img",
+        "-lobjc",
+    ]);
+    sysroot(&mut link);
+    if cfg!(not(target_os = "macos")) {
+        // Without the SDK the two functions of the runtime have no library.
+        link.arg("-Wl,-undefined,dynamic_lookup");
+    }
+    let out = link.current_dir(&dir).output().expect("run badc");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("objc_msgSend$"), "{err}");
+    if cfg!(target_os = "macos") {
+        assert!(out.status.success(), "{err}");
+        let run = Command::new(dir.join("img")).output().expect("run img");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "1 1 1 0\n", "{run:?}");
+    }
+}
+
 /// A weak reference no input defines fails a Mach-O link, an executable's
 /// or a dylib's, as ld64 reports it; under `-undefined dynamic_lookup` it
 /// is a flat-namespace weak import, which dyld sets to 0 when no loaded

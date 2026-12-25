@@ -7,6 +7,7 @@ use super::super::builtin_methods::BuiltinClass;
 use super::super::scope::ValueName;
 use super::super::{Sema, TraitId};
 use super::body::*;
+use super::coerce::Derefs;
 use super::defs::*;
 use super::select::Holds;
 use super::ty::*;
@@ -275,11 +276,25 @@ impl Checker<'_> {
         self.sema.sources.edition(name) < first
     }
 
-    /// The feature that the crate must turn on to use the function, and has not.
+    /// The feature that the crate must turn on to use the function, and has not. It can use
+    /// its own functions.
     fn missing_feature(&self, def: Def) -> Option<Rc<str>> {
         let krate = self.krate.as_ref()?;
         let feature = self.sema.fn_decl(def)?.unstable.as_ref()?;
-        (!krate.features.contains(&**feature)).then(|| Rc::clone(feature))
+        let declared = self.sema.crate_of(self.sema.module_of_fn(def)?);
+        let is_own = declared.is_some_and(|declared| Rc::ptr_eq(&declared, krate));
+        (!is_own && !krate.features.contains(&**feature)).then(|| Rc::clone(feature))
+    }
+
+    /// Whether the code at this place can use the function. The macros of the library can use
+    /// all that it has.
+    pub(super) fn check_feature(&mut self, def: DefId) -> Res<()> {
+        match self.missing_feature(self.sema.def(def)) {
+            Some(feature) if self.sema.sources.origin(self.span) != Origin::Library => self.err(
+                alloc::format!("use of unstable library feature `{feature}`"),
+            ),
+            _ => Ok(()),
+        }
     }
 
     /// The type under the references and boxes of a receiver.
@@ -403,53 +418,95 @@ impl Checker<'_> {
 
     fn method_among(&mut self, recv: Ty, name: &str, all: bool) -> Res<Option<Method>> {
         let recv = self.structural(recv)?;
-        let mut steps = self.derefs(recv);
+        // What the search requires of the dereferences after the one that has the method does
+        // not count.
+        let Some((c, adjust)) = self.probe(|s| s.search_method(recv, name, all))? else {
+            return Ok(None);
+        };
+        let ty = self.adjusted(recv, &adjust);
+        let found = self.try_candidate(&c, ty, Mode::Method);
+        Ok(found.map(|found| (found, adjust, ty)))
+    }
+
+    /// The type of the receiver `recv` after `adjust`.
+    fn adjusted(&mut self, recv: Ty, adjust: &Adjust) -> Ty {
+        let mut steps = Derefs::new(recv);
+        let mut ty = recv;
+        while let Some((n, t)) = steps.next(self) {
+            ty = t;
+            if n == adjust.derefs {
+                break;
+            }
+        }
+        self.adjusted_place(ty, adjust)
+    }
+
+    /// The same for the place that the dereferences lead to, which has the type `ty`.
+    fn adjusted_place(&mut self, mut ty: Ty, adjust: &Adjust) -> Ty {
+        if adjust.unsize
+            && let TyKind::Array(elem, _) = self.kind(ty)
+        {
+            ty = self.sema.tys.mk(TyKind::Slice(elem));
+        }
+        match adjust.autoref {
+            Autoref::None => ty,
+            Autoref::Ref(mutable) => self.sema.tys.reference(mutable, ty),
+            Autoref::ConstPtr => match self.kind(ty) {
+                TyKind::Ptr(_, t) => self.sema.tys.mk(TyKind::Ptr(false, t)),
+                _ => ty,
+            },
+        }
+    }
+
+    fn search_method(
+        &mut self,
+        recv: Ty,
+        name: &str,
+        all: bool,
+    ) -> Res<Option<(Candidate, Adjust)>> {
+        let mut derefs = Derefs::new(recv);
+        let mut steps = Vec::new();
+        while let Some((_, t)) = derefs.next(self) {
+            steps.push(t);
+        }
         let last = steps[steps.len() - 1];
         let last = self.known(last)?;
-        let slice = match self.kind(last) {
-            TyKind::Array(elem, _) => Some(self.sema.tys.mk(TyKind::Slice(elem))),
-            _ => None,
-        };
-        steps.extend(slice);
+        let is_array = matches!(self.kind(last), TyKind::Array(..));
+        let mut adjusts = Vec::new();
+        for (i, &t) in steps.iter().enumerate() {
+            let adjust = |unsize, autoref| Adjust {
+                derefs: i as u32,
+                unsize,
+                autoref,
+            };
+            let refs = [Autoref::Ref(false), Autoref::Ref(true)];
+            adjusts.push(adjust(false, Autoref::None));
+            adjusts.extend(refs.map(|r| adjust(false, r)));
+            if matches!(self.kind(t), TyKind::Ptr(true, _)) {
+                adjusts.push(adjust(false, Autoref::ConstPtr));
+            }
+            if is_array && i == steps.len() - 1 {
+                adjusts.extend(refs.map(|r| adjust(true, r)));
+            }
+        }
         let mut inherent = Vec::new();
         for &t in &steps {
             self.inherent(t, name, &mut inherent);
+        }
+        if let TyKind::Array(elem, _) = self.kind(last) {
+            let slice = self.sema.tys.mk(TyKind::Slice(elem));
+            self.inherent(slice, name, &mut inherent);
         }
         let mut extension = self.extension(name);
         if !all {
             inherent.retain(|c| self.missing_feature(c.def()).is_none());
             extension.retain(|c| self.missing_feature(c.def()).is_none());
         }
-        for (i, &step) in steps.iter().enumerate() {
-            let unsize = slice.is_some() && i == steps.len() - 1;
-            let derefs = (i - usize::from(unsize)) as u32;
-            let const_ptr = match self.kind(step) {
-                TyKind::Ptr(true, t) => Some(self.sema.tys.mk(TyKind::Ptr(false, t))),
-                _ => None,
-            };
-            let shared = self.sema.tys.reference(false, step);
-            let mutable = self.sema.tys.reference(true, step);
-            let forms = [
-                (Autoref::None, (!unsize).then_some(step)),
-                (Autoref::Ref(false), Some(shared)),
-                (Autoref::Ref(true), Some(mutable)),
-                (Autoref::ConstPtr, const_ptr),
-            ];
-            for (autoref, ty) in forms {
-                let Some(ty) = ty else {
-                    continue;
-                };
-                for list in [&inherent, &extension] {
-                    if let Some(c) = self.pick(list, ty, Mode::Method)?
-                        && let Some(found) = self.try_candidate(&c, ty, Mode::Method)
-                    {
-                        let adjust = Adjust {
-                            derefs,
-                            unsize,
-                            autoref,
-                        };
-                        return Ok(Some((found, adjust, ty)));
-                    }
+        for adjust in adjusts {
+            let ty = self.adjusted_place(steps[adjust.derefs as usize], &adjust);
+            for list in [&inherent, &extension] {
+                if let Some(c) = self.pick(list, ty, Mode::Method)? {
+                    return Ok(Some((c, adjust)));
                 }
             }
         }
@@ -513,13 +570,6 @@ impl Checker<'_> {
         given: &[GenericArg],
         hidden: &[u32],
     ) -> Res<()> {
-        if let Some(feature) = self.missing_feature(self.sema.def(def))
-            && self.sema.sources.origin(self.span) != Origin::Library
-        {
-            return self.err(alloc::format!(
-                "use of unstable library feature `{feature}`"
-            ));
-        }
         let info = self.sema.def_info(def)?;
         if !given.is_empty() {
             let own = info.generics.parent..info.generics.params.len();

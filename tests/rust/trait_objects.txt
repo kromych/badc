@@ -59,3 +59,37 @@ cow false None
 ok 4
 Some(9) plain Some(9)
 E1(6)
+== a method of an object can name an associated type through an alias
+type Made<M> = Result<<M as Maker>::Item, String>;
+
+trait Maker {
+    type Item;
+    fn make(&self, n: i32) -> Made<Self>;
+    fn boxed(self) -> Boxed<Self::Item>
+    where
+        Self: Sized + 'static,
+    {
+        Boxed(Box::new(self))
+    }
+}
+struct Boxed<T>(Box<dyn Maker<Item = T>>);
+impl<T> Maker for Boxed<T> {
+    type Item = T;
+    fn make(&self, n: i32) -> Made<Self> {
+        self.0.make(n)
+    }
+}
+struct Text;
+impl Maker for Text {
+    type Item = String;
+    fn make(&self, n: i32) -> Made<Self> {
+        if n < 0 { Err(format!("{n} is negative")) } else { Ok("x".repeat(n as usize)) }
+    }
+}
+
+fn main() {
+    let maker = Text.boxed();
+    println!("{:?} {:?}", maker.make(3), maker.boxed().make(-1));
+}
+-- prints
+Ok("xxx") Err("-1 is negative")

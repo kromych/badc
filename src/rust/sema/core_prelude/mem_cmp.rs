@@ -557,10 +557,12 @@ pub mod mem {
     }
 
     #[rustc_intrinsic]
+    #[rustc_promotable]
     pub const fn size_of<T>() -> usize {
         0
     }
     #[rustc_intrinsic]
+    #[rustc_promotable]
     pub const fn align_of<T>() -> usize {
         1
     }
@@ -1976,6 +1978,13 @@ pub mod cell {
         state: UnsafeCell<State<T, F>>,
     }
 
+    #[cfg(badc_next)]
+    impl<T, F> LazyCell<T, F> {
+        pub(crate) const fn __from_value(value: T) -> LazyCell<T, F> {
+            LazyCell { state: UnsafeCell::new(State::Init(value)) }
+        }
+    }
+
     impl<T, F: FnOnce() -> T> LazyCell<T, F> {
         #[inline]
         pub const fn new(f: F) -> LazyCell<T, F> {
@@ -2294,10 +2303,12 @@ pub mod intrinsics {
         unsafe { crate::ptr::write_bytes(dst, val, count) }
     }
     #[inline]
+    #[rustc_promotable]
     pub const fn size_of<T>() -> usize {
         crate::mem::size_of::<T>()
     }
     #[inline]
+    #[rustc_promotable]
     pub const fn align_of<T>() -> usize {
         crate::mem::align_of::<T>()
     }

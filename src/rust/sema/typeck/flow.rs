@@ -1208,10 +1208,14 @@ impl Builder<'_, '_> {
                 AsmOperandKind::In { expr, .. } => self.consume(expr)?,
                 AsmOperandKind::Out { expr, .. } => written.extend(expr.iter()),
                 AsmOperandKind::InOut {
-                    in_expr, out_expr, ..
+                    in_expr, output, ..
                 } => {
                     self.consume(in_expr)?;
-                    written.push(out_expr.as_ref().unwrap_or(in_expr));
+                    match output {
+                        AsmOutput::Same => written.push(in_expr),
+                        AsmOutput::Place(e) => written.push(e),
+                        AsmOutput::Discarded => {}
+                    }
                 }
                 AsmOperandKind::Label(b) => {
                     let start = self.at;

@@ -46,16 +46,22 @@ impl Lowerer<'_> {
                 }
                 AsmOperandKind::InOut {
                     in_expr,
-                    is_split: false,
+                    output: AsmOutput::Same,
                     ..
                 } => (None, Some(self.hir_place(in_expr, true)?)),
                 AsmOperandKind::InOut {
-                    in_expr, out_expr, ..
-                } => {
-                    let value = self.asm_input(in_expr)?;
-                    let place = out_expr.as_ref().map(|e| self.hir_place(e, true));
-                    (Some(value), place.transpose()?)
-                }
+                    in_expr,
+                    output: AsmOutput::Discarded,
+                    ..
+                } => (Some(self.asm_input(in_expr)?), None),
+                AsmOperandKind::InOut {
+                    in_expr,
+                    output: AsmOutput::Place(e),
+                    ..
+                } => (
+                    Some(self.asm_input(in_expr)?),
+                    Some(self.hir_place(e, true)?),
+                ),
                 AsmOperandKind::Const(_) | AsmOperandKind::Sym(_) | AsmOperandKind::Label(_) => {
                     (None, None)
                 }

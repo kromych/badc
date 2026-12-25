@@ -28,6 +28,8 @@ pub struct Repr {
     pub keeps_last: bool,
     /// Holds what can change behind a shared reference.
     pub is_cell: bool,
+    /// A vector, which has the alignment of its size.
+    pub is_simd: bool,
     /// The bits that the scalar at the start of the type never has.
     pub hole: Option<u64>,
 }

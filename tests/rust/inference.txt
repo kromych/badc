@@ -121,3 +121,102 @@ fn main() {
 }
 -- prints
 3 23
+== an impl names the type of a method that returns an opaque type
+trait Shape: Sized { fn show(&self) -> String; }
+struct Square(String);
+impl Square { fn colored(mut self, c: &str) -> Self { self.0 += c; self } }
+impl Shape for Square { fn show(&self) -> String { self.0.clone() } }
+trait Draw { fn draw(self, n: u8) -> impl Shape; }
+struct A;
+impl Draw for A {
+    #[allow(refining_impl_trait)]
+    fn draw(self, n: u8) -> Square { Square(format!("a{n}")) }
+}
+struct B;
+impl Draw for B { fn draw(self, n: u8) -> impl Shape { A.draw(n).colored("b") } }
+fn any<T: Draw>(t: T) -> String { t.draw(2).show() }
+fn main() { println!("{} {} {} {}", A.draw(1).colored("red").show(), B.draw(3).show(), any(A), any(B)); }
+-- prints
+a1red a3b a2 a2b
+== the types of statics and of arguments of constructors are normalized
+const N: usize = { 2 * 3 };
+#[derive(Clone, Debug, PartialEq)]
+struct Small<const M: usize>([u8; M]);
+type Name = Small<N>;
+impl<const M: usize> Small<M> { const fn array(b: u8) -> Small<M> { Small([b; M]) } }
+struct Info { name: Name }
+fn info() -> Info { static UTC: Name = Name::array(1); Info { name: UTC.clone() } }
+trait Command { type Response; fn run(&self) -> Result<Self::Response, String>; }
+struct G;
+impl Command for G {
+    type Response = Vec<u8>;
+    fn run(&self) -> Result<Vec<u8>, String> {
+        if let Some(early) = None::<Result<Self::Response, String>> { return early; }
+        Ok(vec![1])
+    }
+}
+fn main() { println!("{:?} {:?}", info().name, G.run()); }
+-- prints
+Small([1, 1, 1, 1, 1, 1]) Ok([1])
+== what a dereference requires counts only if it is used
+use std::cell::Cell;
+use std::marker::PhantomData;
+use std::ops::Deref;
+trait Format { type Slice: ?Sized; }
+struct Buffer<F> { len: Cell<usize>, format: PhantomData<F> }
+impl<F: Format> Deref for Buffer<F> { type Target = F::Slice; fn deref(&self) -> &F::Slice { panic!() } }
+impl<F> Buffer<F> {
+    fn new(len: usize) -> Buffer<F> {
+        let buffer = Buffer { len: Cell::new(0), format: PhantomData };
+        buffer.len.set(len);
+        buffer
+    }
+}
+fn main() { let b: Buffer<u8> = Buffer::new(4); println!("{}", b.len.get()); }
+-- prints
+4
+== opaque types in the bounds of parameters
+struct Total(usize);
+impl Total {
+    fn add<I: Iterator<Item = impl AsRef<[u8]>>>(&mut self, items: I) -> usize {
+        self.0 += items.map(|b| b.as_ref().len()).sum::<usize>();
+        self.0
+    }
+}
+fn main() { let mut t = Total(1); println!("{} {}", t.add(std::iter::once(b"abc")), t.add([vec![1u8], vec![]].iter())); }
+-- prints
+4 5
+== unstable methods of the library are not in the way of others
+use std::panic::{catch_unwind, UnwindSafe};
+trait Text { fn as_str(&self) -> Option<&str>; }
+impl Text for str { fn as_str(&self) -> Option<&str> { Some(self) } }
+trait Pairs: Iterator + Sized { fn intersperse(self, with: Self::Item) -> Vec<Self::Item> { let mut all = vec![with]; all.extend(self); all } }
+impl<I: Iterator> Pairs for I {}
+fn once<R>(f: Box<dyn UnwindSafe + FnOnce(u8) -> R>) -> Option<R> { catch_unwind(|| f(1)).ok() }
+fn main() {
+    let s: &str = "x";
+    println!("{:?} {:?} {:?}", s.as_str(), [1, 2].into_iter().intersperse(9), once(Box::new(|x| x + 1)));
+}
+-- prints
+Some("x") [9, 1, 2] Some(2)
+== an unstable method needs its feature
+fn main() { let x = [1, 2].into_iter().intersperse(9).count(); }
+-- error
+1:40 use of unstable library feature `iter_intersperse`
+== a mutable place behind a raw pointer needs no mutable access to its owner
+use std::ops::Deref;
+struct Raw { ptr: *mut (u8, u8) }
+struct Owned(Raw);
+impl Deref for Owned { type Target = Raw; fn deref(&self) -> &Raw { &self.0 } }
+fn main() {
+    let mut pair = (1, 2);
+    let owned = Owned(Raw { ptr: &mut pair });
+    unsafe {
+        (*owned.ptr).0 = 5;
+        let second = &raw mut (*owned.ptr).1;
+        *second += 1;
+        println!("{:?}", *owned.ptr);
+    }
+}
+-- prints
+(5, 3)

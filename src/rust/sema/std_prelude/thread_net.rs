@@ -1075,6 +1075,7 @@ pub mod panic {
     }
 }
 
+#[cfg(not(badc_next))]
 pub mod net {
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct AddrParseError;

@@ -2679,8 +2679,8 @@ pub mod sync {
     #[cfg(badc_next)]
     pub use crate::__sync::{
         Barrier, BarrierWaitResult, Condvar, LazyLock, LockResult, Mutex, MutexGuard, ONCE_INIT, Once,
-        OnceLock, OnceState, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
-        TryLockResult, WaitTimeoutResult,
+        OnceLock, OnceState, PoisonError, ReentrantLock, ReentrantLockGuard, RwLock, RwLockReadGuard,
+        RwLockWriteGuard, TryLockError, TryLockResult, WaitTimeoutResult,
     };
 }
 

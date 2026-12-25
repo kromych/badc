@@ -170,6 +170,8 @@ pub(super) struct Memory {
     rand: system::Rand,
     /// The `strerror` messages installed so far, by error number.
     messages: alloc::collections::BTreeMap<i32, usize>,
+    /// What the program has set with `signal`, by signal number.
+    signals: alloc::collections::BTreeMap<i32, i64>,
     /// CTFE mode: forbid writes into the data segment `[0..data_end)`.
     ctfe_readonly_data: bool,
     /// CTFE mode: `[lo, hi)` byte ranges of mutable globals/statics whose
@@ -285,6 +287,7 @@ impl Memory {
             locale: 0,
             rand: system::Rand::new(Libc::of(target)),
             messages: alloc::collections::BTreeMap::new(),
+            signals: alloc::collections::BTreeMap::new(),
             ctfe_readonly_data: false,
             ctfe_mutable_ranges: Vec::new(),
             ctfe_ret_is_addr: false,

@@ -23,8 +23,6 @@ use crate::rust::types::*;
 
 mod vtable;
 
-pub(crate) use vtable::is_dyn_dispatchable_method;
-
 impl Sema {
     /// Eagerly resolve concrete `resolved_target` on all non-generic trait impls once
     /// struct/enum/alias layouts have been finalized so `sync_trait_impl_index` can

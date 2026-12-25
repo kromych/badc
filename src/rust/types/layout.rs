@@ -559,6 +559,9 @@ impl TypeTable {
         };
         let mut p = self.place(&types_of(fields), order, 0, repr.packed);
         p.align = p.align.max(at_least(repr));
+        if repr.is_simd {
+            p.align = p.align.max(p.end.next_power_of_two());
+        }
         p
     }
 

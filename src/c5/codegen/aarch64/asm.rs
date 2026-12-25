@@ -969,6 +969,15 @@ fn parse_vec_reg(tok: &str) -> Option<(u8, u8, bool)> {
     Some((num, size, q))
 }
 
+/// The size log2 of the lanes that `T` names in `vN.T[index]`. A dot product's
+/// group of four bytes or two halfwords is a word.
+fn lane_size(name: &str) -> Option<u8> {
+    match name.to_ascii_lowercase().as_str() {
+        "4b" | "2h" => Some(2),
+        _ => element_size(name),
+    }
+}
+
 /// Parse a single SIMD element `vN.T[index]` (e.g. `v5.s[3]`) into register
 /// number, element-size log2, and lane index. The element letter selects the
 /// size; the bracketed index selects the lane, checked against the lane count.
@@ -979,11 +988,7 @@ fn parse_vec_elem(tok: &str) -> Option<(u8, u8, u8)> {
         return None;
     }
     let (letter, idx_s) = rest.split_once('[')?;
-    // A dot product's group of four bytes or two halfwords is a word element.
-    let size = match letter.to_ascii_lowercase().as_str() {
-        "4b" | "2h" => 2,
-        _ => element_size(letter)?,
-    };
+    let size = lane_size(letter)?;
     let index: u8 = idx_s.strip_suffix(']')?.trim().parse().ok()?;
     if index >= (16u8 >> size) {
         return None;
@@ -1586,7 +1591,7 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
             if let Some((elem, lane)) = arr.split_once('[')
                 && let Some(lane) = lane.strip_suffix(']')
             {
-                let Some(size) = element_size(elem.trim()) else {
+                let Some(size) = lane_size(elem.trim()) else {
                     return Err(format!("inline asm: bad vector element `{tok}`"));
                 };
                 let Some(index) = parse_lane(lane, size) else {
@@ -2630,6 +2635,14 @@ mod tests {
         assert_eq!(insns[0].operands[2], elem(2, 1));
         assert_eq!(insns[1].operands[2], elem(5, 3));
         assert!(parse_template(b"sdot v0.4s, v1.16b, v2.4b[4]").is_err());
+        let insns = parse_template(b"sdot %0.4s, %1.16b, %2.4b[1]").unwrap();
+        let elem = AsmOpndA64::RefVecElem {
+            idx: 2,
+            size: 2,
+            index: Lane::At(1),
+        };
+        assert_eq!(insns[0].operands[2], elem);
+        assert!(parse_template(b"sdot %0.4s, %1.16b, %2.4b[4]").is_err());
     }
 
     #[test]

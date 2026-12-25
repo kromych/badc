@@ -444,6 +444,7 @@ fn has_meta_list(name: &str) -> bool {
                 | "rustc_legacy_const_generics"
                 | "rustc_on_unimplemented"
                 | "feature"
+                | "unstable"
                 | "define_opaque"
         )
 }

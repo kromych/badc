@@ -1532,6 +1532,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("for_init_multiple_declarators.c", 0),
     row("compound_literal_member_operand.c", 0),
     row("signal_nsig.c", 0),
+    row("signal_returns_the_previous_disposition.c", 0),
     row("thread_local_initializer.c", 0),
     row("thread_local_address_init.c", 0),
     row("thread_local_fn_pointer_defined_later.c", 0),

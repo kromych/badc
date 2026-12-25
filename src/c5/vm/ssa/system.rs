@@ -1,6 +1,7 @@
 //! `time`, `clock` and `difftime` (C99 7.23.2) over the host's clocks,
-//! `rand` and `srand` (7.20.2) as each target's C library generates, and
-//! `strerror` and `perror` (7.21.6.2, 7.19.10.4) with its messages.
+//! `rand` and `srand` (7.20.2) as each target's C library generates,
+//! `strerror` and `perror` (7.21.6.2, 7.19.10.4) with its messages, and
+//! `signal` (7.14.1.1).
 
 use alloc::format;
 use alloc::string::String;
@@ -25,6 +26,7 @@ pub(super) const NAMES: &[&str] = &[
     "pthread_threadid_np",
     "GetCurrentThreadId",
     "syscall",
+    "signal",
 ];
 
 /// The generator `rand` draws from, in the target's C library's form.
@@ -418,6 +420,18 @@ pub(super) fn call<H: Host>(
             }
             mem.set_errno(ENOSYS);
             Ok(-1)
+        }
+        // C17 7.14.1.1: no signal is delivered, so the request to handle one
+        // is not honored; the dispositions SIG_DFL and SIG_IGN are kept.
+        "signal" => {
+            const EINVAL: i32 = 22;
+            const SIG_ERR: i64 = -1;
+            let (signal, disposition) = (arg(name, args, 0)? as i32, arg(name, args, 1)?);
+            if !(1..=64).contains(&signal) || !matches!(disposition, 0 | 1) {
+                mem.set_errno(EINVAL);
+                return Ok(SIG_ERR);
+            }
+            Ok(mem.signals.insert(signal, disposition).unwrap_or(0))
         }
         // Each message is installed once and stays where it is.
         "strerror" => {

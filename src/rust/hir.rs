@@ -320,6 +320,8 @@ pub struct FnHead {
     pub is_c_abi: bool,
     pub inline: Inline,
     pub is_cold: bool,
+    /// A call with constant arguments is a constant, also outside of constants.
+    pub is_promotable: bool,
 }
 
 impl FnHead {
@@ -331,6 +333,7 @@ impl FnHead {
             is_c_abi: false,
             inline: Inline::Auto,
             is_cold: false,
+            is_promotable: false,
         }
     }
 

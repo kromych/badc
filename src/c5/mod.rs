@@ -22,6 +22,7 @@ mod host;
 mod ident;
 pub(crate) mod ir;
 mod irgen;
+pub(crate) use irgen::divmod128;
 pub(crate) mod layout;
 mod lexer;
 #[cfg(feature = "linker")]

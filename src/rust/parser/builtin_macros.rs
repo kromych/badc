@@ -12,6 +12,7 @@ use super::Parser;
 use super::stringify::stringify;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{IntSuffix, Token, TokenKind};
 
@@ -269,9 +270,8 @@ fn option_literal(value: Option<String>, span: Span) -> Expr {
     };
     let args = vec![GenericArg::Type(TypeExpr { kind: text, span })];
     let variant = if value.is_some() { "Some" } else { "None" };
-    let segs = ["", "core", "option", "Option", variant].map(String::from);
     let kind = ExprKind::Path {
-        segs: segs.to_vec(),
+        segs: names::library(&["option", "Option", variant]),
         args: PathArgs::new(args, Vec::new()),
     };
     let variant = Expr { kind, span };

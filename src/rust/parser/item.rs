@@ -23,15 +23,24 @@ use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{Delim, Kw, TokenKind};
 
+/// What a module contains.
+pub(super) struct Contents {
+    /// The inner attributes.
+    pub attrs: Vec<Attr>,
+    pub items: Vec<Item>,
+}
+
+/// Parses an element of the body of an impl, a trait, or an `extern` block.
+type Element<'a, T> = fn(&mut Parser<'a>, Vec<Attr>, &mut Vec<T>) -> Result<(), RustError>;
+
 impl<'a> Parser<'a> {
-    /// Parses a file: the inner attributes and the items of a module.
-    pub(super) fn parse_file(&mut self) -> Result<(Vec<Attr>, Vec<Item>), RustError> {
+    pub(super) fn parse_file(&mut self) -> Result<Contents, RustError> {
         let attrs = self.parse_inner_attrs()?;
         let mut items = Vec::new();
         while self.env.cfg.attrs_enabled(&attrs) && !self.at_eof() {
             items.append(&mut self.parse_items_or_macro()?);
         }
-        Ok((attrs, items))
+        Ok(Contents { attrs, items })
     }
 
     /// Parses one item, or a macro invocation, which stands for any number of items.
@@ -156,7 +165,7 @@ impl<'a> Parser<'a> {
     fn parse_body<T>(
         &mut self,
         elements: &mut Vec<T>,
-        element: fn(&mut Self, Vec<Attr>, &mut Vec<T>) -> Result<(), RustError>,
+        element: Element<'a, T>,
     ) -> Result<(), RustError> {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let first = self.cursor.mark();
@@ -1362,16 +1371,16 @@ impl<'a> Parser<'a> {
                 items.append(&mut self.parse_items_or_macro()?);
             }
             span = span.merge(self.expect(&TokenKind::RBrace)?);
-            contents = (attrs, items);
+            contents = Contents { attrs, items };
             after = core::mem::replace(&mut self.place, outer).text;
         }
-        let (inner, items) = contents;
-        if !self.env.cfg.attrs_enabled(&inner) {
+        if !self.env.cfg.attrs_enabled(&contents.attrs) {
             return Ok(Vec::new());
         }
-        if has_attr(&attrs, "macro_use") || has_attr(&inner, "macro_use") {
+        if has_attr(&attrs, "macro_use") || has_attr(&contents.attrs, "macro_use") {
             self.place.text = after;
         }
+        let items = contents.items;
         Ok(vec![Item {
             attrs,
             vis,
@@ -1388,7 +1397,7 @@ impl<'a> Parser<'a> {
         name: &str,
         path: Option<&str>,
         span: Span,
-    ) -> Result<((Vec<Attr>, Vec<Item>), TextScope), Vec<RustError>> {
+    ) -> Result<(Contents, TextScope), Vec<RustError>> {
         let module = self.env.names.borrow_mut().child(self.place.module, name);
         let mut place = Place {
             module,

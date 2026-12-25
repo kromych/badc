@@ -255,7 +255,7 @@ impl Scan<'_> {
             _ => false,
         };
         let waiting = if is_ready {
-            self.expand_call(call, false).err()
+            self.expand_call(call, false)
         } else {
             Some(call)
         };
@@ -278,11 +278,11 @@ impl Scan<'_> {
                     continue;
                 }
                 match self.expand_call(call, with_proc) {
-                    Ok(()) => {
+                    None => {
                         progress = true;
                         with_proc = false;
                     }
-                    Err(call) => waiting.push(call),
+                    Some(call) => waiting.push(call),
                 }
             }
             waiting.append(&mut self.calls);
@@ -305,12 +305,12 @@ impl Scan<'_> {
 
     /// Scans the expansion of `call` and keeps it for the parse. Gives the call back if its
     /// macro is not found, or is procedural while `with_proc` is not set.
-    fn expand_call(&mut self, call: Call, with_proc: bool) -> Result<(), Call> {
+    fn expand_call(&mut self, call: Call, with_proc: bool) -> Option<Call> {
         let Some(mac) = self.resolve(&call) else {
-            return Err(call);
+            return Some(call);
         };
         if matches!(mac, MacroRef::Proc(_)) && !with_proc {
-            return Err(call);
+            return Some(call);
         }
         let mut place = call.place;
         let p = Parser::new(self.env, Cow::Borrowed(&[]), place.clone());
@@ -330,7 +330,7 @@ impl Scan<'_> {
         } else {
             call.after.expanded(place.text);
         }
-        Ok(())
+        None
     }
 }
 

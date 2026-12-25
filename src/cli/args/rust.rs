@@ -14,6 +14,8 @@ pub(crate) struct RustOptions {
     /// Whether `debug_assertions` is set and integer overflow is checked. Without an option,
     /// that is so unless `-O` is given.
     pub(crate) debug_assertions: Option<bool>,
+    /// `--rust-optimize-macros`: the programs of procedural macros are built with `-O`.
+    pub(crate) optimize_macros: bool,
     /// `--rust-test`: the program runs the functions with `#[test]`.
     pub(crate) test: bool,
     pub(crate) cfgs: Vec<Cfg>,
@@ -55,6 +57,7 @@ impl Parser {
             "--rust-no-checks" => rust.no_checks = true,
             "--rust-debug-assertions" => rust.debug_assertions = Some(true),
             "--rust-no-debug-assertions" => rust.debug_assertions = Some(false),
+            "--rust-optimize-macros" => rust.optimize_macros = true,
             "--rust-test" => rust.test = true,
             _ => return self.rust_value_option(arg, iter),
         }

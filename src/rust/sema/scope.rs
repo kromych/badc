@@ -435,9 +435,10 @@ impl Sema {
         for m in 0..self.modules.len() {
             let names = &self.modules[m].names;
             let mut found: Vec<TraitId> = names.unnamed.iter().map(|b| b.to).collect();
-            let mut add = |b: &Binding<TypeName>| match b.to {
-                TypeName::Trait(id) => found.push(id),
-                _ => {}
+            let mut add = |b: &Binding<TypeName>| {
+                if let TypeName::Trait(id) = b.to {
+                    found.push(id);
+                }
             };
             for entry in names.types.values() {
                 match entry {

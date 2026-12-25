@@ -229,6 +229,15 @@ pub struct NamedItems {
     by_head: HashMap<Head, Vec<(usize, u32)>>,
 }
 
+/// The impls of one trait.
+#[derive(Default)]
+struct TraitImpls {
+    /// Those for any type.
+    blanket: Vec<usize>,
+    /// The others, by the head of `Self`.
+    heads: HashMap<Head, Vec<usize>>,
+}
+
 #[derive(Default)]
 pub(crate) struct DefTable {
     defs: Vec<Def>,
@@ -242,8 +251,7 @@ pub(crate) struct DefTable {
     inherent_impls: Queries<usize, Rc<ImplInfo>>,
     impl_assocs: HashMap<(usize, Symbol), Option<Ty>>,
     assoc_bounds: HashMap<(TraitId, Symbol), Rc<[Pred]>>,
-    /// The impls of a trait. The impls of other types, by the head of `Self`.
-    by_trait: HashMap<TraitId, (Vec<usize>, HashMap<Head, Vec<usize>>)>,
+    by_trait: HashMap<TraitId, TraitImpls>,
     by_trait_len: usize,
     /// The inherent impls with a function or constant of this name.
     by_item: HashMap<String, NamedItems>,
@@ -1051,7 +1059,10 @@ impl Sema {
     pub(super) fn impls_by_head(&mut self, tid: TraitId) -> (Vec<usize>, Vec<Vec<usize>>) {
         self.impls_for(tid, None, false);
         match self.defs.by_trait.get(&tid) {
-            Some((blanket, heads)) => (blanket.clone(), heads.values().cloned().collect()),
+            Some(impls) => (
+                impls.blanket.clone(),
+                impls.heads.values().cloned().collect(),
+            ),
             None => Default::default(),
         }
     }
@@ -1091,13 +1102,13 @@ impl Sema {
                 None if info.preds.iter().any(is_fn_ptr) => Some(Head::FnPtr),
                 head => head,
             };
-            let entry = self.defs.by_trait.entry(tid).or_default();
+            let impls = self.defs.by_trait.entry(tid).or_default();
             match head {
-                Some(h) => entry.1.entry(h).or_default().push(idx),
-                None => entry.0.push(idx),
+                Some(h) => impls.heads.entry(h).or_default().push(idx),
+                None => impls.blanket.push(idx),
             }
         }
-        let Some((blanket, heads)) = self.defs.by_trait.get(&tid) else {
+        let Some(TraitImpls { blanket, heads }) = self.defs.by_trait.get(&tid) else {
             return Vec::new();
         };
         let mut out = match head {

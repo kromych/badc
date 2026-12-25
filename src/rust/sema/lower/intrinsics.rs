@@ -321,7 +321,7 @@ impl Lowerer<'_> {
                 false => cast(tag, of),
             });
         };
-        let found = load(self, u64::from(n.niche_offset), n.niche_ty);
+        let found = load(self, n.niche_offset, n.niche_ty);
         let none = hir(HirExprKind::IntLit(n.niche_val), n.niche_ty, span);
         let cond = Box::new(hir(
             HirExprKind::Binary {

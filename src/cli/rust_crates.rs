@@ -142,8 +142,8 @@ impl<'a> Loader<'a> {
                 origin: Origin::Extern,
                 edition: editions.next().map(|e| e.1).unwrap_or_default(),
             };
-            let source = self.root_source(path, text, stdin).map_err(&fail)?;
-            externs.push(self.parse(&source, Some(name)).map_err(&fail)?);
+            let source = self.root_source(path, text, stdin).map_err(fail)?;
+            externs.push(self.parse(&source, Some(name)).map_err(fail)?);
             loaded.insert(file, (externs.len(), name));
             extern_crates.insert(name.clone(), externs.len());
         }
@@ -151,8 +151,8 @@ impl<'a> Loader<'a> {
             origin: Origin::Own,
             edition: front.rust.edition,
         };
-        let source = self.root_source(root, text, stdin).map_err(&fail)?;
-        let mut crates = vec![self.parse(&source, None).map_err(&fail)?];
+        let source = self.root_source(root, text, stdin).map_err(fail)?;
+        let mut crates = vec![self.parse(&source, None).map_err(fail)?];
         crates.append(&mut externs);
         if let Some(name) = &front.rust.crate_name {
             extern_crates.entry(name.clone()).or_insert(0);

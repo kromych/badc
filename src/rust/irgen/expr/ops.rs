@@ -1291,10 +1291,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// The address of a register's place in memory, which holds the value of `init`, extended by
     /// zeros. `None` if that never ends.
     fn asm_slot(&mut self, is_vector: bool, init: Option<&HirExpr>) -> Option<ValueId> {
-        let value = match init {
-            Some(init) => Some((self.eval_expr(init), init.ty)),
-            None => None,
-        };
+        let value = init.map(|init| (self.eval_expr(init), init.ty));
         if self.terminated {
             return None;
         }

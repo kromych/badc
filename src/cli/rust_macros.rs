@@ -20,10 +20,14 @@ use super::args::Cli;
 use super::rust::rust_debug_assertions_enabled;
 use super::rust_crates::crate_names;
 
-/// The number of programs that are built at the same time. Each build has one thread.
+/// The number of threads that the builds share.
+fn all_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// The number of programs that are built at the same time.
 fn max_builds() -> usize {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    (threads / 2).clamp(2, 12)
+    (all_threads() / 2).clamp(2, 12)
 }
 
 /// The number of builds inside one another: a macro can be made with macros of its own.
@@ -129,7 +133,7 @@ impl<'a> ProcMacros<'a> {
             Program::Unbuilt(job)
         } else {
             let builds = Arc::clone(&self.builds);
-            Program::Started(std::thread::spawn(move || builds.run(|| job.build())))
+            Program::Started(std::thread::spawn(move || builds.run(|n| job.build(n))))
         };
         self.programs.borrow_mut().insert(name.into(), program);
     }
@@ -146,7 +150,8 @@ impl<'a> ProcMacros<'a> {
         let mut programs = self.programs.borrow_mut();
         let built = match programs.remove(krate) {
             Some(Program::Done(built)) => built,
-            Some(Program::Unbuilt(job)) => job.build(),
+            // This process waits for the build, which has its threads.
+            Some(Program::Unbuilt(job)) => job.build(self.cli.backend_threads.unwrap_or(1)),
             Some(Program::Started(build)) => {
                 let failed = |_| Err(String::from("the build of its program failed"));
                 build.join().unwrap_or_else(failed)
@@ -195,17 +200,19 @@ struct Builds {
 }
 
 impl Builds {
-    fn run(&self, build: impl FnOnce() -> Built) -> Built {
+    /// Calls `build` with the number of threads that it can use.
+    fn run(&self, build: impl FnOnce(usize) -> Built) -> Built {
         let ignore = PoisonError::into_inner;
         let mut running = self.running.lock().unwrap_or_else(ignore);
         while *running >= max_builds() {
             running = self.ended.wait(running).unwrap_or_else(ignore);
         }
         *running += 1;
+        let threads = (all_threads() / *running).max(1);
         drop(running);
         let built = match self.is_over.load(Ordering::Relaxed) {
             true => Err(String::from("the compilation is over")),
-            false => build(),
+            false => build(threads),
         };
         *self.running.lock().unwrap_or_else(ignore) -= 1;
         self.ended.notify_one();
@@ -283,6 +290,11 @@ impl Job {
         }
         args.extend(archives.iter().map(|a| a.to_string_lossy().into_owned()));
 
+        // The macros that the crate itself uses are built in the same way.
+        if cli.front.rust.optimize_macros {
+            args.extend(["-O", "--rust-optimize-macros"].map(String::from));
+        }
+
         let source = program_source(krate, of_crate);
         let debug_assertions = rust_debug_assertions_enabled(cli);
         let mut key = macros.base;
@@ -309,7 +321,7 @@ impl Job {
         }
     }
 
-    fn build(self) -> Built {
+    fn build(self, threads: usize) -> Built {
         let failed = |what: &str, e: std::io::Error| format!("cannot {what}: {e}");
         let own = self
             .program
@@ -351,7 +363,7 @@ impl Job {
         let mut command = Command::new(compiler);
         command.arg(format!("@{}", response.display()));
         command.env(BUILDING, building);
-        command.env("BADC_THREADS", "1");
+        command.arg(format!("--backend-threads={threads}"));
         command.arg(match self.debug_assertions {
             true => "--rust-debug-assertions",
             false => "--rust-no-debug-assertions",

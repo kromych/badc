@@ -1713,20 +1713,23 @@ fn main() {
 }
 "##,
     );
-    let run = |root: &std::path::Path, out: &std::path::Path| {
+    let run = |root: &std::path::Path, out: &std::path::Path, options: &[&str]| {
         let mut command = badc();
-        command.arg("--extern");
+        command.args(options).arg("--extern");
         command.arg(format!("places={}", macros.display()));
         command.arg("-o").arg(out).arg(root).output().unwrap()
     };
     let exe = exe_path(&dir, "places_main");
-    let built = run(&main, &exe);
-    let stderr = String::from_utf8_lossy(&built.stderr);
-    assert!(built.status.success(), "{stderr}");
-    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
+    for options in [&[][..], &["--rust-optimize-macros"]] {
+        let built = run(&main, &exe, options);
+        let stderr = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{options:?}: {stderr}");
+        let code = Command::new(&exe).status().unwrap().code();
+        assert_eq!(code, Some(42), "{options:?}");
+    }
 
     // An error in the expansion is at the token of the invocation that has it.
-    let failed = run(&error, &exe);
+    let failed = run(&error, &exe, &[]);
     let stderr = String::from_utf8_lossy(&failed.stderr);
     assert!(!failed.status.success());
     assert!(stderr.contains("error.rs:5:22: error"), "{stderr}");

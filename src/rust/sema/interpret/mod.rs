@@ -801,7 +801,7 @@ impl Machine<'_> {
             }
             HirExprKind::TupleInit(elems) => {
                 let offsets = match self.sema.types.get(e.ty) {
-                    TypeKind::Tuple(t) => t.offsets.iter().map(|&o| o as u64).collect(),
+                    TypeKind::Tuple(t) => t.offsets.clone(),
                     _ => Vec::new(),
                 };
                 let mut value = Image::zero(size);
@@ -1296,7 +1296,7 @@ impl Machine<'_> {
         let parts = match sema.types.get(ty).clone() {
             TypeKind::Struct(s) => of_fields(&s.fields, 0),
             TypeKind::Tuple(t) => {
-                let offsets = t.offsets.iter().map(|&o| o as u64);
+                let offsets = t.offsets.iter().copied();
                 offsets.zip(t.elems.iter().copied()).collect()
             }
             TypeKind::Array { elem, len } => {
@@ -1334,7 +1334,7 @@ impl Machine<'_> {
     fn variant_at(&mut self, en: &EnumType, place: &Place, span: Span) -> Eval<usize> {
         if let Some(niche) = &en.niche {
             let size = self.size(niche.niche_ty);
-            let at = place.address.plus(niche.niche_offset.into());
+            let at = place.address.plus(niche.niche_offset);
             let found = self.load(at, size, span)?;
             let none = Image::number(niche.niche_val as u128, size);
             return Ok(match found == none {
@@ -1440,7 +1440,7 @@ impl Machine<'_> {
             }
             HirPatKind::Tuple { elems } => {
                 let offsets: Vec<u64> = match self.sema.types.get(pat.ty) {
-                    TypeKind::Tuple(t) => t.offsets.iter().map(|&o| o as u64).collect(),
+                    TypeKind::Tuple(t) => t.offsets.clone(),
                     _ => Vec::new(),
                 };
                 self.parts_match(elems, place, |i| offsets[i])?

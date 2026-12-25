@@ -166,7 +166,7 @@ fn add_template(program: &mut Program) -> i64 {
     program.data_relocs.extend(data);
     let code = program.tls_code_relocs.iter().map(|r| CodeReloc {
         data_offset: at(r.data_offset),
-        ..r.clone()
+        ..*r
     });
     program.code_relocs.extend(code);
     let named = program.tls_extern_data_relocs.iter();

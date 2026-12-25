@@ -11497,7 +11497,7 @@ pub fn main() u8 {
 /// A run-time `f32` or `f64` narrows to `f16` once, to nearest even, as a
 /// conversion instruction does: a tie in the subnormal range goes to even,
 /// an `f64` is not rounded to `f32` first, and a NaN becomes the quiet NaN
-/// with its sign and leading payload. An `f16` widens exactly, a NaN quieted.
+/// with its sign and leading payload. Widening follows the target.
 /// The `f16` operations, which run in `f32`, give the quiet NaN.
 #[test]
 fn a_runtime_f16_conversion_rounds_once_and_quiets_a_nan() {
@@ -11510,8 +11510,10 @@ fn w(b: u16) u32 {
     return @bitCast(@as(f32, @as(f16, @bitCast(b))));
 }
 pub fn main() u8 {
+    const x64 = @import("builtin").cpu.arch == .x86_64;
     var halves = [_][2]u32{
-        .{ 0x7c01, 0x7fc02000 }, .{ 0xfd55, 0xffeaa000 }, .{ 0x0001, 0x33800000 },
+        .{ 0x7c01, if (x64) 0x7f802000 else 0x7fc02000 },
+        .{ 0xfd55, if (x64) 0xffaaa000 else 0xffeaa000 }, .{ 0x0001, 0x33800000 },
         .{ 0x03ff, 0x387fc000 }, .{ 0x8400, 0xb8800000 },
     };
     var singles = [_][2]u32{
@@ -11540,9 +11542,47 @@ pub fn main() u8 {
     );
 }
 
-/// A comptime conversion to another float type quiets a NaN, as the
-/// conversion Zig evaluates it with does; `@floatCast` to the same type keeps
-/// it. A typed float coerces only to a type that gives back its bits, so a NaN
+/// Check both targets on every host, including the signaling bit in the
+/// widened payload. An intermediate conversion through `f32` could quiet
+/// the NaN when converting again to `f64`.
+#[test]
+fn widening_a_signaling_f16_follows_the_target_at_runtime_and_comptime() {
+    const SRC: &str = r#"
+const x64 = @import("builtin").cpu.arch == .x86_64;
+fn check(bits: u16, single: u32, double: u64) bool {
+    const h: f16 = @bitCast(bits);
+    const f: f32 = @floatCast(h);
+    const d: f64 = @floatCast(h);
+    return @as(u32, @bitCast(f)) == single and @as(u64, @bitCast(d)) == double;
+}
+fn verify(bits: u16) bool {
+    const single = if (x64) 0xff802000 else 0xffc02000;
+    const double = if (x64) 0xfff0040000000000 else 0xfff8040000000000;
+    return check(bits, single, double);
+}
+pub fn main() u8 {
+    var bits: u16 = 0xfc01;
+    _ = &bits;
+    if (!verify(bits)) return 1;
+    if (comptime !verify(0xfc01)) return 2;
+    if (!check(0xfe01, 0xffc02000, 0xfff8040000000000)) return 3;
+    if (!check(0x0001, 0x33800000, 0x3e70000000000000)) return 4;
+    return 42;
+}
+"#;
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(SRC, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(SRC, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 42, "{target:?}");
+    }
+    run_zig_both(SRC, 42);
+}
+
+/// A typed float coerces only to a type that gives back its bits, so a NaN
 /// that loses its payload or its signaling bit is rejected.
 #[test]
 fn a_comptime_float_conversion_quiets_a_nan() {

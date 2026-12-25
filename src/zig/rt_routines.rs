@@ -62,11 +62,12 @@ pub fn routine(op: RtOp, bits: u16, target: Target) -> Option<String> {
 
 /// The routine converting a float of `from` bits to `to` bits
 /// (`f128_floatCast_f64`), when Zig's code calls one that keeps a NaN
-/// signaling: a widening into `f128`, or into `f80` where the x87 does not
-/// load the source, and a conversion between `f80` and `f128`. Narrowings
-/// quiet a NaN, as instructions do.
+/// signaling. On x86-64 this includes widening `f16` to `f32` or `f64`
+/// through `__extendhfsf2` or `__extendhfdf2`. On AArch64 FCVT quiets a
+/// signaling NaN. Narrowings quiet a NaN on both targets.
 pub fn conversion(from: u16, to: u16, target: Target) -> Option<String> {
     let keeps = match (from, to) {
+        (16, 32 | 64) => target.is_x86_64(),
         (80, 128) | (128, 80) => true,
         (_, 128) => from < 128,
         (_, 80) => from < 80 && (from == 16 || !target.is_x86_64()),

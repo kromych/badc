@@ -296,7 +296,6 @@ pub fn analyze_modules_for_target(
         .find(|u| u.span.unit != STDLIB_UNIT)
         .map_or(Dialect::default(), |u| u.dialect);
     let mut sema = Sema::new(target, dialect);
-    sema.types.gm2_references = dialect.gm2();
     sema.register_system_module();
     sema.register_runtime_module();
     for u in (main.into_iter().chain(impls.iter().copied())).chain(defs.iter().copied()) {
@@ -461,7 +460,7 @@ struct Sema {
 
 impl Sema {
     fn new(target: Target, dialect: Dialect) -> Self {
-        let types = TypeTable::for_dialect(target, dialect.gm2());
+        let types = TypeTable::for_dialect(target, dialect);
         let mut universe = BTreeMap::new();
         universe.insert(String::from("BOOLEAN"), Sym::Type(types.ty_boolean));
         universe.insert(String::from("CHAR"), Sym::Type(types.ty_char));

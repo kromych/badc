@@ -378,6 +378,14 @@ impl Sema {
             );
             return self.error_expr(span, line);
         }
+        if is_relation(op) && !(self.is_address(lhs.ty) && self.is_address(rhs.ty)) {
+            self.error(
+                ErrorKind::Type,
+                span,
+                "an ADDRESS and a whole number cannot be compared directly",
+            );
+            return self.error_expr(span, line);
+        }
         let mixes = |t: &Self, e: &TypedExpr| {
             let base = t.types.base_type(e.ty);
             base == t.types.ty_address

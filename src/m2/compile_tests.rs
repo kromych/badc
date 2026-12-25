@@ -4855,11 +4855,11 @@ BEGIN
   n := -4;
   size := 4;
   c := b + n;
-  IF c - a = 12 THEN INC(score) END;
+  IF c - a = ADDRESS(12) THEN INC(score) END;
   IF (b > a) & (a < c) & (c <= b) & (b >= c) & (a # b) THEN INC(score) END;
   c := a + size * ((b - a) DIV (2 * size));
   IF c = a + 8 THEN INC(score) END;
-  IF (b - a) MOD size = 0 THEN INC(score) END;
+  IF (b - a) MOD size = ADDRESS(0) THEN INC(score) END;
   HALT(score)
 END AddrPim.
 "#;
@@ -4868,6 +4868,55 @@ END AddrPim.
     let opts = CompileOptions::default().with_dialect(Dialect::Iso);
     let errs = compile_with_options(src, opts).expect_err("ISO refuses ADDRESS arithmetic");
     assert!(errs[0].message.contains("ADDADR"), "{errs:?}");
+}
+
+#[test]
+fn pim_transfers_cardinal_values_to_and_from_addresses() {
+    let decls = r#"MODULE M;
+FROM SYSTEM IMPORT ADDRESS;
+TYPE CP = PROCEDURE(CARDINAL); AP = PROCEDURE(ADDRESS);
+VAR a: ADDRESS; c, n: CARDINAL; b: BOOLEAN; cp: CP; ap: AP;
+PROCEDURE A(v: ADDRESS); BEGIN a := v; n := v END A;
+PROCEDURE C(v: CARDINAL); BEGIN n := v END C;
+PROCEDURE VA(VAR v: ADDRESS); BEGIN v := ADDRESS(17) END VA;
+PROCEDURE VC(VAR v: CARDINAL); BEGIN v := 19 END VC;
+BEGIN "#;
+    let src = format!(
+        "{decls}
+  c := 7; a := c; c := c + a; IF c # 14 THEN HALT(1) END;
+  a := a + c; c := a; IF c # 21 THEN HALT(2) END;
+  A(c); IF n # 21 THEN HALT(3) END;
+  C(a); IF n # 21 THEN HALT(4) END;
+  VC(a); c := a; IF c # 19 THEN HALT(5) END;
+  ap := C; ap(a); IF n # 19 THEN HALT(6) END;
+  cp := A; cp(27); IF (n # 27) OR (a # ADDRESS(27)) THEN HALT(7) END;
+  HALT(0)
+END M."
+    );
+    for dialect in [Dialect::Pim, Dialect::Gm2Pim] {
+        run_all_backends_in(dialect, &src, 0);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for relation in ["a = c", "c # a", "a < c", "c <= a", "a > 0", "0 >= a"] {
+            let src = format!("{decls} b := {relation} END M.");
+            let errors = compile_with_options(&src, opts.clone()).expect_err(relation);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(
+                errors[0].message.contains("cannot be compared"),
+                "{errors:?}"
+            );
+        }
+        let src = format!("{decls} VA(c) END M.");
+        let for_target = |t| CompileOptions::for_target(t).with_dialect(dialect);
+        compile_with_options(&src, for_target(Target::Wasm32)).unwrap();
+        let errors = compile_with_options(&src, for_target(Target::LinuxX64)).unwrap_err();
+        assert!(
+            errors[0].message.contains("VAR ADDRESS would access"),
+            "{errors:?}"
+        );
+        let indirect = format!("{decls} ap := C END M.");
+        compile_with_options(&indirect, for_target(Target::Wasm32)).unwrap();
+        compile_with_options(&indirect, for_target(Target::Wasm64)).unwrap_err();
+    }
 }
 
 /// Under ISO GNU Modula-2 orders two addresses as unsigned values and

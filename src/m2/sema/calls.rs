@@ -435,11 +435,12 @@ impl Sema {
             } else if ps.is_var {
                 if let Some(lv) = self.check_arg_lvalue(unit, arg_id) {
                     if !self.types.var_parameter(ps.ty, lv.ty) {
-                        self.error(
-                            ErrorKind::Type,
-                            lv.span,
-                            "VAR argument type does not match parameter type",
-                        );
+                        let msg = if self.types.pim_address_cardinal(pty, lv.ty) {
+                            "VAR ADDRESS would access more bytes than the CARDINAL argument holds"
+                        } else {
+                            "VAR argument type does not match parameter type"
+                        };
+                        self.error(ErrorKind::Type, lv.span, msg);
                     }
                     out.push(TypedArg::Var(lv));
                 }

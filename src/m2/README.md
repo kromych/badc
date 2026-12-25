@@ -455,7 +455,17 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 | Constructor repetition (`v BY n`) | Accepted | Rejected |
 | `EXPORT` list in `DEFINITION MODULE` | Rejected | Accepted (PIM2 compatibility) |
 | Untagged variant without `:` (`CASE T OF`) | Rejected (`CASE : T OF`) | Accepted |
-| `ADDRESS` operands of `+`, `-`, `*`, `DIV`, `MOD`, `<`, `<=`, `>`, `>=` | Rejected (`SYSTEM.ADDADR`, `SUBADR`, `DIFADR` instead) | `ADDRESS`, `INTEGER`, `CARDINAL` or whole-number constant operands; the result is an `ADDRESS`, and `DIV`, `MOD` and the relations are unsigned |
+| `ADDRESS` operands of `+`, `-`, `*`, `DIV`, `MOD` | Rejected (use `SYSTEM.ADDADR`, `SUBADR`, `DIFADR`) | The other operand can be an `ADDRESS`, `INTEGER`, `CARDINAL` or whole-number constant. The result is an `ADDRESS`. `DIV` and `MOD` are unsigned. |
+| Ordering addresses | Rejected | Compares two addresses as unsigned values. Convert a whole number explicitly before comparing it with an address. |
+
+In both PIM dialects, `ADDRESS` and `CARDINAL` values can be assigned
+and passed for one another. A `VAR CARDINAL` parameter can access the
+low 32 bits of an `ADDRESS`. A `VAR ADDRESS` parameter accepts a
+`CARDINAL` variable only when they have the same size. On 64-bit targets,
+GNU Modula-2 16.2.1 accepts that call but can write eight bytes into four
+bytes of storage. Procedure types can exchange these value parameter types
+on native targets. WebAssembly requires matching scalar widths for indirect
+calls, and `VAR` parameter types must have matching widths on every target.
 
 `Dialect::Gm2Iso` and `Dialect::Gm2Pim` (`--m2-dialect=gm2-iso|gm2-pim`) are
 the ISO and PIM dialects with these GNU Modula-2 extensions:

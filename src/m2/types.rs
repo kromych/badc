@@ -3,6 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::span::Span;
+use super::token::Dialect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct M2TypeId(pub u32);
@@ -304,6 +305,10 @@ pub struct TypeTable {
     pub ty_byte: M2TypeId,
     /// Whether [`TypeTable::gm2_reference`] applies.
     pub gm2_references: bool,
+    /// The PIM compatibility of ADDRESS and CARDINAL.
+    pim_addresses: bool,
+    /// WebAssembly indirect calls require an exact match of scalar widths.
+    typed_calls: bool,
     /// The module whose opaque types resolve to their implementation; all do when `None`.
     pub opaque_view: Option<String>,
     /// The alignment gm2's `<* bytealignment (n) *>` asks of each alias it made.
@@ -322,17 +327,21 @@ impl TypeTable {
     }
 
     pub fn for_target(target: crate::Target) -> Self {
-        Self::for_dialect(target, false)
+        Self::for_dialect(target, Dialect::Iso)
     }
 
-    pub(crate) fn for_dialect(target: crate::Target, gm2: bool) -> Self {
+    pub(crate) fn for_dialect(target: crate::Target, dialect: Dialect) -> Self {
         use crate::badc_codegen::target::LongDoubleKind;
-        let long = match (gm2, target.long_double()) {
+        let long = match (dialect.gm2(), target.long_double()) {
             (true, LongDoubleKind::X87) => RealWidth::F80,
             (true, LongDoubleKind::Binary128) => RealWidth::F128,
             _ => RealWidth::F64,
         };
-        Self::with_layout(target.ptr_width_bytes() as u64, long)
+        let mut table = Self::with_layout(target.ptr_width_bytes() as u64, long);
+        table.gm2_references = dialect.gm2();
+        table.pim_addresses = dialect.pim();
+        table.typed_calls = target.is_wasm();
+        table
     }
 
     pub fn ptr_int_width(&self) -> IntWidth {
@@ -541,6 +550,8 @@ impl TypeTable {
             ty_word64,
             ty_byte,
             gm2_references: false,
+            pim_addresses: false,
+            typed_calls: false,
             opaque_view: None,
             align_requests: BTreeMap::new(),
         }
@@ -956,6 +967,7 @@ impl TypeTable {
                 Taken::AsIs
             }
             (K::Int { .. }, K::Int { .. }) | (K::Real(_), K::Real(_)) => Taken::Converted,
+            _ if self.pim_address_cardinal(db, sb) => Taken::Converted,
             (K::Array { len, elem, .. }, K::Char) if chars(*elem) && *len >= 1 => Taken::Converted,
             (K::Word | K::Byte, K::StringLit { .. }) | (K::StringLit { .. }, K::Word | K::Byte) => {
                 return None;
@@ -964,7 +976,9 @@ impl TypeTable {
             (K::Word | K::Byte, _) | (_, K::Word | K::Byte) if dsz == ssz && dsz > 0 => {
                 Taken::Transferred
             }
-            (K::Procedure(pd), K::Procedure(ps)) if self.gm2_procedures(pd, ps) => Taken::AsIs,
+            (K::Procedure(pd), K::Procedure(ps)) if self.compatible_procedures(pd, ps) => {
+                Taken::AsIs
+            }
             _ if self.gm2_reference(db, sb, at) => Taken::AsIs,
             _ => return None,
         })
@@ -985,18 +999,34 @@ impl TypeTable {
             }
     }
 
-    /// gm2: procedure types whose formals and results differ only by [`Self::gm2_reference`].
-    fn gm2_procedures(&self, dst: &ProcSig, src: &ProcSig) -> bool {
+    /// PIM permits a value transfer in either direction. This is separate
+    /// from reference compatibility, which also admits comparisons.
+    pub(crate) fn pim_address_cardinal(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        self.pim_addresses
+            && ((a == self.ty_address && b == self.ty_cardinal)
+                || (b == self.ty_address && a == self.ty_cardinal))
+    }
+
+    /// A native PIM procedure value may designate a procedure expecting an
+    /// ADDRESS where its declared signature says CARDINAL. The caller must
+    /// supply a zero-extended pointer-sized value even for that signature.
+    pub(crate) fn widen_indirect_cardinal(&self, ty: M2TypeId) -> bool {
+        self.pim_addresses && !self.typed_calls && ty == self.ty_cardinal
+    }
+
+    fn compatible_procedures(&self, dst: &ProcSig, src: &ProcSig) -> bool {
         let formal = |a: M2TypeId, b: M2TypeId| {
             self.same_formal_type(a, b) || self.gm2_reference(a, b, Relating::Parameter)
         };
-        self.gm2_references
+        (self.gm2_references || self.pim_addresses)
             && dst.params.len() == src.params.len()
-            && dst
-                .params
-                .iter()
-                .zip(&src.params)
-                .all(|(x, y)| x.is_var == y.is_var && formal(x.ty, y.ty))
+            && dst.params.iter().zip(&src.params).all(|(x, y)| {
+                x.is_var == y.is_var
+                    && (formal(x.ty, y.ty)
+                        || self.pim_address_cardinal(x.ty, y.ty)
+                            && ((!x.is_var && !self.typed_calls)
+                                || self.get(x.ty).size == self.get(y.ty).size))
+            })
             && match (dst.return_type, src.return_type) {
                 (Some(a), Some(b)) => formal(a, b),
                 (None, None) => true,
@@ -1023,6 +1053,10 @@ impl TypeTable {
                 && self.is_integer(formal)
                 && self.is_integer(actual)
                 && self.get(formal).size == self.get(actual).size
+            // A VAR formal aliases its argument. On a 64-bit target, a
+            // write through VAR ADDRESS would overrun a 4-byte CARDINAL.
+            || self.pim_address_cardinal(formal, actual)
+                && self.get(formal).size <= self.get(actual).size
             || formal == self.ty_address && pointer(actual)
             || actual == self.ty_address && pointer(formal)
             || self.gm2_reference(formal, actual, Relating::Parameter)

@@ -386,7 +386,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             Callee::Indirect(fn_expr) => {
                 let fn_val = self.emit_expr(fn_expr);
                 let ty = self.types().resolve_opaque(fn_expr.ty);
-                let sig = match &self.types().get(ty).kind {
+                let mut sig = match &self.types().get(ty).kind {
                     M2TypeKind::Procedure(sig) => sig.clone(),
                     _ => ProcSig {
                         params: Vec::new(),
@@ -394,6 +394,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         optional_result: false,
                     },
                 };
+                for param in &mut sig.params {
+                    if !param.is_var && self.types().widen_indirect_cardinal(param.ty) {
+                        param.ty = self.types().ty_address;
+                    }
+                }
                 let abi = build_sig_abi(&self.module.typed.types, &self.module.abi, &sig, false);
                 (abi, CallKind::Indirect(fn_val))
             }
@@ -557,7 +562,12 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                             _ => arg_vals.push(addr),
                         }
                     } else {
-                        let v = self.emit_expr(expr);
+                        let mut v = self.emit_expr(expr);
+                        if matches!(kind, CallKind::Indirect(_))
+                            && self.types().widen_indirect_cardinal(resolved)
+                        {
+                            v = self.renormalize(v, resolved);
+                        }
                         if self.module.runtime_checks
                             && !matches!(expr.kind, TypedExprKind::Convert { .. })
                         {

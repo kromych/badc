@@ -48,172 +48,18 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         if is_inline {
-            let lid = self.sema.fresh_label();
-            let mut sc = Scope::new();
-            sc.is_loop = true;
-            sc.loop_id = Some(lid);
-            sc.break_rl = rl.clone();
-            if let Some(name) = label {
-                sc.label = Some((String::from(name), lid));
-            }
-            let outer_scope_idx = self.scopes.len();
-            self.scopes.push(sc);
-            let mut stmts = Vec::new();
-            let mut exited = false;
-            let mut err_value = None;
-            let cspan = self.sema.files[self.file.0 as usize]
-                .ast
-                .expr(cond_expr)
-                .span;
-            // A failed analysis unrolls no further: Zig abandons it at its
-            // first error.
-            while self.sema.unit_failed != Some(true) {
-                self.sema.eval_steps += 1;
-                if self.sema.eval_steps > self.sema.eval_quota {
-                    self.sema.err(
-                        self.file,
-                        cspan,
-                        "comptime evaluation exceeded branch quota",
-                    );
-                    break;
-                }
-                let Some(cv) = self.eval_comptime_checked(cond_expr, None, cspan) else {
-                    break;
-                };
-                if !self
-                    .sema
-                    .check_condition(self.file, cond_expr, cv.ty, capture, else_capture)
-                {
-                    break;
-                }
-                let cv = self.sema.capture_condition(cv, capture);
-                if self.sema.null_unknown(&cv.val) {
-                    let msg = "unable to resolve comptime value";
-                    self.sema.err(self.file, cspan, msg);
-                    break;
-                }
-                let (keep, cap_val) = match self.sema.types.get(cv.ty).clone() {
-                    TypeKind::ErrorUnion { payload, err } => match cv.val {
-                        ComptimeVal::ErrorUnion(Ok(v)) => {
-                            (true, Some(TypedComptime::new(payload, *v)))
-                        }
-                        ComptimeVal::ErrorUnion(Err(c)) | ComptimeVal::Error(c) => {
-                            err_value = Some(TypedComptime::new(err, ComptimeVal::Error(c)));
-                            (false, None)
-                        }
-                        _ => (false, None),
-                    },
-                    TypeKind::Optional(inner_ty) => match cv.val {
-                        ComptimeVal::Optional(Some(v)) => {
-                            (true, Some(TypedComptime::new(inner_ty, *v)))
-                        }
-                        _ => (false, None),
-                    },
-                    _ => match self.sema.comptime_cond(self.file, cspan, &cv) {
-                        Some(b) => (b, None),
-                        None => break,
-                    },
-                };
-                if !keep {
-                    break;
-                }
-                let iter_lid = self.sema.fresh_label();
-                self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
-                self.scopes.push(Scope::new());
-                if let (Some(cap), Some(val)) = (capture, cap_val.clone())
-                    && cap.name != "_"
-                {
-                    self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
-                }
-                let mut iter_stmts = Vec::new();
-                let conts = self.scopes[outer_scope_idx].continues;
-                let bh = self.check_unused(body_expr);
-                exited = self.leaves_iteration(&bh, iter_lid, outer_scope_idx, conts);
-                if bh.ty != TypeId::VOID || !matches!(bh.kind, HirExprKind::Void) {
-                    iter_stmts.push(HirStmt::Expr(bh));
-                }
-                let sidx = self.scopes.len() - 1;
-                self.emit_defers_from(sidx, &mut iter_stmts);
-                self.scopes.pop();
-                if !iter_stmts.is_empty() {
-                    stmts.push(HirStmt::Expr(HirExpr {
-                        kind: HirExprKind::Block(HirBlock {
-                            label: Some(iter_lid),
-                            stmts: iter_stmts,
-                            result: None,
-                            ty: TypeId::VOID,
-                            span,
-                        }),
-                        ty: TypeId::VOID,
-                        span,
-                    }));
-                }
-                if exited {
-                    break;
-                }
-                if let Some(ce) = cont_expr {
-                    self.scopes.push(Scope::new());
-                    if let (Some(cap), Some(val)) = (capture, cap_val)
-                        && cap.name != "_"
-                    {
-                        self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
-                    }
-                    let ch = self.check_unused(ce);
-                    self.scopes.pop();
-                    if !matches!(ch.kind, HirExprKind::Void) {
-                        stmts.push(HirStmt::Expr(ch));
-                    }
-                }
-            }
-            let mut popped = self.scopes.pop().unwrap();
-            let mut else_brk = None;
-            let else_hir = else_expr.filter(|_| !exited).map(|ee| {
-                let bind = else_capture.zip(err_value).filter(|(ec, _)| ec.name != "_");
-                let scoped = bind.is_some();
-                if let Some((ec, val)) = bind {
-                    self.scopes.push(Scope::new());
-                    self.bind_local(ec.name.clone(), LocalEntry::Comptime(val));
-                }
-                let (h, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);
-                if scoped {
-                    self.scopes.pop();
-                }
-                else_brk = brk;
-                h
-            });
-            let mut else_hir = match exited {
-                true => else_hir,
-                false => else_hir.or_else(|| self.loop_completion(&popped, span)),
-            };
-            let (eh, eb) = (else_hir.as_mut(), else_brk.is_some());
-            if let Some(v) = self.take_loop_merge(&popped, lid, &mut stmts, eh, eb) {
-                stmts.extend(else_hir.map(HirStmt::Expr));
-                return followed_by(labeled_void(stmts, lid, span), v, span);
-            }
-            let has_breaks = !popped.breaks.is_empty();
-            let bty = self.loop_result_type(popped, exited, else_hir.as_ref(), span);
-            if has_breaks && bty != TypeId::NORETURN {
-                self.coerce_breaks_in_stmts(&mut stmts, lid, bty);
-            }
-            let else_coerced = else_hir.map(|eh| {
-                Box::new(if eh.ty != TypeId::NORETURN {
-                    self.coerce_hir(eh, bty)
-                } else {
-                    eh
-                })
-            });
-            let res = HirExpr {
-                kind: HirExprKind::Block(HirBlock {
-                    label: Some(lid),
-                    stmts,
-                    result: else_coerced,
-                    ty: bty,
-                    span,
-                }),
-                ty: bty,
+            return self.unroll_inline_while(
+                label,
+                cond_expr,
+                capture,
+                cont_expr,
+                body_expr,
+                else_capture,
+                else_expr,
+                rl,
+                is_statement,
                 span,
-            };
-            return self.loop_with_else_breaks(res, else_brk, span);
+            );
         }
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
@@ -552,6 +398,186 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(v) = value {
             return followed_by(res, v, span);
         }
+        self.loop_with_else_breaks(res, else_brk, span)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_inline_while(
+        &mut self,
+        label: Option<&str>,
+        cond_expr: ExprId,
+        capture: Option<&Capture>,
+        cont_expr: Option<ExprId>,
+        body_expr: ExprId,
+        else_capture: Option<&Capture>,
+        else_expr: Option<ExprId>,
+        rl: &ResultLoc,
+        is_statement: bool,
+        span: Span,
+    ) -> HirExpr {
+        let lid = self.sema.fresh_label();
+        let mut sc = Scope::new();
+        sc.is_loop = true;
+        sc.loop_id = Some(lid);
+        sc.break_rl = rl.clone();
+        if let Some(name) = label {
+            sc.label = Some((String::from(name), lid));
+        }
+        let outer_scope_idx = self.scopes.len();
+        self.scopes.push(sc);
+        let mut stmts = Vec::new();
+        let mut exited = false;
+        let mut err_value = None;
+        let cspan = self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(cond_expr)
+            .span;
+        // A failed analysis unrolls no further: Zig abandons it at its
+        // first error.
+        while self.sema.unit_failed != Some(true) {
+            self.sema.eval_steps += 1;
+            if self.sema.eval_steps > self.sema.eval_quota {
+                self.sema.err(
+                    self.file,
+                    cspan,
+                    "comptime evaluation exceeded branch quota",
+                );
+                break;
+            }
+            let Some(cv) = self.eval_comptime_checked(cond_expr, None, cspan) else {
+                break;
+            };
+            if !self
+                .sema
+                .check_condition(self.file, cond_expr, cv.ty, capture, else_capture)
+            {
+                break;
+            }
+            let cv = self.sema.capture_condition(cv, capture);
+            if self.sema.null_unknown(&cv.val) {
+                let msg = "unable to resolve comptime value";
+                self.sema.err(self.file, cspan, msg);
+                break;
+            }
+            let (keep, cap_val) = match self.sema.types.get(cv.ty).clone() {
+                TypeKind::ErrorUnion { payload, err } => match cv.val {
+                    ComptimeVal::ErrorUnion(Ok(v)) => (true, Some(TypedComptime::new(payload, *v))),
+                    ComptimeVal::ErrorUnion(Err(c)) | ComptimeVal::Error(c) => {
+                        err_value = Some(TypedComptime::new(err, ComptimeVal::Error(c)));
+                        (false, None)
+                    }
+                    _ => (false, None),
+                },
+                TypeKind::Optional(inner_ty) => match cv.val {
+                    ComptimeVal::Optional(Some(v)) => {
+                        (true, Some(TypedComptime::new(inner_ty, *v)))
+                    }
+                    _ => (false, None),
+                },
+                _ => match self.sema.comptime_cond(self.file, cspan, &cv) {
+                    Some(b) => (b, None),
+                    None => break,
+                },
+            };
+            if !keep {
+                break;
+            }
+            let iter_lid = self.sema.fresh_label();
+            self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
+            self.scopes.push(Scope::new());
+            if let (Some(cap), Some(val)) = (capture, cap_val.clone())
+                && cap.name != "_"
+            {
+                self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
+            }
+            let mut iter_stmts = Vec::new();
+            let conts = self.scopes[outer_scope_idx].continues;
+            let bh = self.check_unused(body_expr);
+            exited = self.leaves_iteration(&bh, iter_lid, outer_scope_idx, conts);
+            if bh.ty != TypeId::VOID || !matches!(bh.kind, HirExprKind::Void) {
+                iter_stmts.push(HirStmt::Expr(bh));
+            }
+            let sidx = self.scopes.len() - 1;
+            self.emit_defers_from(sidx, &mut iter_stmts);
+            self.scopes.pop();
+            if !iter_stmts.is_empty() {
+                stmts.push(HirStmt::Expr(HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: Some(iter_lid),
+                        stmts: iter_stmts,
+                        result: None,
+                        ty: TypeId::VOID,
+                        span,
+                    }),
+                    ty: TypeId::VOID,
+                    span,
+                }));
+            }
+            if exited {
+                break;
+            }
+            if let Some(ce) = cont_expr {
+                self.scopes.push(Scope::new());
+                if let (Some(cap), Some(val)) = (capture, cap_val)
+                    && cap.name != "_"
+                {
+                    self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
+                }
+                let ch = self.check_unused(ce);
+                self.scopes.pop();
+                if !matches!(ch.kind, HirExprKind::Void) {
+                    stmts.push(HirStmt::Expr(ch));
+                }
+            }
+        }
+        let mut popped = self.scopes.pop().unwrap();
+        let mut else_brk = None;
+        let else_hir = else_expr.filter(|_| !exited).map(|ee| {
+            let bind = else_capture.zip(err_value).filter(|(ec, _)| ec.name != "_");
+            let scoped = bind.is_some();
+            if let Some((ec, val)) = bind {
+                self.scopes.push(Scope::new());
+                self.bind_local(ec.name.clone(), LocalEntry::Comptime(val));
+            }
+            let (h, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);
+            if scoped {
+                self.scopes.pop();
+            }
+            else_brk = brk;
+            h
+        });
+        let mut else_hir = match exited {
+            true => else_hir,
+            false => else_hir.or_else(|| self.loop_completion(&popped, span)),
+        };
+        let (eh, eb) = (else_hir.as_mut(), else_brk.is_some());
+        if let Some(v) = self.take_loop_merge(&popped, lid, &mut stmts, eh, eb) {
+            stmts.extend(else_hir.map(HirStmt::Expr));
+            return followed_by(labeled_void(stmts, lid, span), v, span);
+        }
+        let has_breaks = !popped.breaks.is_empty();
+        let bty = self.loop_result_type(popped, exited, else_hir.as_ref(), span);
+        if has_breaks && bty != TypeId::NORETURN {
+            self.coerce_breaks_in_stmts(&mut stmts, lid, bty);
+        }
+        let else_coerced = else_hir.map(|eh| {
+            Box::new(if eh.ty != TypeId::NORETURN {
+                self.coerce_hir(eh, bty)
+            } else {
+                eh
+            })
+        });
+        let res = HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: Some(lid),
+                stmts,
+                result: else_coerced,
+                ty: bty,
+                span,
+            }),
+            ty: bty,
+            span,
+        };
         self.loop_with_else_breaks(res, else_brk, span)
     }
 

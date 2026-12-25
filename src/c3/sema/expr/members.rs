@@ -578,6 +578,50 @@ impl Analyzer {
             .map(|(_, len)| i128::from(len))
     }
 
+    /// Resolve a reflected member by its direct or flattened field index.
+    fn reflected_field(
+        &self,
+        owner_ty: TypeId,
+        field_idx: u32,
+    ) -> Option<(String, u64, TypeId, Option<BitFieldInfo>)> {
+        let unw = self.types.unwrap_distinct(owner_ty);
+        match &self.types.get(unw).kind {
+            TypeKind::Struct(sl) => {
+                if (field_idx & 0x8000_0000) == 0
+                    && let Some(dm) = self
+                        .struct_direct_members
+                        .get(&unw)
+                        .and_then(|v| v.get(field_idx as usize))
+                {
+                    Some((dm.name.clone(), dm.offset, dm.ty, None))
+                } else {
+                    let flat = (field_idx & 0x7FFF_FFFF) as usize;
+                    sl.fields
+                        .get(flat)
+                        .map(|f| (f.name.clone(), f.offset, f.ty, f.bitfield))
+                }
+            }
+            TypeKind::Bitstruct(bl) => bl.fields.get(field_idx as usize).map(|(n, t, lo, w)| {
+                (
+                    n.clone(),
+                    0,
+                    *t,
+                    Some(BitFieldInfo {
+                        backing: bl.backing,
+                        bit_lo: *lo,
+                        bit_width: *w,
+                        is_bigendian: bl.is_bigendian,
+                    }),
+                )
+            }),
+            TypeKind::Enum(el) => el
+                .assoc_fields
+                .get(field_idx as usize)
+                .map(|(n, t)| (n.clone(), 0, *t, None)),
+            _ => None,
+        }
+    }
+
     pub(super) fn check_field_typed(
         &mut self,
         mut obj: TypedExpr,
@@ -589,64 +633,24 @@ impl Analyzer {
                 owner_ty,
                 field_idx,
             }) = self.ct_var_env.get(name).cloned()
+            && let Some((fname, off, fty, bf)) = self.reflected_field(owner_ty, field_idx)
         {
-            let unw = self.types.unwrap_distinct(owner_ty);
-            let resolved_field: Option<(String, u64, TypeId, Option<BitFieldInfo>)> =
-                match &self.types.get(unw).kind {
-                    TypeKind::Struct(sl) => {
-                        if (field_idx & 0x8000_0000) == 0
-                            && let Some(dm) = self
-                                .struct_direct_members
-                                .get(&unw)
-                                .and_then(|v| v.get(field_idx as usize))
-                        {
-                            Some((dm.name.clone(), dm.offset, dm.ty, None))
-                        } else {
-                            let flat = (field_idx & 0x7FFF_FFFF) as usize;
-                            sl.fields
-                                .get(flat)
-                                .map(|f| (f.name.clone(), f.offset, f.ty, f.bitfield))
-                        }
-                    }
-                    TypeKind::Bitstruct(bl) => {
-                        bl.fields.get(field_idx as usize).map(|(n, t, lo, w)| {
-                            (
-                                n.clone(),
-                                0,
-                                *t,
-                                Some(BitFieldInfo {
-                                    backing: bl.backing,
-                                    bit_lo: *lo,
-                                    bit_width: *w,
-                                    is_bigendian: bl.is_bigendian,
-                                }),
-                            )
-                        })
-                    }
-                    TypeKind::Enum(el) => el
-                        .assoc_fields
-                        .get(field_idx as usize)
-                        .map(|(n, t)| (n.clone(), 0, *t, None)),
-                    _ => None,
-                };
-            if let Some((fname, off, fty, bf)) = resolved_field {
-                if !fname.is_empty() {
-                    return self.check_field_typed(obj, &fname, span);
-                }
-                if let Some(elem) = self.types.ptr_elem(obj.ty) {
-                    obj = self.wrap_deref_safety(obj, elem, None, span);
-                }
-                return TypedExpr {
-                    kind: TypedExprKind::Field {
-                        base: Box::new(obj),
-                        offset: off,
-                        bitfield: bf,
-                        member: None,
-                    },
-                    ty: fty,
-                    span,
-                };
+            if !fname.is_empty() {
+                return self.check_field_typed(obj, &fname, span);
             }
+            if let Some(elem) = self.types.ptr_elem(obj.ty) {
+                obj = self.wrap_deref_safety(obj, elem, None, span);
+            }
+            return TypedExpr {
+                kind: TypedExprKind::Field {
+                    base: Box::new(obj),
+                    offset: off,
+                    bitfield: bf,
+                    member: None,
+                },
+                ty: fty,
+                span,
+            };
         }
         // Auto-dereference pointer for field access (`p.x` == `(*p).x`).
         if let Some(elem) = self.types.ptr_elem(obj.ty) {

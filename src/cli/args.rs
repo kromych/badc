@@ -1511,6 +1511,8 @@ impl Parser {
         Ok(self.gcc_option(arg)?
             || self.mode_option(arg, iter)?
             || self.fortran_option(arg, iter)?
+            || self.c3_option(arg, iter)?
+            || self.zig_option(arg, iter)?
             || self.preprocess_option(arg, iter)?
             || self.assembler_option(arg, iter)?
             || self.codegen_option(arg)?

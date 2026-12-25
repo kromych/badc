@@ -184,123 +184,6 @@ impl Parser {
             // The MSVC identity: `_MSC_VER` and the rest, `__STDC__` left
             // undefined as cl leaves it.
             "--msvc" => front.msvc = true,
-            #[cfg(feature = "c3")]
-            "--c3-no-stdlib" => front.c3_no_stdlib = true,
-            #[cfg(feature = "c3")]
-            "--c3-stdlib" => {
-                front.c3_stdlib = Some(operand(
-                    iter,
-                    "badc: error: --c3-stdlib requires a directory path",
-                )?);
-            }
-            #[cfg(feature = "c3")]
-            s if s.starts_with("--c3-stdlib=") => {
-                front.c3_stdlib = Some(s["--c3-stdlib=".len()..].to_string());
-            }
-            #[cfg(feature = "c3")]
-            "--c3-lib" => {
-                front.c3_libs.push(operand(
-                    iter,
-                    "badc: error: --c3-lib requires a library path",
-                )?);
-            }
-            #[cfg(feature = "c3")]
-            s if s.starts_with("--c3-lib=") => {
-                front.c3_libs.push(s["--c3-lib=".len()..].to_string());
-            }
-            #[cfg(feature = "c3")]
-            "--c3-project" => {
-                front.c3_project = Some(operand(
-                    iter,
-                    "badc: error: --c3-project requires a directory or project.json path",
-                )?);
-            }
-            #[cfg(feature = "c3")]
-            s if s.starts_with("--c3-project=") => {
-                front.c3_project = Some(s["--c3-project=".len()..].to_string());
-            }
-            #[cfg(feature = "c3")]
-            "--c3-target" => {
-                front.c3_target = Some(operand(
-                    iter,
-                    "badc: error: --c3-target requires a target name",
-                )?);
-            }
-            #[cfg(feature = "c3")]
-            s if s.starts_with("--c3-target=") => {
-                front.c3_target = Some(s["--c3-target=".len()..].to_string());
-            }
-            #[cfg(feature = "c3")]
-            "--c3-checks" => front.c3_no_checks = false,
-            #[cfg(feature = "c3")]
-            "--c3-no-checks" => front.c3_no_checks = true,
-            #[cfg(feature = "c3")]
-            "--c3-test" => front.c3_test = true,
-            #[cfg(feature = "c3")]
-            "--compiler-rt-module" => {
-                front.c3_compiler_rt_module = Some(operand(
-                    iter,
-                    "badc: error: --compiler-rt-module requires a module name",
-                )?);
-            }
-            #[cfg(feature = "c3")]
-            s if s.starts_with("--compiler-rt-module=") => {
-                front.c3_compiler_rt_module = Some(s["--compiler-rt-module=".len()..].to_string());
-            }
-            #[cfg(feature = "zig")]
-            "--zig-no-stdlib" => front.zig_no_stdlib = true,
-            #[cfg(feature = "zig")]
-            "--zig-std" => {
-                front.zig_std = Some(operand(
-                    iter,
-                    "badc: error: --zig-std requires a directory path",
-                )?);
-            }
-            #[cfg(feature = "zig")]
-            s if s.starts_with("--zig-std=") => {
-                front.zig_std = Some(s["--zig-std=".len()..].to_string());
-            }
-            #[cfg(feature = "zig")]
-            "--zig-dep" | "--zig-module" => {
-                let missing = format!("badc: error: {arg} requires <name>=<path>");
-                let spec = operand(iter, &missing)?;
-                front.zig_modules.push(ZigModuleArg::parse(arg, &spec)?);
-            }
-            #[cfg(feature = "zig")]
-            s if s.starts_with("--zig-dep=") || s.starts_with("--zig-module=") => {
-                let (flag, spec) = s.split_once('=').unwrap_or((s, ""));
-                front.zig_modules.push(ZigModuleArg::parse(flag, spec)?);
-            }
-            #[cfg(feature = "zig")]
-            "--zig-test" => front.zig_test = true,
-            #[cfg(feature = "zig")]
-            "--zig-translate-c" => front.zig_translate_c = true,
-            #[cfg(feature = "zig")]
-            "--zig-test-filter" => {
-                front.zig_test_filter = Some(operand(
-                    iter,
-                    "badc: error: --zig-test-filter requires a pattern",
-                )?);
-            }
-            #[cfg(feature = "zig")]
-            s if s.starts_with("--zig-test-filter=") => {
-                front.zig_test_filter = Some(s["--zig-test-filter=".len()..].to_string());
-            }
-            #[cfg(feature = "zig")]
-            s if s.starts_with("--zig-test-runner=") => {
-                front.zig_test_runner = Some(s["--zig-test-runner=".len()..].to_string());
-            }
-            #[cfg(feature = "zig")]
-            "--zig-mode" => {
-                front.zig_mode = Some(operand(
-                    iter,
-                    "badc: error: --zig-mode requires debug|release-safe|release-fast|release-small",
-                )?);
-            }
-            #[cfg(feature = "zig")]
-            s if s.starts_with("--zig-mode=") => {
-                front.zig_mode = Some(s["--zig-mode=".len()..].to_string());
-            }
             // `-fgnu89-inline`: make the GNU89 inline linkage model the
             // unit default in place of C99's.
             "-fgnu89-inline" => front.gnu89_inline = Some(true),
@@ -513,6 +396,129 @@ impl Parser {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    #[cfg(feature = "c3")]
+    pub(super) fn c3_option(&mut self, arg: &str, iter: &mut Args<'_>) -> Result<bool, ParseError> {
+        let front = &mut self.front;
+        match arg {
+            "--c3-no-stdlib" => front.c3_no_stdlib = true,
+            "--c3-stdlib" => {
+                front.c3_stdlib = Some(operand(
+                    iter,
+                    "badc: error: --c3-stdlib requires a directory path",
+                )?);
+            }
+            s if s.starts_with("--c3-stdlib=") => {
+                front.c3_stdlib = Some(s["--c3-stdlib=".len()..].to_string());
+            }
+            "--c3-lib" => {
+                front.c3_libs.push(operand(
+                    iter,
+                    "badc: error: --c3-lib requires a library path",
+                )?);
+            }
+            s if s.starts_with("--c3-lib=") => {
+                front.c3_libs.push(s["--c3-lib=".len()..].to_string());
+            }
+            "--c3-project" => {
+                front.c3_project = Some(operand(
+                    iter,
+                    "badc: error: --c3-project requires a directory or project.json path",
+                )?);
+            }
+            s if s.starts_with("--c3-project=") => {
+                front.c3_project = Some(s["--c3-project=".len()..].to_string());
+            }
+            "--c3-target" => {
+                front.c3_target = Some(operand(
+                    iter,
+                    "badc: error: --c3-target requires a target name",
+                )?);
+            }
+            s if s.starts_with("--c3-target=") => {
+                front.c3_target = Some(s["--c3-target=".len()..].to_string());
+            }
+            "--c3-checks" => front.c3_no_checks = false,
+            "--c3-no-checks" => front.c3_no_checks = true,
+            "--c3-test" => front.c3_test = true,
+            "--compiler-rt-module" => {
+                front.c3_compiler_rt_module = Some(operand(
+                    iter,
+                    "badc: error: --compiler-rt-module requires a module name",
+                )?);
+            }
+            s if s.starts_with("--compiler-rt-module=") => {
+                front.c3_compiler_rt_module = Some(s["--compiler-rt-module=".len()..].to_string());
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    #[cfg(not(feature = "c3"))]
+    pub(super) fn c3_option(&mut self, _: &str, _: &mut Args<'_>) -> Result<bool, ParseError> {
+        Ok(false)
+    }
+
+    #[cfg(feature = "zig")]
+    pub(super) fn zig_option(
+        &mut self,
+        arg: &str,
+        iter: &mut Args<'_>,
+    ) -> Result<bool, ParseError> {
+        let front = &mut self.front;
+        match arg {
+            "--zig-no-stdlib" => front.zig_no_stdlib = true,
+            "--zig-std" => {
+                front.zig_std = Some(operand(
+                    iter,
+                    "badc: error: --zig-std requires a directory path",
+                )?);
+            }
+            s if s.starts_with("--zig-std=") => {
+                front.zig_std = Some(s["--zig-std=".len()..].to_string());
+            }
+            "--zig-dep" | "--zig-module" => {
+                let missing = format!("badc: error: {arg} requires <name>=<path>");
+                let spec = operand(iter, &missing)?;
+                front.zig_modules.push(ZigModuleArg::parse(arg, &spec)?);
+            }
+            s if s.starts_with("--zig-dep=") || s.starts_with("--zig-module=") => {
+                let (flag, spec) = s.split_once('=').unwrap_or((s, ""));
+                front.zig_modules.push(ZigModuleArg::parse(flag, spec)?);
+            }
+            "--zig-test" => front.zig_test = true,
+            "--zig-translate-c" => front.zig_translate_c = true,
+            "--zig-test-filter" => {
+                front.zig_test_filter = Some(operand(
+                    iter,
+                    "badc: error: --zig-test-filter requires a pattern",
+                )?);
+            }
+            s if s.starts_with("--zig-test-filter=") => {
+                front.zig_test_filter = Some(s["--zig-test-filter=".len()..].to_string());
+            }
+            s if s.starts_with("--zig-test-runner=") => {
+                front.zig_test_runner = Some(s["--zig-test-runner=".len()..].to_string());
+            }
+            "--zig-mode" => {
+                front.zig_mode = Some(operand(
+                    iter,
+                    "badc: error: --zig-mode requires debug|release-safe|release-fast|release-small",
+                )?);
+            }
+            s if s.starts_with("--zig-mode=") => {
+                front.zig_mode = Some(s["--zig-mode=".len()..].to_string());
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    #[cfg(not(feature = "zig"))]
+    pub(super) fn zig_option(&mut self, _: &str, _: &mut Args<'_>) -> Result<bool, ParseError> {
+        Ok(false)
     }
 
     /// The Fortran frontend's options: source form and fixed-form line

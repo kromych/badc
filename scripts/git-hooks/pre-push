@@ -350,6 +350,13 @@ def check_tree(root: Path) -> int:
     rc = check_site_addresses(root)
     if rc != 0:
         return rc
+    rc = run(
+        "scripts/long_functions.py --check",
+        [sys.executable, "scripts/long_functions.py", "--check"],
+        root,
+    )
+    if rc != 0:
+        return rc
     rc = run("cargo fmt --all -- --check", ["cargo", "fmt", "--all", "--", "--check"], root)
     if rc != 0:
         return rc

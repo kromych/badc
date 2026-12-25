@@ -14,6 +14,7 @@ use super::super::constant::ExprId;
 use super::super::generics::GenericTypeId;
 use super::defs::DefId;
 use crate::rust::ast::FnKind;
+use crate::rust::call_kind::CallKind;
 use crate::rust::types::{FloatKind, IntKind, TypeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -54,8 +55,7 @@ pub(crate) type Args = Rc<[Arg]>;
 pub(crate) struct FnPtrTy {
     pub params: Vec<Ty>,
     pub ret: Ty,
-    pub is_c_abi: bool,
-    pub is_variadic: bool,
+    pub call: CallKind,
 }
 
 /// The principal trait of a trait object.
@@ -412,8 +412,7 @@ impl TyTable {
             TyKind::FnPtr(p) => TyKind::FnPtr(Rc::new(FnPtrTy {
                 params: self.fold_list(&p.params, f),
                 ret: self.fold(p.ret, f),
-                is_c_abi: p.is_c_abi,
-                is_variadic: p.is_variadic,
+                call: p.call,
             })),
             TyKind::Adt(id, a) => TyKind::Adt(id, self.fold_args(&a, f)),
             TyKind::Proj(t, n, a) => TyKind::Proj(t, n, self.fold_args(&a, f)),
@@ -578,7 +577,8 @@ impl TyTable {
             }
             TyKind::Tuple(ts) => alloc::format!("({})", list(ts)),
             TyKind::FnPtr(f) => {
-                alloc::format!("fn({}) -> {}", list(&f.params), self.show(f.ret, names))
+                let ret = (f.ret != self.unit).then(|| self.show(f.ret, names));
+                f.call.show(list(&f.params), ret)
             }
             TyKind::Adt(id, a) => names(Name::Adt(*id)) + &self.show_args(a, names),
             TyKind::Param(_, n) => String::from(self.name(*n)),
@@ -588,11 +588,11 @@ impl TyTable {
                 alloc::format!("<{of} as {tr}>::{}", self.name(*n))
             }
             TyKind::FnDef(d, a) => {
-                alloc::format!("fn {}{}", names(Name::Def(*d)), self.show_args(a, names))
+                alloc::format!("{}{}}}", names(Name::Fn(*d)), self.show_args(a, names))
             }
             TyKind::Closure(i, _) => alloc::format!("{{closure#{i}}}"),
             TyKind::Coroutine(i, _) => alloc::format!("{{async block#{i}}}"),
-            TyKind::Opaque(d, i, _) => alloc::format!("impl#{i} of {}", names(Name::Def(*d))),
+            TyKind::Opaque(d, i, _) => names(Name::Opaque(*d, *i)),
             TyKind::Dyn(d) => {
                 let principal = match &d.principal {
                     Principal::Trait(t, a) => {
@@ -646,6 +646,9 @@ pub(crate) enum Name {
     Int(IntKind),
     Adt(AdtId),
     Trait(TraitId),
-    Def(DefId),
+    /// The signature of a function, and its name after an open brace.
+    Fn(DefId),
+    /// The `impl Trait` type of this number in the declaration of the function.
+    Opaque(DefId, u32),
     Var(u32),
 }

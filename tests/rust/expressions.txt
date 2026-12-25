@@ -394,3 +394,14 @@ fn main() {
 }
 -- prints
 (3.75, -0.75, 2.25)
+== `Self` as a value has the arguments of the impl
+#[derive(Debug)]
+struct Format<const N: u128>;
+const ALL: u128 = 1 << 100;
+impl Format<ALL> { pub const DEFAULT: Self = Self; fn make() -> Self { Self } }
+#[derive(Debug)]
+struct Pair<const N: usize, T>(T);
+impl Pair<{ 2 + 1 }, u8> { const ONE: Self = Self(1); fn two() -> Self { Self(2) } }
+fn main() { println!("{:?} {:?} {:?} {:?}", Format::DEFAULT, Format::make(), Pair::ONE, Pair::two()); }
+-- prints
+Format Format Pair(1) Pair(2)

@@ -708,6 +708,41 @@ impl MacroNames {
         Some(rules.map_or(found, |def| MacroRef::Rules(Rc::clone(def))))
     }
 
+    /// The names of all macros and of the imports of macros, in whatever module they are.
+    pub fn all_names(&self) -> BTreeSet<String> {
+        let mut names: BTreeSet<String> = self.std_rules.keys().cloned().collect();
+        let std = STD_MODULES.iter().flat_map(|(_, names)| names.iter());
+        let std = std.chain(PRELUDE);
+        names.extend(std.map(|n| String::from(*n)));
+        names.extend(PRELUDE_ITEM_MACROS.iter().map(|(n, ..)| String::from(*n)));
+        for module in &self.modules {
+            names.extend(module.macros.keys().cloned());
+        }
+        let imports = || self.modules.iter().flat_map(|m| &m.imports);
+        for import in imports() {
+            if let [name] = &import.path[..]
+                && import.text.get(name).is_some()
+            {
+                names.insert(name.clone());
+            }
+        }
+        let renamed = imports().filter(|i| i.name.as_ref() != i.path.last());
+        let mut renamed: Vec<&Import> = renamed.collect();
+        loop {
+            let known = names.len();
+            renamed.retain(|i| match (&i.name, i.path.last()) {
+                (Some(name), Some(of)) if names.contains(of) => {
+                    names.insert(name.clone());
+                    false
+                }
+                _ => true,
+            });
+            if names.len() == known {
+                return names;
+            }
+        }
+    }
+
     /// The path of the item that `name` means in `m`, which does not depend on the module. There
     /// is none if a glob import or the prelude provides the item.
     pub fn path_of(&self, m: ModId, name: &str) -> Option<Vec<String>> {
@@ -993,8 +1028,8 @@ fn flatten(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<(Vec<String>,
                 flatten(t, prefix, out);
             }
         }
-        UseTree::Glob => out.push((prefix.clone(), None)),
-        UseTree::Name { name, alias } => {
+        UseTree::Glob(_) => out.push((prefix.clone(), None)),
+        UseTree::Name { name, alias, .. } => {
             let mut path = prefix.clone();
             // `use a::b::{self}` names `a::b`.
             if name != "self" || path.is_empty() {
@@ -1083,8 +1118,12 @@ mod tests {
         let mut parts = segs(path);
         let last = parts.pop().unwrap();
         let mut t = match last.as_str() {
-            "*" => UseTree::Glob,
-            _ => UseTree::Name { name: last, alias },
+            "*" => UseTree::Glob(Span::DUMMY),
+            _ => UseTree::Name {
+                name: last,
+                alias,
+                span: Span::DUMMY,
+            },
         };
         for prefix in parts.into_iter().rev() {
             t = UseTree::Path {

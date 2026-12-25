@@ -45,6 +45,9 @@ impl DwarfBuilder {
 
         for idx in 0..types.len() {
             let tid = TypeId(idx as u32);
+            if !types.is_laid_out(tid) {
+                continue;
+            }
             let size = types.size_of(tid) as usize;
             let align = types.align_of(tid).clamp(1, 8) as usize;
             match types.get(tid) {
@@ -286,7 +289,7 @@ impl TypeShapes for RustShapes<'_> {
                     Some(fp.ret)
                 },
                 params: fp.params.iter().map(|&p| (p, false)).collect(),
-                variadic: fp.is_variadic,
+                variadic: fp.call.is_variadic,
             }),
             TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_) => {
                 Shape::Leaf(int_tag(1, false))

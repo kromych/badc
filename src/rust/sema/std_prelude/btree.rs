@@ -685,6 +685,7 @@ pub mod __btree_map {
     use crate::ops::{Bound, Index, RangeBounds};
     use crate::panic::{RefUnwindSafe, UnwindSafe};
 
+    #[badc_allocator_parameter]
     pub struct BTreeMap<K, V> {
         tree: Tree<K, V>,
     }
@@ -1053,6 +1054,7 @@ pub mod __btree_map {
     pub struct ValuesMut<'a, K, V> {
         inner: IterMut<'a, K, V>,
     }
+    #[badc_allocator_parameter]
     pub struct IntoIter<K, V> {
         rest: Dying<K, V>,
     }
@@ -1568,6 +1570,7 @@ pub mod __btree_set {
     pub struct SetValZST;
 
     #[derive(Hash, PartialEq, Eq, Ord, PartialOrd)]
+    #[badc_allocator_parameter]
     pub struct BTreeSet<T> {
         map: BTreeMap<T, SetValZST>,
     }
@@ -1891,6 +1894,7 @@ pub mod __btree_set {
         iter: map::Keys<'a, T, SetValZST>,
     }
     #[derive(Debug)]
+    #[badc_allocator_parameter]
     pub struct IntoIter<T> {
         iter: map::IntoIter<T, SetValZST>,
     }

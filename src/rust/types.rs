@@ -6,11 +6,14 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
+use core::ops::{Deref, DerefMut};
 
 mod layout;
 
-use layout::Layout;
-pub use layout::{Frame, Niche, Parts, field, tag_type};
+use layout::{Layout, Progress};
+
+use super::call_kind::CallKind;
+pub use layout::{Frame, Missing, Niche, Parts, field, tag_type};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypeId(pub u32);
@@ -197,12 +200,60 @@ pub struct StructFieldInfo {
     pub offset: u64,
 }
 
+/// The fields or the variants of a type. A type that is only named does not have them.
+#[derive(Debug, Clone)]
+pub struct Known<T>(Option<T>);
+
+impl<T> Known<T> {
+    pub const NOT_YET: Self = Self(None);
+}
+
+impl<T> From<T> for Known<T> {
+    fn from(value: T) -> Self {
+        Self(Some(value))
+    }
+}
+
+impl<T> Deref for Known<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        let parts = self.0.as_ref();
+        parts.expect("the layout is demanded before the parts of a type are used")
+    }
+}
+
+impl<T> DerefMut for Known<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        let parts = self.0.as_mut();
+        parts.expect("the layout is demanded before the parts of a type are used")
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Known<Vec<T>> {
+    type Item = &'a T;
+    type IntoIter = core::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// What a pointer to a type holds besides the address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Metadata {
+    None,
+    /// The number of elements of a slice, or of bytes of a `str`.
+    Length,
+    Vtable,
+}
+
 #[derive(Debug, Clone)]
 pub struct StructType {
     pub name: String,
     pub is_tuple: bool,
     pub repr: Repr,
-    pub fields: Vec<StructFieldInfo>,
+    pub fields: Known<Vec<StructFieldInfo>>,
     pub size: u64,
     pub align: u64,
 }
@@ -211,7 +262,7 @@ pub struct StructType {
 pub struct UnionType {
     pub name: String,
     pub repr: Repr,
-    pub fields: Vec<StructFieldInfo>,
+    pub fields: Known<Vec<StructFieldInfo>>,
     pub size: u64,
     pub align: u64,
 }
@@ -262,7 +313,7 @@ pub struct EnumType {
     pub tag_ty: TypeId,
     pub has_payload: bool,
     pub payload_offset: u64,
-    pub variants: Vec<EnumVariantInfo>,
+    pub variants: Known<Vec<EnumVariantInfo>>,
     pub size: u64,
     pub align: u64,
     /// When `Some(niche)`, this 2-variant Rust enum uses niche optimization:
@@ -287,8 +338,7 @@ pub struct TupleType {
 pub struct FnPtrType {
     pub params: Vec<TypeId>,
     pub ret: TypeId,
-    pub is_c_abi: bool,
-    pub is_variadic: bool,
+    pub call: CallKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -324,12 +374,13 @@ pub enum TypeKind {
 }
 
 impl TypeKind {
-    pub fn empty_struct(name: String, is_tuple: bool, repr: Repr) -> Self {
+    /// A struct whose fields are not known.
+    pub fn named_struct(name: String, is_tuple: bool, repr: Repr) -> Self {
         Self::Struct(alloc::rc::Rc::new(StructType {
             name,
             is_tuple,
             repr,
-            fields: Vec::new(),
+            fields: Known::NOT_YET,
             size: 0,
             align: 1,
         }))
@@ -393,10 +444,6 @@ pub struct TypeTable {
     fn_ptr_cache: HashMap<FnPtrType, TypeId>,
     dyn_trait_cache: HashMap<DynTraitType, TypeId>,
     layouts: Vec<Layout>,
-    /// The number of types whose fields are not known yet.
-    unknown: usize,
-    /// The types that wait for the fields of another.
-    open: Vec<TypeId>,
     /// The types that are being laid out, each inside the one before it.
     active: Vec<TypeId>,
     /// Circles of types that contain one another by value.
@@ -443,8 +490,6 @@ impl TypeTable {
         unary_cache[TY_STR.0 as usize].ref_immut = Some(TY_STR_REF);
         Self {
             layouts: vec![Layout::LEAF; kinds.len()],
-            unknown: 0,
-            open: Vec::new(),
             active: Vec::new(),
             endless: Vec::new(),
             frames: HashMap::default(),
@@ -548,8 +593,9 @@ impl TypeTable {
             size: 0,
             align: 1,
         };
-        let id = self.push(TypeKind::Tuple(tuple), Layout::LEAF);
-        self.add_open(id);
+        let id = self.push(TypeKind::Tuple(tuple), Layout::new(Progress::Open));
+        // It has a layout at once if its elements have one.
+        let _ = self.lay_out(id);
         self.tuple_cache.insert(elems, id);
         id
     }
@@ -789,16 +835,9 @@ impl TypeTable {
             TypeKind::Union(u) => u.name.clone(),
             TypeKind::Enum(e) => e.name.clone(),
             TypeKind::FnPtr(fp) => {
-                let mut s = String::from("fn(");
-                for (i, &p) in fp.params.iter().enumerate() {
-                    if i > 0 {
-                        s.push_str(", ");
-                    }
-                    s.push_str(&self.type_name(p));
-                }
-                s.push_str(") -> ");
-                s.push_str(&self.type_name(fp.ret));
-                s
+                let params: Vec<String> = fp.params.iter().map(|&p| self.type_name(p)).collect();
+                let ret = (fp.ret != TY_UNIT).then(|| self.type_name(fp.ret));
+                fp.call.show(params.join(", "), ret)
             }
             TypeKind::DynTrait(dt) => {
                 let autos = dt.autos.iter().map(|(_, name)| name.as_str());

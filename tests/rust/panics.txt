@@ -1,0 +1,32 @@
+== what a closure has given away before it panics is dropped once
+use std::panic::{AssertUnwindSafe, catch_unwind};
+struct D(u32, String);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {} {}", self.0, self.1);
+        self.1.push('!');
+    }
+}
+fn d(n: u32) -> D { D(n, format!("v{n}")) }
+#[inline(never)]
+fn no() { panic!("no") }
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let (x, mut store) = (d(1), Vec::new());
+    let e = catch_unwind(AssertUnwindSafe(|| { store.push(x); no(); }));
+    println!("{} {}", e.is_err(), store.len());
+    drop(store);
+    let x = d(3);
+    let e = catch_unwind(move || { drop(x); no(); });
+    println!("{}", e.is_err());
+    let (x, mut taken) = (d(7), None);
+    let e = catch_unwind(AssertUnwindSafe(|| { taken = Some(x); no(); taken = None; }));
+    println!("{} {}", e.is_err(), taken.is_some());
+}
+-- prints
+true 1
+drop 1 v1
+drop 3 v3
+true
+true true
+drop 7 v7

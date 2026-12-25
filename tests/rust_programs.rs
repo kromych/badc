@@ -311,8 +311,20 @@ macro_rules! topics {
             let text = include_str!(concat!("rust/", stringify!($topic), ".txt"));
             check_topic(stringify!($topic), text);
         }
-    )*};
+    )*
+        const TOPICS: &[&str] = &[$(stringify!($topic)),*];
+    };
 }
 
-topics!(auto_traits bounds constants crates declarations drops expressions impls inference library
-    macros moves names opaque_types patterns testing threads trait_objects);
+#[test]
+fn every_file_is_a_topic() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rust");
+    let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path());
+    let names = files.map(|f| f.file_stem().unwrap().to_string_lossy().into_owned());
+    let mut names: Vec<String> = names.collect();
+    names.sort();
+    assert_eq!(names, TOPICS);
+}
+
+topics!(auto_traits bounds constants crates declarations drops expressions function_types generics impls imports inference layouts library
+    macros moves names opaque_types panics patterns testing threads trait_objects unsafety well_formed);

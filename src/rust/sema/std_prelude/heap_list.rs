@@ -11,6 +11,7 @@ pub mod __binary_heap {
     use crate::vec::{self, Vec};
 
     /// A priority queue. The element `i` is not less than those at `2 * i + 1` and `2 * i + 2`.
+    #[badc_allocator_parameter]
     pub struct BinaryHeap<T> {
         data: Vec<T>,
     }
@@ -374,6 +375,7 @@ pub mod __binary_heap {
     }
 
     #[derive(Clone)]
+    #[badc_allocator_parameter]
     pub struct IntoIter<T> {
         iter: vec::IntoIter<T>,
     }
@@ -391,6 +393,7 @@ pub mod __binary_heap {
     }
 
     #[derive(Debug)]
+    #[badc_allocator_parameter]
     pub struct Drain<'a, T> {
         iter: vec::Drain<'a, T>,
     }
@@ -564,6 +567,7 @@ pub mod __linked_list {
         element: T,
     }
 
+    #[badc_allocator_parameter]
     pub struct LinkedList<T> {
         head: Link<T>,
         tail: Link<T>,
@@ -836,6 +840,7 @@ pub mod __linked_list {
     }
 
     #[derive(Clone)]
+    #[badc_allocator_parameter]
     pub struct IntoIter<T> {
         list: LinkedList<T>,
     }

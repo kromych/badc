@@ -104,6 +104,11 @@ impl Constants {
         &self.items[id.0 as usize]
     }
 
+    /// The declaration of a static, unless the compiler made it.
+    pub fn static_decl(&self, id: GlobalId) -> Option<&StaticDecl> {
+        self.statics.get(&id).map(|(_, decl)| &**decl)
+    }
+
     pub fn static_item(&self, id: GlobalId) -> &Declared<StaticDecl> {
         &self.statics[&id]
     }

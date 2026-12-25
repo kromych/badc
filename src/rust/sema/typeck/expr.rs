@@ -11,6 +11,7 @@ use super::defs::*;
 use super::fields::OwnField;
 use super::fields::Rest;
 use super::infer::VarKind;
+use super::method::first_param;
 use super::select::{Answer, Callable};
 use super::ty::*;
 use crate::rust::ast::*;
@@ -207,6 +208,7 @@ impl Checker<'_> {
                     self.assign_to(lhs, ty)?;
                 } else {
                     let ty = self.expr(lhs, Expect::None)?;
+                    self.cx.sized.push((ty, lhs.span));
                     self.expr_to(rhs, ty)?;
                 }
                 Ok(self.sema.tys.unit)
@@ -247,6 +249,9 @@ impl Checker<'_> {
                         }
                     });
                 }
+                self.cx
+                    .sized
+                    .extend(ts.iter().zip(es).map(|(&t, x)| (t, x.span)));
                 Ok(self.sema.tys.tuple(ts))
             }
             ExprKind::Array(es) => {
@@ -258,10 +263,10 @@ impl Checker<'_> {
                 for x in es {
                     let t = self.expr(x, Expect::Has(target))?;
                     self.span = x.span;
-                    self.reborrow(x, t, target);
-                    self.join(&mut join, t)?;
+                    self.join_expr(&mut join, x, t)?;
                 }
                 let elem = join.ty(target);
+                self.cx.sized.push((elem, e.span));
                 let len = Const::Value(es.len() as i128);
                 Ok(self.sema.tys.mk(TyKind::Array(elem, len)))
             }
@@ -271,6 +276,7 @@ impl Checker<'_> {
                     None => self.fresh(),
                 };
                 self.expr_to(value, elem)?;
+                self.cx.sized.push((elem, value.span));
                 let len = self.lower_with(|l| l.konst(count, crate::rust::types::TY_USIZE))?;
                 Ok(self.sema.tys.mk(TyKind::Array(elem, len)))
             }
@@ -516,7 +522,7 @@ impl Checker<'_> {
         };
         self.join(&mut join, ty)?;
         let ty = self.expr(otherwise, hint)?;
-        self.join(&mut join, ty)?;
+        self.join_expr(&mut join, otherwise, ty)?;
         self.diverges = cond_diverges || then_diverges && self.diverges;
         self.joined(join, self.diverges)
     }
@@ -565,8 +571,7 @@ impl Checker<'_> {
             let ty = self.expr(&arm.body, hint)?;
             all_diverge &= self.diverges;
             self.span = arm.body.span;
-            self.reborrow(&arm.body, ty, join.target);
-            self.join(&mut join, ty)?;
+            self.join_expr(&mut join, &arm.body, ty)?;
             self.names.truncate(names);
         }
         self.diverges = outer || all_diverge;
@@ -612,7 +617,7 @@ impl Checker<'_> {
     fn join_exit(&mut self, at: Option<usize>, ty: Ty) -> Res<()> {
         let last = self.frames.len() - 1;
         let at = at.unwrap_or(self.frames[last].exits.len() - 1);
-        if let Some(mut join) = self.frames[last].exits[at].join {
+        if let Some(mut join) = self.frames[last].exits[at].join.take() {
             self.join(&mut join, ty)?;
             self.frames[last].exits[at].join = Some(join);
         }
@@ -622,7 +627,7 @@ impl Checker<'_> {
     fn break_expr(&mut self, label: Option<&String>, value: Option<&Expr>) -> Res<Ty> {
         let at = self.find_exit(label, false)?;
         let last = self.frames.len() - 1;
-        let target = self.frames[last].exits[at].join.map(|j| j.target);
+        let target = self.frames[last].exits[at].join.as_ref().map(|j| j.target);
         let ty = match value {
             Some(v) => match target {
                 Some(t) => self.expr(v, Expect::Has(t))?,
@@ -663,16 +668,23 @@ impl Checker<'_> {
         let ty = self.known(ty)?;
         let mut steps = Derefs::new(ty);
         while let Some((n, t)) = steps.next(self) {
-            let is_variadic = match self.kind(t) {
-                TyKind::FnPtr(f) => f.is_variadic,
-                TyKind::FnDef(d, _) => self.sema.def_info(d)?.sig.is_variadic,
-                _ => false,
+            let t = self.shallow(t);
+            let (is_variadic, found) = match self.function(t) {
+                Some((call, sig)) => (call.is_variadic, Answer::Yes(sig)),
+                None => (false, self.callable(t, None, 0)),
             };
-            match self.callable(t, None, 0) {
+            match found {
                 Answer::Yes(c) => {
                     self.out.calls.insert(expr_key(callee), (n, c.kind));
                     self.const_args(callee, t, args)?;
                     let values = self.out.values_of(callee, args);
+                    if !matches!(self.kind(t), TyKind::FnDef(..)) {
+                        // No declaration has checked this signature.
+                        self.cx
+                            .sized
+                            .extend(c.params.iter().map(|&p| (p, callee.span)));
+                        self.cx.sized.push((c.ret, callee.span));
+                    }
                     self.args(&c.params, c.ret, &values, is_variadic, exp)?;
                     return Ok(c.ret);
                 }
@@ -807,8 +819,10 @@ impl Checker<'_> {
     }
 
     fn struct_literal(&mut self, e: &Expr, s: &StructLitExpr, exp: Expect) -> Res<Ty> {
-        let (variant, args) = self.variant_path(&s.path, &s.ty_args, e.span)?;
+        let (variant, args) = self.find_variant(&s.path, &s.ty_args, e.span)?;
         let ty = self.sema.tys.adt(variant.adt, args.clone());
+        self.cx.sized.push((ty, e.span));
+        self.bounds_of_literal(e, s, &variant, &args)?;
         if let Some(t) = exp.only_has() {
             self.unify(t, ty);
         }
@@ -828,6 +842,35 @@ impl Checker<'_> {
             self.expr_to(b, ty)?;
         }
         Ok(ty)
+    }
+
+    /// Requires the bounds of the type of a struct literal, each at the field to which it
+    /// belongs.
+    fn bounds_of_literal(
+        &mut self,
+        e: &Expr,
+        s: &StructLitExpr,
+        variant: &Variant,
+        args: &[Arg],
+    ) -> Res<()> {
+        let info = self.sema.adt_info(variant.adt)?;
+        let declared = &info.variants[variant.index as usize].fields;
+        let preds = self.sema.adt_preds(variant.adt)?;
+        for p in preds.iter() {
+            let given = s.fields.iter().filter_map(|(name, value)| {
+                let is_it = |f: &&FieldInfo| self.sema.tys.name(f.name) == name;
+                Some((declared.iter().find(is_it)?.ty, value.span))
+            });
+            let about = first_param(&self.sema.tys, p);
+            let field = about.and_then(|about| self.only_about(about, given));
+            self.span = field.unwrap_or(e.span);
+            let p = p.subst(&mut self.cx.sema.tys, args);
+            let p = self.normalize_goal(&p);
+            self.require(p, 0);
+        }
+        self.span = e.span;
+        let mut types = args.iter().filter_map(Arg::ty);
+        types.try_for_each(|ty| self.well_formed(ty))
     }
 
     fn range(
@@ -1002,6 +1045,7 @@ impl Checker<'_> {
             },
         );
         let names = self.names.len();
+        self.cx.sized.push((ret, body.span));
         self.nested_body(Some(id), ret, |s| {
             for (p, t) in params.iter().zip(types) {
                 s.param(&p.pat, t)?;

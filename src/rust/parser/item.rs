@@ -14,6 +14,7 @@ use super::expand::{Invoked, MacroCall, misplaced_macro};
 use super::scan::scan;
 use super::{Parser, Place, is_segment};
 use crate::rust::ast::*;
+use crate::rust::call_kind::{Abi, CallKind};
 use crate::rust::cursor::{Cursor, Mark};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::Hygiene;
@@ -599,25 +600,19 @@ impl<'a> Parser<'a> {
         } else {
             false
         };
-        let is_unsafe = self.eat_kw(Kw::Unsafe);
-        let abi = if self.eat_kw(Kw::Extern) {
-            if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) = &self.cur().kind {
-                let a = s.clone();
-                self.advance();
-                Some(a)
-            } else {
-                Some(String::from("C"))
-            }
-        } else {
-            None
+        let mut call = CallKind {
+            is_unsafe: self.eat_kw(Kw::Unsafe),
+            ..CallKind::default()
         };
+        if self.eat_kw(Kw::Extern) {
+            call.abi = self.parse_abi()?;
+        }
         self.expect_kw(Kw::Fn)?;
         let (name, name_span) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
         self.expect(&TokenKind::LParen)?;
 
         let mut params = Vec::new();
-        let mut is_variadic = false;
         let mut impl_param_idx = 0usize;
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
             let pattrs = self.parse_outer_attrs()?;
@@ -628,7 +623,7 @@ impl<'a> Parser<'a> {
             }
             if self.eat(&TokenKind::DotDotDot) {
                 self.skip_macros = prev_skip;
-                is_variadic = true;
+                call.is_variadic = true;
                 break;
             }
             let pspan = self.cur().span;
@@ -746,7 +741,7 @@ impl<'a> Parser<'a> {
                     let pat = parsed_pat.unwrap();
                     if self.eat(&TokenKind::DotDotDot) {
                         self.skip_macros = prev_skip;
-                        is_variadic = true;
+                        call.is_variadic = true;
                         let _ = self.eat(&TokenKind::Comma);
                         break;
                     }
@@ -832,11 +827,9 @@ impl<'a> Parser<'a> {
             name_span,
             generics,
             where_clause,
-            is_unsafe,
+            call,
             is_const,
-            abi,
             params: params.into(),
-            is_variadic,
             ret,
             body: body.map(alloc::rc::Rc::new),
             span: start.merge(end),
@@ -871,7 +864,7 @@ impl<'a> Parser<'a> {
     /// The declaration of a struct, and where it ends.
     fn parse_struct_decl(&mut self) -> Result<(AdtDecl, Span), RustError> {
         self.expect_kw(Kw::Struct)?;
-        let (name, _) = self.expect_ident()?;
+        let (name, name_span) = self.expect_ident()?;
         let generics = self.parse_generic_params()?;
         let where_clause;
         let (kind, end) = if self.at(&TokenKind::LParen) {
@@ -891,6 +884,7 @@ impl<'a> Parser<'a> {
         };
         let decl = AdtDecl {
             name,
+            name_span,
             generics,
             where_clause,
             body: AdtBody::Struct(kind),
@@ -962,7 +956,7 @@ impl<'a> Parser<'a> {
     /// The declaration of an enum, and where it ends.
     fn parse_enum_decl(&mut self) -> Result<(AdtDecl, Span), RustError> {
         self.expect_kw(Kw::Enum)?;
-        let (name, _) = self.expect_ident()?;
+        let (name, name_span) = self.expect_ident()?;
         let generics = self.parse_generic_params()?;
         let where_clause = self.parse_where_clause()?;
         self.expect(&TokenKind::LBrace)?;
@@ -1009,6 +1003,7 @@ impl<'a> Parser<'a> {
         let end = self.expect(&TokenKind::RBrace)?;
         let decl = AdtDecl {
             name,
+            name_span,
             generics,
             where_clause,
             body: AdtBody::Enum(variants),
@@ -1019,12 +1014,13 @@ impl<'a> Parser<'a> {
     /// The declaration of a union, and where it ends.
     fn parse_union_decl(&mut self) -> Result<(AdtDecl, Span), RustError> {
         self.advance(); // contextual keyword `union`
-        let (name, _) = self.expect_ident()?;
+        let (name, name_span) = self.expect_ident()?;
         let generics = self.parse_generic_params()?;
         let where_clause = self.parse_where_clause()?;
         let (fields, end) = self.parse_named_fields()?;
         let decl = AdtDecl {
             name,
+            name_span,
             generics,
             where_clause,
             body: AdtBody::Union(fields),
@@ -1068,30 +1064,42 @@ impl<'a> Parser<'a> {
         Ok(StaticDecl {
             name,
             is_mut,
+            is_unsafe: false,
             ty,
             init,
             span: start.merge(end),
         })
     }
 
+    /// Parses what can follow `extern`: the name of a calling convention.
+    pub(super) fn parse_abi(&mut self) -> Result<Abi, RustError> {
+        let (TokenKind::StrLit(name) | TokenKind::RawStrLit(name, _)) = &self.cur().kind else {
+            return Ok(Abi::C);
+        };
+        let abi = Abi::named(name).ok_or_else(|| {
+            let message = format!("invalid ABI: found `{name}`");
+            RustError::new(Phase::Parse, self.cur().span, message)
+        });
+        self.advance();
+        abi
+    }
+
     fn parse_extern_block(&mut self) -> Result<ExternBlock, RustError> {
         let start = self.cur().span;
         let _ = self.eat_kw(Kw::Unsafe);
         self.expect_kw(Kw::Extern)?;
-        let abi = if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) = &self.cur().kind {
-            let a = s.clone();
-            self.advance();
-            Some(a)
-        } else {
-            Some(String::from("C"))
-        };
+        let abi = self.parse_abi()?;
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items = Vec::new();
         self.parse_body(&mut items, Self::parse_extern_item)?;
+        for item in &mut items {
+            if let ItemKind::Fn(f) = &mut item.kind {
+                f.call.abi = abi;
+            }
+        }
         let end = self.expect(&TokenKind::RBrace)?;
         Ok(ExternBlock {
-            abi,
             items,
             span: start.merge(end),
         })
@@ -1104,26 +1112,25 @@ impl<'a> Parser<'a> {
     ) -> Result<(), RustError> {
         let start = self.cur().span;
         let vis = self.parse_vis()?;
-        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "safe") || self.at_kw(Kw::Unsafe)
-        {
+        let is_safe = matches!(&self.cur().kind, TokenKind::Ident(s) if s == "safe");
+        if is_safe || self.at_kw(Kw::Unsafe) {
             self.advance();
         }
         let (kind, span) = if self.at_kw(Kw::Static) {
-            let decl = self.parse_static_decl(true, start)?;
+            let mut decl = self.parse_static_decl(true, start)?;
+            decl.is_unsafe = !is_safe;
             let span = decl.span;
             (ItemKind::Static(Box::new(decl)), span)
         } else if self.eat_kw(Kw::Type) {
             let (name, _) = self.expect_ident()?;
             let span = start.merge(self.expect(&TokenKind::Semi)?);
-            let decl = AdtDecl {
-                name,
-                generics: Vec::new(),
-                where_clause: Vec::new(),
-                body: AdtBody::Struct(StructKind::Named(Vec::new())),
-            };
-            (ItemKind::Adt(Box::new(decl)), span)
+            (
+                ItemKind::ForeignType(Box::new(ForeignTypeDecl { name })),
+                span,
+            )
         } else {
-            let decl = self.parse_fn_decl(true, start)?;
+            let mut decl = self.parse_fn_decl(true, start)?;
+            decl.call.is_unsafe = !is_safe;
             let span = decl.span;
             (ItemKind::Fn(Box::new(decl)), span)
         };
@@ -1247,6 +1254,7 @@ impl<'a> Parser<'a> {
             t.kind = TypeExpr::ident(&name, t.span).kind;
             generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                 name,
+                is_implicit: true,
                 bounds,
                 default: None,
                 span: t.span,
@@ -1422,19 +1430,25 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
-        let tree = self.parse_use_subtree(true)?;
+        let tree = self.parse_use_subtree(true, None)?;
         self.env.note_imports(&tree);
         Ok(tree)
     }
 
     /// Parses a part of an import. No segment comes before the first one.
-    fn parse_use_subtree(&mut self, is_first: bool) -> Result<UseTree, RustError> {
+    /// Parses what follows the part of the path at `start`, if there is one in this group.
+    fn parse_use_subtree(
+        &mut self,
+        is_first: bool,
+        start: Option<Span>,
+    ) -> Result<UseTree, RustError> {
         while matches!(
             self.cur().kind,
             TokenKind::FragOpen(_) | TokenKind::FragClose(_)
         ) {
             self.advance();
         }
+        let start = start.unwrap_or(self.cur().span);
         let is_relative = matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Star);
         let root = match self.eat_path_root() {
             None if is_first && is_relative && self.starts_at_root(self.cur().span) => {
@@ -1442,7 +1456,7 @@ impl<'a> Parser<'a> {
             }
             root => root.filter(|_| is_first),
         };
-        let tree = self.parse_use_tree_after(is_first && root.is_none())?;
+        let tree = self.parse_use_tree_after(is_first && root.is_none(), start)?;
         Ok(match root {
             Some(prefix) => UseTree::Path {
                 prefix,
@@ -1452,14 +1466,15 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_use_tree_after(&mut self, is_first: bool) -> Result<UseTree, RustError> {
+    fn parse_use_tree_after(&mut self, is_first: bool, start: Span) -> Result<UseTree, RustError> {
+        let span = start.merge(self.cur().span);
         if self.eat(&TokenKind::Star) {
-            return Ok(UseTree::Glob);
+            return Ok(UseTree::Glob(span));
         }
         if self.eat(&TokenKind::LBrace) {
             let mut list = Vec::new();
             while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                list.push(self.parse_use_subtree(is_first)?);
+                list.push(self.parse_use_subtree(is_first, None)?);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -1479,7 +1494,7 @@ impl<'a> Parser<'a> {
             self.advance();
         }
         if self.eat(&TokenKind::ColonColon) {
-            let rest = Box::new(self.parse_use_subtree(false)?);
+            let rest = Box::new(self.parse_use_subtree(false, Some(start))?);
             let tree = UseTree::Path { prefix: seg, rest };
             // The root of another crate has two segments.
             Ok(root.into_iter().fold(tree, |tree, prefix| UseTree::Path {
@@ -1491,11 +1506,13 @@ impl<'a> Parser<'a> {
             Ok(UseTree::Name {
                 name: seg,
                 alias: Some(alias),
+                span,
             })
         } else {
             Ok(UseTree::Name {
                 name: seg,
                 alias: None,
+                span,
             })
         }
     }

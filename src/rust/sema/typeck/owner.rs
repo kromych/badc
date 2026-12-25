@@ -13,6 +13,7 @@ use super::defs::*;
 use super::ty::{AdtId, Args};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::hir::ExternFnId;
 use crate::rust::span::Span;
 
 pub(crate) type Bodies = Queries<DefId, Rc<BodyTypes>>;
@@ -32,6 +33,25 @@ fn value_of_item(item: &Item) -> Option<&Rc<Expr>> {
 }
 
 impl Sema {
+    /// The path of a function, as messages have it.
+    pub(crate) fn path_of(&mut self, id: DefId) -> String {
+        let def = self.def(id);
+        let name = self.item_name(def).0;
+        let owner = match def {
+            Def::Inherent(idx, _) => self.inherent_impl(idx),
+            Def::ImplItem(idx, _) => self.trait_impl(idx),
+            Def::Trait(id, _) => {
+                let of = &self.traits[id.0 as usize].decl.name;
+                return alloc::format!("{of}::{name}");
+            }
+            _ => return name,
+        };
+        match owner {
+            Ok(info) => alloc::format!("{}::{name}", self.show_ty(info.self_ty)),
+            Err(_) => name,
+        }
+    }
+
     /// The name and the place of the declaration of `def`.
     pub(crate) fn item_name(&self, def: Def) -> (String, Span) {
         if let Some(f) = self.fn_decl(def) {
@@ -294,7 +314,52 @@ impl Sema {
                 errors.extend(self.check_impl_items(i));
             }
             errors.extend(self.check_overlaps(Some(&impls)));
+            errors.extend(self.check_bounds_of_declarations(is_own));
         }
+        if errors.is_empty() {
+            errors = self.lay_out_own_types();
+        }
+        errors
+    }
+
+    /// The bounds that the declarations of the crates `of` do not keep.
+    pub(super) fn check_bounds_of_declarations(
+        &mut self,
+        of: fn(&Self, usize) -> bool,
+    ) -> Vec<RustError> {
+        let mut errors = Vec::new();
+        let plain = self.plain_types.keys().map(|&id| AdtId::Plain(id));
+        let generic =
+            (0..self.generic_types.len()).map(|i| AdtId::Generic(GenericTypeId(i as u32)));
+        let types: Vec<AdtId> = plain.chain(generic).collect();
+        for id in types {
+            if self.adt_decl(id).is_ok_and(|d| of(self, d.mod_id)) {
+                errors.extend(self.check_type_declaration(id));
+            }
+        }
+        for i in 0..self.trait_impls.len() {
+            if of(self, self.trait_impls[i].mod_id) {
+                errors.extend(self.check_trait_header(i));
+            }
+        }
+        for i in 0..self.generic_impls.len() {
+            if of(self, self.generic_impls[i].mod_id) {
+                errors.extend(self.check_inherent_header(i));
+            }
+        }
+        for i in 0..self.traits.len() {
+            if of(self, self.traits[i].mod_id) {
+                errors.extend(self.check_trait_declaration(TraitId(i as u32)));
+            }
+        }
+        for (def, mod_id) in self.all_items() {
+            if of(self, mod_id) {
+                let id = self.def_id(def);
+                errors.extend(self.check_signature(id));
+            }
+        }
+        errors.sort_by_key(|e| e.span.start);
+        errors.dedup_by(|a, b| (a.span, &a.message) == (b.span, &b.message));
         errors
     }
 
@@ -304,10 +369,12 @@ impl Sema {
             let id = self.def_id(def);
             let _ = self.body_types(id);
         }
-        let mut errors = self.check_overlaps(None);
+        let mut errors = self.import_errors(false);
+        errors.extend(self.check_overlaps(None));
         for i in 0..self.trait_impls.len() {
             errors.extend(self.check_impl_items(i));
         }
+        errors.extend(self.check_bounds_of_declarations(|_, _| true));
         for e in errors {
             let place = self.sources.place(e.span).unwrap_or_default();
             std::eprintln!("typeck: ERR 0 `impl` {} ({place})", e.message);
@@ -316,7 +383,20 @@ impl Sema {
 
     /// The items with bodies, and the modules that they are in.
     fn all_bodies(&self) -> Vec<(Def, usize)> {
+        let mut all = self.all_items();
+        // The body of a function that the compiler expands is one for the old type checker.
+        all.retain(|&(def, _)| {
+            self.body_of(def).is_some() && !has_attr(self.attrs_of(def), "rustc_intrinsic")
+        });
+        all
+    }
+
+    /// The functions, constants, and statics, and the modules that they are in.
+    fn all_items(&self) -> Vec<(Def, usize)> {
         let mut all: Vec<(Def, usize)> = self.constants.all().collect();
+        for (i, (mod_id, _)) in self.extern_decls.iter().enumerate() {
+            all.push((Def::Extern(ExternFnId(i as u32)), *mod_id));
+        }
         for (i, f) in self.generic_fns.iter().enumerate() {
             all.push((Def::Free(GenericFnId(i as u32)), f.mod_id));
         }
@@ -333,10 +413,6 @@ impl Sema {
             let items = 0..t.decl.items.len() as u32;
             all.extend(items.map(|k| (Def::Trait(id, k), t.mod_id)));
         }
-        // The body of a function that the compiler expands is one for the old type checker.
-        all.retain(|&(def, _)| {
-            self.body_of(def).is_some() && !has_attr(self.attrs_of(def), "rustc_intrinsic")
-        });
         all
     }
 }

@@ -197,3 +197,93 @@ fn all() -> impl Iterator<Item = (&'static str, u8)> {
 fn main() { println!("{} {}", all().count(), all().map(|(_, n)| u32::from(n)).sum::<u32>()); }
 -- prints
 40 60
+== a bound that needs an associated type of the same trait
+use std::ops::Add;
+fn twice<T>(a: T, b: T) -> <T as Add<<T as Add>::Output>>::Output
+where
+    T: Copy + Add + Add<<T as Add>::Output>,
+{
+    a + (a + b)
+}
+fn main() {
+    println!("{}", twice(1, 2));
+}
+-- prints
+4
+== `Self::Name` in an impl is of the trait that it implements
+trait Distance { type Scalar; fn distance(self) -> Self::Scalar; }
+trait Delta { type Scalar; fn delta(self) -> Self::Scalar; }
+trait Better: Delta { fn better(self) -> Self::Scalar; }
+struct Lab<T>(T);
+impl Distance for Lab<f64> { type Scalar = f32; fn distance(self) -> f32 { self.0 as f32 } }
+impl<T> Delta for Lab<T> where Self: Distance<Scalar = f32> { type Scalar = f64; fn delta(self) -> Self::Scalar { self.distance() as f64 + 0.5 } }
+impl<T> Better for Lab<T> where Self: Delta<Scalar = f64> + Distance<Scalar = f32> { fn better(self) -> Self::Scalar { self.delta() * 2.0 } }
+fn main() { println!("{}", Lab(2.0).better()); }
+-- prints
+5
+== a bound without parameters does not hide what the impl says
+trait Standard { type Space; type Transfer; }
+trait Encode<T> { fn encode(t: T) -> Self; }
+struct Srgb;
+struct Gamma;
+impl Standard for Srgb { type Space = Srgb; type Transfer = Gamma; }
+trait Apply<T> { fn apply(t: T) -> T; }
+impl Apply<u8> for Gamma { fn apply(t: u8) -> u8 { t * 2 } }
+fn run<T>(t: T) -> T where Srgb: Standard<Space = Srgb>, Gamma: Apply<T> {
+    <<Srgb as Standard>::Transfer as Apply<T>>::apply(t)
+}
+fn plain() -> <Srgb as Standard>::Transfer where Srgb: Standard { Gamma }
+fn main() { println!("{}", run(4u8)); let _: Gamma = plain(); }
+-- prints
+8
+== a bound with a lifetime hides what the impl says
+struct Mini<T>(Vec<T>);
+impl<'a, T> IntoIterator for &'a Mini<T> { type Item = &'a T; type IntoIter = std::slice::Iter<'a, T>; fn into_iter(self) -> std::slice::Iter<'a, T> { self.0.iter() } }
+trait First { type Of; fn first(&self) -> Option<Self::Of>; }
+impl<'a, T: Copy + 'a> First for &'a Mini<(u32, u32)> where &'a Mini<(u32, u32)>: IntoIterator<Item = &'a T> {
+    type Of = T;
+    fn first(&self) -> Option<T> { for i in *self { return Some(*i); } None }
+}
+fn sum<T>(m: Mini<u8>, f: fn(&T) -> u32) -> u32 where for<'a> &'a Mini<u8>: IntoIterator<Item = &'a T> { (&m).into_iter().map(f).sum() }
+fn main() { println!("{:?} {}", (&Mini(vec![(1, 2)])).first(), sum::<u8>(Mini(vec![3, 4]), |x| *x as u32)); }
+-- prints
+Some((1, 2)) 7
+== a bound on an associated type that an impl makes known
+trait Layout { type Maybe: ?Sized; const LEN: usize; }
+trait Field { type Type: ?Sized; }
+struct Dst<U>(Vec<U>);
+impl<U> Field for Dst<U> { type Type = [U]; }
+impl Layout for [u16] { type Maybe = u8; const LEN: usize = 3; }
+fn len<T: ?Sized + Layout>() -> usize { T::LEN }
+fn of<U>() -> usize where <Dst<U> as Field>::Type: Layout { len::<[U]>() }
+fn main() { println!("{}", of::<u16>()); }
+-- prints
+3
+== an associated type with the bounds of its own trait, by way of another trait
+use std::mem::{ManuallyDrop, MaybeUninit};
+trait Layout { type Meta: Copy; type Maybe: ?Sized + Layout<Meta = Self::Meta>; const LEN: usize; fn from_len(n: Self::Meta) -> usize; fn meta(p: *const Self) -> Self::Meta; }
+trait Field<I> { type Type: ?Sized; }
+impl<T> Layout for MaybeUninit<T> { type Meta = (); type Maybe = Self; const LEN: usize = size_of::<T>(); fn from_len(_: ()) -> usize { size_of::<T>() } fn meta(_: *const Self) {} }
+impl<T> Layout for [T] { type Meta = usize; type Maybe = [MaybeUninit<T>]; const LEN: usize = 0; fn from_len(n: usize) -> usize { n * size_of::<T>() } fn meta(p: *const [T]) -> usize { p.len() } }
+struct Dst<T, U> { t: T, u: [U] }
+struct F0; struct F1;
+impl<T, U> Field<F0> for Dst<T, U> { type Type = T; }
+impl<T, U> Field<F1> for Dst<T, U> { type Type = [U]; }
+struct DstMaybe<T, U>(MaybeUninit<<Dst<T, U> as Field<F0>>::Type>, ManuallyDrop<<<Dst<T, U> as Field<F1>>::Type as Layout>::Maybe>) where <Dst<T, U> as Field<F1>>::Type: Layout;
+impl<T, U> Layout for Dst<T, U> {
+    type Meta = <[U] as Layout>::Meta;
+    type Maybe = DstMaybe<T, U>;
+    const LEN: usize = 5;
+    fn from_len(n: Self::Meta) -> usize { 1 + <[U] as Layout>::from_len(n) }
+    fn meta(p: *const Self) -> Self::Meta { <[U]>::meta(p as *const _) }
+}
+impl<T, U> Layout for DstMaybe<T, U> where <Dst<T, U> as Field<F1>>::Type: Layout {
+    type Meta = <Dst<T, U> as Layout>::Meta;
+    type Maybe = Self;
+    const LEN: usize = <Dst<T, U> as Layout>::LEN;
+    fn from_len(n: Self::Meta) -> usize { 2 + <<<Dst<T, U> as Field<F1>>::Type as Layout>::Maybe as Layout>::from_len(n) }
+    fn meta(p: *const Self) -> Self::Meta { <<<Dst<T, U> as Field<F1>>::Type as Layout>::Maybe>::meta(p as *const _) }
+}
+fn main() { println!("{} {}", <Dst<u8, u16> as Layout>::from_len(4), <<Dst<u8, u16> as Layout>::Maybe as Layout>::from_len(3)); }
+-- prints
+9 8

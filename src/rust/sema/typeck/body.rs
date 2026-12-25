@@ -12,7 +12,6 @@ use super::super::scope::ValueName;
 use super::super::{Sema, TraitId};
 use super::coerce::Join;
 use super::defs::*;
-use super::infer::parts;
 use super::lower::Lower;
 use super::select::Cx;
 use super::ty::*;
@@ -268,9 +267,9 @@ pub(crate) enum Body {
 
 impl Sema {
     pub(crate) fn check_body_types(&mut self, decl: &BodyDecl<'_>) -> Res<BodyTypes> {
-        let krate = self.crate_of(decl.scope.mod_id);
+        let krate = Rc::clone(self.crate_of(decl.scope.mod_id));
         let mut cx = Cx::new(self, &decl.preds);
-        cx.krate = krate;
+        cx.krate = Some(krate);
         let c = Checker {
             cx,
             scope: Rc::clone(&decl.scope),
@@ -322,13 +321,9 @@ impl Checker<'_> {
 
     /// Runs `f` and undoes its bindings and obligations.
     pub(super) fn probe<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let s = self.cx.infer.snapshot();
-        let pending = core::mem::take(&mut self.cx.pending);
-        let waiting = self.cx.waiting.len();
+        let mark = self.cx.mark();
         let r = f(self);
-        self.cx.pending = pending;
-        self.cx.waiting.truncate(waiting);
-        self.cx.infer.rollback(s);
+        self.cx.undo(mark);
         r
     }
 
@@ -339,22 +334,10 @@ impl Checker<'_> {
     /// The type that `te` writes. `_` and omitted arguments are variables.
     pub(super) fn lower_ty(&mut self, te: &TypeExpr) -> Res<Ty> {
         let ty = self.lower_with(|l| l.ty(te))?;
+        let outer = core::mem::replace(&mut self.cx.span, te.span);
         self.well_formed(ty)?;
+        self.cx.span = outer;
         Ok(self.normalize(ty))
-    }
-
-    /// Requires what the declarations of the types in `ty` demand of their arguments.
-    pub(super) fn well_formed(&mut self, ty: Ty) -> Res<()> {
-        let kind = self.kind(ty);
-        if let TyKind::Adt(id, args) = &kind
-            && !args.is_empty()
-        {
-            let preds = self.sema.adt_preds(*id)?;
-            self.require_all(&preds, args);
-        }
-        let mut inner = Vec::new();
-        parts(&kind, &mut |t| inner.push(t));
-        inner.into_iter().try_for_each(|t| self.well_formed(t))
     }
 
     pub(super) fn lower_with<R>(&mut self, f: impl FnOnce(&mut Lower<'_>) -> Res<R>) -> Res<R> {
@@ -402,8 +385,16 @@ impl Checker<'_> {
                     let id = self.declare("self", ty, *span);
                     self.out.locals[id.0 as usize].is_mut = *is_mut && !is_ref;
                 }
-                FnParam::Typed { pat, .. } => self.param(pat, ty)?,
+                FnParam::Typed { pat, ty: te, .. } => {
+                    self.cx.sized.push((ty, te.span));
+                    self.param(pat, ty)?;
+                }
             }
+        }
+        let declared = decl.def.and_then(|d| self.sema.fn_decl(self.sema.def(d)));
+        if let Some(te) = declared.and_then(|f| f.ret.as_ref()) {
+            let span = te.span;
+            self.cx.sized.push((ret, span));
         }
         self.frames.push(Frame {
             ret: Join::new(ret),
@@ -441,7 +432,7 @@ impl Checker<'_> {
     /// Joins the type of the value of a body or of `return` with the result type.
     pub(super) fn returns(&mut self, ty: Ty) -> Res<()> {
         let last = self.frames.len() - 1;
-        let mut join = self.frames[last].ret;
+        let mut join = self.frames[last].ret.clone();
         self.join(&mut join, ty)?;
         self.frames[last].ret = join;
         Ok(())
@@ -455,6 +446,7 @@ impl Checker<'_> {
         self.check_casts()?;
         self.check_registers()?;
         self.solve()?;
+        self.check_sized()?;
         if let Some(o) = self.pending.first().cloned() {
             let goal = self.show_pred(&o.pred);
             let msg = alloc::format!("type annotations needed: cannot satisfy `{goal}`");
@@ -514,7 +506,11 @@ impl Checker<'_> {
             return self.err("type annotations needed for the arguments of a function");
         }
         super::exhaustive::check(&mut self.cx, &out, decl)?;
-        let flow = super::flow::build(&mut self.cx, &out, decl.params, decl.body)?;
+        let mut flow = super::flow::build(&mut self.cx, &out, decl)?;
+        let mut unsafe_operations = core::mem::take(&mut flow.unsafe_operations).into_iter();
+        if let Some(first) = unsafe_operations.next() {
+            return Err(first);
+        }
         let calls = super::capture::analyze(&mut self.cx, &out, decl.def, &flow);
         let mut errors = super::moves::check(&mut self.cx, &out, &flow).into_iter();
         // TODO: report all errors of a body.
@@ -539,6 +535,7 @@ impl Checker<'_> {
 
     pub(super) fn new_local(&mut self, name: &str, ty: Ty, span: Span) -> LocalId {
         let id = LocalId(self.out.locals.len() as u32);
+        self.cx.sized.push((ty, span));
         let name = String::from(name);
         self.out.locals.push(LocalInfo {
             name,

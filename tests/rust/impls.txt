@@ -399,3 +399,14 @@ fn main() {
 }
 -- error
 13:12 the trait bound `Plain: Clone` is not satisfied
+== an impl for all sized arguments next to one for an unsized argument
+struct Either<L, R>(L, R);
+impl<L: AsRef<T>, R: AsRef<T>, T> AsRef<T> for Either<L, R> { fn as_ref(&self) -> &T { self.0.as_ref() } }
+impl<L: AsRef<str>, R: AsRef<str>> AsRef<str> for Either<L, R> { fn as_ref(&self) -> &str { self.1.as_ref() } }
+fn main() {
+    let e = Either("a", String::from("b"));
+    let s: &str = e.as_ref();
+    println!("{s}");
+}
+-- prints
+b

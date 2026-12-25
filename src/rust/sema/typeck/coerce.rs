@@ -4,21 +4,39 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::super::TraitId;
-use super::body::{Cast, Checker, Expect, expr_key};
+use super::body::{Cast, Checker, Expect, Key, expr_key};
 use super::defs::*;
 use super::infer::VarKind;
-use super::select::{Answer, Cx, Holds};
+use super::select::{Answer, Cx, Holds, Projected};
 use super::ty::*;
 use crate::rust::ast::Expr;
-use crate::rust::types::{FloatKind, IntKind};
+use crate::rust::call_kind::{Abi, CallKind};
+use crate::rust::types::{FloatKind, IntKind, Metadata};
 
 const MAX_DEREFS: usize = 64;
 
+/// What a type ends in. That decides whether the type is `Sized`, and the metadata of pointers
+/// to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    Sized,
+    /// The elements of a slice, or the bytes of a `str`.
+    Elements,
+    /// An object, whose vtable has its size.
+    Object,
+    /// A foreign type, whose size is not known. Pointers to it are thin.
+    Foreign,
+    /// A type about which only the bounds in scope tell something.
+    Open,
+}
+
 /// The common type of the expressions whose values meet in one place.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Join {
     pub target: Ty,
     merged: Option<Ty>,
+    /// The expressions that a later one can still give another type.
+    values: Vec<Key>,
     /// Whether every expression so far has the common type without a coercion.
     is_exact: bool,
 }
@@ -28,6 +46,7 @@ impl Join {
         Self {
             target,
             merged: None,
+            values: Vec::new(),
             is_exact: true,
         }
     }
@@ -117,35 +136,117 @@ impl Cx<'_> {
         }
     }
 
+    /// Whether the type is not known to be `Sized`. A variable can still become one that is.
     pub fn is_unsized(&mut self, ty: Ty) -> bool {
-        match self.kind(ty) {
-            TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) => true,
-            TyKind::Adt(id, args) => {
-                let Ok(info) = self.sema.adt_info(id) else {
-                    return false;
-                };
-                let last = match (&info.variants[..], info.kind) {
-                    ([v], AdtKind::Struct) => v.fields.last(),
-                    _ => None,
-                };
-                let Some(last) = last else {
-                    return false;
-                };
-                let tail = last.ty;
-                match self.sema.tys.kind(tail) {
-                    TyKind::Param(i, _) => match args.get(*i as usize) {
-                        Some(Arg::Ty(t)) => self.is_unsized(*t),
-                        _ => false,
-                    },
-                    TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) => true,
-                    TyKind::Adt(inner, _) if *inner != id => {
-                        let tail = self.sema.tys.subst(tail, &args);
-                        self.is_unsized(tail)
-                    }
-                    _ => false,
-                }
+        self.unsized_part(ty).is_some()
+    }
+
+    /// The type itself or the one at its end, if that is not known to be `Sized`.
+    pub fn unsized_part(&mut self, ty: Ty) -> Option<Ty> {
+        let mut inside = Vec::new();
+        let tail = self.tail_of(ty, &mut inside).ok()?;
+        let end = *inside.last()?;
+        if tail == Tail::Sized || self.is_var(end) {
+            return None;
+        }
+        let sized = self.lang.sized;
+        let is_sized = |p: &Pred, tys: &[Ty]| {
+            matches!(p, Pred::Trait(t)
+                if Some(t.trait_id) == sized && tys.contains(&t.self_ty()))
+        };
+        // A bound can be about each of the types.
+        let is_known = self.env.iter().any(|p| is_sized(p, &inside))
+            || self.bounds_of(end).iter().any(|p| is_sized(p, &[end]));
+        (!is_known).then_some(end)
+    }
+
+    /// Whether no instance of the type is `Sized`.
+    pub fn is_never_sized(&mut self, ty: Ty) -> bool {
+        let tail = self.tail(ty);
+        matches!(tail, Ok((Tail::Elements | Tail::Object | Tail::Foreign, _)))
+    }
+
+    /// `<ty as Pointee>::Metadata`
+    pub(super) fn metadata_ty(&mut self, ty: Ty) -> Projected {
+        let Ok((tail, end)) = self.tail(ty) else {
+            return Projected::No;
+        };
+        match (tail, self.lang.dyn_metadata) {
+            (Tail::Sized | Tail::Foreign, _) => Projected::Ty(self.sema.tys.unit),
+            (Tail::Elements, _) => Projected::Ty(self.sema.tys.int(IntKind::Usize)),
+            (Tail::Object, Some(id)) => {
+                Projected::Ty(self.sema.tys.adt(id, alloc::vec![Arg::Ty(end)]))
             }
-            _ => false,
+            (Tail::Open, _) if self.is_var(end) => Projected::Maybe,
+            (Tail::Open, _) if !self.is_unsized(ty) => Projected::Ty(self.sema.tys.unit),
+            _ => Projected::Rigid,
+        }
+    }
+
+    /// What pointers to the type hold besides the address.
+    pub fn metadata(&mut self, ty: Ty) -> Res<Metadata> {
+        Ok(match self.tail(ty)?.0 {
+            Tail::Sized | Tail::Foreign | Tail::Open => Metadata::None,
+            Tail::Elements => Metadata::Length,
+            Tail::Object => Metadata::Vtable,
+        })
+    }
+
+    /// What the type ends in, and the type at its end.
+    fn tail(&mut self, ty: Ty) -> Res<(Tail, Ty)> {
+        let mut inside = Vec::new();
+        let tail = self.tail_of(ty, &mut inside)?;
+        Ok((tail, inside.pop().unwrap_or(ty)))
+    }
+
+    /// What the type ends in. That does not depend on the size of anything. `inside` gets the
+    /// type, the one of its last field, the one of the last field of that, and so on.
+    fn tail_of(&mut self, mut ty: Ty, inside: &mut Vec<Ty>) -> Res<Tail> {
+        loop {
+            ty = self.resolve(ty);
+            // A struct that contains itself is an error of its own.
+            if inside.contains(&ty) {
+                return Ok(Tail::Sized);
+            }
+            inside.push(ty);
+            let (id, args) = match self.kind(ty) {
+                TyKind::Str | TyKind::Slice(_) => return Ok(Tail::Elements),
+                TyKind::Dyn(_) => return Ok(Tail::Object),
+                TyKind::Param(..) | TyKind::Proj(..) | TyKind::Opaque(..) => {
+                    return Ok(Tail::Open);
+                }
+                TyKind::Var(_) if self.is_var(ty) => return Ok(Tail::Open),
+                TyKind::Adt(id, args) => (id, args),
+                _ => return Ok(Tail::Sized),
+            };
+            let info = self.sema.adt_info(id)?;
+            let last = match info.kind {
+                AdtKind::Foreign => return Ok(Tail::Foreign),
+                AdtKind::Struct => info.variants[0].fields.last(),
+                AdtKind::Union | AdtKind::Enum => None,
+            };
+            let Some(last) = last else {
+                return Ok(Tail::Sized);
+            };
+            let last = self.sema.tys.subst(last.ty, &args);
+            // The length of an array need not have a value.
+            if matches!(self.sema.tys.kind(last), TyKind::Array(..)) {
+                return Ok(Tail::Sized);
+            }
+            if !self.sema.tys.has(last, HAS_PROJ | HAS_OPAQUE) {
+                ty = last;
+                continue;
+            }
+            // The declaration of the struct answers for what the projection requires.
+            let known = self.probe(|s| {
+                let ty = s.normalize(last);
+                let ty = s.resolve(ty);
+                (!s.sema.tys.has(ty, HAS_VAR)).then_some(ty)
+            });
+            match known {
+                Some(last) => ty = last,
+                None => return Ok(Tail::Sized),
+            }
         }
     }
 
@@ -303,11 +404,20 @@ impl Cx<'_> {
                 })
                 .is_some()
             }
-            (TyKind::FnDef(..), TyKind::FnPtr(_)) => {
-                self.fn_ptr_of(from).is_some_and(|ptr| self.unify(ptr, to))
+            (TyKind::FnDef(..), TyKind::FnPtr(f)) => {
+                let Some(ptr) = self.fn_ptr_of(from) else {
+                    return false;
+                };
+                let ptr = self.as_unsafe_as(ptr, f.call);
+                self.unify(ptr, to)
+            }
+            (TyKind::FnPtr(_), TyKind::FnPtr(f)) => {
+                let from = self.as_unsafe_as(from, f.call);
+                self.unify(from, to)
             }
             (TyKind::Closure(id, args), TyKind::FnPtr(f)) => {
-                let Some(c) = self.closure_sig(id, &args) else {
+                let is_rust = f.call.abi == Abi::RUST && !f.call.is_variadic;
+                let Some(c) = self.closure_sig(id, &args).filter(|_| is_rust) else {
                     return false;
                 };
                 let tys = &mut self.sema.tys;
@@ -315,6 +425,18 @@ impl Cx<'_> {
                     && self.infer.unify(tys, c.ret, f.ret)
             }
             _ => self.unify(from, to),
+        }
+    }
+
+    /// The function pointer type `ptr`, as that of unsafe functions if `call` is unsafe.
+    fn as_unsafe_as(&mut self, ptr: Ty, call: CallKind) -> Ty {
+        match self.kind(ptr) {
+            TyKind::FnPtr(f) if call.is_unsafe && !f.call.is_unsafe => {
+                let mut f = FnPtrTy::clone(&f);
+                f.call.is_unsafe = true;
+                self.sema.tys.mk(TyKind::FnPtr(Rc::new(f)))
+            }
+            _ => ptr,
         }
     }
 }
@@ -370,10 +492,14 @@ impl Checker<'_> {
     /// Notes that `e` is reborrowed if it is a `&mut` and the expected type is known to be a
     /// reference, before anything is inferred from `e`.
     pub(super) fn reborrow(&mut self, e: &Expr, from: Ty, to: Ty) {
+        self.reborrow_at(expr_key(e), from, to);
+    }
+
+    fn reborrow_at(&mut self, e: Key, from: Ty, to: Ty) {
         if let (TyKind::Ref(true, _), TyKind::Ref(m, _) | TyKind::Ptr(m, _)) =
             (self.kind(from), self.kind(to))
         {
-            self.out.reborrows.insert(expr_key(e), m);
+            self.out.reborrows.insert(e, m);
         }
     }
 
@@ -382,6 +508,14 @@ impl Checker<'_> {
             true => Ok(()),
             false => self.mismatch(expected, found),
         }
+    }
+
+    /// Adds the value of `e`, which has the type `ty`, to those that meet at `join`.
+    pub(super) fn join_expr(&mut self, join: &mut Join, e: &Expr, ty: Ty) -> Res<()> {
+        let to = join.merged.unwrap_or(join.target);
+        self.reborrow(e, ty, to);
+        join.values.push(expr_key(e));
+        self.join(join, ty)
     }
 
     /// Adds a value of type `ty` to those that meet at `join`.
@@ -411,6 +545,10 @@ impl Checker<'_> {
             return Ok(());
         }
         if join.is_exact && self.try_coerce(prev, new) {
+            let earlier = join.values.split_last().map_or(&[][..], |(_, l)| l);
+            for &e in earlier {
+                self.reborrow_at(e, prev, new);
+            }
             join.merged = Some(new);
             join.is_exact = false;
             return Ok(());
@@ -436,8 +574,7 @@ impl Checker<'_> {
                 Some(self.sema.tys.mk(TyKind::FnPtr(Rc::new(FnPtrTy {
                     params: c.params,
                     ret: c.ret,
-                    is_c_abi: false,
-                    is_variadic: false,
+                    call: CallKind::default(),
                 }))))
             }
             _ => None,

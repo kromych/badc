@@ -15,7 +15,7 @@ mod __impls {
     use crate::rc::Rc;
     use crate::ffi::{CStr, CString, IntoStringError, NulError};
     use crate::iter::{FusedIterator, StepBy, TrustedLen};
-    use crate::string::{self, FromUtf8Error, FromUtf16Error, String};
+    use crate::string::{self, FromUtf8Error, FromUtf16Error, String, __FromUtf16ErrorKind};
     use crate::sync::Arc;
     use crate::sync::atomic::{self, AtomicPtr};
     use crate::task::{Context, Poll};
@@ -94,11 +94,11 @@ mod __impls {
                 $(
                     pub fn $name(v: &[u8]) -> Result<String, FromUtf16Error> {
                         let (units, is_odd) = units(v, u16::$unit);
-                        let text = char::decode_utf16(units).collect::<Result<String, _>>();
-                        match text {
-                            Ok(text) if !is_odd => Ok(text),
-                            _ => Err(FromUtf16Error::__new()),
+                        if is_odd {
+                            return Err(FromUtf16Error::__new(__FromUtf16ErrorKind::OddBytes));
                         }
+                        let text = char::decode_utf16(units).collect::<Result<String, _>>();
+                        text.map_err(|_| FromUtf16Error::__new(__FromUtf16ErrorKind::LoneSurrogate))
                     }
                     pub fn $lossy(v: &[u8]) -> String {
                         let (units, is_odd) = units(v, u16::$unit);
@@ -124,26 +124,6 @@ mod __impls {
         }
     }
 
-    impl<T> Vec<T> {
-        pub fn insert_mut(&mut self, index: usize, element: T) -> &mut T {
-            self.insert(index, element);
-            &mut self[index]
-        }
-    }
-    impl<T, const N: usize> Vec<[T; N]> {
-        pub fn into_flattened(self) -> Vec<T> {
-            let (start, len, capacity) = self.into_raw_parts();
-            let len = match size_of::<T>() {
-                0 => {
-                    len.checked_mul(N).expect("the product of vec len and N shouldn't overflow")
-                }
-                _ => len * N,
-            };
-            let capacity = if size_of::<T>() == 0 { usize::MAX } else { capacity * N };
-            // SAFETY: the memory has the same size and alignment for the elements of the arrays.
-            unsafe { Vec::from_raw_parts(start.cast(), len, capacity) }
-        }
-    }
     impl fmt::Debug for crate::alloc::Layout {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             let align = self.align();
@@ -326,21 +306,6 @@ mod __impls {
         }
     }
 
-    impl<T: ?Sized + PartialOrd> PartialOrd for ManuallyDrop<T> {
-        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-            (**self).partial_cmp(&**other)
-        }
-    }
-    impl<T: ?Sized + Ord> Ord for ManuallyDrop<T> {
-        fn cmp(&self, other: &Self) -> Ordering {
-            (**self).cmp(&**other)
-        }
-    }
-    impl<T: ?Sized + Hash> Hash for ManuallyDrop<T> {
-        fn hash<H: Hasher>(&self, state: &mut H) {
-            (**self).hash(state);
-        }
-    }
     impl<T: fmt::Debug, F: FnOnce(T)> fmt::Debug for DropGuard<T, F> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             fmt::Debug::fmt(&**self, f)

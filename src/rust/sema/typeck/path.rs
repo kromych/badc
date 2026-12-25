@@ -43,6 +43,7 @@ impl Checker<'_> {
             }
             if name == "Self" {
                 let ty = self.lower_with(|l| l.self_ty(span))?;
+                let ty = self.normalize(ty);
                 let TyKind::Adt(adt, args) = self.kind(ty) else {
                     return self.err("`Self` is not a struct");
                 };
@@ -386,6 +387,8 @@ impl Checker<'_> {
 
     /// The error that the type `ty` has no `name`, which is `what`.
     pub(super) fn not_found<T>(&mut self, what: &str, name: &str, ty: Ty) -> Res<T> {
+        // A bound that does not hold can be the reason.
+        self.solve()?;
         let kind = self.kind_of_ty(ty)?;
         let ty = self.show(ty);
         self.err(alloc::format!(
@@ -410,6 +413,7 @@ impl Checker<'_> {
                 AdtKind::Struct => "struct",
                 AdtKind::Enum => "enum",
                 AdtKind::Union => "union",
+                AdtKind::Foreign => "extern type",
             },
             TyKind::Array(..) => "array",
             TyKind::Slice(_) => "slice",
@@ -478,7 +482,7 @@ impl Checker<'_> {
         Ok((variant, args))
     }
 
-    fn find_variant(
+    pub(super) fn find_variant(
         &mut self,
         segs: &[String],
         given: &[GenericArg],

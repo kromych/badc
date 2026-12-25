@@ -37,7 +37,7 @@ use crate::badc_codegen::target::Target;
 use super::ast::*;
 use super::diag::{Phase, RustError};
 use super::hir::*;
-use super::span::{Origin, SourceMap, Span};
+use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
 use super::{CfgContext, CrateGraph, MacroNames, ParseEnv};
 
@@ -122,6 +122,18 @@ pub(crate) struct CrateInfo {
     pub dependencies: BTreeSet<usize>,
     /// The unstable features that it turns on.
     pub features: BTreeSet<String>,
+    pub edition: Edition,
+}
+
+/// The impl of which a function has a block.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum ImplOf {
+    /// The block is in another item, or in another block.
+    #[default]
+    Nothing,
+    Type,
+    /// The trait, by its path at the impl.
+    Trait(Vec<String>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -130,7 +142,9 @@ pub(crate) struct ModuleScope {
     pub crate_root: usize,
     pub parent: Option<usize>,
     pub names: scope::Names,
+    /// Whether it is a block, which sees also the names around it.
     pub is_transparent_scope: bool,
+    pub impl_of: ImplOf,
 }
 
 #[derive(Debug, Clone)]
@@ -203,7 +217,8 @@ pub(crate) struct Sema {
     stats_start: Option<std::time::Instant>,
 
     pub(crate) core_mod_id: Option<usize>,
-    pub(crate) prelude_mod_id: Option<usize>,
+    /// The modules of the library whose names crates of an edition have in scope.
+    preludes: HashMap<Edition, usize>,
     /// By the root modules.
     crates: HashMap<usize, Rc<CrateInfo>>,
     pub(crate) extern_crates: HashMap<String, usize>,
@@ -233,6 +248,9 @@ pub(crate) struct Sema {
     pub(crate) bodies: typeck::owner::Bodies,
     /// The declarations of the structs, unions, and enums without generics.
     pub(crate) plain_types: HashMap<TypeId, alloc::rc::Rc<GenericTypeTemplate>>,
+    /// The types of the library that lack the parameter for an allocator, their last one.
+    // TODO: allocators other than the global one.
+    pub(crate) allocating: HashSet<GenericTypeId>,
     /// The types with the attribute `non_exhaustive`.
     pub(crate) non_exhaustive: HashSet<typeck::ty::AdtId>,
     pub(crate) async_futures: BTreeMap<TypeId, async_lower::AsyncFutureInfo>,
@@ -244,10 +262,8 @@ pub(crate) struct Sema {
     pub(crate) needs_drop_cache: HashMap<TypeId, bool>,
     pub(crate) drop_glue_cache: HashMap<TypeId, FnId>,
     pub(crate) drop_glue_fn_ids: HashSet<FnId>,
-    pub(crate) layouts_resolved: bool,
-
-    /// The structs, unions, and enums without parameters whose fields are not known yet.
-    pending_types: BTreeSet<TypeId>,
+    /// The types whose parts something has asked for.
+    type_parts: constant::Queries<TypeId, ()>,
     pub(crate) constants: constant::Constants,
     /// The values of the discriminants that enums declare, by the indices of the variants.
     discriminants: constant::Queries<(TypeId, usize), i128>,
@@ -259,6 +275,8 @@ pub(crate) struct Sema {
     pub(crate) traits_by_item: HashMap<String, Vec<TraitId>>,
     traits_item_index_len: usize,
     imports: Vec<scope::Import>,
+    /// The names of all macros, for the imports that name one.
+    macros: BTreeSet<String>,
     pending_global_asms: Vec<PendingGlobalAsm>,
     pub(crate) panic_handler: Option<FnId>,
     /// The functions of the library that report the failures of operators.
@@ -302,7 +320,7 @@ impl Sema {
                 .is_some()
                 .then(std::time::Instant::now),
             core_mod_id: None,
-            prelude_mod_id: None,
+            preludes: HashMap::default(),
             crates: HashMap::default(),
             extern_crates: HashMap::default(),
             extern_names: HashMap::default(),
@@ -326,6 +344,7 @@ impl Sema {
             defs: typeck::defs::DefTable::default(),
             bodies: typeck::owner::Bodies::default(),
             plain_types: HashMap::default(),
+            allocating: HashSet::default(),
             non_exhaustive: HashSet::default(),
             async_futures: BTreeMap::new(),
             vtables: Vec::new(),
@@ -335,8 +354,7 @@ impl Sema {
             needs_drop_cache: HashMap::default(),
             drop_glue_cache: HashMap::default(),
             drop_glue_fn_ids: HashSet::default(),
-            layouts_resolved: false,
-            pending_types: BTreeSet::new(),
+            type_parts: constant::Queries::default(),
             constants: constant::Constants::default(),
             discriminants: HashMap::default(),
             extern_decls: Vec::new(),
@@ -345,6 +363,7 @@ impl Sema {
             traits_by_item: HashMap::default(),
             traits_item_index_len: 0,
             imports: Vec::new(),
+            macros: BTreeSet::new(),
             pending_global_asms: Vec::new(),
             panic_handler: None,
             checks: BTreeMap::new(),
@@ -491,6 +510,8 @@ impl Sema {
             }
         }
         self.log_phase("destructors and futures");
+        self.lay_out_named_types();
+        self.log_phase("named types");
         let hir_fns = self.all_functions();
         let location_ty = self.location_ty();
         let asked_early = self.types.take_asked_early();
@@ -570,15 +591,35 @@ impl Sema {
             let info = CrateInfo {
                 dependencies: reached,
                 features: resolve::features_of(&krate.attrs),
+                edition: krate.edition,
             };
             self.crates.insert(*root, Rc::new(info));
         }
+        // What other crates implement does not concern the library.
+        if let Some(root) = library {
+            let info = CrateInfo {
+                dependencies: BTreeSet::from([root]),
+                features: BTreeSet::new(),
+                edition: Edition::default(),
+            };
+            self.crates.insert(root, Rc::new(info));
+        }
     }
 
-    /// The crate that the module `mod_id` is in; `None` for the library.
-    pub(crate) fn crate_of(&self, mod_id: usize) -> Option<Rc<CrateInfo>> {
-        let root = self.modules[mod_id].crate_root;
-        self.crates.get(&root).cloned()
+    pub(crate) fn is_library(&self, krate: &Rc<CrateInfo>) -> bool {
+        let library = self.core_mod_id.and_then(|root| self.crates.get(&root));
+        library.is_some_and(|l| Rc::ptr_eq(l, krate))
+    }
+
+    /// The module with the names that are in scope in all modules of a crate.
+    pub(crate) fn prelude_of(&self, mod_id: usize) -> Option<usize> {
+        let edition = self.crate_of(mod_id).edition;
+        self.preludes.get(&edition).copied()
+    }
+
+    /// The crate that the module `mod_id` is in.
+    pub(crate) fn crate_of(&self, mod_id: usize) -> &Rc<CrateInfo> {
+        &self.crates[&self.modules[mod_id].crate_root]
     }
 
     /// Collects the items of every crate and resolves everything except function bodies.
@@ -587,8 +628,10 @@ impl Sema {
             crates,
             extern_crates,
             crate_names,
+            macros,
             ..
         } = graph;
+        self.macros = macros;
         let mut errors = Vec::new();
         let mut crates = crates;
         for krate in &mut crates {
@@ -672,29 +715,8 @@ impl Sema {
     }
 
     pub(crate) fn type_contains_async_future(&self, ty: TypeId) -> bool {
-        fn walk(sema: &Sema, ty: TypeId, depth: u32) -> bool {
-            if depth > 32 {
-                return false;
-            }
-            if sema.async_futures.contains_key(&ty) {
-                return true;
-            }
-            match sema.types.get(ty) {
-                TypeKind::Struct(st) => st.fields.iter().any(|f| walk(sema, f.ty, depth + 1)),
-                TypeKind::Union(un) => un.fields.iter().any(|f| walk(sema, f.ty, depth + 1)),
-                TypeKind::Enum(en) => en
-                    .variants
-                    .iter()
-                    .any(|v| v.fields.iter().any(|f| walk(sema, f.ty, depth + 1))),
-                TypeKind::Tuple(tt) => tt.elems.iter().any(|&e| walk(sema, e, depth + 1)),
-                TypeKind::Array { elem, .. } => walk(sema, *elem, depth + 1),
-                _ => false,
-            }
-        }
-        if self.async_futures.is_empty() {
-            return false;
-        }
-        walk(self, ty, 0)
+        let futures = &self.async_futures;
+        !futures.is_empty() && self.types.holds(ty, |ty| futures.contains_key(&ty))
     }
 
     /// The function `id` with this body. The rest is in its signature.
@@ -738,7 +760,8 @@ impl Sema {
         });
         self.core_mod_id = Some(core_mod);
         match parse_library(&self.sources, self.config.target) {
-            Ok(texts) => {
+            Ok((texts, macros)) => {
+                self.macros.extend(macros);
                 for mut text in texts {
                     strip_informational_attrs(&mut text.items);
                     self.collect_module_items(core_mod, text.items);
@@ -746,7 +769,13 @@ impl Sema {
             }
             Err(errors) => self.errors.extend(errors),
         }
-        self.prelude_mod_id = self.own_module(core_mod, "prelude");
+        if let Some(prelude) = self.own_module(core_mod, "prelude") {
+            let of = |edition: Edition| {
+                let name = format!("rust_{edition}");
+                Some((edition, self.own_module(prelude, &name)?))
+            };
+            self.preludes = Edition::ALL.into_iter().filter_map(of).collect();
+        }
         if let Some(m) = self.own_module(core_mod, "proc_macro") {
             let name = String::from("proc_macro");
             self.extern_crates.entry(name).or_insert(m);
@@ -802,7 +831,11 @@ fn strip_struct_kind_attrs(kind: &mut StructKind) {
 }
 
 /// Parses the texts of the bundled library, which are the parts of one crate.
-fn parse_library(sources: &SourceMap, target: Target) -> Result<Vec<Crate>, Vec<RustError>> {
+/// The texts of the bundled library, and the names of all macros in them.
+fn parse_library(
+    sources: &SourceMap,
+    target: Target,
+) -> Result<(Vec<Crate>, BTreeSet<String>), Vec<RustError>> {
     let names = RefCell::new(MacroNames::new(sources)?);
     let cfg = CfgContext::for_target(target);
     let mut texts = Vec::new();
@@ -816,7 +849,8 @@ fn parse_library(sources: &SourceMap, target: Target) -> Result<Vec<Crate>, Vec<
         names.borrow_mut().set_std(env.root);
         texts.push(env.parse(&source)?);
     }
-    Ok(texts)
+    let macros = names.borrow().all_names();
+    Ok((texts, macros))
 }
 
 fn strip_informational_attrs(items: &mut [Item]) {

@@ -13,6 +13,7 @@ use super::generics::{GenericTypeKind, GenericTypeTemplate, TraitImplTemplate};
 use super::resolve::derive_of;
 use super::{Sema, has_derive, has_derive_const};
 use crate::rust::ast::*;
+use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
 use crate::rust::span::Span;
@@ -175,7 +176,16 @@ struct Header {
 }
 
 impl Header {
-    fn new(decl: &GenericTypeTemplate, where_clause: &[WherePredicate], body: &AdtBody) -> Self {
+    /// None if `decl` is no struct, enum, or union.
+    fn new(decl: &GenericTypeTemplate) -> Option<(Self, &AdtBody)> {
+        let GenericTypeKind::Adt {
+            name_span,
+            where_clause,
+            body,
+        } = &decl.kind
+        else {
+            return None;
+        };
         let (name, generics) = (&decl.name, &decl.generics);
         let mut generics = generics.clone();
         let mut args = Vec::with_capacity(generics.len());
@@ -212,12 +222,16 @@ impl Header {
             segs: vec![name.clone()],
             args: args.into(),
         };
-        Self {
+        let header = Self {
             generics,
-            where_clause: where_clause.to_vec(),
-            target: TypeExpr { kind, span: D },
+            where_clause: where_clause.clone(),
+            target: TypeExpr {
+                kind,
+                span: *name_span,
+            },
             projections,
-        }
+        };
+        Some((header, body))
     }
 
     fn has_type_params(&self) -> bool {
@@ -238,6 +252,7 @@ impl Header {
             out.where_clause.push(WherePredicate {
                 ty: ty.clone(),
                 bounds: bounds.clone(),
+                has_lifetime: false,
             });
         }
         out
@@ -1070,10 +1085,9 @@ impl Sema {
 
     pub(crate) fn synthesize_all_derived_impls(&mut self) {
         for pd in core::mem::take(&mut self.pending_derives) {
-            let GenericTypeKind::Adt { where_clause, body } = &pd.decl.kind else {
+            let Some((header, body)) = Header::new(&pd.decl) else {
                 continue;
             };
-            let header = Header::new(&pd.decl, where_clause, body);
             for (module, name, method) in DERIVABLE {
                 if has_derive(&pd.attrs, name) {
                     self.derive_impl(&pd, body, &header, (module, name), method);
@@ -1148,6 +1162,7 @@ impl Sema {
             if method == "hash" {
                 generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name: String::from("$H"),
+                    is_implicit: false,
                     bounds: vec![trait_bound(path("hash", "Hasher"))],
                     default: None,
                     span: D,
@@ -1158,11 +1173,9 @@ impl Sema {
                 name: String::from(method),
                 generics,
                 where_clause: Vec::new(),
-                is_unsafe: false,
+                call: CallKind::default(),
                 is_const: has_derive_const(&pd.attrs, name),
-                abi: None,
                 params: params.into(),
-                is_variadic: false,
                 ret,
                 body: Some(alloc::rc::Rc::new(block)),
                 span: D,

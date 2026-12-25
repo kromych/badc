@@ -248,6 +248,7 @@ impl Checker<'_> {
         match info.kind {
             AdtKind::Struct => format!("struct `{adt}`"),
             AdtKind::Union => format!("union `{adt}`"),
+            AdtKind::Foreign => format!("extern type `{adt}`"),
             AdtKind::Enum => {
                 let variant = info.variants[v.index as usize].name;
                 format!("variant `{adt}::{}`", self.sema.tys.name(variant))

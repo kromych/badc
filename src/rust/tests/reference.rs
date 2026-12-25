@@ -9,7 +9,7 @@ use std::{env, fs, process};
 
 use crate::Target;
 
-pub(super) fn requested() -> bool {
+pub(crate) fn requested() -> bool {
     env::var_os("BADC_RUST_REFERENCE").is_some()
 }
 
@@ -58,7 +58,7 @@ pub(super) fn run(src: &str, expected: i64) {
 }
 
 /// The errors `src` gives for `target`, or for the host.
-pub(super) fn check(src: &str, target: Option<Target>, flags: &[&str]) -> Result<(), String> {
+pub(crate) fn check(src: &str, target: Option<Target>, flags: &[&str]) -> Result<(), String> {
     let triple = target.map(|target| match target {
         Target::MacOSAarch64 => "aarch64-apple-darwin",
         Target::LinuxX64 => "x86_64-unknown-linux-gnu",

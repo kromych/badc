@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use badc::rust::{CompileOptions, HirProgram, LibrarySources, LowerOptions, analyze_graph};
+use badc::rust::{CompileOptions, HirProgram, LibrarySources, analyze_graph};
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
 use super::args::Cli;
@@ -127,6 +127,7 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
         .with_debug_assertions(rust_debug_assertions_enabled(cli))
         .with_freestanding(cli.front.freestanding || cli.freestanding)
         .with_no_fp_regs(cli.codegen.no_fp_regs);
+    opts.debug_info = cli.codegen.emit_debug_info || cli.assembly;
     for (k, v) in &cli.front.rust.cfgs {
         match v {
             Some(val) => {
@@ -183,13 +184,8 @@ fn compile_rust_sources_with_links(
             }
         }
     }
-    let lower = LowerOptions {
-        runtime_checks: opts.runtime_checks,
-        freestanding: opts.freestanding,
-        no_fp_regs: opts.no_fp_regs,
-        debug_info: cli.codegen.emit_debug_info || cli.assembly,
-    };
     let t_lower = stats.then(std::time::Instant::now);
+    let lower = (&opts).into();
     let program = badc::rust::irgen::lower_to_program_consuming(&mut hir, opts.target, lower);
     drop(hir);
     badc::rust::process::trim_heap();

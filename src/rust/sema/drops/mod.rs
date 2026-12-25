@@ -4,8 +4,6 @@ mod glue;
 mod moves;
 mod scopes;
 
-use alloc::collections::BTreeSet;
-
 use super::Sema;
 use super::generics::TraitId;
 use super::scope::ValueName;
@@ -45,82 +43,30 @@ impl Sema {
         self.async_futures.contains_key(&ty) || !self.declared_impls(drop, ty).is_empty()
     }
 
+    /// Whether a value of the type has a destructor to run.
     pub(crate) fn type_needs_drop(&mut self, ty: TypeId) -> bool {
         if let Some(&cached) = self.needs_drop_cache.get(&ty) {
             return cached;
         }
-        let mut visiting = BTreeSet::new();
-        let mut hit_cycle = false;
-        let res = self.type_needs_drop_rec(ty, &mut visiting, &mut hit_cycle);
-        if !hit_cycle {
-            self.needs_drop_cache.insert(ty, res);
-        }
-        res
+        let known = self.demand_layout(ty, Span::DUMMY);
+        self.errors.extend(known.err());
+        let result = self.needs_drop(ty);
+        self.needs_drop_cache.insert(ty, result);
+        result
     }
 
-    fn type_needs_drop_rec(
-        &mut self,
-        ty: TypeId,
-        visiting: &mut BTreeSet<TypeId>,
-        hit_cycle: &mut bool,
-    ) -> bool {
-        if let Some(&cached) = self.needs_drop_cache.get(&ty) {
-            return cached;
-        }
-        // The answer is not final as long as not all fields are known.
-        *hit_cycle |= self.types.is_declared(ty);
-        if !visiting.insert(ty) {
-            *hit_cycle = true;
+    fn needs_drop(&mut self, ty: TypeId) -> bool {
+        if self.is_no_drop_wrapper(ty) {
             return false;
         }
-        let res = if self.is_no_drop_wrapper(ty) {
-            false
-        } else if self.box_inner_ty(ty).is_some() {
-            true
-        } else {
-            match self.types.get(ty).clone() {
-                TypeKind::Unit
-                | TypeKind::Never
-                | TypeKind::Bool
-                | TypeKind::Char
-                | TypeKind::Int(_)
-                | TypeKind::Float(_)
-                | TypeKind::Str
-                | TypeKind::Ref { .. }
-                | TypeKind::Ptr { .. }
-                | TypeKind::FnPtr(_) => false,
-                TypeKind::DynTrait(_) => true,
-                TypeKind::Slice(elem) => self.type_needs_drop_rec(elem, visiting, hit_cycle),
-                TypeKind::Array { elem, len } => {
-                    len > 0 && self.type_needs_drop_rec(elem, visiting, hit_cycle)
-                }
-                TypeKind::Tuple(tt) => tt
-                    .elems
-                    .iter()
-                    .any(|&e| self.type_needs_drop_rec(e, visiting, hit_cycle)),
-                TypeKind::Union(_) => self.has_explicit_drop_impl(ty),
-                TypeKind::Struct(st) => {
-                    self.has_explicit_drop_impl(ty)
-                        || st
-                            .fields
-                            .iter()
-                            .any(|f| self.type_needs_drop_rec(f.ty, visiting, hit_cycle))
-                }
-                TypeKind::Enum(et) => {
-                    self.has_explicit_drop_impl(ty)
-                        || et.variants.iter().any(|v| {
-                            v.fields
-                                .iter()
-                                .any(|f| self.type_needs_drop_rec(f.ty, visiting, hit_cycle))
-                        })
-                }
-            }
+        let of_parts = match self.types.get(ty) {
+            TypeKind::DynTrait(_) => return true,
+            TypeKind::Array { len: 0, .. } | TypeKind::Union(_) => Vec::new(),
+            _ => self.types.parts(ty),
         };
-        visiting.remove(&ty);
-        if !*hit_cycle {
-            self.needs_drop_cache.insert(ty, res);
-        }
-        res
+        self.declaration(ty).is_some()
+            && (self.box_inner_ty(ty).is_some() || self.has_explicit_drop_impl(ty))
+            || of_parts.into_iter().any(|ty| self.type_needs_drop(ty))
     }
 
     /// The destructor that the type itself has.

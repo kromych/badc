@@ -85,7 +85,7 @@ pub mod clone {
 }
 
 pub mod default {
-    pub trait Default {
+    pub trait Default: Sized {
         fn default() -> Self;
     }
 
@@ -160,7 +160,7 @@ pub mod convert {
     }
     __float_to_int!(u8 u16 u32 u64 usize u128 i8 i16 i32 i64 isize i128);
 
-    pub trait From<T> {
+    pub trait From<T>: Sized {
         fn from(value: T) -> Self;
     }
 
@@ -208,7 +208,7 @@ pub mod convert {
         (f32 => f64),
     );
 
-    pub trait Into<T> {
+    pub trait Into<T>: Sized {
         fn into(self) -> T;
     }
 
@@ -245,7 +245,7 @@ pub mod convert {
     impl_from_tuple_array!(11; a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T, j: T, k: T);
     impl_from_tuple_array!(12; a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T, j: T, k: T, l: T);
 
-    pub trait TryFrom<T> {
+    pub trait TryFrom<T>: Sized {
         type Error;
         fn try_from(value: T) -> crate::result::Result<Self, Self::Error>;
     }
@@ -257,7 +257,7 @@ pub mod convert {
         }
     }
 
-    pub trait TryInto<T> {
+    pub trait TryInto<T>: Sized {
         type Error;
         fn try_into(self) -> crate::result::Result<T, Self::Error>;
     }
@@ -269,11 +269,11 @@ pub mod convert {
         }
     }
 
-    pub trait AsRef<T> {
+    pub trait AsRef<T: ?Sized> {
         fn as_ref(&self) -> &T;
     }
 
-    pub trait AsMut<T> {
+    pub trait AsMut<T: ?Sized> {
         fn as_mut(&mut self) -> &mut T;
     }
 

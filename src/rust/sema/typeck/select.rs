@@ -10,10 +10,11 @@ use super::super::generics::{GenericTypeId, GenericTypeKind};
 use super::super::{CrateInfo, Sema, TraitId};
 use super::body::RevealOpaque;
 use super::defs::*;
-use super::infer::{Infer, VarKind, all_parts, is_instance};
+use super::infer::{Infer, Snapshot, VarKind, all_parts, is_instance, parts};
 use super::opaque::Defining;
 use super::ty::*;
 use crate::rust::ast::{AdtBody, FnKind, GenericParam};
+use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 use crate::rust::types::IntKind;
@@ -45,10 +46,13 @@ pub(crate) struct Lang {
     phantom_data: Option<AdtId>,
     pub maybe_uninit: Option<AdtId>,
     pub discriminant_kind: Option<TraitId>,
+    pub pointee: Option<TraitId>,
+    /// The metadata of pointers to objects.
+    pub dyn_metadata: Option<AdtId>,
     /// `Fn`, `FnMut`, and `FnOnce`.
     callable: [(FnKind, Option<TraitId>); 3],
     /// The traits that hold for every type.
-    always: Vec<TraitId>,
+    pub always: Vec<TraitId>,
     pub boxed: Option<GenericTypeId>,
 }
 
@@ -98,6 +102,14 @@ pub(crate) struct Callable {
     pub ret: Ty,
 }
 
+/// The state to which `Cx::undo` returns.
+pub(super) struct Mark {
+    infer: Snapshot,
+    pending: Vec<Obligation>,
+    waiting: usize,
+    sized: usize,
+}
+
 /// The inference state of one body.
 pub(crate) struct Cx<'a> {
     pub sema: &'a mut Sema,
@@ -107,6 +119,9 @@ pub(crate) struct Cx<'a> {
     pub pending: Vec<Obligation>,
     /// Obligations that depend on what a closure of the body captures.
     pub waiting: Vec<Obligation>,
+    /// The types that have to be `Sized`, and the places that demand it. That guides no
+    /// inference, so it is checked when the types are known.
+    pub sized: Vec<(Ty, Span)>,
     pub lang: Rc<Lang>,
     /// The crate whose code is checked. Only the impls of its dependencies count there; for a
     /// type of an instance, all do.
@@ -121,6 +136,8 @@ pub(crate) struct Cx<'a> {
     open: Vec<TraitRef>,
     /// The outermost of them that an answer so far depends on.
     reached: usize,
+    /// The bounds whose arguments are being normalized.
+    normalizing: Vec<TraitRef>,
     pub(super) holds_cache: HashMap<TraitRef, Holds>,
     bounds_cache: HashMap<Ty, Rc<[Pred]>>,
 }
@@ -128,7 +145,12 @@ pub(crate) struct Cx<'a> {
 impl Lang {
     fn new(sema: &Sema) -> Self {
         let get = |m: &str, n: &str| sema.core_trait_id(m, n);
-        let always = [get("marker", "MetaSized"), get("marker", "PointeeSized")];
+        let pointee = get("ptr", "Pointee");
+        let always = [
+            get("marker", "MetaSized"),
+            get("marker", "PointeeSized"),
+            pointee,
+        ];
         Self {
             sized: get("marker", "Sized"),
             copy: get("marker", "Copy"),
@@ -147,6 +169,8 @@ impl Lang {
             phantom_data: sema.core_adt("marker", "PhantomData"),
             maybe_uninit: sema.core_adt("mem", "MaybeUninit"),
             discriminant_kind: get("marker", "DiscriminantKind"),
+            pointee,
+            dyn_metadata: sema.core_adt("ptr", "DynMetadata"),
             callable: FnKind::ALL.map(|k| (k, get("ops", k.trait_name()))),
             always: always.into_iter().flatten().collect(),
             boxed: sema.core_box_gid(),
@@ -163,6 +187,7 @@ impl<'a> Cx<'a> {
             env: Rc::new([]),
             pending: Vec::new(),
             waiting: Vec::new(),
+            sized: Vec::new(),
             lang,
             krate: None,
             reveals: false,
@@ -171,19 +196,32 @@ impl<'a> Cx<'a> {
             span: Span::DUMMY,
             open: Vec::new(),
             reached: usize::MAX,
+            normalizing: Vec::new(),
             holds_cache: HashMap::default(),
             bounds_cache: HashMap::default(),
         };
         let mut env = preds.to_vec();
+        if !cx.sema.defs.global_bounds.is_empty() {
+            // An impl that fulfills such a bound says more than the bound.
+            env.retain(|p| match p {
+                Pred::Trait(t) if cx.sema.defs.global_bounds.contains(t) => {
+                    cx.holds(p, 0) != Holds::Yes
+                }
+                _ => true,
+            });
+        }
         cx.elaborate(&mut env);
         cx.env = env.clone().into();
         for p in &mut env {
-            *p = cx.normalize_env_pred(p);
+            let normal = cx.normalize_env_pred(p);
+            // An impl gives types with the variables for its parameters.
+            *p = cx.infer.resolve_pred(&mut cx.sema.tys, &normal);
         }
         cx.holds_cache.clear();
         cx.bounds_cache.clear();
         cx.env = env.into();
         cx.pending.clear();
+        cx.sized.clear();
         cx
     }
 
@@ -212,6 +250,10 @@ impl<'a> Cx<'a> {
             let Pred::Trait(tr) = p else {
                 continue;
             };
+            if Some(tr.trait_id) == self.lang.sized {
+                // Its supertraits hold for every type.
+                continue;
+            }
             let Ok(info) = self.sema.trait_info(tr.trait_id) else {
                 continue;
             };
@@ -292,23 +334,37 @@ impl<'a> Cx<'a> {
     }
 
     pub fn probe<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let s = self.infer.snapshot();
-        let pending = core::mem::take(&mut self.pending);
-        let waiting = self.waiting.len();
+        let mark = self.mark();
         let r = f(self);
-        self.pending = pending;
-        self.waiting.truncate(waiting);
-        self.infer.rollback(s);
+        self.undo(mark);
         r
+    }
+
+    /// Starts something that `undo` takes back. It does not see the obligations so far.
+    pub(super) fn mark(&mut self) -> Mark {
+        Mark {
+            infer: self.infer.snapshot(),
+            pending: core::mem::take(&mut self.pending),
+            waiting: self.waiting.len(),
+            sized: self.sized.len(),
+        }
+    }
+
+    pub(super) fn undo(&mut self, mark: Mark) {
+        self.pending = mark.pending;
+        self.waiting.truncate(mark.waiting);
+        self.sized.truncate(mark.sized);
+        self.infer.rollback(mark.infer);
     }
 
     /// Runs `f` and undoes its bindings and obligations when it gives nothing.
     pub fn attempt<R>(&mut self, f: impl FnOnce(&mut Self) -> Option<R>) -> Option<R> {
         let s = self.infer.snapshot();
-        let pending = self.pending.len();
+        let (pending, sized) = (self.pending.len(), self.sized.len());
         let r = f(self);
         if r.is_none() {
             self.pending.truncate(pending);
+            self.sized.truncate(sized);
             self.infer.rollback(s);
         }
         r
@@ -320,12 +376,39 @@ impl<'a> Cx<'a> {
     }
 
     pub fn require(&mut self, pred: Pred, depth: u32) {
-        self.pending.push(Obligation {
-            pred,
-            span: self.span,
-            depth,
-            stalled: Vec::new(),
-        });
+        self.require_at(pred, self.span, depth);
+    }
+
+    fn require_at(&mut self, pred: Pred, span: Span, depth: u32) {
+        match &pred {
+            Pred::Trait(tr) if Some(tr.trait_id) == self.lang.sized => {
+                self.sized.push((tr.self_ty(), span));
+            }
+            _ => self.pending.push(Obligation {
+                pred,
+                span,
+                depth,
+                stalled: Vec::new(),
+            }),
+        }
+    }
+
+    pub fn require_sized(&mut self, ty: Ty) {
+        self.sized.push((ty, self.span));
+    }
+
+    /// Checks the types that have to be `Sized`, which are known now.
+    pub fn check_sized(&mut self) -> Res<()> {
+        for (ty, span) in core::mem::take(&mut self.sized) {
+            if let Some(ty) = self.unsized_part(ty) {
+                let ty = self.show(ty);
+                let message = alloc::format!(
+                    "the size for values of type `{ty}` cannot be known at compilation time"
+                );
+                return Err(RustError::new(Phase::Sema, span, message));
+            }
+        }
+        Ok(())
     }
 
     /// The bounds that the type itself has: those of the associated type that a projection
@@ -345,6 +428,9 @@ impl<'a> Cx<'a> {
                 let mut out: Vec<Pred> = declared
                     .map(|p| p.subst(&mut self.sema.tys, &args))
                     .collect();
+                if t == FN_ONCE {
+                    out.extend(self.sema.sized_bound(ty));
+                }
                 // A bound `Trait<Name: ..>` of the type that has this one.
                 let of = args[0].ty().map(|of| self.bounds_of(of));
                 let of = of.iter().flat_map(|b| b.iter());
@@ -480,6 +566,12 @@ impl<'a> Cx<'a> {
         if self.lang.always.contains(&tr.trait_id) || self.is_error(self_ty) {
             return Answer::Yes(Selection::Builtin(Vec::new()));
         }
+        if Some(tr.trait_id) == self.lang.sized {
+            return match self.is_unsized(self_ty) {
+                true => Answer::No,
+                false => Answer::Yes(Selection::Builtin(Vec::new())),
+            };
+        }
         if self.is_var(self_ty) {
             return Answer::Maybe;
         }
@@ -502,6 +594,11 @@ impl<'a> Cx<'a> {
         let head = self.sema.head_of(self_ty);
         let literal = self.infer.var_kind(&self.sema.tys, self_ty).is_some();
         let mut candidates = self.sema.impls_for(tr.trait_id, head, literal);
+        if head.is_none() && self.is_fn_ptr(self_ty) {
+            candidates.extend(self.sema.impls_for(tr.trait_id, Some(Head::FnPtr), false));
+            candidates.sort_unstable();
+            candidates.dedup();
+        }
         candidates.retain(|&idx| {
             self.is_dependency(self.sema.trait_impls[idx].mod_id)
                 && self.probe(|s| s.match_impl(idx, tr).is_some())
@@ -521,6 +618,15 @@ impl<'a> Cx<'a> {
             _ if literal || self.args_open(&tr.args) => Answer::Maybe,
             [idx, ..] => Answer::Yes(Selection::Impl(idx)),
         }
+    }
+
+    /// Whether a bound says that the type is one of function pointers.
+    fn is_fn_ptr(&self, ty: Ty) -> bool {
+        let fn_ptr = self.lang.fn_ptr;
+        self.env.iter().any(|p| {
+            matches!(p, Pred::Trait(t)
+                if Some(t.trait_id) == fn_ptr && t.self_ty() == ty)
+        })
     }
 
     fn is_auto(&self, tr: &TraitRef) -> bool {
@@ -605,7 +711,7 @@ impl<'a> Cx<'a> {
                 let params: Vec<String> = f.params.iter().map(|&p| self.sema.show_ty(p)).collect();
                 let (params, of) = (params.join(", "), self.sema.show_ty(f.callee));
                 let kind = f.kind.trait_name();
-                return alloc::format!("expected a `{kind}({params})` closure, found `{of}`");
+                return alloc::format!("expected an `{kind}({params})` closure, found `{of}`");
             }
         };
         let decl = Rc::clone(&self.sema.traits[tr.trait_id.0 as usize].decl);
@@ -667,10 +773,17 @@ impl<'a> Cx<'a> {
         self.sema.tys.args_have(&args, HAS_VAR)
     }
 
-    /// The arguments of a bound, of which all but the type itself can be projections.
+    /// The arguments of a bound, of which all but the type itself can be projections. If one of
+    /// these projections depends on the bound itself, the bound has there the form that is written.
     fn normalized_bound(&mut self, b: &TraitRef) -> Vec<Arg> {
+        let is_normal = !self.sema.tys.args_have(&b.args[1..], HAS_PROJ | HAS_OPAQUE);
+        if is_normal || self.normalizing.contains(b) {
+            return b.args.to_vec();
+        }
+        self.normalizing.push(b.clone());
         let mut args = alloc::vec![b.args[0]];
         args.extend(self.normalize_args(&b.args[1..]));
+        self.normalizing.pop();
         args
     }
 
@@ -785,6 +898,12 @@ impl<'a> Cx<'a> {
     /// Whether `tr` can hold. A goal that needs itself does not hold; one that needs a goal of
     /// its own form for other variables is undecided.
     fn trait_holds(&mut self, tr: &TraitRef, depth: u32) -> Holds {
+        if Some(tr.trait_id) == self.lang.sized {
+            return match self.is_unsized(tr.self_ty()) {
+                true => Holds::No,
+                false => Holds::Yes,
+            };
+        }
         let goal = TraitRef {
             trait_id: tr.trait_id,
             args: self.infer.canonical(&mut self.sema.tys, &tr.args).into(),
@@ -917,8 +1036,21 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// The signature with which a value of type `ty` can be called. `params` chooses among
-    /// several bounds.
+    /// How a function or a function pointer of the type `ty` is called, and its signature.
+    pub fn function(&mut self, ty: Ty) -> Option<(CallKind, Callable)> {
+        let (call, (params, ret)) = match self.kind(ty) {
+            TyKind::FnDef(def, args) => {
+                let info = self.sema.def_info(def).ok()?;
+                (info.sig.call, self.instantiate_sig(&info.sig, &args))
+            }
+            TyKind::FnPtr(f) => (f.call, (f.params.clone(), f.ret)),
+            _ => return None,
+        };
+        let kind = FnKind::Fn;
+        Some((call, Callable { kind, params, ret }))
+    }
+
+    /// The signature that the function traits give `ty`. `params` chooses among several bounds.
     pub fn callable(&mut self, ty: Ty, params: Option<&[Ty]>, depth: u32) -> Answer<Callable> {
         if depth > MAX_DEPTH {
             return Answer::Maybe;
@@ -930,22 +1062,10 @@ impl<'a> Cx<'a> {
                 Some(c) => Answer::Yes(c),
                 None => Answer::Maybe,
             },
-            TyKind::FnDef(def, args) => {
-                let Ok(info) = self.sema.def_info(def) else {
-                    return Answer::No;
-                };
-                let (params, ret) = self.instantiate_sig(&info.sig, &args);
-                Answer::Yes(Callable {
-                    kind: FnKind::Fn,
-                    params,
-                    ret,
-                })
-            }
-            TyKind::FnPtr(f) => Answer::Yes(Callable {
-                kind: FnKind::Fn,
-                params: f.params.clone(),
-                ret: f.ret,
-            }),
+            TyKind::FnDef(..) | TyKind::FnPtr(_) => match self.function(ty) {
+                Some((call, sig)) if call.has_fn_traits() => Answer::Yes(sig),
+                _ => Answer::No,
+            },
             TyKind::Ref(mutable, inner) => match self.callable(inner, params, depth + 1) {
                 Answer::Yes(c) if c.kind == FnKind::Fn => Answer::Yes(c),
                 Answer::Yes(c) if mutable && c.kind == FnKind::FnMut => Answer::Yes(c),
@@ -1079,9 +1199,6 @@ impl<'a> Cx<'a> {
     /// trait does not hold.
     fn builtin_impl(&mut self, tr: &TraitRef, ty: Ty) -> Option<Option<Vec<Pred>>> {
         let id = Some(tr.trait_id);
-        if id == self.lang.sized {
-            return Some((!self.is_unsized(ty)).then(Vec::new));
-        }
         if id == self.lang.discriminant_kind {
             return Some(Some(Vec::new()));
         }
@@ -1177,8 +1294,7 @@ impl<'a> Cx<'a> {
         Some(self.sema.tys.mk(TyKind::FnPtr(Rc::new(FnPtrTy {
             params,
             ret,
-            is_c_abi: info.sig.is_c_abi,
-            is_variadic: info.sig.is_variadic,
+            call: info.sig.call,
         }))))
     }
 
@@ -1304,6 +1420,9 @@ impl<'a> Cx<'a> {
                 impl_args.extend(args[own..].iter().copied());
                 let ty = self.sema.tys.subst(ty, &impl_args);
                 Projected::Ty(self.normalize_at(ty, depth + 1))
+            }
+            Answer::Yes(Selection::Builtin(_)) if Some(trait_id) == self.lang.pointee => {
+                self.metadata_ty(self_ty)
             }
             Answer::Yes(Selection::Builtin(_)) if Some(trait_id) == self.lang.discriminant_kind => {
                 self.discriminant_ty(self_ty)
@@ -1481,6 +1600,35 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Requires what the declarations of the types in `ty` demand of their arguments.
+    pub fn well_formed(&mut self, ty: Ty) -> Res<()> {
+        let kind = self.kind(ty);
+        match &kind {
+            TyKind::Adt(id, args) if !args.is_empty() => {
+                let preds = self.sema.adt_preds(*id)?;
+                self.require_all(&preds, args);
+            }
+            TyKind::Array(t, _) | TyKind::Slice(t) => self.require_sized(*t),
+            TyKind::Proj(trait_id, _, args) if *trait_id != FN_ONCE => {
+                let count = self.sema.trait_info(*trait_id)?.generics.params.len();
+                let tr = TraitRef {
+                    trait_id: *trait_id,
+                    args: args[..count].into(),
+                };
+                let goal = self.normalize_goal(&Pred::Trait(tr));
+                self.require(goal, 0);
+            }
+            TyKind::Tuple(ts) => {
+                let all_but_last = ts.iter().rev().skip(1);
+                all_but_last.for_each(|&t| self.require_sized(t));
+            }
+            _ => {}
+        }
+        let mut inner = Vec::new();
+        parts(&kind, &mut |t| inner.push(t));
+        inner.into_iter().try_for_each(|t| self.well_formed(t))
+    }
+
     /// Works on the obligations until none gets further.
     pub fn solve(&mut self) -> Res<()> {
         for _ in 0..512 {
@@ -1508,13 +1656,9 @@ impl<'a> Cx<'a> {
                             n.depth = n.depth.max(o.depth + 1);
                             n.span = o.span;
                         }
-                        self.pending
-                            .extend(nested.into_iter().map(|pred| Obligation {
-                                pred,
-                                span: o.span,
-                                depth: o.depth + 1,
-                                stalled: Vec::new(),
-                            }));
+                        for pred in nested {
+                            self.require_at(pred, o.span, o.depth + 1);
+                        }
                     }
                     Answer::Maybe => {
                         self.pending.truncate(before);

@@ -4,13 +4,15 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::super::scope::ValueName;
-use super::super::{Sema, TraitId};
+use super::super::{ImplOf, Sema, TraitId};
 use super::body::*;
 use super::coerce::Derefs;
 use super::defs::*;
+use super::lower::Generic;
 use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::{Edition, Origin, Span};
 
 /// An associated item that a name can mean.
@@ -68,15 +70,26 @@ impl Sema {
     }
 
     /// Whether the module or a block that encloses it declares or imports the trait, or the
-    /// prelude has it. A supertrait is not in scope by itself.
-    fn is_trait_in_scope(&self, tid: TraitId, mut mod_id: usize) -> bool {
+    /// prelude has it, or the innermost impl around the block is one of the trait. `is_in_impl`
+    /// tells that there is an impl in the block. A supertrait is not in scope by itself.
+    fn is_trait_in_scope(&self, tid: TraitId, mut mod_id: usize, mut is_in_impl: bool) -> bool {
         let has = |m: usize| self.has_trait(m, tid);
         while !has(mod_id) {
             let m = &self.modules[mod_id];
-            match m.parent {
-                Some(p) if m.is_transparent_scope => mod_id = p,
-                _ => return self.prelude_mod_id.is_some_and(has),
+            let Some(outer) = m.parent.filter(|_| m.is_transparent_scope) else {
+                return self.prelude_of(mod_id).is_some_and(has);
+            };
+            match &m.impl_of {
+                ImplOf::Trait(path) if !is_in_impl => {
+                    if self.resolve_trait_path(path, outer) == Some(tid) {
+                        return true;
+                    }
+                    is_in_impl = true;
+                }
+                ImplOf::Type => is_in_impl = true,
+                ImplOf::Nothing | ImplOf::Trait(_) => {}
             }
+            mod_id = outer;
         }
         true
     }
@@ -110,6 +123,13 @@ impl Sema {
         };
         is_receiver.then_some(def)
     }
+}
+
+/// The first parameter in the type that the bound is about.
+pub(super) fn first_param(tys: &TyTable, p: &Pred) -> Option<u32> {
+    let mut params = Vec::new();
+    tys.params_of(p.self_ty(tys), &mut params);
+    params.first().copied()
 }
 
 impl Checker<'_> {
@@ -152,9 +172,10 @@ impl Checker<'_> {
         self.sema.sync_trait_item_indices();
         let mod_id = self.mod_id();
         let own = self.scope.self_trait.as_ref().map(|t| t.trait_id);
+        let is_in_impl = self.scope.self_ty.is_some() && !self.scope.self_is_param(&self.sema.tys);
         let traits = self.sema.traits_by_item.get(name).into_iter().flatten();
         traits
-            .filter(|&&t| Some(t) == own || self.sema.is_trait_in_scope(t, mod_id))
+            .filter(|&&t| Some(t) == own || self.sema.is_trait_in_scope(t, mod_id, is_in_impl))
             .filter_map(|&t| Some(Candidate::Trait(t, self.sema.trait_item(t, name)?)))
             .collect()
     }
@@ -252,7 +273,7 @@ impl Checker<'_> {
         let krate = self.krate.as_ref()?;
         let feature = self.sema.fn_decl(def)?.unstable.as_ref()?;
         let declared = self.sema.crate_of(self.sema.module_of_fn(def)?);
-        let is_own = declared.is_some_and(|declared| Rc::ptr_eq(&declared, krate));
+        let is_own = Rc::ptr_eq(declared, krate);
         (!is_own && !krate.features.contains(&**feature)).then(|| Rc::clone(feature))
     }
 
@@ -522,13 +543,26 @@ impl Checker<'_> {
         hidden: &[u32],
     ) -> Res<()> {
         let info = self.sema.def_info(def)?;
+        // The places of the arguments that are written, by their parameters.
+        let mut written: Vec<(u32, Span)> = Vec::new();
         if !given.is_empty() {
             let own = info.generics.parent..info.generics.params.len();
-            let own: Vec<usize> = own.filter(|i| !hidden.contains(&(*i as u32))).collect();
-            if given.len() > own.len() {
-                return self.err("too many generic arguments");
+            let is_own =
+                |i: &usize| !hidden.contains(&(*i as u32)) && !info.generics.params[*i].is_implicit;
+            let own: Vec<usize> = own.filter(is_own).collect();
+            let kind = match self.sema.def(def) {
+                Def::Free(_) if hidden.is_empty() => "function",
+                _ if info.sig.has_self => "method",
+                _ => "associated function",
+            };
+            let name = &self.sema.item_name(self.sema.def(def)).0;
+            let of = Generic { kind, name };
+            if let Some(message) = of.wrong_count(own.len(), own.len(), given.len()) {
+                let at = self.sema.sources.name_of_args(given[0].span());
+                return Err(RustError::new(Phase::Sema, at, message));
             }
             for (&i, ga) in own.iter().zip(given) {
+                written.push((i as u32, ga.span()));
                 let arg = self.lower_arg(&info.generics.params[i], ga)?;
                 let slot = [args[i]];
                 if !self
@@ -542,7 +576,10 @@ impl Checker<'_> {
         }
         let outer = self.span;
         for p in info.preds.iter() {
-            self.span = self.blamed(&info, p).unwrap_or(outer);
+            let about = first_param(&self.sema.tys, p);
+            let written = written.iter().find(|(i, _)| Some(*i) == about);
+            let written = written.map(|&(_, span)| span);
+            self.span = written.or_else(|| self.blamed(&info, p)).unwrap_or(outer);
             let p = p.subst(&mut self.cx.sema.tys, args);
             let p = self.normalize_goal(&p);
             self.require(p, 0);
@@ -555,21 +592,26 @@ impl Checker<'_> {
     /// parameter of the function that the bound `p` is about.
     fn blamed(&self, info: &DefInfo, p: &Pred) -> Option<Span> {
         let spans = self.call.as_ref()?;
-        let tys = &self.sema.tys;
-        let mut about = Vec::new();
-        tys.params_of(p.self_ty(tys), &mut about);
-        let about = about
-            .first()
-            .filter(|&&p| p as usize >= info.generics.parent);
-        let depends = |ty: &Ty| {
+        let about = first_param(&self.sema.tys, p)?;
+        let is_own = about as usize >= info.generics.parent;
+        let args = info.sig.params.iter().copied().zip(spans.iter().copied());
+        is_own.then(|| self.only_about(about, args)).flatten()
+    }
+
+    /// The place of the only one of `values` whose type depends on the parameter `about`.
+    pub(super) fn only_about(
+        &self,
+        about: u32,
+        values: impl Iterator<Item = (Ty, Span)>,
+    ) -> Option<Span> {
+        let depends = |&(ty, _): &(Ty, Span)| {
             let mut params = Vec::new();
-            tys.params_of(*ty, &mut params);
-            about.is_some_and(|p| params.contains(p))
+            self.sema.tys.params_of(ty, &mut params);
+            params.contains(&about)
         };
-        let mut found = info.sig.params.iter().zip(spans);
-        let mut found = found.by_ref().filter(|(t, _)| depends(t));
+        let mut found = values.filter(depends);
         let (_, span) = found.next()?;
-        found.next().is_none().then_some(*span)
+        found.next().is_none().then_some(span)
     }
 
     pub(super) fn lower_arg(&mut self, p: &Param, ga: &GenericArg) -> Res<Arg> {

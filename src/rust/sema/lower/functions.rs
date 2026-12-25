@@ -29,7 +29,7 @@ impl Sema {
         let AdtId::Plain(id) = self.core_adt(module, name)? else {
             return None;
         };
-        self.demand_type(id).ok().map(|()| id)
+        self.demand_layout(id, Span::DUMMY).ok().map(|()| id)
     }
 
     /// Whether the function has the location of its caller as an additional last parameter.

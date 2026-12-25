@@ -365,8 +365,7 @@ impl Infer {
             }
             (TyKind::Tuple(x), TyKind::Tuple(y)) => self.unify_list(tys, &x, &y),
             (TyKind::FnPtr(f), TyKind::FnPtr(g)) => {
-                f.is_c_abi == g.is_c_abi
-                    && f.is_variadic == g.is_variadic
+                f.call == g.call
                     && self.unify_list(tys, &f.params, &g.params)
                     && self.unify(tys, f.ret, g.ret)
             }

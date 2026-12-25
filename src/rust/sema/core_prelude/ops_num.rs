@@ -243,7 +243,7 @@ pub mod ops {
 
     /// Holds for pointers that can be made to point to an unsized type. The compiler implements
     /// it for references and raw pointers.
-    pub trait CoerceUnsized<T: ?Sized> {}
+    pub trait CoerceUnsized<T: ?Sized>: Sized {}
 
     pub trait Deref {
         type Target: ?Sized;
@@ -356,6 +356,26 @@ pub mod ops {
 
     pub trait Residual<O>: Sized {
         type TryType: Try<Output = O, Residual = Self>;
+    }
+
+    /// The traits of functions that return futures. A bound `AsyncFn(..) -> T` is one of the
+    /// function trait with a future of `T` as its output, for which these need no impls.
+    pub trait AsyncFnOnce<Args> {
+        type CallOnceFuture: crate::future::Future<Output = Self::Output>;
+        type Output;
+        #[unstable(feature = "async_fn_traits")]
+        extern "rust-call" fn async_call_once(self, args: Args) -> Self::CallOnceFuture;
+    }
+    pub trait AsyncFnMut<Args>: AsyncFnOnce<Args> {
+        type CallRefFuture<'a>: crate::future::Future<Output = Self::Output>
+        where
+            Self: 'a;
+        #[unstable(feature = "async_fn_traits")]
+        extern "rust-call" fn async_call_mut(&mut self, args: Args) -> Self::CallRefFuture<'_>;
+    }
+    pub trait AsyncFn<Args>: AsyncFnMut<Args> {
+        #[unstable(feature = "async_fn_traits")]
+        extern "rust-call" fn async_call(&self, args: Args) -> Self::CallRefFuture<'_>;
     }
 
     /// Calls that take ownership of the callee. The compiler implements the three traits for

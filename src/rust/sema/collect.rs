@@ -10,7 +10,7 @@ use super::generics::*;
 use super::resolve::{extract_link_attrs, extract_link_lib_and_kind, has_attr};
 use super::scope::{TypeName, ValueName};
 use super::typeck::defs::Def;
-use super::{ExternFnSig, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};
+use super::{ExternFnSig, ImplOf, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};
 use crate::rust::ast::*;
 use crate::rust::hir::*;
 use crate::rust::span::Origin;
@@ -18,7 +18,12 @@ use crate::rust::types::*;
 
 impl Sema {
     /// Collects the items of `blocks`, each into a scope of its own inside `mod_id`.
-    fn collect_blocks(&mut self, mod_id: usize, blocks: impl IntoIterator<Item = BlockItems>) {
+    fn collect_blocks(
+        &mut self,
+        mod_id: usize,
+        impl_of: &ImplOf,
+        blocks: impl IntoIterator<Item = BlockItems>,
+    ) {
         for block in blocks {
             let scope = self.modules.len();
             let outer = &self.modules[mod_id];
@@ -31,11 +36,12 @@ impl Sema {
                 crate_root: outer.crate_root,
                 parent: Some(mod_id),
                 is_transparent_scope: true,
+                impl_of: impl_of.clone(),
                 ..Default::default()
             });
             self.block_mods.insert((mod_id, block.id), scope);
             self.collect_module_items(scope, block.items);
-            self.collect_blocks(scope, block.blocks);
+            self.collect_blocks(scope, &ImplOf::Nothing, block.blocks);
         }
     }
 
@@ -49,8 +55,11 @@ impl Sema {
 
     pub(super) fn collect_module_items(&mut self, mod_id: usize, items: Vec<Item>) {
         for item in items {
-            self.collect_blocks(mod_id, item.blocks);
+            self.collect_blocks(mod_id, &ImplOf::Nothing, item.blocks);
             match item.kind {
+                ItemKind::ForeignType(decl) => {
+                    self.declare_foreign_type((mod_id, item.span), *decl, item.attrs, item.vis);
+                }
                 ItemKind::Adt(decl) => {
                     self.declare_adt(mod_id, *decl, item.attrs, item.vis, item.span);
                 }
@@ -149,7 +158,7 @@ impl Sema {
                                     link_name,
                                     params: Vec::new(),
                                     ret: TY_UNIT,
-                                    is_variadic: ef.is_variadic,
+                                    is_variadic: ef.call.is_variadic,
                                     link_lib,
                                     link_kind,
                                     is_system: self.sources.origin(ef.span) == Origin::Library,
@@ -177,9 +186,9 @@ impl Sema {
                                 self.declare_name(mod_id, &es.name, to, reach);
                                 self.constants.declare_static(gid, mod_id, *es);
                             }
-                            // TODO: an extern type has no size.
-                            ItemKind::Adt(decl) => {
-                                self.declare_adt(mod_id, *decl, eitem.attrs, eitem.vis, eitem.span);
+                            ItemKind::ForeignType(decl) => {
+                                let at = (mod_id, eitem.span);
+                                self.declare_foreign_type(at, *decl, eitem.attrs, eitem.vis);
                             }
                             _ => {}
                         }
@@ -214,9 +223,13 @@ impl Sema {
                     self.declare_name(mod_id, &bind, TypeName::Module(em), reach);
                 }
                 ItemKind::Impl(mut imp) => {
+                    let impl_of = match &imp.trait_path {
+                        Some((path, _)) => ImplOf::Trait(path.clone()),
+                        None => ImplOf::Type,
+                    };
                     for member in &mut imp.items {
                         let blocks = core::mem::take(&mut member.blocks);
-                        self.collect_blocks(mod_id, blocks);
+                        self.collect_blocks(mod_id, &impl_of, blocks);
                     }
                     let block = *imp;
                     self.pending_impls.push(PendingImpl { mod_id, block });

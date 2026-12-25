@@ -45,6 +45,17 @@ pub struct LowerOptions {
     pub debug_info: bool,
 }
 
+impl From<&super::CompileOptions> for LowerOptions {
+    fn from(opts: &super::CompileOptions) -> Self {
+        Self {
+            runtime_checks: opts.runtime_checks,
+            freestanding: opts.freestanding,
+            no_fp_regs: opts.no_fp_regs,
+            debug_info: opts.debug_info,
+        }
+    }
+}
+
 impl Default for LowerOptions {
     fn default() -> Self {
         Self {

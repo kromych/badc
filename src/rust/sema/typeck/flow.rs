@@ -1,10 +1,13 @@
 //! The flow of control through a body: the uses of its places, in the order in which they happen.
 //! It tells what closures capture and whether moves, first values, and writes are in order.
 
+use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::GlobalId;
+use super::super::resolve::has_attr;
+use super::super::{CrateInfo, GlobalId};
 use super::body::*;
 use super::capture::{binds_mut, positions};
 use super::defs::*;
@@ -12,7 +15,8 @@ use super::expr::{is_rest, takes_apart};
 use super::select::{Answer, Cx};
 use super::ty::*;
 use crate::rust::ast::*;
-use crate::rust::span::Span;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::{Edition, Origin, Span};
 
 /// What a place is a part of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,6 +140,8 @@ pub(super) struct Flow {
     pub regions: Vec<Region>,
     /// The traits by which callees are called that are not closures of the body.
     pub calls: Vec<(Key, FnKind)>,
+    /// The unsafe operations that are neither in an unsafe function nor in an unsafe block.
+    pub unsafe_operations: Vec<RustError>,
 }
 
 struct Exit {
@@ -155,15 +161,15 @@ struct Builder<'u, 'a> {
     tries: Vec<Point>,
     /// The first variable of the innermost closure or coroutine.
     first_local: u32,
+    is_unsafe: bool,
+    /// The places that `&raw` takes, with the unions that have them. They are not used.
+    raw_places: Vec<Key>,
+    /// Whether the place is the target of an assignment, which can be a field of a union.
+    is_target: bool,
 }
 
-/// The flow of the body `body` with the parameters `params`.
-pub(super) fn build(
-    cx: &mut Cx<'_>,
-    out: &BodyTypes,
-    params: &[FnParam],
-    body: &Body,
-) -> Res<Flow> {
+/// The flow of the body of `decl`.
+pub(super) fn build(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Res<Flow> {
     let mut b = Builder {
         cx,
         out,
@@ -172,10 +178,13 @@ pub(super) fn build(
         exits: Vec::new(),
         tries: Vec::new(),
         first_local: 0,
+        is_unsafe: decl.sig.call.is_unsafe,
+        raw_places: Vec::new(),
+        is_target: false,
     };
     b.at = b.point();
-    b.params(params)?;
-    match body {
+    b.params(decl.params)?;
+    match decl.body {
         Body::Block(block) => b.block(block)?,
         Body::Value(e) => b.consume(e)?,
     }
@@ -445,7 +454,10 @@ impl Builder<'_, '_> {
         match &e.kind {
             ExprKind::Path { .. } => Ok(match self.out.values.get(&key) {
                 Some(Value::Local(id)) => self.local(*id),
-                Some(Value::Static(id)) => Place::new(Root::Static(*id), self.ty(e)),
+                Some(&Value::Static(id)) => {
+                    self.use_static(id, e);
+                    Place::new(Root::Static(id), self.ty(e))
+                }
                 _ => Place::new(Root::Temp, self.ty(e)),
             }),
             ExprKind::Field { base, .. } => {
@@ -455,7 +467,12 @@ impl Builder<'_, '_> {
                 };
                 let place = self.derefs(place, derefs, mutable, base.span);
                 let field = self.ty(e);
-                Ok(self.field(place, index, field)?)
+                let place = self.field(place, index, field)?;
+                let is_overlap = matches!(place.steps.last(), Some((Step::Overlap(_), _)));
+                if is_overlap && !self.is_target && !self.raw_places.contains(&key) {
+                    self.needs_unsafe("access to union field", e.span);
+                }
+                Ok(place)
             }
             ExprKind::Index { base, index } => {
                 let place = self.place_or_value(base, mutable)?;
@@ -472,6 +489,10 @@ impl Builder<'_, '_> {
             }
             ExprKind::Unary { expr, .. } => {
                 let place = self.place_or_value(expr, mutable)?;
+                let is_raw = matches!(self.cx.kind(place.ty()), TyKind::Ptr(..));
+                if is_raw && !self.raw_places.contains(&key) {
+                    self.needs_unsafe("dereference of raw pointer", e.span);
+                }
                 Ok(self.deref(place, mutable, expr.span))
             }
             _ => Ok(Place::new(Root::Temp, self.ty(e))),
@@ -570,10 +591,16 @@ impl Builder<'_, '_> {
                 for (i, p) in at {
                     let ty = self.cx.sema.tys.subst(fields[i].ty, &args);
                     let ty = self.cx.normalize(ty);
-                    let part = match info.kind {
-                        AdtKind::Union => base.clone().step(Step::Overlap(i as u32), ty),
-                        _ => base.clone().step(Step::Field(i as u32), ty),
+                    let step = match info.kind {
+                        AdtKind::Union => {
+                            if !matches!(p.kind, PatKind::Wildcard) {
+                                self.needs_unsafe("access to union field", p.span);
+                            }
+                            Step::Overlap(i as u32)
+                        }
+                        _ => Step::Field(i as u32),
                     };
+                    let part = base.clone().step(step, ty);
                     out.push((p, part));
                 }
             }
@@ -814,8 +841,17 @@ impl Builder<'_, '_> {
             | ExprKind::CStrLit(_)
             | ExprKind::Path { .. }
             | ExprKind::QualifiedPath(_)
-            | ExprKind::ConstBlock(_)
             | ExprKind::OffsetOf { .. } => {}
+            ExprKind::ConstBlock(block) => self.block(block)?,
+            ExprKind::Block {
+                is_unsafe: true,
+                block,
+                ..
+            } => {
+                let outer = core::mem::replace(&mut self.is_unsafe, true);
+                self.block(block)?;
+                self.is_unsafe = outer;
+            }
             ExprKind::Block { label, block, .. } => match label {
                 Some(l) => {
                     let end = self.point();
@@ -920,8 +956,10 @@ impl Builder<'_, '_> {
                 self.at = end;
             }
             ExprKind::Unary { op, expr } => match op {
-                UnaryOp::AddrOf | UnaryOp::RawAddrOfConst => self.borrow(expr, false)?,
-                UnaryOp::AddrOfMut | UnaryOp::RawAddrOfMut => self.borrow(expr, true)?,
+                UnaryOp::AddrOf => self.borrow(expr, false)?,
+                UnaryOp::AddrOfMut => self.borrow(expr, true)?,
+                UnaryOp::RawAddrOfConst => self.borrow_raw(expr, false)?,
+                UnaryOp::RawAddrOfMut => self.borrow_raw(expr, true)?,
                 _ => self.consume(expr)?,
             },
             ExprKind::Binary { op, lhs, rhs } => {
@@ -956,11 +994,21 @@ impl Builder<'_, '_> {
             }
             ExprKind::Cast { expr, .. } => self.consume(expr)?,
             ExprKind::Call { callee, args } => {
+                if let Some(name) = self.unsafe_callee(callee) {
+                    self.needs_unsafe(&format!("call to unsafe function{name}"), e.span);
+                }
                 self.callee(callee)?;
                 let values = self.out.values_of(callee, args);
                 values.into_iter().try_for_each(|e| self.consume(e))?;
             }
             ExprKind::MethodCall(m) => {
+                if let Some(def) = self.out.callees.get(&key).map(|c| c.def)
+                    && self.cx.sema.def_info(def)?.sig.call.is_unsafe
+                    && !self.was_safe(def, e.span)
+                {
+                    let name = self.cx.sema.path_of(def);
+                    self.needs_unsafe(&format!("call to unsafe function `{name}`"), e.span);
+                }
                 self.receiver(key, &m.receiver)?;
                 self.all(&m.args)?;
             }
@@ -987,7 +1035,10 @@ impl Builder<'_, '_> {
                 ends.try_for_each(|e| self.consume(e))?;
             }
             ExprKind::NakedAsm(a) => self.asm(&a.operands)?,
-            ExprKind::InlineAsm(a) => self.asm(&a.operands)?,
+            ExprKind::InlineAsm(a) => {
+                self.needs_unsafe("use of inline assembly", e.span);
+                self.asm(&a.operands)?;
+            }
         }
         if self.ty(e) == self.cx.sema.tys.never {
             self.stop();
@@ -1082,11 +1133,86 @@ impl Builder<'_, '_> {
             }
             ExprKind::Path { segs, .. } if segs.len() == 1 && segs[0] == "_" => Ok(()),
             _ => {
+                self.is_target = true;
                 let place = self.place_or_value(lhs, true)?;
+                self.is_target = false;
                 self.used(place, Access::Assign, span);
                 Ok(())
             }
         }
+    }
+
+    /// Notes an operation that must be in an unsafe function or block. The macros of the
+    /// library need none.
+    fn needs_unsafe(&mut self, what: &str, span: Span) {
+        let sema = &self.cx.sema;
+        let is_library = |k: &Rc<CrateInfo>| sema.is_library(k);
+        let of_macro = sema.sources.origin(span) == Origin::Library
+            && !self.cx.krate.as_ref().is_some_and(is_library);
+        if self.is_unsafe || of_macro {
+            return;
+        }
+        let message = format!("{what} is unsafe and requires unsafe function or block");
+        let error = RustError::new(Phase::Sema, span, message);
+        self.flow.unsafe_operations.push(error);
+    }
+
+    fn use_static(&mut self, id: GlobalId, e: &Expr) {
+        if self.raw_places.contains(&expr_key(e)) {
+            return;
+        }
+        let decl = self.cx.sema.constants.static_decl(id);
+        let what = match decl.map(|d| (d.is_mut, d.is_unsafe)) {
+            Some((true, _)) => "use of mutable static",
+            Some((_, true)) => "use of extern static",
+            _ => return,
+        };
+        self.needs_unsafe(what, e.span);
+    }
+
+    /// `&raw` reads neither the place nor the unions that it is in.
+    fn borrow_raw(&mut self, e: &Expr, mutable: bool) -> Res<()> {
+        let known = self.raw_places.len();
+        let mut inner = e;
+        loop {
+            self.raw_places.push(expr_key(inner));
+            let ExprKind::Field { base, .. } = &inner.kind else {
+                break;
+            };
+            match self.cx.kind(self.ty(base)) {
+                TyKind::Adt(id, _) if self.cx.sema.adt_info(id)?.kind == AdtKind::Union => {
+                    inner = base;
+                }
+                _ => break,
+            }
+        }
+        self.borrow(e, mutable)?;
+        self.raw_places.truncate(known);
+        Ok(())
+    }
+
+    /// If the callee is an unsafe function, its name for messages.
+    fn unsafe_callee(&mut self, callee: &Expr) -> Option<String> {
+        let calls = self.out.calls.get(&expr_key(callee));
+        let derefs = calls.map_or(0, |&(derefs, _)| derefs);
+        let ty = self.ty(callee);
+        let called = (0..derefs).fold(ty, |t, _| self.target(t));
+        let (call, _) = self.cx.function(called)?;
+        if !call.is_unsafe {
+            return None;
+        }
+        match self.cx.kind(called) {
+            TyKind::FnDef(def, _) if self.was_safe(def, callee.span) => None,
+            TyKind::FnDef(def, _) => Some(format!(" `{}`", self.cx.sema.path_of(def))),
+            _ => Some(String::new()),
+        }
+    }
+
+    /// Whether the function is safe in the edition of the code at `at`.
+    fn was_safe(&self, def: DefId, at: Span) -> bool {
+        let sema = &*self.cx.sema;
+        sema.sources.edition(at) < Edition::E2024
+            && has_attr(sema.attrs_of(sema.def(def)), "rustc_deprecated_safe_2024")
     }
 
     /// The callee, which the call takes by the kind of its function trait.
@@ -1096,8 +1222,12 @@ impl Builder<'_, '_> {
         };
         let ty = self.ty(callee);
         let called = (0..derefs).fold(ty, |t, _| self.target(t));
-        let Answer::Yes(c) = self.cx.callable(called, None, 0) else {
-            return self.consume(callee);
+        let c = match self.cx.function(called) {
+            Some((_, sig)) => sig,
+            None => match self.cx.callable(called, None, 0) {
+                Answer::Yes(sig) => sig,
+                _ => return self.consume(callee),
+            },
         };
         // A reference to a callable value is used as the value is.
         let (mut target, mut inner) = (called, 0);

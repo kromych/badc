@@ -1526,7 +1526,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                             &fp.params,
                             args,
                             ty,
-                            fp.is_variadic,
+                            fp.call.is_variadic,
                             CallConv::Target,
                             Some(slot),
                         );
@@ -2042,7 +2042,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     &fp.params,
                     args,
                     ty,
-                    fp.is_variadic,
+                    fp.call.is_variadic,
                     CallConv::Target,
                     None,
                 )

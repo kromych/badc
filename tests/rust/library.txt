@@ -621,3 +621,137 @@ fn main() {
  4u32 [97] 255u8 1isize 1u8 [] 255u8 0isize
  -1i8 16usize 8usize
  2usize [1, 2] 2usize [3, 0, 4, 0] [120] 255u8 99u32
+== the deprecated cause of an error, and strings from boxed strings
+use std::error::Error;
+use std::fmt;
+#[derive(Debug)] struct Outer(Inner);
+#[derive(Debug)] struct Inner;
+impl fmt::Display for Outer { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("outer") } }
+impl fmt::Display for Inner { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("inner") } }
+impl Error for Inner {}
+impl Error for Outer { fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.0) } }
+#[allow(deprecated)]
+fn cause<E: Error>(e: E) -> String { e.cause().map_or("none".into(), |c| c.to_string()) }
+fn main() {
+    println!("{} {} {} {}", cause(Outer(Inner)), cause(&Outer(Inner)), cause(Box::new(Outer(Inner))), cause(Inner));
+    let mut s: String = ["a", "b"].iter().copied().collect();
+    s.extend(vec![Box::<str>::from("c"), "d".into()]);
+    s.extend([std::borrow::Cow::Borrowed("e")]);
+    s.extend(['f', 'g']);
+    s.extend(&['h']);
+    s.extend([String::from("i")]);
+    let t: String = vec![Box::<str>::from("x"), "y".into()].into_iter().collect();
+    println!("{s} {t}");
+}
+-- prints
+inner inner inner none
+abcdefghi xy
+== the traits of async functions, and the old one of ASCII methods
+#[allow(deprecated)]
+use std::ascii::AsciiExt;
+use std::ops::{AsyncFn, AsyncFnMut, AsyncFnOnce};
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    loop { if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return v; } }
+}
+async fn twice(f: impl AsyncFn(u8) -> u8) -> u8 { f(1).await + f(2).await }
+async fn count(mut f: impl AsyncFnMut() -> usize) -> usize { f().await; f().await }
+async fn once<F>(f: F) -> String where F: AsyncFnOnce(&str) -> String { f("a").await }
+fn upper<T: AsciiExt + ?Sized>(t: &T) -> T::Owned { t.to_ascii_uppercase() }
+fn main() {
+    let mut n = 0;
+    println!("{} {} {}", block(twice(async |x| x * 10)), block(count(async || { n += 1; n })), block(once(async |s: &str| s.to_owned() + "b")));
+    println!("{} {} {:?} {}", upper("aé"), upper(&'c'), upper(&b"d1"[..]), upper(&b'e'));
+}
+-- prints
+30 2 ab
+Aé C [68, 49] 69
+== an error provides values and references on request
+#![feature(error_generic_member_access, error_iter)]
+use std::error::{Error, Request, request_ref, request_value};
+use std::fmt;
+#[derive(Debug)]
+struct Inner(u8);
+impl fmt::Display for Inner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "inner {}", self.0) }
+}
+impl Error for Inner {}
+#[derive(Debug)]
+struct Outer { name: String, inner: Inner }
+impl fmt::Display for Outer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "outer") }
+}
+impl Error for Outer {
+    fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.inner) }
+    fn provide<'a>(&'a self, request: &mut Request<'a>) {
+        println!("{} {}", request.would_be_satisfied_by_value_of::<u32>(), request.would_be_satisfied_by_ref_of::<str>());
+        request.provide_value(7u32).provide_value(8u32).provide_ref::<str>(&self.name);
+        request.provide_ref_with(|| &self.inner).provide_value_with(|| self.name.len());
+    }
+}
+fn main() {
+    let e = Outer { name: String::from("abc"), inner: Inner(3) };
+    let object: &(dyn Error + 'static) = &e;
+    println!("{:?} {:?}", request_value::<u32>(&e), request_ref::<str>(object));
+    println!("{:?} {:?}", request_ref::<Inner>(&e), request_value::<usize>(object));
+    println!("{:?} {:?}", request_value::<i8>(&e), request_ref::<u32>(&e));
+    println!("{:?}", object.sources().map(|e| e.to_string()).collect::<Vec<_>>());
+    println!("{} {:?}", object.is::<Outer>(), object.source().and_then(|e| e.downcast_ref::<Inner>()));
+    let boxed: Box<dyn Error + Send + Sync> = Box::new(Inner(4));
+    println!("{:?}", boxed.downcast::<Inner>().map(|b| b.0));
+}
+-- prints
+true false
+false true
+Some(7) Some("abc")
+false false
+false false
+Some(Inner(3)) Some(3)
+false false
+false false
+None None
+["outer", "inner 3"]
+true Some(Inner(3))
+Ok(4)
+== the metadata of pointers
+#![feature(ptr_metadata, extern_types)]
+use std::fmt::Debug;
+use std::ptr::{self, DynMetadata, NonNull, Pointee, Thin};
+struct Tail<T: ?Sized> { len: u32, tail: T }
+unsafe extern "C" { type Opaque; }
+fn thin<T: ?Sized + Thin>(p: *const T) -> usize { size_of_val(&p) }
+fn of<T: ?Sized>(x: &T) -> <T as Pointee>::Metadata { ptr::metadata(x) }
+fn again<T: ?Sized>(x: &T) -> &T { let p = x as *const T; unsafe { &*ptr::from_raw_parts(p as *const (), ptr::metadata(p)) } }
+const LEN: usize = ptr::metadata("four");
+fn main() {
+    println!("{:?} {} {} {}", of(&1), of("abc"), of(&[1, 2][..]), LEN);
+    let t: &Tail<[u8]> = &Tail { len: 1, tail: [1, 2, 3] };
+    println!("{} {}", of(t), again(t).tail[2]);
+    let d: &dyn Debug = &7u64;
+    let m: DynMetadata<dyn Debug> = of(d);
+    println!("{} {} {:?} {:?}", m.size_of(), m.align_of(), m.layout(), again(d));
+    println!("{} {}", m == of(&8u64 as &dyn Debug), m == ptr::metadata(d));
+    let p: *const Opaque = ptr::null();
+    println!("{} {}", p.is_null(), thin(ptr::null::<Tail<u8>>()));
+    let s: *const [u16] = ptr::from_raw_parts([1u16, 2].as_ptr(), 2);
+    println!("{} {:?}", s.len(), NonNull::from("xyz").to_raw_parts().1);
+}
+-- prints
+() 3 2 4
+3 3
+8 8 Layout { size: 8, align: 8 (1 << 3) } 7
+true true
+true 8
+2 3
+== a null pointer has no metadata
+fn main() { let p: *const str = std::ptr::null(); }
+-- error
+1:33 type mismatch resolving `<str as Pointee>::Metadata == ()`
+== the metadata of a type that can be without a size
+#![feature(ptr_metadata)]
+fn f<T: ?Sized>(x: &T) -> usize { std::ptr::metadata(x) }
+fn main() {}
+-- error
+2:35 mismatched types

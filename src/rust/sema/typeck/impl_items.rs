@@ -168,7 +168,7 @@ impl Sema {
         let Some((tr, preds)) = header else {
             return Vec::new();
         };
-        let is_unsized = Cx::new(self, &preds).is_unsized(tr.self_ty());
+        let is_unsized = Cx::new(self, &preds).is_never_sized(tr.self_ty());
         let mut missing = Vec::new();
         for (t, item) in decl.items.iter().enumerate() {
             let of_trait = in_trait(item);
@@ -307,9 +307,7 @@ impl Sema {
                 format!("method `{name}` has an incompatible type for trait"),
             )
         };
-        let is_same_call = own.sig.is_c_abi == declared.sig.is_c_abi
-            && own.sig.is_variadic == declared.sig.is_variadic;
-        if !is_same_call || f.is_unsafe != of_trait.is_unsafe {
+        if own.sig.call != declared.sig.call {
             return Err(incompatible(f.span));
         }
         // The result of a method with `impl Trait` in it is for the impl to choose.

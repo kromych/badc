@@ -191,6 +191,9 @@ enum ImportKind {
 pub(super) struct Import {
     into: usize,
     path: Vec<String>,
+    /// The place of the path without its first `outer` names, which precede a group.
+    span: Span,
+    outer: usize,
     kind: ImportKind,
     reach: Reach,
     /// The modules that the last attempt looked at, with their versions.
@@ -359,26 +362,33 @@ impl Sema {
     /// Records the imports of `tree`, which are resolved when all items are declared.
     pub(super) fn declare_imports(&mut self, m: usize, tree: &UseTree, vis: Vis) {
         let reach = self.reach_of(m, vis);
-        self.add_imports(m, &mut Vec::new(), tree, reach);
+        self.add_imports((m, reach), &mut Vec::new(), 0, tree);
     }
 
-    fn add_imports(&mut self, into: usize, path: &mut Vec<String>, tree: &UseTree, reach: Reach) {
-        let kind = match tree {
+    fn add_imports(
+        &mut self,
+        (into, reach): (usize, Reach),
+        path: &mut Vec<String>,
+        outer: usize,
+        tree: &UseTree,
+    ) {
+        let (kind, path, span) = match tree {
             UseTree::Path { prefix, rest } => {
                 path.push(prefix.clone());
-                self.add_imports(into, path, rest, reach);
+                self.add_imports((into, reach), path, outer, rest);
                 path.pop();
                 return;
             }
             UseTree::Group(list) => {
                 for t in list {
-                    self.add_imports(into, path, t, reach);
+                    self.add_imports((into, reach), path, path.len(), t);
                 }
                 return;
             }
-            UseTree::Glob => ImportKind::Glob,
-            UseTree::Name { name, alias } => {
+            UseTree::Glob(span) => (ImportKind::Glob, path.clone(), *span),
+            UseTree::Name { name, alias, span } => {
                 let is_self = name == "self" && !path.is_empty();
+                let mut path = path.clone();
                 if !is_self {
                     path.push(name.clone());
                 }
@@ -389,21 +399,15 @@ impl Sema {
                     bound if is_self => ImportKind::Module(self.tys.symbol(bound)),
                     bound => ImportKind::Name(self.tys.symbol(bound)),
                 };
-                self.push_import(into, path.clone(), kind, reach);
-                if !is_self {
-                    path.pop();
-                }
-                return;
+                (kind, path, *span)
             }
         };
-        self.push_import(into, path.clone(), kind, reach);
-    }
-
-    fn push_import(&mut self, into: usize, path: Vec<String>, kind: ImportKind, reach: Reach) {
         let import = Some(self.imports.len() as u32);
         self.imports.push(Import {
             into,
             path,
+            span,
+            outer,
             kind,
             reach,
             seen: Seen {
@@ -432,6 +436,7 @@ impl Sema {
                 break;
             }
         }
+        self.imports = imports;
         for m in 0..self.modules.len() {
             let names = &self.modules[m].names;
             let mut found: Vec<TraitId> = names.unnamed.iter().map(|b| b.to).collect();
@@ -512,6 +517,57 @@ impl Sema {
                 self.import_name::<ValueName>(name, import) || types
             }
         }
+    }
+
+    /// The errors of the imports of a crate, or of all other crates, that find nothing. One of a
+    /// macro has none.
+    pub(super) fn import_errors(&self, is_own: bool) -> Vec<RustError> {
+        let imports = self.imports.iter();
+        let imports = imports.filter(|i| (self.modules[i.into].crate_root == 0) == is_own);
+        let errors = imports.filter_map(|i| {
+            let is_macro = |name: &String| self.macros.contains(names::written(name));
+            if i.path.last().is_some_and(is_macro) {
+                return None;
+            }
+            let failed = match i.kind {
+                ImportKind::Name(_) => {
+                    let as_type = self.failure::<TypeName>(i)?;
+                    let as_value = self.failure::<ValueName>(i)?;
+                    if as_type.private.is_some() {
+                        as_type
+                    } else {
+                        as_value
+                    }
+                }
+                _ => self.failure::<TypeName>(i)?,
+            };
+            // A name that does not exist is reported with the path that leads to it.
+            let (message, index, is_path) = match failed.private {
+                Some((what, index)) => (format!("{what} is private"), index, false),
+                None => {
+                    let index = failed.index;
+                    let path = names::path(&i.path[..=index]);
+                    let is_last = index == i.path.len() - 1 && !matches!(i.kind, ImportKind::Glob);
+                    (format!("unresolved import `{path}`"), index, is_last)
+                }
+            };
+            let span = match index.checked_sub(i.outer) {
+                Some(index) if !is_path => self.sources.segment(i.span, index),
+                _ => i.span,
+            };
+            Some(RustError::new(Phase::Sema, span, message))
+        });
+        errors.collect()
+    }
+
+    /// How far the lookup of an import gets, unless it finds something that can be used.
+    fn failure<T: Space>(&self, i: &Import) -> Option<Seen> {
+        let mut seen = Seen {
+            import: i.seen.import,
+            ..Seen::default()
+        };
+        let found = self.lookup::<T>(&i.path, i.into, &mut seen);
+        (found.is_none() || seen.private.is_some()).then_some(seen)
     }
 
     fn import_name<T: Space>(&mut self, name: Symbol, import: &mut Import) -> bool {
@@ -647,7 +703,7 @@ impl Sema {
         if let Some(t) = T::external(self, name, from) {
             return Some(own(t));
         }
-        if let Some(prelude) = self.prelude_mod_id {
+        if let Some(prelude) = self.prelude_of(from) {
             let found = self.in_module(prelude, name, from, seen);
             let is_private = |r: &(T, Reach)| !self.reaches(r.1, from);
             match found {
@@ -661,7 +717,6 @@ impl Sema {
     }
 
     /// What the import of `path` can take. It leaves out a namespace where the name is private.
-    // TODO: the error of an import that finds nothing, unless it is one of a macro.
     fn find<T: Space>(&self, path: &[String], from: usize, seen: &mut Seen) -> Option<(T, Reach)> {
         seen.private = None;
         let found = self.lookup(path, from, seen)?.ok()?;
@@ -811,5 +866,88 @@ impl<T> Binding<T> {
             reach: self.reach,
             import: self.import,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::collections::BTreeSet;
+    use alloc::rc::Rc;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use super::{Binding, Entry, Reach, Space, TypeName, ValueName};
+    use crate::rust::sema::{Sema, SemaConfig};
+    use crate::rust::tests::reference;
+    use crate::rust::{CompileOptions, parse_source};
+
+    /// The paths of the names that every crate can use in the module `m` and those in it.
+    fn paths(sema: &Sema, m: usize, path: &str, seen: &mut Vec<usize>, out: &mut BTreeSet<String>) {
+        fn of<T: Space>(sema: &Sema, m: usize) -> Vec<(String, T)> {
+            let table = T::table(&sema.modules[m].names).iter();
+            let named = table.filter_map(|(&name, entry)| {
+                let Binding { to, reach, .. } = match entry {
+                    Entry::Own(b) => *b,
+                    Entry::Glob(list) => *list.first()?,
+                };
+                let name = String::from(sema.tys.name(name));
+                (reach == Reach::Everywhere && !name.contains('$')).then_some((name, to))
+            });
+            named.collect()
+        }
+        seen.push(m);
+        for (name, to) in of::<TypeName>(sema, m) {
+            let path = alloc::format!("{path}::{name}");
+            match to {
+                TypeName::Module(inner) if !seen.contains(&inner) => {
+                    paths(sema, inner, &path, seen, out);
+                }
+                _ => {}
+            }
+            out.insert(path);
+        }
+        for (name, _) in of::<ValueName>(sema, m) {
+            out.insert(alloc::format!("{path}::{name}"));
+        }
+        seen.pop();
+    }
+
+    /// Lists the public names of the bundled library that the reference compiler lacks.
+    #[test]
+    fn the_reference_has_the_public_names_of_the_bundled_library() {
+        if !reference::requested() {
+            return;
+        }
+        let graph = parse_source("fn main() {}", &CompileOptions::default()).unwrap();
+        let mut sema = Sema::new(Rc::clone(&graph.sources), SemaConfig::default());
+        sema.declare_items(graph).unwrap();
+        let mut all = BTreeSet::new();
+        paths(
+            &sema,
+            sema.core_mod_id.unwrap(),
+            "std",
+            &mut Vec::new(),
+            &mut all,
+        );
+        assert!(all.len() > 3000, "the names are listed");
+        let all: Vec<String> = all.into_iter().collect();
+        let import = |path: &String| alloc::format!("use {path} as _;\n");
+        let source: String = all.iter().map(import).collect();
+        let errors = reference::check(&source, None, &[])
+            .err()
+            .unwrap_or_default();
+        let mut lacking = BTreeSet::new();
+        let mut is_unresolved = false;
+        for line in errors.lines() {
+            if line.starts_with("error") {
+                is_unresolved = ["E0432", "E0433", "E0603"].iter().any(|e| line.contains(e));
+            } else if let Some((_, place)) = line.split_once("--> ")
+                && is_unresolved
+            {
+                let line = place.split(':').rev().nth(1).unwrap();
+                lacking.insert(&all[line.parse::<usize>().unwrap() - 1]);
+            }
+        }
+        assert!(lacking.is_empty(), "{lacking:#?}");
     }
 }

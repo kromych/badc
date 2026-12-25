@@ -7,10 +7,10 @@ use super::generics::{GenericFnId, GenericFnTemplate};
 use super::resolve::{attr_str, has_attr};
 use super::scope::ValueName;
 use super::testing::TestCase;
-use super::typeck::defs::{Def, Res, Scope};
-use super::typeck::lower::Lower;
+use super::typeck::defs::{Def, Res};
 use super::typeck::ty::{AdtId, Arg, Args, TraitRef};
 use super::*;
+use crate::rust::call_kind::CallKind;
 
 /// What the program needs a function for, whether or not another one refers to it.
 #[derive(Debug, Clone)]
@@ -28,22 +28,11 @@ impl Sema {
     /// functions and statics that the program has in any case.
     pub(super) fn declare_program(&mut self) {
         self.resolve_imports();
+        self.errors.extend(self.import_errors(true));
         self.register_trait_impls();
         self.log_phase("names");
-        // Those of other crates get their fields when something needs them.
-        let mut own = self.pending_types.clone();
-        own.retain(|&id| self.is_own(AdtId::Plain(id)));
-        for id in own {
-            let result = self.demand_type(id);
-            self.errors.extend(result.err());
-        }
-        self.layouts_resolved = true;
-        let mut endless = self.check_recursive_types();
-        if endless.is_empty() {
-            endless.extend(self.check_circles().err());
-        }
+        let endless = self.check_recursive_types();
         self.errors.extend(endless);
-        self.log_phase("layouts");
         if self.errors.is_empty() {
             self.declare_extern_fns();
             let roots = self.instantiate_roots();
@@ -55,56 +44,56 @@ impl Sema {
         self.errors.extend(allocator.err());
     }
 
-    /// Gives the declared type `id` its fields if it does not have them.
-    pub(crate) fn demand_type(&mut self, id: TypeId) -> Res<()> {
-        if !self.pending_types.remove(&id) {
-            return Ok(());
-        }
-        self.types.expect(id);
-        let (parts, mut errors) = self.plain_parts(id);
-        self.types.complete(id, parts);
-        // One error is enough for a type that something needs.
-        let first = (!errors.is_empty()).then(|| errors.swap_remove(0));
-        self.errors.extend(errors);
-        match first {
-            Some(e) => Err(e),
-            None if self.layouts_resolved => self.check_circles(),
-            None => Ok(()),
-        }
-    }
-
-    /// Makes sure that the layout of `ty` is known. It is not if it depends on the constant for
-    /// which it is asked.
+    /// Makes sure that the layout of `ty` is known. The parts of types get computed for it as
+    /// far as it depends on them. It has none if it depends on the constant that asks for it.
     pub(crate) fn demand_layout(&mut self, ty: TypeId, span: Span) -> Res<()> {
-        while !self.types.lay_out(ty) {
-            let part = self.types.unknown_part(ty);
-            let Some(part) = part.filter(|part| self.pending_types.contains(part)) else {
-                let name = self.types.type_name(ty);
-                let message = format!(
-                    "cycle detected when evaluating type-level constant: the size of `{name}` depends on it"
-                );
-                return Err(RustError::new(Phase::Sema, span, message));
-            };
-            self.demand_type(part)?;
+        while let Err(missing) = self.types.lay_out(ty) {
+            match missing {
+                Missing::Metadata(of) => {
+                    let of_ty = self.ty_of(of);
+                    let metadata = self.in_instance(|cx| cx.metadata(of_ty))?;
+                    self.types.set_metadata(of, metadata);
+                }
+                Missing::Parts(of) => {
+                    let cycle = |s: &Self| {
+                        let name = s.types.type_name(ty);
+                        let message = format!(
+                            "cycle detected when evaluating type-level constant: the size of `{name}` depends on it"
+                        );
+                        RustError::new(Phase::Sema, span, message)
+                    };
+                    let complete = |s: &mut Self| {
+                        let parts = s.parts_of(of)?;
+                        s.types.complete(of, parts);
+                        Ok(())
+                    };
+                    self.query(|s| &mut s.type_parts, of, cycle, complete)?;
+                }
+            }
         }
-        Ok(())
+        self.check_circles()
     }
 
-    /// The type that `te` writes in a declaration without type parameters.
-    pub(crate) fn declared_type(
-        &mut self,
-        te: &TypeExpr,
-        mod_id: usize,
-        self_ty: Option<TypeId>,
-    ) -> Res<TypeId> {
-        let scope = Rc::new(Scope {
-            mod_id,
-            self_ty: self_ty.map(|t| self.ty_of(t)),
-            ..Scope::default()
-        });
-        let ty = Lower::new(self, &scope).ty(te)?;
-        let ty = self.concrete(ty)?;
-        self.type_id_of(ty).map_err(|e| e.or_at(te.span))
+    /// Lays out the types of this crate that have no parameters, used or not. Those of other
+    /// crates get their layouts when something needs them.
+    pub(crate) fn lay_out_own_types(&mut self) -> Vec<RustError> {
+        let mut own: Vec<TypeId> = self.plain_types.keys().copied().collect();
+        own.retain(|&id| self.is_own(AdtId::Plain(id)));
+        own.sort_unstable();
+        let results = own
+            .into_iter()
+            .map(|id| self.demand_layout(id, Span::DUMMY));
+        results.filter_map(Result::err).collect()
+    }
+
+    /// Lays out the types that are only named. What follows can then rely on every layout.
+    pub(super) fn lay_out_named_types(&mut self) {
+        let mut id = TypeId(0);
+        while (id.0 as usize) < self.types.len() {
+            // Nothing in the program has a value of a type without a layout.
+            let _ = self.demand_layout(id, Span::DUMMY);
+            id.0 += 1;
+        }
     }
 
     fn declare_extern_fns(&mut self) {
@@ -273,11 +262,9 @@ impl Sema {
             name_span: span,
             generics: Vec::new(),
             where_clause: Vec::new(),
-            is_unsafe: false,
+            call: CallKind::default(),
             is_const: false,
-            abi: None,
             params: Rc::new([]),
-            is_variadic: false,
             ret: Some(path_ty(&["i32"])),
             body: Some(Rc::new(block_of(Vec::new(), Some(call)))),
             span,

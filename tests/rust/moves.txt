@@ -239,3 +239,37 @@ fn main() { let s = String::from("a"); let f = move |x: usize| x + s.len(); let 
 fn main() { let mut n = 1; let r = &mut n; let p = r as *mut i32; let q = r as *const _; assert_eq!(p.cast_const(), q); *r += 1; println!("{r}"); }
 -- prints
 2
+== alternatives that agree on a shared reference
+enum Map<'a> { Mut(&'a mut [u32]), Ref(&'a [u32]) }
+impl<'a> Map<'a> {
+    fn get(&self, i: usize) -> Option<&u32> {
+        let list = match self { Self::Mut(l) => *l, Self::Ref(l) => *l };
+        list.get(i)
+    }
+}
+fn main() { let mut a = [1, 2]; println!("{:?} {:?}", Map::Mut(&mut a).get(1), Map::Ref(&[3]).get(0)); }
+-- prints
+Some(2) Some(3)
+== a unique reference where a shared one came first
+fn pick<'a>(c: u8, m: &'a mut [u32], r: &'a [u32], all: &mut [&mut [u32]]) -> usize {
+    let (a, b) = (&mut *m, r);
+    let x = match c { 0 => b, _ => a };
+    let n = x.len();
+    let (p, q) = (&all[0], &r);
+    let y = [*q, *p];
+    n + y[1].len()
+}
+fn main() {
+    let (mut a, b, mut c) = ([1, 2], [3], [4, 5, 6]);
+    println!("{} {}", pick(0, &mut a, &b, &mut [&mut c]), pick(2, &mut a, &b, &mut [&mut [1; 5]]));
+}
+-- prints
+4 7
+== the value of a block is moved before it becomes a shared reference
+fn pick(c: bool, r: &[u32], all: &[&mut [u32]]) -> usize {
+    let z = if c { r } else { all[0] };
+    z.len()
+}
+fn main() {}
+-- error
+2:31 cannot move out of type `[&mut [u32]]`, a non-copy slice

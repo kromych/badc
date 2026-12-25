@@ -290,6 +290,48 @@ impl Sema {
         known_number_comparison(&self.types, c, c_left, other_ty, op == BinaryOp::Ne, holds)
     }
 
+    /// A signed division needs an explicit rounding direction once either
+    /// operand is unknown. Remainder also needs a sign rule on floats.
+    pub(in crate::zig::sema) fn check_runtime_division(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        operands: (TypeId, TypeId),
+        peer: TypeId,
+    ) -> bool {
+        if !matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+            return true;
+        }
+        let scalar = self.types.scalar_type(peer);
+        let signed = matches!(self.types.int_info(scalar), Some((true, _)));
+        if !(signed || op == BinaryOp::Rem && self.types.is_float(scalar)) {
+            return true;
+        }
+        self.report_division(file, span, op, operands);
+        false
+    }
+
+    fn report_division(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        (left, right): (TypeId, TypeId),
+    ) {
+        let l = self.types.type_name(left);
+        let r = self.types.type_name(right);
+        let msg = match op {
+            BinaryOp::Div => format!(
+                "division with `{l}` and `{r}`: signed integers must use @divTrunc, @divFloor, or @divExact"
+            ),
+            _ => format!(
+                "remainder division with `{l}` and `{r}`: signed integers and floats must use @rem or @mod"
+            ),
+        };
+        self.err(file, span, msg);
+    }
+
     /// `lv op rv` over comptime values, for every operator but the
     /// short-circuiting ones and `orelse`.
     pub(crate) fn eval_binary_values(
@@ -340,6 +382,9 @@ impl Sema {
             } else {
                 self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None))
             };
+            if !self.check_runtime_division(file, span, op, (lv.ty, rv.ty), res_ty) {
+                return EvalFlow::Err;
+            }
             return EvalFlow::Value(TypedComptime::new(res_ty, ComptimeVal::RuntimeValue));
         }
         if let Some(flow) = self.eval_vector_binary(file, span, op, &lv, &rv) {
@@ -531,7 +576,14 @@ impl Sema {
                 BinaryOp::Sub => x.sub(y, fmt),
                 BinaryOp::Mul => x.mul(y, fmt),
                 BinaryOp::Div => x.div(y, fmt),
-                BinaryOp::Rem => x.rem_in(y, fmt),
+                BinaryOp::Rem => {
+                    let r = x.rem_in(y, fmt);
+                    if !r.is_zero() && (x.is_sign_negative() || y.is_sign_negative()) {
+                        self.report_division(file, span, op, (lt, rt));
+                        return EvalFlow::Err;
+                    }
+                    r
+                }
                 _ => {
                     self.err(file, span, "invalid float operator at comptime");
                     return EvalFlow::Err;
@@ -629,6 +681,10 @@ impl Sema {
             }
             let fits = |r: i128| info.is_none_or(|(signed, bits)| int_fits(r, signed, bits));
             if let Some(r) = exact_small(op, a, b).filter(|&r| fits(r)) {
+                if op == Rem && r != 0 && (a < 0 || b < 0) {
+                    self.report_division(file, span, op, (lv.ty, rv.ty));
+                    return Some(EvalFlow::Err);
+                }
                 return Some(EvalFlow::Value(TypedComptime::new(
                     out_ty,
                     ComptimeVal::Int(r),
@@ -646,6 +702,10 @@ impl Sema {
                     self.div_by_zero(file, span);
                     return Some(EvalFlow::Err);
                 };
+                if op == Rem && r.bit_len() != 0 && (x.is_neg() || y.is_neg()) {
+                    self.report_division(file, span, op, (lv.ty, rv.ty));
+                    return Some(EvalFlow::Err);
+                }
                 if op == Div { q } else { r }
             }
             BitAnd => x.bitwise(&y, |a, b| a & b),

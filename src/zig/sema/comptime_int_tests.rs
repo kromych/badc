@@ -18,6 +18,33 @@ struct Case {
 
 const DIV_BY_ZERO: &str = "division by zero here causes illegal behavior";
 
+#[test]
+fn signed_division_and_remainder_need_a_rule_at_run_time() {
+    for (expr, msg) in [
+        (
+            "_ = a / 2;",
+            "division with `i32` and `comptime_int`: signed integers must use @divTrunc, @divFloor, or @divExact",
+        ),
+        (
+            "_ = a % 2;",
+            "remainder division with `i32` and `comptime_int`: signed integers and floats must use @rem or @mod",
+        ),
+        ("a /= 2;", "division with `i32` and `i32`"),
+        ("a %= 2;", "remainder division with `i32` and `i32`"),
+        ("_ = 2 / a;", "division with `comptime_int` and `i32`"),
+        ("_ = @TypeOf(a % 2);", "remainder division with"),
+    ] {
+        let src = format!("export fn f(x: i32) void {{ var a = x; _ = &a; {expr} }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert!(errs[0].message.starts_with(msg), "{src}: {errs:?}");
+    }
+    analyze_source(
+        "export fn f(x: i32) i32 { const a: i32 = -7; const b: i32 = -6; \
+         return @divTrunc(x, 2) + @rem(x, 2) + a / 2 + b % 2; }",
+    )
+    .expect("explicit runtime rules and known operands");
+}
+
 /// Analyzes every case as a container-level `comptime` block on its own
 /// line and returns the cases whose outcome differs from the expected one.
 /// Sema keeps the first 32 errors, so a source holds at most 16 cases that
@@ -175,11 +202,10 @@ macro_rules! binary_cases {
                     ("^", Ok(x ^ y)),
                 ];
                 for (op, r) in ops {
-                    // TODO(#3109): `%` on a negative signed operand is an error.
-                    if op == "%" && signed && (x < zero || y < zero) {
-                        continue;
-                    }
                     let want = match r {
+                        Ok(v) if op == "%" && signed && v != zero && (x < zero || y < zero) => {
+                            Err(String::from("remainder division with"))
+                        }
                         Ok(v) => Ok((String::from(ty), format!("{v}"))),
                         Err("div0") => Err(String::from(DIV_BY_ZERO)),
                         Err(_) => Err(overflow.clone()),

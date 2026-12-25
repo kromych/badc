@@ -695,10 +695,17 @@ impl<'a> FnAnalyzer<'a> {
             Some(t) => t,
             None => self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span))),
         };
+        let operands = (l.ty, r.ty);
         let l = self.coerce(src.map(|(a, _)| a), l, pty);
         let r = self.coerce(src.map(|(_, b)| b), r, pty);
         if !cmp && let Some(h) = self.fold_arithmetic(op, &l, &r, span) {
             return h;
+        }
+        if !self
+            .sema
+            .check_runtime_division(self.file, span, op, operands, pty)
+        {
+            return self.void_expr(span);
         }
 
         let res_ty = if matches!(

@@ -2803,3 +2803,37 @@ fn stdin_language_preserves_the_explicit_dialect() {
         );
     }
 }
+
+#[test]
+fn pim_requires_div_for_whole_number_operands() {
+    let check = |dialect: &str, src: &str| {
+        run_with_stdin(
+            badc_bin(),
+            &["-fsyntax-only", dialect, "-x", "m2", "-"],
+            src,
+        )
+    };
+    for source in [
+        "MODULE D; CONST q = 7 / 2; BEGIN END D.",
+        "MODULE D; VAR x: INTEGER; BEGIN x := 7; x := x / 2 END D.",
+    ] {
+        let out = check("--m2-dialect=pim", source);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("use DIV"), "{err}");
+        let out = check("--m2-dialect=iso", source);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let out = check(
+        "--m2-dialect=pim",
+        "MODULE D; CONST q = 7 DIV 2; r = 7.0 / 2.0; s = {1,2} / {2,3}; BEGIN END D.",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

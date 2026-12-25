@@ -475,6 +475,14 @@ impl Sema {
         span: Span,
         line: u32,
     ) -> TypedExpr {
+        if op == BinaryOp::RealDiv && self.dialect == super::Dialect::Pim {
+            self.error(
+                ErrorKind::Type,
+                span,
+                "use DIV for whole-number division in PIM",
+            );
+            return self.error_expr(span, line);
+        }
         let unhosted = self.keeps_unhosted(lhs.ty, rhs.ty);
         let common_raw = if unhosted {
             self.unhosted_host(&lhs, &rhs)

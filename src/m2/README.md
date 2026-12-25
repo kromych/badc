@@ -697,7 +697,8 @@ Composite and user-defined types:
   follow Modula-2's mathematical (floored) semantics (`(-7) DIV 3 = -3`,
   `(-7) MOD 3 = 2`). ISO whole-number `/` and `REM` implement truncated
   quotient and remainder (`(-7) / 3 = -2`, `(-7) REM 3 = -1`) with divide-by-zero
-  and `INT_MIN / -1` overflow checks.
+  and `INT_MIN / -1` overflow checks. In the `pim` dialect whole-number
+  division requires `DIV`.
 - **Short-circuit booleans**: `AND` (`&`) and `OR` evaluate lazily.
 - **Set operations**: union (`+`), difference (`-`), unary complement (`-s`),
   intersection (`*`), symmetric difference (`/`), subset/superset (`<=`, `>=`,

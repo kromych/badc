@@ -25,6 +25,7 @@ mod promote;
 mod resolve;
 pub(crate) mod scope;
 pub(crate) mod std_prelude;
+mod testing;
 mod track_caller;
 mod typeck;
 

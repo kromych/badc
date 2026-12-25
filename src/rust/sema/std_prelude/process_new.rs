@@ -575,8 +575,11 @@ pub mod process {
             match self {
                 Ok(value) => value.report(),
                 Err(error) => {
-                    // There is nobody left who could be told of a failure.
-                    let _ = writeln!(io::stderr(), "Error: {error:?}");
+                    let message = format_args!("Error: {error:?}\n");
+                    if !io::__write_captured(message) {
+                        // There is nobody left who could be told of a failure.
+                        let _ = io::stderr().write_fmt(message);
+                    }
                     ExitCode::FAILURE
                 }
             }

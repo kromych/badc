@@ -2011,6 +2011,7 @@ impl Sema {
                     };
                     let decl = FnDecl {
                         name,
+                        name_span: cbody.span,
                         generics: Vec::new(),
                         where_clause: Vec::new(),
                         where_assoc_bounds: Vec::new(),

@@ -599,6 +599,7 @@ pub enum GenericArg {
 #[derive(Debug, Clone)]
 pub struct FnDecl {
     pub name: String,
+    pub name_span: Span,
     pub generics: Vec<GenericParam>,
     pub where_clause: Vec<WherePredicate>,
     pub where_assoc_bounds: Vec<(TypeExpr, Vec<String>, String, TypeExpr)>,

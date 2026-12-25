@@ -9,7 +9,7 @@ use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::{ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs};
 use crate::c5::ir::{
     ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, AtomicRmwOp, BinOp, BlockId,
-    FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, MemOrder, StoreKind, ValueId,
+    FpCastKind, FpMask, FpRegs, FunctionSsa, InstSrc, LoadKind, MemOrder, StoreKind, ValueId,
 };
 use crate::c5::op::Intrinsic;
 

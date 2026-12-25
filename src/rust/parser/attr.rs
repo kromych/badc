@@ -443,6 +443,7 @@ fn has_meta_list(name: &str) -> bool {
                 | "rustc_layout_scalar_valid_range_end"
                 | "rustc_legacy_const_generics"
                 | "rustc_on_unimplemented"
+                | "should_panic"
                 | "feature"
                 | "unstable"
                 | "define_opaque"

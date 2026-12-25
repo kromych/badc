@@ -41,6 +41,7 @@ use self::dwarf::DwarfBuilder;
 #[derive(Debug, Clone)]
 pub struct LowerOptions {
     pub runtime_checks: bool,
+    /// The entry runs the tests of the old checker.
     pub test_mode: bool,
     pub freestanding: bool,
     pub no_fp_regs: bool,
@@ -1064,7 +1065,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn emit_entry_wrapper(&mut self) {
-        if self.test_mode {
+        if self.test_mode && !crate::rust::next() {
             self.emit_test_runner();
             return;
         }

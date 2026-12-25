@@ -611,7 +611,7 @@ impl<'a> Parser<'a> {
             None
         };
         self.expect_kw(Kw::Fn)?;
-        let (name, _) = self.expect_ident()?;
+        let (name, name_span) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
         self.expect(&TokenKind::LParen)?;
 
@@ -840,6 +840,7 @@ impl<'a> Parser<'a> {
         };
         Ok(FnDecl {
             name,
+            name_span,
             generics,
             where_clause,
             where_assoc_bounds,

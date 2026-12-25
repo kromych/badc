@@ -501,6 +501,7 @@ impl<'a> BodyChecker<'a> {
                         impl_trait_id: self.impl_trait_id,
                         fn_id: fid,
                         decl: FnDecl {
+                            name_span: span,
                             name: wname,
                             generics: Vec::new(),
                             where_clause: Vec::new(),

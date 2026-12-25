@@ -1838,6 +1838,7 @@ async function exampleProjects(cdp, origin) {
   await exampleData(cdp, origin);
   await afterExampleData(cdp, origin);
   await manyFiles(cdp, origin);
+  await buildDownloads(cdp, origin);
 }
 
 // The page with these examples beside the bundled ones, opened at `hash`.
@@ -2308,6 +2309,79 @@ async function manyFiles(cdp, origin) {
   await cdp.waitFor(`document.getElementById("status-pill").textContent === "exit 0"`, "the edited program's run", 60000);
   overlay.clear();
   cdp.ok(`25. an example of 401 files: runs, tabs and buttons in view, arrow keys, ${ms.toFixed(1)} ms for a key without new tabs: ok`);
+}
+
+// The ZIP pairs the original input hashes and options with the downloaded
+// bytes, even when the editor changes before the worker answers.
+async function buildDownloads(cdp, origin) {
+  await openWithExamples(cdp, origin, [], "#ex=hello-fib");
+  await cdp.waitFor(`document.getElementById("run-btn")?.disabled === false`, "the initial run");
+  const source = "int main(void) { return 7; }\n";
+  await loadProgram(cdp, source);
+  const flags = `-O '-DTEXT="two words"' -- private`;
+  await cdp.eval(`(() => {
+    const field = document.getElementById("flags-input");
+    field.value = ${q(flags)};
+    field.dispatchEvent(new Event("input"));
+    document.getElementById("run-btn").click();
+    field.value = "-O0";
+    field.dispatchEvent(new Event("input"));
+    const create = URL.createObjectURL;
+    URL.createObjectURL = (blob) => { window.__file = blob; return create.call(URL, blob); };
+    HTMLAnchorElement.prototype.click = () => {};
+  })()`);
+  await cdp.waitFor(`document.getElementById("status-pill").textContent === "exit 7"`, "the module to run");
+  const read = async (button) => {
+    await cdp.eval(`window.__file = null; document.getElementById("${button}").click()`);
+    await cdp.waitFor("!!window.__file", button);
+    const data = await cdp.eval(`new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(",")[1]);
+      reader.readAsDataURL(window.__file);
+    })`);
+    return Buffer.from(data, "base64");
+  };
+  const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const check = async (button, bytes) => {
+    const zip = await read(button);
+    const entries = new Map();
+    let at = 0;
+    while (zip.readUInt32LE(at) === 0x04034b50) {
+      const n = zip.readUInt32LE(at + 18);
+      const start = at + 30 + zip.readUInt16LE(at + 26);
+      entries.set(zip.toString("utf8", at + 30, start), zip.subarray(start, start + n));
+      at = start + n;
+    }
+    assert.equal(entries.size, 2);
+    const meta = JSON.parse(entries.get("badc-build.json"));
+    assert.deepEqual(entries.get(meta.output.name), bytes);
+    assert.equal(meta.output.sha256, sha256(bytes));
+    assert.equal(meta.output.size, bytes.length);
+    assert.equal(meta.compiler, await cdp.eval(`document.getElementById("version-badge").title`));
+    assert.equal(meta.sources[0].sha256, sha256(source));
+    assert.equal(meta.kind, "exe");
+    return meta;
+  };
+  assert.ok(await cdp.eval(`document.getElementById("wasm-download-btn").checkVisibility()`));
+  const wasm = await read("wasm-download-btn");
+  const run = await check("wasm-zip-btn", wasm);
+  assert.deepEqual(run.imports, WebAssembly.Module.imports(new WebAssembly.Module(wasm)).map((i) => `${i.module}.${i.name}`));
+  assert.deepEqual(run.flags, ["-O", '-DTEXT="two words"']);
+  assert.equal(run.target, "wasm32-wasi");
+  await cdp.eval(`document.querySelector('.tab[data-mode="build"]').click()`);
+  await cdp.waitFor(`document.getElementById("build-card-download").checkVisibility()`, "a native executable");
+  const binary = await read("build-card-download");
+  const native = await check("build-card-zip", binary);
+  assert.deepEqual(native.flags, ["-O0"]);
+  assert.equal(native.target, "linux-x64");
+  assert.equal(native.signing, "off");
+  assert.equal(binary.toString("ascii", 1, 4), "ELF");
+  await cdp.eval(`document.getElementById("flags-input").value = "--interp";
+    document.querySelector('.tab[data-mode="run"]').click()`);
+  await cdp.waitFor(`document.getElementById("run-note").textContent.startsWith("Ran in badc")`, "interpreter fallback");
+  assert.equal(await cdp.eval(`document.getElementById("wasm-download-btn").checkVisibility()`), false);
+  overlay.clear();
+  cdp.ok("27. downloaded WASM module and native binary match their manifests: ok");
 }
 
 // 22. A saved project the page cannot open is named, stays stored as it was

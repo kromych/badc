@@ -130,6 +130,48 @@ export function buildProjectZip(project) {
     });
   }
 
+  return zipEntries(entries);
+}
+
+export async function computeSha256Hex(bytes) {
+  if (!crypto?.subtle) return null;
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return null;
+  }
+}
+
+export async function buildBinaryZip(bin) {
+  const { files, flags, activeFile, data } = bin.inputs;
+  const sources = await Promise.all(files.map(async (file) => ({
+    name: file.name,
+    sha256: await computeSha256Hex(textEncoder.encode(file.content)),
+  })));
+  const manifest = {
+    compiler: bin.version,
+    target: bin.target,
+    kind: bin.kind,
+    format: bin.format,
+    signing: bin.signing,
+    flags,
+    activeFile,
+    sources,
+    imports: bin.imports,
+    data,
+    output: { name: bin.name, size: bin.bytes.length, sha256: await computeSha256Hex(bin.bytes) },
+  };
+  const json = JSON.stringify(manifest, null, 2) + "\n";
+  return zipEntries([
+    { nameBytes: textEncoder.encode(bin.name), dataBytes: bin.bytes },
+    { nameBytes: textEncoder.encode("badc-build.json"), dataBytes: textEncoder.encode(json) },
+  ]);
+}
+
+function zipEntries(entries) {
   const { dosDate, dosTime } = dosDateTime();
   const localParts = [];
   const centralParts = [];

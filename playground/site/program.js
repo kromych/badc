@@ -429,8 +429,9 @@ class ProgramRun {
     return imports;
   }
 
-  async execute(binary) {
+  async execute(binary, onCompiled) {
     const module = await WebAssembly.compile(binary);
+    onCompiled?.(module);
     const instance = await WebAssembly.instantiate(module, this.importObject(module));
     this.memory = instance.exports.memory;
     this.startMs = this.sliceMs = performance.now();
@@ -537,7 +538,7 @@ export class ProgramHost {
     this.drop();
     const run = new ProgramRun(this, options);
     this.current = run;
-    const outcome = await run.execute(binary);
+    const outcome = await run.execute(binary, options.onCompiled);
     this.calling = true;
     outcome.gfx_used = this.moduleTrap !== null || this.wasm.wasm_program_finish() !== 0;
     this.calling = false;

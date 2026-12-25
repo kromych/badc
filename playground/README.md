@@ -80,6 +80,15 @@ shows how to save the same program as a `.wasm` file.
   the PE subsystems (GUI, driver, native, UEFI) -- signed in the browser
   where the format takes a signature (ad hoc or CMS for Mach-O, Authenticode
   for PE), and downloaded.
+* **Build downloads** -- After a WebAssembly run, *Download .wasm* saves
+  the compiled program for `wasm32-wasi`. Graphics modules also need the
+  `playground` imports. *Build ZIP* beside either a native binary or a WebAssembly
+  module pairs its bytes with `badc-build.json`. This manifest records the
+  compiler version, target, output kind, compiler flags, and SHA-256 hashes of
+  the sources and output where Web Crypto is available. It lists WebAssembly
+  imports and the paths and hashes of any downloaded data. The ZIP leaves out
+  source files, data, program arguments, and signing keys. Use the project's
+  own ZIP to save the corresponding sources.
 * **Options:** the platform, output, binary kind and `-O` are menus; a
   command-line field takes badc's options and stays in step with them,
   including the frontends' `--m2-dialect=iso|pim|gm2-iso|gm2-pim`,
@@ -302,7 +311,7 @@ WebAssembly and need Node 26.
   open, and examples in files of their own and with downloaded data.
   The glyph atlas check reads pixels from WebGL2. In CI the headless
   browser uses SwiftShader so the check can run without a GPU.
-  Use `--example-projects` to run only the example project checks.
+  Use `--example-projects` to run only the example project and build download checks.
   Needs Node 22 or later.
 * `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
   the `Host` and `Origin` checks, and the sync with a page in the headless
@@ -343,7 +352,9 @@ itself, and uses what the page does and also:
   `resume_frame` continues it.
 * A `run` message to `worker.js` with `engine` set to `auto` or `wasm` runs
   the program as WebAssembly and answers with the same messages; without it
-  the interpreter runs the program. A host that calls the module itself asks
+  the interpreter runs the program. With `exportProgram: true`, the worker
+  also sends `wasm_program` before execution with the compiled `binary`,
+  its `target`, `imports`, and compiler `version`. A host that calls the module itself asks
   for the mode `run-auto` or `run-wasm`; a reply whose `engine` is `wasm`
   carries the program's module, which `ProgramHost` in `site/program.js`
   runs. The module's imports `host_program_size`, `host_program_read` and

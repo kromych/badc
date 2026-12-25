@@ -8,6 +8,7 @@ import {
   createRenderer,
 } from "./gfx.js";
 import { exampleBase } from "./example_edits.js";
+import { splitHeadAndProgArgs } from "./cli_words.js";
 import { DataFiles, clearDataFiles, savedDataFiles } from "./data.js";
 import { LANGUAGES, highlightCode } from "./highlight.js";
 import { canRunWasm } from "./program.js";
@@ -60,6 +61,8 @@ import {
   isStarterSource,
 } from "./starters.js";
 import {
+  buildBinaryZip,
+  computeSha256Hex,
   buildProjectZip,
   importProjectFile,
   serializeBackupJson,
@@ -128,6 +131,8 @@ let inflightId = 0;
 let inflightRev = 0;
 let editorRev = 0;
 let pendingDownload = false;
+let buildInputs = null;
+let lastProgram = null;
 let runTimeout = null;
 let autoTimer = null;
 let saveTimer = null;
@@ -821,6 +826,8 @@ function hideSharedRunGate() {
 }
 
 function clearRunOutput() {
+  lastProgram = null;
+  els.wasmDownloads.classList.add("hidden");
   lastStdout = "";
   lastStderr = "";
   els.stdoutPre.textContent = "";
@@ -874,18 +881,6 @@ function formatHexPreview(bytes, maxBytes = 256) {
     lines.push(`... (${bytes.length - maxBytes} more bytes)`);
   }
   return lines.join("\n");
-}
-
-async function computeSha256Hex(bytes) {
-  if (!crypto?.subtle) return "(unavailable in non-secure context)";
-  try {
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  } catch {
-    return "(unavailable)";
-  }
 }
 
 function usageHintForBinary(bin) {
@@ -1157,6 +1152,16 @@ function handleWorkerMessage(event) {
     return;
   }
 
+  if (msg.type === "wasm_program") {
+    if (msg.id !== inflightId) return;
+    lastProgram = {
+      name: "program.wasm", kind: "exe", format: "WebAssembly", bytes: msg.binary,
+      version: msg.version, target: msg.target, imports: msg.imports, inputs: buildInputs,
+    };
+    els.wasmDownloads.classList.remove("hidden");
+    return;
+  }
+
   if (msg.type === "run_suspended") {
     if (msg.id !== inflightId) return;
     clearTimeout(runTimeout);
@@ -1354,6 +1359,7 @@ function renderResult(meta, binary, shouldDownload, resultRev = editorRev) {
 
 async function finalizeBuiltBinary(meta, rawBytes, shouldDownload) {
   const seq = ++buildRenderSeq;
+  const inputs = buildInputs;
   const effectiveKind = meta.binary_kind || els.binarySelect.value;
   const sk = signingKindFor(meta.target, effectiveKind);
   let finalBytes = rawBytes;
@@ -1417,12 +1423,15 @@ async function finalizeBuiltBinary(meta, rawBytes, shouldDownload) {
   setStatus("ok", `${signed ? "signed" : "built"} ${formatBytes(finalBytes.length)}`);
   lastBinary = {
     name: meta.binary_name,
+    version: meta.version,
+    inputs,
     format: displayFormat,
     kind: effectiveKind,
     bytes: finalBytes,
     target: meta.target,
     signed,
     signatureLabel,
+    signing: signed ? signMode : sk === "macho" ? "ad-hoc" : "off",
     linkedUnits: Array.isArray(meta.linked_units) ? meta.linked_units : [],
     hexPreview: formatHexPreview(finalBytes, 256),
   };
@@ -1464,8 +1473,8 @@ function renderBuildCard(bin) {
   const ref = bin;
   computeSha256Hex(bin.bytes).then((hex) => {
     if (lastBinary === ref) {
-      els.buildMetaSha.textContent = hex;
-      els.buildMetaSha.title = hex;
+      els.buildMetaSha.textContent = hex ?? "(unavailable)";
+      els.buildMetaSha.title = hex ?? "";
     }
   });
 }
@@ -1524,6 +1533,16 @@ function showBinaryBanner(bin) {
 
 function triggerDownload(bin) {
   downloadBlob(bin.name, bin.bytes, "application/octet-stream");
+}
+
+async function downloadBuildZip(bin) {
+  if (!bin) return;
+  try {
+    const zip = await buildBinaryZip(bin);
+    downloadBlob(`${bin.name}.zip`, zip, "application/zip");
+  } catch (err) {
+    flashNotice(`Could not export the build (${err.message})`, true);
+  }
 }
 
 let examplePicker = null;
@@ -1670,12 +1689,20 @@ function execute(mode, opts = {}) {
     id,
     mode,
     engine: data ? "wasm" : requestedEngine(),
+    exportProgram: mode === "run",
     target: els.targetSelect.value,
     binaryKind: els.binarySelect.value,
     flags: projectContext.effectiveFlags(),
     source: projectContext.currentFile().content,
     activeFile: proj.activeFile,
     files: proj.files.map((f) => ({ name: f.name, content: f.content })),
+  };
+  // Keep the same inputs even if the editor changes while the worker runs.
+  buildInputs = {
+    files: request.files,
+    activeFile: request.activeFile,
+    flags: splitHeadAndProgArgs(request.flags).head,
+    data: data?.map(({ path, sha256 }) => ({ path, sha256 })),
   };
   if (data) {
     sendRunWithData(request, data);
@@ -3615,6 +3642,13 @@ els.buildCardDownload.addEventListener("click", () => {
 });
 els.redownloadBtn.addEventListener("click", () => {
   if (lastBinary) triggerDownload(lastBinary);
+});
+
+els.binaryZipBtn.addEventListener("click", () => downloadBuildZip(lastBinary));
+els.buildCardZip.addEventListener("click", () => downloadBuildZip(lastBinary));
+els.wasmZipBtn.addEventListener("click", () => downloadBuildZip(lastProgram));
+els.wasmDownloadBtn.addEventListener("click", () => {
+  if (lastProgram) downloadBlob(lastProgram.name, lastProgram.bytes, "application/wasm");
 });
 
 els.shareBtn.addEventListener("click", () => {

@@ -1033,19 +1033,6 @@ pub struct NativeReloc {
     pub addend: i64,
 }
 
-/// The startup table a constructor-table section's entries join.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InitTable {
-    /// `.init_array[.NNNNN]` / `.ctors`: lower priority first, `None` last.
-    Init(Option<u32>),
-    /// `.fini_array[.NNNNN]` / `.dtors`, run in reverse.
-    Fini(Option<u32>),
-    /// The C runtime's `.CRT$X<t><suffix>`, holding `<t><suffix>`: every
-    /// unit's entries are ordered by it, as link.exe orders a grouped
-    /// section's contributions, and each table runs forward.
-    Crt(String),
-}
-
 /// One constructor-table entry parsed from an object: the function it
 /// runs, which the linker places in the merged image, ordering entries by
 /// their table.
@@ -1676,39 +1663,8 @@ pub enum SectionFamily {
     Discard,
 }
 
-/// The table of an `.init_array` / `.fini_array` section, its
-/// `.NNNNN` priority variants and the C runtime's tables. `None` for any
-/// other name, including the `.rela.*` companions. A non-numeric or
-/// out-of-range suffix is treated as the bare (unprioritized) form.
-fn parse_init_array_section_name(name: &str) -> Option<InitTable> {
-    if let Some(table) = crt_init_table(name) {
-        return Some(table);
-    }
-    let (table, rest): (fn(Option<u32>) -> InitTable, _) =
-        if let Some(r) = name.strip_prefix(".init_array") {
-            (InitTable::Init, r)
-        } else {
-            (InitTable::Fini, name.strip_prefix(".fini_array")?)
-        };
-    if rest.is_empty() {
-        return Some(table(None));
-    }
-    let digits = rest.strip_prefix('.')?;
-    match digits.parse::<u32>() {
-        Ok(p) if p <= 65535 => Some(table(Some(p))),
-        _ => Some(table(None)),
-    }
-}
-
-/// The C runtime's tables the image calls: its C initializers
-/// (`.CRT$XI*`), constructors (`.CRT$XC*`), pre-terminators (`.CRT$XP*`),
-/// terminators (`.CRT$XT*`) and TLS callbacks (`.CRT$XL*`).
-pub(crate) fn crt_init_table(name: &str) -> Option<InitTable> {
-    let rest = name.strip_prefix(".CRT$X")?;
-    matches!(rest.as_bytes().first()?, b'I' | b'C' | b'P' | b'T' | b'L')
-        .then(|| InitTable::Crt(rest.to_string()))
-}
-
+pub use crate::badc_codegen::init_table::InitTable;
+pub(crate) use crate::badc_codegen::init_table::{crt_init_table, init_table};
 pub(crate) use crate::badc_codegen::is_c_identifier;
 
 pub(crate) use crate::badc_backend::object::eh_frame::EH_FRAME;
@@ -1716,14 +1672,16 @@ pub(crate) use crate::badc_backend::object::eh_frame::EH_FRAME;
 /// Whether the merge gathers every unit's contribution to `name` into one
 /// output section: a C-identifier name, which `__start_` / `__stop_` bound,
 /// a COFF grouped section, a Mach-O `seg,sect` the image writer does not lay
-/// out itself, which `section$start$` / `section$end$` bound, and the unwind
-/// table. The rule is the same for every image format, as a PE link reads the
-/// units badc compiles as ELF objects.
+/// out itself, which `section$start$` / `section$end$` bound, the unwind
+/// table, and a section of the program's own (`.name`), which a PE image has
+/// under its name. The rule is the same for every image format, as a PE link
+/// reads the units badc compiles as ELF objects.
 pub fn grouped_by_name(name: &str) -> bool {
     use crate::badc_codegen::mach_o_name::{section_pair, standard_section};
     is_c_identifier(name)
         || name == EH_FRAME
         || coff_group_base(name).is_some()
+        || is_program_section(name)
         || section_pair(name).is_some_and(|(seg, sect)| standard_section(seg, sect).is_none())
 }
 
@@ -1734,6 +1692,40 @@ const PE_OWN_BASES: [&str; 14] = [
     ".text", ".rdata", ".data", ".bss", ".CRT", ".tls", ".idata", ".didat", ".edata", ".pdata",
     ".xdata", ".rsrc", ".debug", ".00cfg",
 ];
+
+/// The sections with a meaning of their own in objects, beside those of
+/// [`PE_OWN_BASES`]: compilers emit them, and links place them.
+const OBJECT_BASES: [&str; 20] = [
+    ".rodata",
+    ".tdata",
+    ".tbss",
+    ".init",
+    ".fini",
+    ".init_array",
+    ".fini_array",
+    ".preinit_array",
+    ".ctors",
+    ".dtors",
+    ".eh_frame",
+    ".eh_frame_hdr",
+    ".gcc_except_table",
+    ".note",
+    ".comment",
+    ".gnu",
+    ".got",
+    ".plt",
+    ".reloc",
+    ".drectve",
+];
+
+/// Whether `name` is a section `.name` that only the program knows.
+pub(crate) fn is_program_section(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    let base = &name[..1 + rest.find(['.', '$']).unwrap_or(rest.len())];
+    is_c_identifier(rest) && !PE_OWN_BASES.contains(&base) && !OBJECT_BASES.contains(&base)
+}
 
 /// The `base` of a COFF grouped section name `base$suffix` (PE/COFF
 /// specification 4.2), which a PE image gathers in a section of that name: a

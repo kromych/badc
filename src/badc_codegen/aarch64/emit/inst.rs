@@ -32,6 +32,8 @@ pub(super) struct FnCtx<'a> {
     /// Per value: a call after which nothing runs
     /// (`emit_common::calls_ending_paths`).
     pub(super) ends_path: &'a [bool],
+    /// Emit +/-4 GiB `adrp+add; blr/br x16` call sequences.
+    pub(super) long_calls: bool,
 }
 
 /// The loads and stores of [`emit_inst`]: through a pointer, of a frame

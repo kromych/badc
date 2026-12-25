@@ -29,6 +29,9 @@
 #define __C5_STEP(SUF, ORDER, FAIL, NAME, OP, T)                               \
     _Pragma(__C5_STR(function(NAME##SUF)))                                     \
     T NAME##SUF(T volatile *d) { return __atomic_##OP##_fetch(d, 1, ORDER); }
+#define __C5_ADD(SUF, ORDER, FAIL, NAME, T)                                    \
+    _Pragma(__C5_STR(function(NAME##SUF)))                                     \
+    T NAME##SUF(T volatile *d, T v) { return __atomic_add_fetch(d, v, ORDER); }
 #define __C5_STR(x) #x
 
 #define __C5_WIDTHS(F, NAME, ...)                                              \
@@ -40,6 +43,8 @@
 __C5_WIDTHS(__C5_CMPXCHG, _InterlockedCompareExchange, )
 __C5_WIDTHS(__C5_XCHG, _InterlockedExchange, )
 __C5_WIDTHS(__C5_FETCH, _InterlockedExchangeAdd, add, )
+__C5_ORDERS(__C5_ADD, _InterlockedAdd, long)
+__C5_ORDERS(__C5_ADD, _InterlockedAdd64, long long)
 __C5_WIDTHS(__C5_FETCH, _InterlockedAnd, and, )
 __C5_WIDTHS(__C5_FETCH, _InterlockedOr, or, )
 __C5_WIDTHS(__C5_FETCH, _InterlockedXor, xor, )

@@ -388,6 +388,9 @@ mod print {
             Opnd::VecReg { num, size, q } => {
                 let _ = write!(out, "v{num}.{}", arrangement(size, q));
             }
+            Opnd::VecPair(num) => {
+                let _ = write!(out, "v{num}.2h");
+            }
             Opnd::VecElem { num, size, index } => {
                 let _ = write!(out, "v{num}.{}[{index}]", lane(size));
             }

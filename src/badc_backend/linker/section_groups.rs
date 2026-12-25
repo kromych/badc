@@ -8,7 +8,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::link_err;
-use super::object::{InputSection, NativeObject, SectionFamily, coff_group_base, grouped_by_name};
+use super::object::{
+    InputSection, NativeObject, SectionFamily, coff_group_base, grouped_by_name, is_program_section,
+};
 use crate::badc_codegen::C5Error;
 use crate::badc_codegen::diag::Code;
 
@@ -171,7 +173,10 @@ impl SectionGroups {
 
     /// Whether the output section `name` joins one the writer lays out.
     pub(crate) fn folded(&self, name: &str) -> bool {
-        self.pe && standard(name)
+        match self.pe {
+            true => standard(name),
+            false => is_program_section(name),
+        }
     }
 
     /// Every unit's grouped `fam` sections by output section, its own ahead
@@ -224,7 +229,9 @@ mod tests {
         assert_eq!(pe.output(".lk$b"), ".lk");
         let elf = SectionGroups::new(&[], false).unwrap();
         assert_eq!(elf.output(".lk$b"), ".lk$b");
-        for name in [".lk$a", "lk$b", "lk"] {
+        // A section of the program's own is one of the PE image too.
+        assert!(!pe.folded(".lk") && elf.folded(".lk"));
+        for name in [".lk$a", "lk$b", "lk", ".lk"] {
             assert!(grouped_by_name(name), "{name}");
         }
         for name in [
@@ -234,7 +241,8 @@ mod tests {
             ".tls$",
             ".idata$5",
             "$x",
-            ".lk",
+            ".init_array",
+            ".rodata.str1.1",
         ] {
             assert!(!grouped_by_name(name), "{name}");
         }

@@ -13,6 +13,7 @@ use crate::badc_backend::host::{FileStat, Host, S_IFCHR, S_IFDIR, S_IFIFO, S_IFM
 use crate::badc_codegen::error::C5Error;
 
 use super::Memory;
+use super::system::arg;
 
 pub(super) const NAMES: &[&str] = &[
     "GetStdHandle",
@@ -117,16 +118,11 @@ fn handle_information(st: &FileStat) -> Vec<u8> {
 /// are also the handles of descriptors 0, 1 and 2 here.
 const STD_HANDLES: [i64; 3] = [-10, -11, -12];
 
-fn fd_of(handle: i64) -> Option<i64> {
+pub(super) fn fd_of(handle: i64) -> Option<i64> {
     match STD_HANDLES.iter().position(|&h| h == handle) {
         Some(fd) => Some(fd as i64),
         None => (handle > 2).then_some(handle),
     }
-}
-
-fn arg(name: &str, args: &[i64], i: usize) -> Result<i64, C5Error> {
-    (args.get(i).copied())
-        .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: {name}: missing argument {}", i + 1)))
 }
 
 pub(super) fn call<H: Host>(

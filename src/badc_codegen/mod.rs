@@ -67,6 +67,7 @@ pub mod diag;
 #[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
 pub mod elf_reloc_types;
 pub mod error;
+pub mod init_table;
 pub mod ir;
 #[cfg(feature = "std")]
 pub(crate) mod jobserver;
@@ -148,7 +149,7 @@ pub use aarch64::patch::AddrPart;
 /// per-arch `lower` sizes `pc_to_native` by this value so
 /// every `ent_pc` / `end_pc` / `block_start_pc` / sentinel write
 /// the SSA emit produces lands in range.
-pub(crate) fn pc_extent_for_lowering(
+pub fn pc_extent_for_lowering(
     program: &Program,
     ssa_funcs: &[crate::badc_codegen::ir::FunctionSsa],
 ) -> usize {
@@ -1360,6 +1361,12 @@ impl RelocCalleeCtx {
         self.interposable
             .contains(&target_pc)
             .then(|| self.names[name_idx].as_str())
+    }
+
+    /// Whether the site lies in a named code section, not in `.text`.
+    pub(crate) fn in_named_section(&self, site_off: usize) -> bool {
+        let i = self.starts.partition_point(|&(start, _)| start <= site_off);
+        i > 0 && self.starts[i - 1].1 != 0
     }
 }
 

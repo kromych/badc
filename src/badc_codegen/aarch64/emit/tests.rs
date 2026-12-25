@@ -1642,6 +1642,7 @@ fn emit_return_42() {
             false,
             true,
             &alloc::collections::BTreeMap::new(),
+            false,
         )
     };
     assert!(
@@ -2895,6 +2896,7 @@ fn emit_return_one_plus_two() {
             false,
             true,
             &alloc::collections::BTreeMap::new(),
+            false,
         )
     };
     assert!(ok.is_ok(), "binop handler should cover Add + Shl + Shr");
@@ -2998,6 +3000,7 @@ fn emit_if_else_returns() {
             false,
             true,
             &alloc::collections::BTreeMap::new(),
+            false,
         )
     };
     assert!(

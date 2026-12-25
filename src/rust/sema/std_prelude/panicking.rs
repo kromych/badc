@@ -347,7 +347,10 @@ mod __std_panicking {
         let text = info.payload_as_str().unwrap_or("Box<dyn Any>");
         thread::__with_name(|name| {
             let (name, at) = (name.unwrap_or("<unnamed>"), info.location);
-            report(format_args!("\nthread '{name}' ({id}) panicked at {at}:\n{text}\n"));
+            let message = format_args!("\nthread '{name}' ({id}) panicked at {at}:\n{text}\n");
+            if !crate::io::__write_captured(message) {
+                report(message);
+            }
         });
     }
 

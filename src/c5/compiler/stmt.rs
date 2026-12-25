@@ -1983,7 +1983,7 @@ impl Compiler {
             operand_exprs.push(e);
             operand_names.push(op_name);
             let early_clobber = asm::asm_early_clobber(cstr);
-            let fp_limit = asm::asm_fp_limit(self.target, constraint, cstr);
+            let fp_regs = asm::asm_fp_regs(self.target, constraint, cstr);
             operands.push(AsmOperand {
                 constraint,
                 is_output: stores_back,
@@ -1995,7 +1995,7 @@ impl Compiler {
                 value: scalar_fp && !stores_back,
                 volatile_object,
                 early_clobber,
-                fp_limit,
+                fp_regs,
             });
             if is_output {
                 n_outputs += 1;

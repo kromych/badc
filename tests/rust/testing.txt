@@ -1,0 +1,233 @@
+== the results of tests
+use std::process::ExitCode;
+use std::thread;
+
+fn twice(n: u32) -> u32 {
+    println!("twice {n}");
+    eprintln!("on the error stream");
+    n * 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes() {
+        assert_eq!(twice(2), 4);
+    }
+    #[test]
+    fn fails() {
+        println!("before");
+        assert_eq!(twice(3), 7, "wrong for {}", 3);
+    }
+    #[test]
+    #[should_panic]
+    fn panics() {
+        panic!("as it should");
+    }
+    #[test]
+    #[should_panic]
+    fn does_not_panic() {}
+    #[test]
+    #[should_panic(expected = "needle")]
+    fn panics_with_the_text() {
+        panic!("a {} in a haystack", "needle");
+    }
+    #[test]
+    #[should_panic = "needle"]
+    fn panics_with_another_text() {
+        panic!("only hay");
+    }
+    #[test]
+    #[ignore]
+    fn is_ignored() {
+        panic!("ignored");
+    }
+    #[test]
+    #[ignore = "takes too long"]
+    fn is_ignored_for_a_reason() {}
+    mod deeper {
+        #[test]
+        fn returns_ok() -> Result<(), String> {
+            Ok(())
+        }
+        #[test]
+        fn returns_an_error() -> Result<(), String> {
+            println!("text of the test");
+            Err("no luck".into())
+        }
+        #[test]
+        fn returns_a_code() -> std::process::ExitCode {
+            std::process::ExitCode::from(3)
+        }
+    }
+    #[test]
+    fn prints_in_threads() {
+        println!("one");
+        thread::spawn(|| println!("two")).join().unwrap();
+        thread::scope(|s| {
+            s.spawn(|| print!("three\n"));
+        });
+        println!("{:?}", thread::current().name());
+        assert_ne!(ExitCode::SUCCESS, ExitCode::FAILURE);
+    }
+}
+
+#[test]
+fn a_thread_that_panics() {
+    let failed = thread::Builder::new().name("inner".into()).spawn(|| panic!("in a thread"));
+    assert!(failed.unwrap().join().is_err());
+}
+-- tests --show-output
+
+running 13 tests
+test a_thread_that_panics ... ok
+test tests::deeper::returns_a_code ... FAILED
+test tests::deeper::returns_an_error ... FAILED
+test tests::deeper::returns_ok ... ok
+test tests::does_not_panic - should panic ... FAILED
+test tests::fails ... FAILED
+test tests::is_ignored ... ignored
+test tests::is_ignored_for_a_reason ... ignored, takes too long
+test tests::panics - should panic ... ok
+test tests::panics_with_another_text - should panic ... FAILED
+test tests::panics_with_the_text - should panic ... ok
+test tests::passes ... ok
+test tests::prints_in_threads ... ok
+
+successes:
+
+---- a_thread_that_panics stdout ----
+
+thread 'inner' panicked at program.rs:78:71:
+in a thread
+
+---- tests::panics stdout ----
+
+thread 'tests::panics' panicked at program.rs:26:9:
+as it should
+
+---- tests::panics_with_the_text stdout ----
+
+thread 'tests::panics_with_the_text' panicked at program.rs:34:9:
+a needle in a haystack
+
+---- tests::passes stdout ----
+twice 2
+on the error stream
+
+---- tests::prints_in_threads stdout ----
+one
+two
+three
+Some("tests::prints_in_threads")
+
+
+successes:
+    a_thread_that_panics
+    tests::deeper::returns_ok
+    tests::panics
+    tests::panics_with_the_text
+    tests::passes
+    tests::prints_in_threads
+
+failures:
+
+---- tests::deeper::returns_an_error stdout ----
+text of the test
+Error: "no luck"
+
+---- tests::does_not_panic stdout ----
+note: test did not panic as expected at program.rs:30:8
+---- tests::fails stdout ----
+before
+twice 3
+on the error stream
+
+thread 'tests::fails' panicked at program.rs:21:9:
+assertion `left == right` failed: wrong for 3
+  left: 6
+ right: 7
+
+---- tests::panics_with_another_text stdout ----
+
+thread 'tests::panics_with_another_text' panicked at program.rs:39:9:
+only hay
+note: panic did not contain expected string
+      panic message: "only hay"
+ expected substring: "needle"
+
+failures:
+    tests::deeper::returns_a_code
+    tests::deeper::returns_an_error
+    tests::does_not_panic
+    tests::fails
+    tests::panics_with_another_text
+
+test result: FAILED. 6 passed; 5 failed; 2 ignored; 0 measured; 0 filtered out
+== the list of tests
+#[test]
+fn b() {}
+#[test]
+#[ignore]
+fn a() {}
+mod m {
+    #[test]
+    fn b() {}
+}
+-- tests --list
+a: test
+b: test
+m::b: test
+
+3 tests, 0 benchmarks
+== tests by their names
+#[test]
+fn one() {}
+#[test]
+#[ignore]
+fn ignored_one() {}
+mod m {
+    #[test]
+    fn one() {}
+    #[test]
+    fn two() {}
+}
+-- tests one --skip m::o --include-ignored
+
+running 2 tests
+test ignored_one ... ok
+test one ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out
+== short results of tests
+#[test]
+fn a() {}
+#[test]
+#[ignore]
+fn b() {}
+#[test]
+fn c() {
+    panic!("{}", 1);
+}
+#[test]
+fn d() {}
+-- tests -q
+
+running 4 tests
+.i 2/4
+c --- FAILED
+.
+failures:
+
+---- c stdout ----
+
+thread 'c' panicked at program.rs:8:5:
+1
+
+
+failures:
+    c
+
+test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out

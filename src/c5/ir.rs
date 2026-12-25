@@ -2020,6 +2020,26 @@ pub(crate) enum AsmConstraint {
     MemBase,
 }
 
+/// SIMD / FP registers that an asm operand may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FpRegs {
+    Any,
+    /// The first ones: 16 for AArch64 `x`, 8 for `y`.
+    First(u8),
+    /// The register that the statement names.
+    Only(u8),
+}
+
+impl FpRegs {
+    pub(crate) fn admits(self, r: u8) -> bool {
+        match self {
+            FpRegs::Any => true,
+            FpRegs::First(count) => r < count,
+            FpRegs::Only(only) => r == only,
+        }
+    }
+}
+
 /// x86 named-address-space qualifier on a memory operand's object
 /// (`__seg_gs` / `__seg_fs`): the memory reference rides a segment
 /// override prefix. `None` for an unqualified operand and on every
@@ -2061,9 +2081,8 @@ pub(crate) struct AsmOperand {
     /// `&` output: the template writes it before it has read every input,
     /// so it may not share a register with one.
     pub early_clobber: bool,
-    /// AArch64 `x` / `y`: the operand takes one of the first 16 / 8 SIMD
-    /// registers; 0 for any.
-    pub fp_limit: u8,
+    /// The registers that an [`AsmConstraint::Fp`] operand may take.
+    pub fp_regs: FpRegs,
 }
 
 /// A parsed GNU C extended-asm statement (`asm(template : outputs :

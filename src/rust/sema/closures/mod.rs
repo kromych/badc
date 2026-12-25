@@ -2752,6 +2752,7 @@ impl<'a> BodyChecker<'a> {
                 span: Span::DUMMY,
             };
             let clone_fn = FnDecl {
+                name_span: Span::DUMMY,
                 name: String::from("clone"),
                 generics: Vec::new(),
                 where_clause: Vec::new(),

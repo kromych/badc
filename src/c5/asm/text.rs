@@ -1020,7 +1020,7 @@ mod asm_noop_tests {
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_limit: 0,
+                    fp_regs: crate::c5::ir::FpRegs::Any,
                 })
                 .collect(),
             clobber_regs: 0x8,

@@ -6,6 +6,7 @@ use super::derive::{block_of, call_expr, path_expr, path_ty};
 use super::generics::{GenericFnId, GenericFnTemplate};
 use super::resolve::{attr_str, has_attr};
 use super::scope::ValueName;
+use super::testing::TestCase;
 use super::typeck::defs::{Def, Res, Scope};
 use super::typeck::lower::Lower;
 use super::typeck::ty::{Arg, Args, TraitRef};
@@ -15,11 +16,7 @@ use super::*;
 #[derive(Debug, Clone)]
 pub(crate) enum Role {
     PanicHandler,
-    Test {
-        name: String,
-        should_panic: bool,
-        ignored: bool,
-    },
+    Test(TestCase),
 }
 
 fn is_exported(attrs: &[Attr]) -> bool {
@@ -137,29 +134,19 @@ impl Sema {
     }
 
     fn instantiate_roots(&mut self) -> Res<()> {
+        let mut tests = Vec::new();
         for (f, role) in core::mem::take(&mut self.roles) {
-            let id = self.plain_instance(Def::Free(f))?;
             match role {
-                Role::PanicHandler => self.panic_handler = Some(id),
-                Role::Test {
-                    name,
-                    should_panic,
-                    ignored,
-                } => {
-                    let fn_id = match self.fn_sigs[id.0 as usize].ret {
-                        TY_UNIT => id,
-                        _ => self.start_of(f)?,
-                    };
-                    self.tests.push(HirTest {
-                        name,
-                        fn_id,
-                        should_panic,
-                        ignored,
-                    });
+                Role::PanicHandler => {
+                    self.panic_handler = Some(self.plain_instance(Def::Free(f))?);
                 }
+                Role::Test(test) => tests.push((f, test)),
             }
         }
-        self.declare_main()?;
+        match self.config.test_mode {
+            true => self.declare_test_main(tests)?,
+            false => self.declare_main()?,
+        }
         for def in self.functions_without_users() {
             self.plain_instance(def)?;
         }
@@ -230,38 +217,47 @@ impl Sema {
             let message = "`main` function is not allowed to have generic parameters";
             return Err(RustError::new(Phase::Sema, f.decl.span, message));
         }
-        let is_entry = self.config.test_mode || is_exported(&f.attrs);
-        self.entry_fn = if is_entry {
+        let (mod_id, name, span) = (f.mod_id, f.decl.name.clone(), f.decl.span);
+        self.entry_fn = if is_exported(&f.attrs) {
             Some(self.plain_instance(Def::Free(main))?)
         } else if f.decl.params.is_empty() {
-            Some(self.start_of(main)?)
+            self.check_termination(main)?;
+            let mut path = path_expr(&["self", &name]);
+            path.span = span;
+            Some(self.started(mod_id, format!("start_{name}"), path)?)
         } else {
             None
         };
         Ok(())
     }
 
-    /// `fn() -> i32 { lang_start(f) }`
-    fn start_of(&mut self, f: GenericFnId) -> Res<FnId> {
+    /// The program can end with what the function `f` returns.
+    pub(super) fn check_termination(&mut self, f: GenericFnId) -> Res<()> {
         let def = self.def_id(Def::Free(f));
         let ret = self.def_info(def)?.sig.ret;
-        let GenericFnTemplate { mod_id, decl, .. } = self.generic_fns[f.0 as usize].clone();
-        let (name, span) = (decl.name, decl.span);
-        if let Some(trait_id) = self.core_trait_id("process", "Termination") {
-            let args = Rc::new([Arg::Ty(ret)]);
-            if self.provider(&TraitRef { trait_id, args }).is_err() {
-                let ret = self.show_ty(ret);
-                let message = format!("`{name}` has invalid return type `{ret}`");
-                return Err(RustError::new(Phase::Sema, span, message));
-            }
+        let Some(trait_id) = self.core_trait_id("process", "Termination") else {
+            return Ok(());
+        };
+        let args = Rc::new([Arg::Ty(ret)]);
+        if self.provider(&TraitRef { trait_id, args }).is_ok() {
+            return Ok(());
         }
+        let ret = self.show_ty(ret);
+        let decl = &self.generic_fns[f.0 as usize].decl;
+        let message = format!("`{}` has invalid return type `{ret}`", decl.name);
+        Err(RustError::new(Phase::Sema, decl.span, message))
+    }
+
+    /// `fn name() -> i32 { lang_start(main) }` in the module `mod_id`.
+    pub(super) fn started(&mut self, mod_id: usize, name: String, main: Expr) -> Res<FnId> {
+        let span = main.span;
         let mut start = path_expr(&["core", "rt", "lang_start"]);
-        let mut argument = path_expr(&["self", &name]);
-        (start.span, argument.span) = (span, span);
-        let mut call = call_expr(start, vec![argument]);
+        start.span = span;
+        let mut call = call_expr(start, vec![main]);
         call.span = span;
         let decl = FnDecl {
-            name: format!("start_{name}"),
+            name,
+            name_span: span,
             generics: Vec::new(),
             where_clause: Vec::new(),
             where_assoc_bounds: Vec::new(),

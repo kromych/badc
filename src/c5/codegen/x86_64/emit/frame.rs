@@ -760,7 +760,7 @@ pub(super) fn bound_shape(
         rw: None,
     };
     for (i, op) in asm.operands.iter().enumerate() {
-        if op.seg != AsmSeg::None {
+        if op.seg != AsmSeg::None || op.fp_regs != crate::c5::ir::FpRegs::Any {
             return None;
         }
         if op.is_output {

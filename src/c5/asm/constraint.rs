@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::Target;
 use crate::c5::diag::Code;
-use crate::c5::ir::{AsmConstraint, AsmOperand};
+use crate::c5::ir::{AsmConstraint, AsmOperand, FpRegs};
 
 /// The x86 range-restricted immediate constraint letters (GCC "Machine
 /// Constraints", i386 family). Each admits only an integer constant in the
@@ -451,18 +451,14 @@ pub(crate) fn asm_early_clobber(cstr: &str) -> bool {
         .any(|c| c == '&')
 }
 
-/// The SIMD registers an AArch64 `x` / `y` operand may take, v0-v15 /
-/// v0-v7; 0 for any, as `w` beside them takes.
-pub(crate) fn asm_fp_limit(target: Target, constraint: AsmConstraint, cstr: &str) -> u8 {
+/// The SIMD registers an operand may take: v0-v15 / v0-v7 for an AArch64 `x` /
+/// `y`; any, if `w` stands beside them.
+pub(crate) fn asm_fp_regs(target: Target, constraint: AsmConstraint, cstr: &str) -> FpRegs {
     match constraint {
         AsmConstraint::Fp if target.is_aarch64() && !cstr.contains('w') => {
-            if cstr.contains('x') {
-                16
-            } else {
-                8
-            }
+            FpRegs::First(if cstr.contains('x') { 16 } else { 8 })
         }
-        _ => 0,
+        _ => FpRegs::Any,
     }
 }
 
@@ -520,6 +516,21 @@ fn fixed_register(op: &AsmOperand) -> Option<u8> {
     match op.constraint {
         AsmConstraint::Fixed(r) | AsmConstraint::RegOrImm { reg: Some(r), .. } => Some(r),
         _ => None,
+    }
+}
+
+/// Gives each SIMD / FP operand that names its register that one, and marks it used. The
+/// register can be a clobbered one, and an input can share it with an output.
+pub(crate) fn assign_named_fp_regs(
+    operands: &[AsmOperand],
+    used: &mut [bool],
+    assigned: &mut [Option<u8>],
+) {
+    for (op, to) in operands.iter().zip(assigned) {
+        if let (AsmConstraint::Fp, FpRegs::Only(r)) = (op.constraint, op.fp_regs) {
+            used[usize::from(r)] = true;
+            *to = Some(r);
+        }
     }
 }
 

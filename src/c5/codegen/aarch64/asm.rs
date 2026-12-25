@@ -2556,17 +2556,13 @@ pub(crate) fn assign_operand_regs(
     }
     // The GP and FP files are independent, so a number here does not clash with a
     // GP assignment; the emitter tells them apart by the operand's constraint.
-    let mut fp_used = [false; 32];
-    for r in 0..32u8 {
-        if clobber_fp_regs & (1 << r) != 0 {
-            fp_used[r as usize] = true;
-        }
-    }
+    let mut fp_used: [bool; 32] = core::array::from_fn(|r| clobber_fp_regs & (1 << r) != 0);
+    crate::c5::asm::assign_named_fp_regs(operands, &mut fp_used, &mut assigned);
     for (i, op) in operands.iter().enumerate() {
-        if matches!(op.constraint, C::Fp) {
+        if matches!(op.constraint, C::Fp) && assigned[i].is_none() {
             let r = FP_POOL
                 .into_iter()
-                .find(|&r| !fp_used[r as usize] && (op.fp_limit == 0 || r < op.fp_limit))
+                .find(|&r| !fp_used[r as usize] && op.fp_regs.admits(r))
                 .ok_or_else(|| String::from("inline asm: out of FP registers for operands"))?;
             fp_used[r as usize] = true;
             assigned[i] = Some(r);
@@ -2763,7 +2759,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: crate::c5::ir::FpRegs::Any,
         };
         // With x0 and x2 clobbered, three GP operands take x1, x3, x4.
         let gp = [op(C::Reg), op(C::Reg), op(C::Reg)];
@@ -2776,13 +2772,25 @@ mod tests {
         assert!(assign_operand_regs(&gp, 0x7FFF_FFFF, 0, &|_| None).is_err());
         // The eight argument registers clobbered: `w` moves on, `x` (v0..v15) and
         // `y` (v0..v7) stay within their limits.
-        let fp = |fp_limit| crate::c5::ir::AsmOperand {
-            fp_limit,
+        let fp = |fp_regs| crate::c5::ir::AsmOperand {
+            fp_regs,
             ..op(C::Fp)
         };
-        let a = assign_operand_regs(&[fp(0), fp(16)], 0, 0xFF, &|_| None).unwrap();
+        use crate::c5::ir::FpRegs;
+        let ops = [fp(FpRegs::Any), fp(FpRegs::First(16))];
+        let a = assign_operand_regs(&ops, 0, 0xFF, &|_| None).unwrap();
         assert_eq!(a, [Some(16), Some(8)]);
-        assert!(assign_operand_regs(&[fp(8)], 0, 0xFF, &|_| None).is_err());
+        assert!(assign_operand_regs(&[fp(FpRegs::First(8))], 0, 0xFF, &|_| None).is_err());
+        // A named register is taken first, also a clobbered one, and can be shared.
+        let ops = [
+            FpRegs::Any,
+            FpRegs::Only(0),
+            FpRegs::Only(0),
+            FpRegs::Only(9),
+        ]
+        .map(fp);
+        let a = assign_operand_regs(&ops, 0, 1, &|_| None).unwrap();
+        assert_eq!(a, [Some(1), Some(0), Some(0), Some(9)]);
         // An FP (d0) clobber pushes a `w` operand off d0 onto d1.
         let a = assign_operand_regs(&[op(C::Fp)], 0, 1 << 0, &|_| None).unwrap();
         assert_eq!(a, [Some(1)]);
@@ -4130,7 +4138,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: crate::c5::ir::FpRegs::Any,
         };
         // The LL/SC operand shape `=&r, =&r, +Q, r`: the `Q` operand takes a
         // pool register for its address, like `m`.
@@ -4159,7 +4167,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: crate::c5::ir::FpRegs::Any,
         };
         // A register-asm operand keeps its register; the pool operand
         // avoids it.

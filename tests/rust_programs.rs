@@ -2,6 +2,8 @@
 //!
 //! A case is `== name`, the program, and `-- prints` with the output, or `-- error` with the
 //! line, the column, and the start of the message of the first error, or `*` for any place.
+//! `-- tests` and arguments stand before the output of the program that runs the tests of the
+//! source, one at a time, without the times and the numbers of threads.
 //! Other crates can come before the program: `-- crate name` and the text of each, and then
 //! `-- program`. The edition is that of 2024 unless the name ends with `, edition <year>`. With
 //! `BADC_RUST_REFERENCE=<rustc>` the reference compiler is checked instead of badc.
@@ -21,6 +23,8 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 enum Expected {
     Prints(String),
     Error(String),
+    /// The arguments, and the output.
+    Tests(String, String),
 }
 
 struct Case {
@@ -49,6 +53,12 @@ fn case(text: &str) -> Case {
             ("program", _) => program = Some(format!("{text}\n")),
             ("prints", _) => expected = Some(Expected::Prints(text.trim_end().to_string())),
             ("error", _) => expected = Some(Expected::Error(text.trim_end().to_string())),
+            ("tests", args) => {
+                expected = Some(Expected::Tests(
+                    args.to_string(),
+                    text.trim_end().to_string(),
+                ));
+            }
             _ => panic!("{name}: unknown part `{kind}`"),
         }
     }
@@ -130,6 +140,29 @@ fn first_error(messages: &str, source: &Path) -> Option<String> {
     Some(format!("{} {message}", place.strip_prefix(&source)?))
 }
 
+/// What a program of tests prints, without what differs from run to run.
+fn without_times(output: &str, source: &Path) -> String {
+    let output = output.replace(&source.display().to_string(), "program.rs");
+    let mut lines = Vec::new();
+    // The reference says at the first panic how to get backtraces.
+    let is_note = |line: &&str| line.starts_with("note: run with `RUST_BACKTRACE=1`");
+    for line in output.trim_end().lines().filter(|line| !is_note(line)) {
+        let line = line
+            .split_once("; finished in ")
+            .map_or(line, |(line, _)| line);
+        lines.push(match line.split_once(") panicked at ") {
+            Some((thread, place)) => {
+                let thread = thread
+                    .rsplit_once(" (")
+                    .map_or(thread, |(thread, _)| thread);
+                format!("{thread} panicked at {place}")
+            }
+            None => line.to_string(),
+        });
+    }
+    lines.join("\n")
+}
+
 /// Writes the other crates of a case and returns the arguments that name them. The reference
 /// compiler takes them compiled.
 fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
@@ -192,6 +225,13 @@ fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
     let crates = other_crates(case, &dir)?;
     for mut compiler in compilers() {
         compiler.args(&crates).args(["--edition", case.edition()]);
+        if let Expected::Tests(..) = case.expected {
+            compiler.arg(if reference().is_some() {
+                "--test"
+            } else {
+                "--rust-test"
+            });
+        }
         compiler.arg("-o").arg(&program).arg(&source);
         let (ok, _, messages) = run(&mut compiler);
         match &case.expected {
@@ -207,7 +247,19 @@ fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
                     return Err(format!("expected the error\n  {want}\nfound\n  {found}"));
                 }
             }
-            Expected::Prints(_) if !ok => return Err(messages),
+            Expected::Prints(_) | Expected::Tests(..) if !ok => return Err(messages),
+            Expected::Tests(args, want) => {
+                let mut tests = Command::new(&program);
+                tests
+                    .args(["--test-threads", "1"])
+                    .args(args.split_whitespace());
+                tests.env("RUST_BACKTRACE", "0").env("TERM", "xterm");
+                let (_, output, messages) = run(&mut tests);
+                let output = without_times(&output, &source);
+                if output != *want {
+                    return Err(format!("expected\n{want}\nfound\n{output}\n{messages}"));
+                }
+            }
             Expected::Prints(want) => {
                 let (ok, output, messages) = run(&mut Command::new(&program));
                 if !ok || output.trim_end() != want {
@@ -264,4 +316,4 @@ macro_rules! topics {
 }
 
 topics!(auto_traits bounds constants crates declarations drops expressions inference library
-    macros moves names opaque_types patterns threads trait_objects);
+    macros moves names opaque_types patterns testing threads trait_objects);

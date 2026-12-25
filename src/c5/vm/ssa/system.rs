@@ -1,7 +1,8 @@
 //! `time`, `clock` and `difftime` (C99 7.23.2) over the host's clocks,
 //! `rand` and `srand` (7.20.2) as each target's C library generates,
-//! `strerror` and `perror` (7.21.6.2, 7.19.10.4) with its messages, and
-//! `signal` (7.14.1.1).
+//! `strerror` and `perror` (7.21.6.2, 7.19.10.4) with its messages,
+//! `signal` (7.14.1.1), and POSIX calls that ask for what a program run by
+//! the interpreter does not have.
 
 use alloc::format;
 use alloc::string::String;
@@ -27,6 +28,13 @@ pub(super) const NAMES: &[&str] = &[
     "GetCurrentThreadId",
     "syscall",
     "signal",
+    "isatty",
+    "sysconf",
+    "sched_getaffinity",
+    "pthread_attr_init",
+    "pthread_attr_setstacksize",
+    "pthread_attr_destroy",
+    "pthread_create",
 ];
 
 /// The generator `rand` draws from, in the target's C library's form.
@@ -352,7 +360,7 @@ pub(super) fn call<H: Host>(
             let id = arg(name, args, 0)?;
             let (realtime, elapsed): (&[i64], &[i64]) = match Libc::of(mem.target) {
                 Libc::Glibc => (&[0], &[1, 2, 3, 4]),
-                Libc::Apple => (&[0], &[4, 6, 12, 16]),
+                Libc::Apple => (&[0], &[4, 5, 6, 8, 9, 12, 16]),
                 Libc::Ucrt => (&[0, 4], &[1, 2, 3]),
             };
             let (sec, nsec) = if realtime.contains(&id) {
@@ -433,6 +441,38 @@ pub(super) fn call<H: Host>(
             }
             Ok(mem.signals.insert(signal, disposition).unwrap_or(0))
         }
+        // The streams of a program are the caller's, and no terminals.
+        "isatty" => {
+            const ENOTTY: i32 = 25;
+            mem.set_errno(ENOTTY);
+            Ok(0)
+        }
+        "sysconf" => {
+            const EINVAL: i32 = 22;
+            let (page_size, processors) = match Libc::of(mem.target) {
+                Libc::Apple => (29, [57, 58]),
+                _ => (30, [83, 84]),
+            };
+            match arg(name, args, 0)? {
+                n if n == page_size => Ok(4096),
+                n if processors.contains(&n) => Ok(1),
+                _ => {
+                    mem.set_errno(EINVAL);
+                    Ok(-1)
+                }
+            }
+        }
+        "sched_getaffinity" => {
+            const ENOSYS: i32 = 38;
+            mem.set_errno(ENOSYS);
+            Ok(-1)
+        }
+        "pthread_attr_init" | "pthread_attr_setstacksize" | "pthread_attr_destroy" => Ok(0),
+        // POSIX: `EAGAIN` if the system has no resources for another thread.
+        "pthread_create" => Ok(match Libc::of(mem.target) {
+            Libc::Apple => 35,
+            _ => 11,
+        }),
         // Each message is installed once and stays where it is.
         "strerror" => {
             let errnum = arg(name, args, 0)? as i32;

@@ -130,7 +130,7 @@ impl Sema {
                 value: scalar_fp && !is_output,
                 volatile_object: false,
                 early_clobber: rules::asm_early_clobber(cstr),
-                fp_limit: rules::asm_fp_limit(target, constraint, cstr),
+                fp_regs: rules::asm_fp_regs(target, constraint, cstr),
             });
             names.push(el.name.as_ref().map(|n| n.name.clone()));
             args.push(arg);

@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Sema;
-use super::generics::{AdtDecl, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg};
+use super::generics::{GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg};
 use super::resolve::{has_attr, parse_repr_attrs};
 use super::typeck::defs::{CtorKind, Res, Scope};
 use super::typeck::ty::AdtId;
@@ -46,18 +46,27 @@ impl GenericTypeTemplate {
     /// The variants of an enum, the only one of a struct or a union, none of an alias.
     pub(crate) fn variants(&self) -> Vec<DeclaredVariant<'_>> {
         match &self.kind {
-            GenericTypeKind::Adt(AdtDecl::Struct(d)) => {
-                vec![DeclaredVariant::new(&d.name, &d.kind)]
+            GenericTypeKind::Adt {
+                body: AdtBody::Struct(d),
+                ..
+            } => {
+                vec![DeclaredVariant::new(&self.name, d)]
             }
-            GenericTypeKind::Adt(AdtDecl::Union(d)) => vec![DeclaredVariant {
-                name: &d.name,
+            GenericTypeKind::Adt {
+                body: AdtBody::Union(d),
+                ..
+            } => vec![DeclaredVariant {
+                name: &self.name,
                 ctor: CtorKind::Named,
-                fields: d.fields.iter().map(DeclaredField::from).collect(),
+                fields: d.iter().map(DeclaredField::from).collect(),
                 discriminant: None,
-                span: d.span,
+                span: self.span,
             }],
-            GenericTypeKind::Adt(AdtDecl::Enum(d)) => {
-                let variants = d.variants.iter();
+            GenericTypeKind::Adt {
+                body: AdtBody::Enum(d),
+                ..
+            } => {
+                let variants = d.iter();
                 let new = variants.map(|v| DeclaredVariant {
                     discriminant: v.discriminant.as_ref(),
                     span: v.span,
@@ -71,10 +80,14 @@ impl GenericTypeTemplate {
 
     /// The index of the variant `name` of an enum.
     pub(crate) fn variant(&self, name: &str) -> Option<u32> {
-        let GenericTypeKind::Adt(AdtDecl::Enum(d)) = &self.kind else {
+        let GenericTypeKind::Adt {
+            body: AdtBody::Enum(d),
+            ..
+        } = &self.kind
+        else {
             return None;
         };
-        let index = d.variants.iter().position(|v| v.name == name);
+        let index = d.iter().position(|v| v.name == name);
         index.map(|i| i as u32)
     }
 
@@ -87,14 +100,20 @@ impl GenericTypeTemplate {
     fn empty_type(&self, name: String) -> TypeKind {
         let repr = self.repr;
         match &self.kind {
-            GenericTypeKind::Adt(AdtDecl::Union(_)) => TypeKind::Union(UnionType {
+            GenericTypeKind::Adt {
+                body: AdtBody::Union(_),
+                ..
+            } => TypeKind::Union(UnionType {
                 name,
                 repr,
                 fields: Vec::new(),
                 size: 0,
                 align: 1,
             }),
-            GenericTypeKind::Adt(AdtDecl::Enum(_)) => TypeKind::Enum(Rc::new(EnumType {
+            GenericTypeKind::Adt {
+                body: AdtBody::Enum(_),
+                ..
+            } => TypeKind::Enum(Rc::new(EnumType {
                 name,
                 repr,
                 tag_ty: TY_UNIT,
@@ -107,8 +126,8 @@ impl GenericTypeTemplate {
                 tagless_zst: false,
             })),
             kind => {
-                let is_tuple = matches!(kind, GenericTypeKind::Adt(AdtDecl::Struct(d))
-                    if matches!(d.kind, StructKind::Tuple(_)));
+                let is_tuple = matches!(kind, GenericTypeKind::Adt { body: AdtBody::Struct(d), .. }
+                    if matches!(d, StructKind::Tuple(_)));
                 TypeKind::empty_struct(name, is_tuple, repr)
             }
         }
@@ -117,10 +136,14 @@ impl GenericTypeTemplate {
     /// Whether the type of the last field depends on a type parameter, so that the field can
     /// be one without a size.
     fn has_open_tail(&self) -> bool {
-        let GenericTypeKind::Adt(AdtDecl::Struct(d)) = &self.kind else {
+        let GenericTypeKind::Adt {
+            body: AdtBody::Struct(d),
+            ..
+        } = &self.kind
+        else {
             return false;
         };
-        let fields = d.kind.fields();
+        let fields = d.fields();
         let depends = |g: &GenericParam| match (g, fields.last()) {
             (GenericParam::Type(p), Some(last)) => last.ty.any(&mut |part| match part {
                 TypePart::Type(t) => matches!(&t.kind, TypeExprKind::Path { segs, .. }
@@ -137,11 +160,23 @@ impl Sema {
     /// Declares a struct, union, or enum with the visibility `vis`.
     pub(super) fn declare_adt(
         &mut self,
-        mut decl: GenericTypeTemplate,
+        mod_id: usize,
+        decl: AdtDecl,
         attrs: Vec<Attr>,
         vis: Vis,
+        span: Span,
     ) {
-        decl.repr = parse_repr_attrs(&attrs);
+        let mut decl = GenericTypeTemplate {
+            mod_id,
+            span,
+            name: decl.name,
+            generics: decl.generics,
+            repr: parse_repr_attrs(&attrs),
+            kind: GenericTypeKind::Adt {
+                where_clause: decl.where_clause,
+                body: decl.body,
+            },
+        };
         decl.repr.keeps_last = decl.has_open_tail();
         let decl = Rc::new(decl);
         let (id, target) = if decl.generics.is_empty() {
@@ -157,7 +192,7 @@ impl Sema {
         if has_attr(&attrs, "non_exhaustive") {
             self.non_exhaustive.insert(id);
         }
-        self.declare_adt_name(decl.mod_id, &decl.name, id, vis);
+        self.declare_adt_name(mod_id, &decl.name, id, vis);
         self.queue_derives(decl, attrs, target);
     }
 
@@ -188,6 +223,7 @@ impl Sema {
         let decl = Rc::clone(&self.generic_types[key.0.0 as usize]);
         // Registered before its fields, which can point to the type itself.
         let id = self.types.declare(decl.empty_type(name));
+        self.types.expect(id);
         self.mono_types.insert(key.clone(), id);
         self.mono_type_origin.insert(id, key.clone());
         let (parts, errors) =
@@ -273,7 +309,13 @@ impl Sema {
         decl: &GenericTypeTemplate,
         mut field_ty: impl FnMut(&mut Self, (usize, usize), &TypeExpr) -> Res<TypeId>,
     ) -> (Parts, Vec<RustError>) {
-        let is_enum = matches!(decl.kind, GenericTypeKind::Adt(AdtDecl::Enum(_)));
+        let is_enum = matches!(
+            decl.kind,
+            GenericTypeKind::Adt {
+                body: AdtBody::Enum(_),
+                ..
+            }
+        );
         let (mut errors, mut variants) = (Vec::new(), Vec::new());
         let mut next: i128 = 0;
         let max = match self.types.int_kind(decl.discriminant_ty()) {

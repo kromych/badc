@@ -59,12 +59,10 @@ impl Sema {
         }
     }
 
-    pub(crate) fn core_context_ty(&self) -> Option<TypeId> {
-        match self.core_adt("task", "Context")? {
-            AdtId::Plain(ty) => Some(ty),
-            AdtId::Generic(_) => None,
-        }
+    pub(crate) fn core_context_ty(&mut self) -> Option<TypeId> {
+        self.core_plain("task", "Context")
     }
+
     /// If `ty` is `core::pin::Pin<P>`, return `Some(P)`.
     pub(crate) fn pin_inner_ty(&self, ty: TypeId) -> Option<TypeId> {
         if let TypeKind::Struct(st) = self.types.get(ty)

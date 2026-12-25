@@ -16,13 +16,16 @@ fn defined_names(item: &Item) -> Vec<(Namespace, &str)> {
         ItemKind::Fn(f) => vec![(Value, &f.name)],
         ItemKind::Const(c) if c.name != "_" => vec![(Value, &c.name)],
         ItemKind::Static(s) => vec![(Value, &s.name)],
-        ItemKind::Struct(s) => match s.kind {
-            StructKind::Named(_) => vec![(Type, &s.name)],
-            // The constructor of a tuple or unit struct is a value.
-            StructKind::Tuple(_) | StructKind::Unit => vec![(Type, &s.name), (Value, &s.name)],
-        },
-        ItemKind::Enum(e) => vec![(Type, &e.name)],
-        ItemKind::Union(u) => vec![(Type, &u.name)],
+        // The constructor of a tuple or unit struct is a value.
+        ItemKind::Adt(d)
+            if matches!(
+                d.body,
+                AdtBody::Struct(StructKind::Tuple(_) | StructKind::Unit)
+            ) =>
+        {
+            vec![(Type, &d.name), (Value, &d.name)]
+        }
+        ItemKind::Adt(d) => vec![(Type, &d.name)],
         ItemKind::TypeAlias(a) => vec![(Type, &a.name)],
         ItemKind::Trait(t) => vec![(Type, &t.name)],
         ItemKind::Mod(m) => vec![(Type, &m.name)],
@@ -46,9 +49,9 @@ pub(super) fn check(items: &[Item], errors: &mut Vec<RustError>) {
         match &item.kind {
             ItemKind::Mod(m) => check(&m.items, errors),
             ItemKind::Impl(imp) => check(&imp.items, errors),
-            ItemKind::Enum(e) => {
-                let mut variants = BTreeSet::new();
-                for v in e.variants.iter().filter(|v| !variants.insert(&v.name)) {
+            ItemKind::Adt(d) if let AdtBody::Enum(variants) = &d.body => {
+                let mut seen = BTreeSet::new();
+                for v in variants.iter().filter(|v| !seen.insert(&v.name)) {
                     errors.push(repeated(&v.name, item.span));
                 }
             }

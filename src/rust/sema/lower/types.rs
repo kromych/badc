@@ -72,6 +72,7 @@ impl Sema {
         };
         let empty = TypeKind::empty_struct(name, true, repr);
         let id = self.types.declare(empty);
+        self.types.expect(id);
         self.defs.to_ids.insert(ty, id);
         self.defs.from_ids.insert(id, ty);
         match self.fields_of_captures(state, &fields, &args) {

@@ -416,9 +416,7 @@ pub struct ModDecl {
 #[derive(Debug, Clone)]
 pub enum ItemKind {
     Fn(Box<FnDecl>),
-    Struct(Box<StructDecl>),
-    Enum(Box<EnumDecl>),
-    Union(Box<UnionDecl>),
+    Adt(Box<AdtDecl>),
     TypeAlias(Box<TypeAliasDecl>),
     Const(Box<ConstDecl>),
     Static(Box<StaticDecl>),
@@ -647,13 +645,20 @@ pub enum FnParam {
     },
 }
 
+/// A struct, enum, or union.
 #[derive(Debug, Clone)]
-pub struct StructDecl {
+pub struct AdtDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub where_clause: Vec<WherePredicate>,
-    pub kind: StructKind,
-    pub span: Span,
+    pub body: AdtBody,
+}
+
+#[derive(Debug, Clone)]
+pub enum AdtBody {
+    Struct(StructKind),
+    Enum(Vec<VariantDecl>),
+    Union(Vec<FieldDecl>),
 }
 
 #[derive(Debug, Clone)]
@@ -718,30 +723,12 @@ impl StructKind {
 }
 
 #[derive(Debug, Clone)]
-pub struct EnumDecl {
-    pub name: String,
-    pub generics: Vec<GenericParam>,
-    pub where_clause: Vec<WherePredicate>,
-    pub variants: Vec<VariantDecl>,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone)]
 pub struct VariantDecl {
     pub attrs: Vec<Attr>,
     pub name: String,
     pub kind: StructKind,
     pub discriminant: Option<Expr>,
     pub is_default: bool,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone)]
-pub struct UnionDecl {
-    pub name: String,
-    pub generics: Vec<GenericParam>,
-    pub where_clause: Vec<WherePredicate>,
-    pub fields: Vec<FieldDecl>,
     pub span: Span,
 }
 

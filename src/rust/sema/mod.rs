@@ -429,7 +429,7 @@ impl Sema {
     #[cfg(feature = "std")]
     fn log_phase(&self, name: &str) {
         if let Some(t0) = self.stats_start {
-            let rss_mib = current_rss_mib();
+            let rss_mib = super::process::memory_mib();
             std::eprintln!(
                 "rust-sema-phase: {name} t={:.1}ms rss={rss_mib}MiB mods={} types={} traits={} impls={} fns={}",
                 t0.elapsed().as_secs_f64() * 1000.0,
@@ -466,7 +466,7 @@ impl Sema {
         self.lower_program();
         self.no_errors()?;
         self.log_phase("lowered");
-        maybe_trim_heap();
+        super::process::trim_heap();
         self.prune().map_err(|e| vec![e])?;
         self.no_errors()?;
         self.elaborate_all_drops().map_err(|e| vec![e])?;
@@ -754,77 +754,6 @@ impl Sema {
     }
 }
 
-#[cfg(all(feature = "std", target_os = "macos"))]
-fn maybe_trim_heap() {
-    unsafe extern "C" {
-        fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
-    }
-    unsafe {
-        let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
-    }
-}
-
-#[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
-fn maybe_trim_heap() {
-    unsafe extern "C" {
-        fn malloc_trim(pad: usize) -> core::ffi::c_int;
-    }
-    unsafe {
-        let _ = malloc_trim(0);
-    }
-}
-
-#[cfg(not(any(
-    all(feature = "std", target_os = "macos"),
-    all(feature = "std", target_os = "linux", target_env = "gnu")
-)))]
-fn maybe_trim_heap() {}
-
-#[cfg(all(feature = "std", target_os = "macos"))]
-fn current_rss_mib() -> u64 {
-    #[repr(C)]
-    struct RUsageInfoV4 {
-        uuid: [u8; 16],
-        user_time: u64,
-        system_time: u64,
-        pkg_idle_wkups: u64,
-        interrupt_wkups: u64,
-        pageins: u64,
-        wired_size: u64,
-        resident_size: u64,
-        phys_footprint: u64,
-        _rest: [u64; 27],
-    }
-    unsafe extern "C" {
-        fn getpid() -> i32;
-        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RUsageInfoV4) -> i32;
-    }
-    let mut info = core::mem::MaybeUninit::<RUsageInfoV4>::zeroed();
-    let rc = unsafe { proc_pid_rusage(getpid(), 4, info.as_mut_ptr()) };
-    if rc == 0 {
-        let info = unsafe { info.assume_init() };
-        info.phys_footprint / (1024 * 1024)
-    } else {
-        0
-    }
-}
-
-#[cfg(all(feature = "std", target_os = "linux"))]
-fn current_rss_mib() -> u64 {
-    if let Ok(s) = std::fs::read_to_string("/proc/self/statm")
-        && let Some(pages_str) = s.split_whitespace().nth(1)
-        && let Ok(pages) = pages_str.parse::<u64>()
-    {
-        return (pages * 4096) / (1024 * 1024);
-    }
-    0
-}
-
-#[cfg(all(feature = "std", not(any(target_os = "macos", target_os = "linux"))))]
-fn current_rss_mib() -> u64 {
-    0
-}
-
 /// Whether `a` has no effect after parsing: documentation, lint levels, and stability, which
 /// are most of the attributes.
 fn is_informational_attr(a: &Attr) -> bool {
@@ -903,22 +832,16 @@ fn strip_informational_attrs(items: &mut [Item]) {
             ItemKind::Mod(md) => strip_informational_attrs(&mut md.items),
             ItemKind::Impl(imp) => strip_informational_attrs(&mut imp.items),
             ItemKind::ExternBlock(eb) => strip_informational_attrs(&mut eb.items),
-            ItemKind::Struct(s) => strip_struct_kind_attrs(&mut s.kind),
-            ItemKind::Enum(e) => {
-                for v in &mut e.variants {
-                    if !v.attrs.is_empty() {
+            ItemKind::Adt(d) => match &mut d.body {
+                AdtBody::Struct(kind) => strip_struct_kind_attrs(kind),
+                AdtBody::Enum(variants) => {
+                    for v in variants {
                         v.attrs = Vec::new();
-                    }
-                    strip_struct_kind_attrs(&mut v.kind);
-                }
-            }
-            ItemKind::Union(u) => {
-                for f in &mut u.fields {
-                    if !f.attrs.is_empty() {
-                        f.attrs = Vec::new();
+                        strip_struct_kind_attrs(&mut v.kind);
                     }
                 }
-            }
+                AdtBody::Union(fields) => fields.iter_mut().for_each(|f| f.attrs = Vec::new()),
+            },
             _ => {}
         }
     }

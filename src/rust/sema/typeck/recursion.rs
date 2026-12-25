@@ -49,7 +49,7 @@ impl Sema {
         visit.errors
     }
 
-    fn is_own(&self, id: AdtId) -> bool {
+    pub(crate) fn is_own(&self, id: AdtId) -> bool {
         let is_alias = |kind: &GenericTypeKind| matches!(kind, GenericTypeKind::Alias(_));
         let is_own = |mod_id: usize| self.modules[mod_id].crate_root == 0;
         let decl = self.adt_decl(id);

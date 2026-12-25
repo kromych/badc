@@ -6,14 +6,14 @@ use alloc::vec::Vec;
 
 use crate::hash::HashMap;
 
-use super::super::generics::{AdtDecl, GenericTypeId, GenericTypeKind};
+use super::super::generics::{GenericTypeId, GenericTypeKind};
 use super::super::{CrateInfo, Sema, TraitId};
 use super::body::RevealOpaque;
 use super::defs::*;
 use super::infer::{Infer, VarKind, all_parts, is_instance};
 use super::opaque::Defining;
 use super::ty::*;
-use crate::rust::ast::{FnKind, GenericParam};
+use crate::rust::ast::{AdtBody, FnKind, GenericParam};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 use crate::rust::types::IntKind;
@@ -1337,7 +1337,15 @@ impl<'a> Cx<'a> {
         let kind = match self.kind(ty) {
             TyKind::Param(..) | TyKind::Proj(..) | TyKind::Opaque(..) => return Projected::Rigid,
             TyKind::Adt(id, _) => match self.sema.adt_decl(id) {
-                Ok(decl) if matches!(decl.kind, GenericTypeKind::Adt(AdtDecl::Enum(_))) => {
+                Ok(decl)
+                    if matches!(
+                        decl.kind,
+                        GenericTypeKind::Adt {
+                            body: AdtBody::Enum(_),
+                            ..
+                        }
+                    ) =>
+                {
                     decl.repr.int_tag.unwrap_or(IntKind::Isize)
                 }
                 _ => IntKind::U8,

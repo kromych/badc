@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::generics::{AdtDecl, GenericTypeKind, GenericTypeTemplate, TraitImplTemplate};
+use super::generics::{GenericTypeKind, GenericTypeTemplate, TraitImplTemplate};
 use super::{Sema, has_derive, has_derive_const};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -25,18 +25,10 @@ pub(crate) struct PendingDerive {
     pub resolved_target: Option<TypeId>,
 }
 
-impl AdtDecl {
-    fn span(&self) -> Span {
-        match self {
-            AdtDecl::Struct(s) => s.span,
-            AdtDecl::Enum(e) => e.span,
-            AdtDecl::Union(u) => u.span,
-        }
-    }
-
+impl AdtBody {
     /// Whether it is an enum without variants.
     fn is_empty(&self) -> bool {
-        matches!(self, AdtDecl::Enum(e) if e.variants.is_empty())
+        matches!(self, AdtBody::Enum(variants) if variants.is_empty())
     }
 
     fn field_types(&self) -> Vec<&TypeExpr> {
@@ -46,9 +38,9 @@ impl AdtDecl {
             StructKind::Named(fs) => fs.iter().map(|f| &f.ty).collect(),
         };
         match self {
-            AdtDecl::Struct(s) => of(&s.kind),
-            AdtDecl::Enum(e) => e.variants.iter().flat_map(|v| of(&v.kind)).collect(),
-            AdtDecl::Union(u) => u.fields.iter().map(|f| &f.ty).collect(),
+            AdtBody::Struct(kind) => of(kind),
+            AdtBody::Enum(variants) => variants.iter().flat_map(|v| of(&v.kind)).collect(),
+            AdtBody::Union(fields) => fields.iter().map(|f| &f.ty).collect(),
         }
     }
 }
@@ -182,13 +174,8 @@ struct Header {
 }
 
 impl Header {
-    fn new(tpl: &GenericTypeTemplate, decl: &AdtDecl) -> Self {
-        let (name, generics) = (&tpl.name, &tpl.generics);
-        let where_clause = match decl {
-            AdtDecl::Struct(s) => &s.where_clause,
-            AdtDecl::Enum(e) => &e.where_clause,
-            AdtDecl::Union(u) => &u.where_clause,
-        };
+    fn new(decl: &GenericTypeTemplate, where_clause: &[WherePredicate], body: &AdtBody) -> Self {
+        let (name, generics) = (&decl.name, &decl.generics);
         let mut generics = generics.clone();
         let mut args = Vec::with_capacity(generics.len());
         for g in &mut generics {
@@ -208,7 +195,7 @@ impl Header {
             params.any(|g| matches!(g, GenericParam::Type(p) if p.name == *n))
         };
         let mut projections = Vec::new();
-        for ty in decl.field_types() {
+        for ty in body.field_types() {
             ty.any(&mut |part| {
                 if let TypePart::Type(t) = part
                     && let TypeExprKind::Path { segs, .. } = &t.kind
@@ -226,7 +213,7 @@ impl Header {
         };
         Self {
             generics,
-            where_clause: where_clause.clone(),
+            where_clause: where_clause.to_vec(),
             target: TypeExpr { kind, span: D },
             projections,
         }
@@ -350,15 +337,15 @@ fn sized(field: Expr, is_last: bool) -> Expr {
     if is_last { ref_expr(field) } else { field }
 }
 
-fn build_debug_body(decl: &AdtDecl) -> Block {
-    match decl {
-        AdtDecl::Struct(s) => {
-            let expr = match &s.kind {
+fn build_debug_body(name: &str, body: &AdtBody) -> Block {
+    match body {
+        AdtBody::Struct(kind) => {
+            let expr = match kind {
                 StructKind::Unit => method_expr(
                     path_expr(&["f"]),
                     "write_str",
                     vec![Expr {
-                        kind: ExprKind::StrLit(s.name.clone()),
+                        kind: ExprKind::StrLit(name.into()),
                         span: D,
                     }],
                 ),
@@ -367,7 +354,7 @@ fn build_debug_body(decl: &AdtDecl) -> Block {
                         path_expr(&["f"]),
                         "debug_tuple",
                         vec![Expr {
-                            kind: ExprKind::StrLit(s.name.clone()),
+                            kind: ExprKind::StrLit(name.into()),
                             span: D,
                         }],
                     );
@@ -382,7 +369,7 @@ fn build_debug_body(decl: &AdtDecl) -> Block {
                         path_expr(&["f"]),
                         "debug_struct",
                         vec![Expr {
-                            kind: ExprKind::StrLit(s.name.clone()),
+                            kind: ExprKind::StrLit(name.into()),
                             span: D,
                         }],
                     );
@@ -400,9 +387,9 @@ fn build_debug_body(decl: &AdtDecl) -> Block {
             };
             block_of(Vec::new(), Some(expr))
         }
-        AdtDecl::Enum(e) => {
-            let mut arms = Vec::with_capacity(e.variants.len());
-            for v in &e.variants {
+        AdtBody::Enum(variants) => {
+            let mut arms = Vec::with_capacity(variants.len());
+            for v in variants {
                 let (pat, binds) = variant_pat(v, "f");
                 let body = match &v.kind {
                     StructKind::Unit => method_expr(
@@ -470,13 +457,13 @@ fn build_debug_body(decl: &AdtDecl) -> Block {
                 }),
             )
         }
-        AdtDecl::Union(u) => block_of(
+        AdtBody::Union(_) => block_of(
             Vec::new(),
             Some(method_expr(
                 path_expr(&["f"]),
                 "write_str",
                 vec![Expr {
-                    kind: ExprKind::StrLit(u.name.clone()),
+                    kind: ExprKind::StrLit(name.into()),
                     span: D,
                 }],
             )),
@@ -484,11 +471,11 @@ fn build_debug_body(decl: &AdtDecl) -> Block {
     }
 }
 
-fn build_clone_body(decl: &AdtDecl) -> Block {
+fn build_clone_body(body: &AdtBody) -> Block {
     let clone_fn = || path_expr(&["core", "clone", "Clone", "clone"]);
-    match decl {
-        AdtDecl::Struct(s) => {
-            let expr = match &s.kind {
+    match body {
+        AdtBody::Struct(kind) => {
+            let expr = match kind {
                 StructKind::Unit => path_expr(&["Self"]),
                 StructKind::Tuple(tfs) => {
                     let args = (0..tfs.len())
@@ -520,9 +507,9 @@ fn build_clone_body(decl: &AdtDecl) -> Block {
             };
             block_of(Vec::new(), Some(expr))
         }
-        AdtDecl::Enum(e) => {
-            let mut arms = Vec::with_capacity(e.variants.len());
-            for v in &e.variants {
+        AdtBody::Enum(variants) => {
+            let mut arms = Vec::with_capacity(variants.len());
+            for v in variants {
                 let (pat, binds) = variant_pat(v, "c");
                 let body = match &v.kind {
                     StructKind::Unit => Expr {
@@ -585,7 +572,7 @@ fn build_clone_body(decl: &AdtDecl) -> Block {
                 }),
             )
         }
-        AdtDecl::Union(_) => block_of(
+        AdtBody::Union(_) => block_of(
             Vec::new(),
             Some(Expr {
                 kind: ExprKind::Unary {
@@ -598,16 +585,16 @@ fn build_clone_body(decl: &AdtDecl) -> Block {
     }
 }
 
-fn build_default_body(decl: &AdtDecl) -> Option<Block> {
+fn build_default_body(body: &AdtBody) -> Option<Block> {
     let def_call = || {
         call_expr(
             path_expr(&["core", "default", "Default", "default"]),
             Vec::new(),
         )
     };
-    match decl {
-        AdtDecl::Struct(s) => {
-            let expr = match &s.kind {
+    match body {
+        AdtBody::Struct(kind) => {
+            let expr = match kind {
                 StructKind::Unit => path_expr(&["Self"]),
                 StructKind::Tuple(tfs) => {
                     let args = (0..tfs.len()).map(|_| def_call()).collect();
@@ -632,8 +619,8 @@ fn build_default_body(decl: &AdtDecl) -> Option<Block> {
             };
             Some(block_of(Vec::new(), Some(expr)))
         }
-        AdtDecl::Enum(e) => {
-            let v = e.variants.iter().find(|v| v.is_default)?;
+        AdtBody::Enum(variants) => {
+            let v = variants.iter().find(|v| v.is_default)?;
             let expr = match &v.kind {
                 StructKind::Unit => Expr {
                     kind: ExprKind::Path {
@@ -674,7 +661,7 @@ fn build_default_body(decl: &AdtDecl) -> Option<Block> {
             };
             Some(block_of(Vec::new(), Some(expr)))
         }
-        AdtDecl::Union(_) => None,
+        AdtBody::Union(_) => None,
     }
 }
 
@@ -701,10 +688,10 @@ fn chain_eq_pairs(pairs: Vec<(Expr, Expr)>) -> Expr {
     acc
 }
 
-fn build_partial_eq_body(decl: &AdtDecl) -> Block {
-    match decl {
-        AdtDecl::Struct(s) => {
-            let pairs = match &s.kind {
+fn build_partial_eq_body(body: &AdtBody) -> Block {
+    match body {
+        AdtBody::Struct(kind) => {
+            let pairs = match kind {
                 StructKind::Unit => Vec::new(),
                 StructKind::Tuple(tfs) => (0..tfs.len())
                     .map(|i| {
@@ -726,9 +713,9 @@ fn build_partial_eq_body(decl: &AdtDecl) -> Block {
             };
             block_of(Vec::new(), Some(chain_eq_pairs(pairs)))
         }
-        AdtDecl::Enum(e) => {
-            let mut arms = Vec::with_capacity(e.variants.len() + 1);
-            for v in &e.variants {
+        AdtBody::Enum(variants) => {
+            let mut arms = Vec::with_capacity(variants.len() + 1);
+            for v in variants {
                 let (pa, ba) = variant_pat(v, "a");
                 let (pb, bb) = variant_pat(v, "b");
                 let pairs = ba
@@ -749,7 +736,7 @@ fn build_partial_eq_body(decl: &AdtDecl) -> Block {
                     span: D,
                 });
             }
-            if e.variants.len() > 1 {
+            if variants.len() > 1 {
                 arms.push(MatchArm {
                     pat: Pat {
                         kind: PatKind::Wildcard,
@@ -780,7 +767,7 @@ fn build_partial_eq_body(decl: &AdtDecl) -> Block {
                 }),
             )
         }
-        AdtDecl::Union(_) => block_of(
+        AdtBody::Union(_) => block_of(
             Vec::new(),
             Some(Expr {
                 kind: ExprKind::BoolLit(false),
@@ -852,10 +839,10 @@ fn variant_disc_expr(scrutinee: &str) -> Expr {
     call_expr(function, vec![path_expr(&[scrutinee])])
 }
 
-fn build_ord_body(decl: &AdtDecl, is_partial: bool) -> Block {
-    match decl {
-        AdtDecl::Struct(s) => {
-            let pairs = match &s.kind {
+fn build_ord_body(body: &AdtBody, is_partial: bool) -> Block {
+    match body {
+        AdtBody::Struct(kind) => {
+            let pairs = match kind {
                 StructKind::Unit => Vec::new(),
                 StructKind::Tuple(tfs) => (0..tfs.len())
                     .map(|i| {
@@ -877,9 +864,9 @@ fn build_ord_body(decl: &AdtDecl, is_partial: bool) -> Block {
             };
             block_of(Vec::new(), Some(chain_cmp_pairs(pairs, is_partial)))
         }
-        AdtDecl::Enum(e) => {
-            let mut arms = Vec::with_capacity(e.variants.len() + 1);
-            for v in &e.variants {
+        AdtBody::Enum(variants) => {
+            let mut arms = Vec::with_capacity(variants.len() + 1);
+            for v in variants {
                 let (pa, ba) = variant_pat(v, "a");
                 let (pb, bb) = variant_pat(v, "b");
                 let pairs = ba
@@ -900,7 +887,7 @@ fn build_ord_body(decl: &AdtDecl, is_partial: bool) -> Block {
                     span: D,
                 });
             }
-            if e.variants.len() > 1 {
+            if variants.len() > 1 {
                 let d1 = variant_disc_expr("self");
                 let d2 = variant_disc_expr("other");
                 let cmp_disc = if is_partial {
@@ -941,11 +928,11 @@ fn build_ord_body(decl: &AdtDecl, is_partial: bool) -> Block {
                 }),
             )
         }
-        AdtDecl::Union(_) => block_of(Vec::new(), Some(chain_cmp_pairs(Vec::new(), is_partial))),
+        AdtBody::Union(_) => block_of(Vec::new(), Some(chain_cmp_pairs(Vec::new(), is_partial))),
     }
 }
 
-fn build_hash_body(decl: &AdtDecl) -> Block {
+fn build_hash_body(body: &AdtBody) -> Block {
     let hash_field = |e: Expr| Stmt {
         kind: StmtKind::Expr {
             expr: call_expr(
@@ -956,9 +943,9 @@ fn build_hash_body(decl: &AdtDecl) -> Block {
         },
         span: D,
     };
-    match decl {
-        AdtDecl::Struct(s) => {
-            let stmts = match &s.kind {
+    match body {
+        AdtBody::Struct(kind) => {
+            let stmts = match kind {
                 StructKind::Unit => Vec::new(),
                 StructKind::Tuple(tfs) => (0..tfs.len())
                     .map(|i| hash_field(ref_expr(index_field("self", i))))
@@ -970,9 +957,9 @@ fn build_hash_body(decl: &AdtDecl) -> Block {
             };
             block_of(stmts, None)
         }
-        AdtDecl::Enum(e) => {
-            let mut arms = Vec::with_capacity(e.variants.len());
-            for v in &e.variants {
+        AdtBody::Enum(variants) => {
+            let mut arms = Vec::with_capacity(variants.len());
+            for v in variants {
                 let (pat, binds) = variant_pat(v, "h");
                 let mut stmts = Vec::with_capacity(binds.len());
                 for (_, b) in &binds {
@@ -994,7 +981,7 @@ fn build_hash_body(decl: &AdtDecl) -> Block {
             }
             // The value of the discriminant, in its type, comes first.
             let mut first = Vec::new();
-            if e.variants.len() > 1 {
+            if variants.len() > 1 {
                 let function = path_expr(&["core", "intrinsics", "discriminant_value"]);
                 let value = call_expr(function, vec![path_expr(&["self"])]);
                 first.push(hash_field(ref_expr(value)));
@@ -1010,7 +997,7 @@ fn build_hash_body(decl: &AdtDecl) -> Block {
                 }),
             )
         }
-        AdtDecl::Union(_) => block_of(Vec::new(), None),
+        AdtBody::Union(_) => block_of(Vec::new(), None),
     }
 }
 
@@ -1082,13 +1069,13 @@ impl Sema {
 
     pub(crate) fn synthesize_all_derived_impls(&mut self) {
         for pd in core::mem::take(&mut self.pending_derives) {
-            let GenericTypeKind::Adt(decl) = &pd.decl.kind else {
+            let GenericTypeKind::Adt { where_clause, body } = &pd.decl.kind else {
                 continue;
             };
-            let header = Header::new(&pd.decl, decl);
+            let header = Header::new(&pd.decl, where_clause, body);
             for (module, name, method) in DERIVABLE {
                 if has_derive(&pd.attrs, name) {
-                    self.derive_impl(&pd, decl, &header, (module, name), method);
+                    self.derive_impl(&pd, body, &header, (module, name), method);
                 }
             }
         }
@@ -1099,7 +1086,7 @@ impl Sema {
     fn derive_impl(
         &mut self,
         pd: &PendingDerive,
-        decl: &AdtDecl,
+        body: &AdtBody,
         original: &Header,
         (module, name): (&str, &str),
         method: Option<&str>,
@@ -1108,10 +1095,10 @@ impl Sema {
             return;
         };
         let mut reject = |message: String| {
-            let error = RustError::new(Phase::Sema, decl.span(), message);
+            let error = RustError::new(Phase::Sema, pd.decl.span, message);
             self.errors.push(error);
         };
-        let is_union = matches!(decl, AdtDecl::Union(_));
+        let is_union = matches!(body, AdtBody::Union(_));
         // A `Copy` type without type parameters is cloned by copying it.
         let by_copy = is_union || has_derive(&pd.attrs, "Copy") && !original.has_type_params();
         let this = || {
@@ -1121,40 +1108,40 @@ impl Sema {
             Expr { kind, span: D }
         };
         let value = |e: Expr| block_of(Vec::new(), Some(e));
-        let body = match name {
+        let block = match name {
             _ if method.is_none() => None,
             "Clone" if by_copy => Some(value(this())),
             _ if is_union => {
                 return reject(format!("`{name}` cannot be derived for unions"));
             }
-            "Default" => match build_default_body(decl) {
-                Some(body) => Some(body),
+            "Default" => match build_default_body(body) {
+                Some(block) => Some(block),
                 None => return reject(String::from("no variant is the `#[default]`")),
             },
-            _ if decl.is_empty() => {
+            _ if body.is_empty() => {
                 let scrutinee = Box::new(this());
                 let arms = Vec::new();
                 let kind = ExprKind::Match { scrutinee, arms };
                 Some(value(Expr { kind, span: D }))
             }
-            "Clone" => Some(build_clone_body(decl)),
-            "Debug" => Some(build_debug_body(decl)),
-            "PartialEq" => Some(build_partial_eq_body(decl)),
-            "PartialOrd" => Some(build_ord_body(decl, true)),
-            "Ord" => Some(build_ord_body(decl, false)),
-            _ => Some(build_hash_body(decl)),
+            "Clone" => Some(build_clone_body(body)),
+            "Debug" => Some(build_debug_body(&pd.decl.name, body)),
+            "PartialEq" => Some(build_partial_eq_body(body)),
+            "PartialOrd" => Some(build_ord_body(body, true)),
+            "Ord" => Some(build_ord_body(body, false)),
+            _ => Some(build_hash_body(body)),
         };
         let path = |module: &str, name: &str| -> Vec<String> { names::library(&[module, name]) };
         let own = path(module, name);
         let header = match name {
             // The default variant of an enum has no fields.
-            "Default" if matches!(decl, AdtDecl::Enum(_)) => original.bounded(&[]),
+            "Default" if matches!(body, AdtBody::Enum(_)) => original.bounded(&[]),
             "Clone" | "TrivialClone" if is_union => {
                 original.bounded(&[path("clone", "Clone"), path("marker", "Copy")])
             }
             _ => original.bounded(core::slice::from_ref(&own)),
         };
-        let items = method.zip(body).map(|(method, body)| {
+        let items = method.zip(block).map(|(method, block)| {
             let (params, ret) = signature(method);
             let mut generics = Vec::new();
             if method == "hash" {
@@ -1176,7 +1163,7 @@ impl Sema {
                 params: params.into(),
                 is_variadic: false,
                 ret,
-                body: Some(alloc::rc::Rc::new(body)),
+                body: Some(alloc::rc::Rc::new(block)),
                 span: D,
                 unstable: None,
             };
@@ -1199,7 +1186,7 @@ impl Sema {
             }
         });
         if name == "Clone" && by_copy {
-            self.derive_impl(pd, decl, original, ("clone", "TrivialClone"), None);
+            self.derive_impl(pd, body, original, ("clone", "TrivialClone"), None);
         }
         self.trait_impls.push(TraitImplTemplate {
             mod_id: pd.mod_id,

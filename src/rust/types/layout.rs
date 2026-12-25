@@ -109,10 +109,16 @@ struct PlacedEnum {
 }
 
 impl TypeTable {
-    /// Adds a type whose fields `complete` gives later.
+    /// Adds a type whose fields `complete` gives after `expect`, if something needs them.
     pub fn declare(&mut self, kind: TypeKind) -> TypeId {
-        self.unknown += 1;
         self.push(kind, Layout::new(Progress::Declared))
+    }
+
+    /// Tells that `complete` follows for the declared type `id`. The types that contain it wait
+    /// for their layouts until then.
+    pub fn expect(&mut self, id: TypeId) {
+        debug_assert!(self.is_declared(id), "the type has its fields");
+        self.unknown += 1;
     }
 
     /// Gives the type `id` its fields.
@@ -154,6 +160,7 @@ impl TypeTable {
         fields: Vec<(String, TypeId)>,
     ) -> TypeId {
         let id = self.declare(TypeKind::empty_struct(name, is_tuple, repr));
+        self.expect(id);
         self.complete(id, Parts::Fields(fields.into_iter().map(field).collect()));
         id
     }

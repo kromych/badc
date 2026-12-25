@@ -121,8 +121,9 @@ pub(super) struct Node {
 pub(super) struct Region {
     pub id: u32,
     pub is_move: bool,
-    /// It owns the parameters of the function around it, whether it uses them or not.
-    pub owns_params: bool,
+    /// The variables that it owns whether it uses them or not: the parameters of the function
+    /// or closure whose body it is.
+    pub owned: core::ops::Range<u32>,
     pub points: core::ops::Range<u32>,
 }
 
@@ -152,6 +153,8 @@ struct Builder<'u, 'a> {
     exits: Vec<Exit>,
     /// The ends of the `try` blocks around the current place.
     tries: Vec<Point>,
+    /// The first variable of the innermost closure or coroutine.
+    first_local: u32,
 }
 
 /// The flow of the body `body` with the parameters `params`.
@@ -168,6 +171,7 @@ pub(super) fn build(
         at: Point(0),
         exits: Vec::new(),
         tries: Vec::new(),
+        first_local: 0,
     };
     b.at = b.point();
     b.params(params)?;
@@ -1235,6 +1239,9 @@ impl Builder<'_, '_> {
         let outer = self.at;
         let exits = core::mem::take(&mut self.exits);
         let tries = core::mem::take(&mut self.tries);
+        let own = self.out.closures[&id].locals.start;
+        let first = core::mem::replace(&mut self.first_local, own);
+        let owned = if owns_params { first..own } else { own..own };
         self.at = self.point();
         let start = self.at.0;
         body(self)?;
@@ -1242,10 +1249,11 @@ impl Builder<'_, '_> {
         self.flow.regions.push(Region {
             id,
             is_move,
-            owns_params,
+            owned,
             points,
         });
         (self.at, self.exits, self.tries) = (outer, exits, tries);
+        self.first_local = first;
         self.event(Event::Capture(id), e.span);
         Ok(())
     }

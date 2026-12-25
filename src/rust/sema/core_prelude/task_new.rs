@@ -270,10 +270,12 @@ pub mod task {
             self.waker
         }
         #[inline]
+        #[unstable(feature = "local_waker")]
         pub const fn local_waker(&self) -> &'a LocalWaker {
             self.local_waker
         }
         #[inline]
+        #[unstable(feature = "context_ext")]
         pub const fn ext(&mut self) -> &mut dyn Any {
             match &mut self.ext.0 {
                 ExtData::Some(data) => *data,
@@ -299,6 +301,7 @@ pub mod task {
 
     impl<'a> ContextBuilder<'a> {
         #[inline]
+        #[unstable(feature = "local_waker")]
         pub const fn from_waker(waker: &'a Waker) -> Self {
             Self {
                 waker,
@@ -309,6 +312,7 @@ pub mod task {
             }
         }
         #[inline]
+        #[unstable(feature = "context_ext")]
         pub const fn from(cx: &'a mut Context<'_>) -> Self {
             let ext = match &mut cx.ext.0 {
                 ExtData::Some(ext) => ExtData::Some(*ext),
@@ -323,18 +327,22 @@ pub mod task {
             }
         }
         #[inline]
+        #[unstable(feature = "context_ext")]
         pub const fn waker(self, waker: &'a Waker) -> Self {
             Self { waker, ..self }
         }
         #[inline]
+        #[unstable(feature = "local_waker")]
         pub const fn local_waker(self, local_waker: &'a LocalWaker) -> Self {
             Self { local_waker, ..self }
         }
         #[inline]
+        #[unstable(feature = "context_ext")]
         pub const fn ext(self, data: &'a mut dyn Any) -> Self {
             Self { ext: ExtData::Some(data), ..self }
         }
         #[inline]
+        #[unstable(feature = "local_waker")]
         pub const fn build(self) -> Context<'a> {
             let ContextBuilder { waker, local_waker, ext, _marker, _marker2 } = self;
             Context { waker, local_waker, ext: AssertUnwindSafe(ext), _marker, _marker2 }

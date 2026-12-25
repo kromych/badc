@@ -124,3 +124,41 @@ use m::Both; fn show(x: &impl Both) -> String { format!("{} {}", x.size(), x.nam
 fn main() { println!("{} {}", show(&3u8), 4u8.size()); }
 -- prints
 1 u8 1
+== paths of the edition 2015 start at the root of the crate, edition 2015
+mod error {
+    pub type Result<T> = ::std::result::Result<T, u8>;
+    pub fn name() -> &'static str { "root::error" }
+}
+pub use error::Result;
+
+mod config {
+    mod error {
+        pub fn name() -> &'static str { "config::error" }
+    }
+    use error::name;
+    use self::error::name as own;
+    use Result;
+    use std::fmt::{self, Display};
+    use {error::name as again};
+
+    pub struct A;
+    impl Display for A {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            write!(f, "{} {} {} {}", name(), own(), again(), ::error::name())
+        }
+    }
+    pub fn five() -> Result<i32> { Ok(5) }
+}
+
+mod outer {
+    pub mod inner {
+        use *;
+        pub fn five() -> i32 { config::five().unwrap() }
+    }
+}
+
+fn main() {
+    println!("{} {:?} {}", config::A, config::five(), outer::inner::five());
+}
+-- prints
+root::error config::error root::error root::error Ok(5) 5

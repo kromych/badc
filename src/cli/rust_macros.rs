@@ -18,6 +18,7 @@ use badc::rust::{MacroKind, Next, ProcMacro};
 
 use super::args::Cli;
 use super::rust::rust_debug_assertions_enabled;
+use super::rust_crates::crate_names;
 
 /// The number of programs that are built at the same time.
 const BUILDS: usize = 4;
@@ -104,10 +105,11 @@ impl<'a> ProcMacros<'a> {
         macros: &[ProcMacro],
     ) {
         let mut crates = self.crates.borrow_mut();
-        let deps = self.cli.front.rust_extern_deps.iter();
-        let aliases = deps.filter(|(owner, ..)| owner == name);
-        let aliases: BTreeMap<_, _> = aliases.map(|(_, alias, target)| (alias, target)).collect();
-        let names = roots.iter().map(|root| *aliases.get(root).unwrap_or(&root));
+        let known = crate_names(self.cli, name);
+        let names = roots.iter().filter_map(|root| match known.known.get(root) {
+            Some(target) => Some(target),
+            None => (!known.is_complete).then_some(root),
+        });
         let uses = names
             .filter(|used| crates.contains_key(*used))
             .cloned()
@@ -261,6 +263,11 @@ impl Job {
         for (owner, alias, target) in &cli.front.rust_extern_deps {
             if crates.contains(owner) && crates.contains(target) {
                 option("--extern-dep", format!("{owner}:{alias}={target}"));
+            }
+        }
+        for (owner, names) in &cli.front.rust_extern_lists {
+            if crates.contains(owner) {
+                option("--extern-deps", format!("{owner}:{}", names.join(",")));
             }
         }
         if let Some(sysroot) = &cli.sysroot {

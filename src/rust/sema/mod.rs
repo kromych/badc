@@ -41,7 +41,7 @@ use crate::c5::codegen::Target;
 use super::ast::*;
 use super::diag::{Phase, RustError};
 use super::hir::*;
-use super::span::{Origin, SourceMap, Span};
+use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
 use super::{CfgContext, CrateGraph, MacroNames, ParseEnv};
 
@@ -122,6 +122,14 @@ pub(crate) struct ExternFnSig {
     pub is_system: bool,
 }
 
+/// The names of other crates in one crate, with their root modules.
+#[derive(Debug, Default)]
+pub(crate) struct ExternNames {
+    pub roots: HashMap<String, usize>,
+    /// There are no others.
+    pub is_complete: bool,
+}
+
 /// What concerns a crate as a whole.
 #[derive(Debug)]
 pub(crate) struct CrateInfo {
@@ -130,6 +138,7 @@ pub(crate) struct CrateInfo {
     pub dependencies: BTreeSet<usize>,
     /// The unstable features that it turns on.
     pub features: BTreeSet<String>,
+    pub edition: Edition,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -448,7 +457,8 @@ pub(crate) struct Sema {
     /// By the root modules.
     crates: HashMap<usize, Rc<CrateInfo>>,
     pub(crate) extern_crates: HashMap<String, usize>,
-    pub(crate) crate_root_deps: HashMap<usize, HashMap<String, usize>>,
+    /// By the root modules.
+    pub(crate) extern_names: HashMap<usize, ExternNames>,
     pub(crate) has_extern_std: bool,
     pub(crate) has_extern_alloc: bool,
     pub(crate) glob_sync_lens: HashMap<(usize, usize, bool), usize>,
@@ -642,7 +652,7 @@ impl Sema {
             core_ids: CoreIds::default(),
             crates: HashMap::new(),
             extern_crates: HashMap::new(),
-            crate_root_deps: HashMap::new(),
+            extern_names: HashMap::new(),
             has_extern_std: false,
             has_extern_alloc: false,
             glob_sync_lens: HashMap::new(),
@@ -1314,14 +1324,21 @@ impl Sema {
         }
     }
 
-    /// Finds the features and the dependencies of the crates, which their root modules name.
+    /// Finds the features and the dependencies of the crates. Without a list the dependencies are
+    /// the crates that a path of the crate can name.
     fn declare_crates(&mut self, crates: &[(usize, Crate)]) {
         let library = self.core_mod_id;
         let mut named: HashMap<usize, Vec<usize>> = HashMap::new();
         for (root, krate) in crates {
-            let names = krate.path_roots.iter();
-            let found = names.filter_map(|n| self.resolve_extern_crate(*root, n));
-            named.insert(*root, found.chain(library).collect());
+            let found = match self.extern_names.get(root) {
+                Some(names) if names.is_complete => names.roots.values().copied().collect(),
+                _ => {
+                    let names = krate.path_roots.iter();
+                    let found = names.filter_map(|n| self.resolve_extern_crate(*root, n));
+                    found.collect::<Vec<usize>>()
+                }
+            };
+            named.insert(*root, found.into_iter().chain(library).collect());
         }
         for (root, krate) in crates {
             let mut reached = BTreeSet::from([*root]);
@@ -1333,6 +1350,7 @@ impl Sema {
             let info = CrateInfo {
                 dependencies: reached,
                 features: resolve::features_of(&krate.attrs),
+                edition: krate.edition,
             };
             self.crates.insert(*root, Rc::new(info));
         }
@@ -1349,7 +1367,7 @@ impl Sema {
         let CrateGraph {
             crates,
             extern_crates,
-            extern_crate_deps,
+            crate_names,
             ..
         } = graph;
         let mut errors = Vec::new();
@@ -1402,25 +1420,20 @@ impl Sema {
             }
         }
 
-        // Populate per-crate-root extern dependency overrides before collecting any items.
-        for ((owner, alias), target) in extern_crate_deps {
-            if alias == "std" {
-                self.has_extern_std = true;
-            } else if alias == "alloc" {
-                self.has_extern_alloc = true;
-            }
-            let owner_root = match owner {
-                None => Some(0usize),
-                Some(ref cname) => self.extern_crates.get(cname).copied(),
+        for (owner, names) in crate_names {
+            self.has_extern_std |= names.known.contains_key("std");
+            self.has_extern_alloc |= names.known.contains_key("alloc");
+            let owner = match owner {
+                None => Some(0),
+                Some(name) => self.extern_crates.get(&name).copied(),
             };
-            if let (Some(root_mod), Some(&target_mod)) =
-                (owner_root, self.extern_crates.get(&target))
-            {
-                self.crate_root_deps
-                    .entry(root_mod)
-                    .or_default()
-                    .insert(alias, target_mod);
-            }
+            let Some(owner) = owner else { continue };
+            let known = names.known.into_iter();
+            let roots = known.filter_map(|(name, of)| Some((name, *self.extern_crates.get(&of)?)));
+            let roots: Vec<_> = roots.collect();
+            let own = self.extern_names.entry(owner).or_default();
+            own.roots.extend(roots);
+            own.is_complete |= names.is_complete;
         }
 
         // The primary crate comes last.
@@ -2443,7 +2456,7 @@ impl Sema {
         self.drop_glue_fn_ids = HashSet::new();
         self.crates = HashMap::new();
         self.extern_crates = HashMap::new();
-        self.crate_root_deps = HashMap::new();
+        self.extern_names = HashMap::new();
         self.glob_sync_lens = HashMap::new();
         self.track_caller_fns = BTreeSet::new();
         self.opaque_alias_underlying = HashMap::new();

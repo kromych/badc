@@ -748,6 +748,7 @@ pub mod io {
             self.buf.filled - self.start
         }
         #[inline]
+        #[unstable(feature = "borrowed_buf_init")]
         pub fn ensure_init(&mut self) -> &mut Self {
             if self.buf.init < self.buf.buf.len() {
                 let ptr = self.buf.buf.as_mut_ptr() as *mut u8;
@@ -811,6 +812,7 @@ pub mod io {
             self.read(&mut [])
         }
 
+        #[unstable(feature = "can_vector")]
         fn is_read_vectored(&self) -> bool {
             false
         }
@@ -831,6 +833,7 @@ pub mod io {
             Ok(())
         }
 
+        #[unstable(feature = "read_buf")]
         fn read_buf(&mut self, mut cursor: BorrowedCursor<'_>) -> Result<()> {
             let cap = cursor.capacity();
             if cap == 0 {
@@ -842,6 +845,7 @@ pub mod io {
             CoreResult::Ok(())
         }
 
+        #[unstable(feature = "read_buf")]
         fn read_buf_exact(&mut self, mut cursor: BorrowedCursor<'_>) -> Result<()> {
             while cursor.capacity() > 0 {
                 let written = cursor.written();
@@ -1037,6 +1041,7 @@ pub mod io {
             self.write(&[])
         }
 
+        #[unstable(feature = "can_vector")]
         fn is_write_vectored(&self) -> bool {
             false
         }

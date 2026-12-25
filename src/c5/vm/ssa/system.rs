@@ -22,6 +22,8 @@ pub(super) const NAMES: &[&str] = &[
     "perror",
     "CCRandomGenerateBytes",
     "BCryptGenRandom",
+    "pthread_threadid_np",
+    "GetCurrentThreadId",
     "syscall",
 ];
 
@@ -392,12 +394,22 @@ pub(super) fn call<H: Host>(
             })
         }
         // Linux: `getrandom` is the one system call there is.
+        // The interpreter has one thread, with this number.
+        "GetCurrentThreadId" => Ok(1),
+        "pthread_threadid_np" => {
+            let out = super::host_index(arg(name, args, 1)?);
+            mem.write_checked(out, &1u64.to_le_bytes())?;
+            Ok(0)
+        }
         "syscall" => {
             const ENOSYS: i32 = 38;
-            let getrandom = match mem.target.is_aarch64() {
-                true => 278,
-                false => 318,
+            let (getrandom, gettid) = match mem.target.is_aarch64() {
+                true => (278, 178),
+                false => (318, 186),
             };
+            if arg(name, args, 0)? == gettid {
+                return Ok(1);
+            }
             if arg(name, args, 0)? == getrandom {
                 let (at, count) = (arg(name, args, 1)?, arg(name, args, 2)?);
                 if fill_random(mem, host, at, count)? {

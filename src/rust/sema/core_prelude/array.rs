@@ -189,12 +189,14 @@ pub mod array {
         pub fn new(array: [T; N]) -> Self {
             array.into_iter()
         }
+        #[unstable(feature = "array_into_iter_constructors")]
         pub const unsafe fn new_unchecked(
             buffer: [MaybeUninit<T>; N],
             initialized: Range<usize>,
         ) -> Self {
             IntoIter { items: buffer, start: initialized.start, end: initialized.end }
         }
+        #[unstable(feature = "array_into_iter_constructors")]
         pub const fn empty() -> Self {
             let items = MaybeUninit::<[MaybeUninit<T>; N]>::uninit();
             unsafe { Self::new_unchecked(items.assume_init(), 0..0) }

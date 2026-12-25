@@ -142,58 +142,8 @@ impl Kw {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum IntSuffix {
-    I8,
-    I16,
-    I32,
-    I64,
-    I128,
-    Isize,
-    U8,
-    U16,
-    U32,
-    U64,
-    U128,
-    Usize,
-}
-
-impl IntSuffix {
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "i8" => IntSuffix::I8,
-            "i16" => IntSuffix::I16,
-            "i32" => IntSuffix::I32,
-            "i64" => IntSuffix::I64,
-            "i128" => IntSuffix::I128,
-            "isize" => IntSuffix::Isize,
-            "u8" => IntSuffix::U8,
-            "u16" => IntSuffix::U16,
-            "u32" => IntSuffix::U32,
-            "u64" => IntSuffix::U64,
-            "u128" => IntSuffix::U128,
-            "usize" => IntSuffix::Usize,
-            _ => return None,
-        })
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            IntSuffix::I8 => "i8",
-            IntSuffix::I16 => "i16",
-            IntSuffix::I32 => "i32",
-            IntSuffix::I64 => "i64",
-            IntSuffix::I128 => "i128",
-            IntSuffix::Isize => "isize",
-            IntSuffix::U8 => "u8",
-            IntSuffix::U16 => "u16",
-            IntSuffix::U32 => "u32",
-            IntSuffix::U64 => "u64",
-            IntSuffix::U128 => "u128",
-            IntSuffix::Usize => "usize",
-        }
-    }
-}
+/// The type that the suffix of an integer literal names.
+pub use super::types::IntKind as IntSuffix;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FloatSuffix {
@@ -449,7 +399,7 @@ impl TokenKind {
             TokenKind::Ident(s) => s.clone(),
             TokenKind::Lifetime(s) => format!("'{s}"),
             TokenKind::IntLit { value, suffix } => {
-                format!("{value}{}", suffix.map_or("", IntSuffix::as_str))
+                format!("{value}{}", suffix.map_or("", IntSuffix::name))
             }
             TokenKind::FloatLit { value, suffix, raw } => {
                 let s = if raw.is_empty() {

@@ -512,11 +512,13 @@ pub mod slice {
         strip_suffix(s, suffix).unwrap_or(s)
     }
 
+    #[unstable(feature = "slice_split_once")]
     pub fn split_once<T, F: FnMut(&T) -> bool>(s: &[T], pred: F) -> Option<(&[T], &[T])> {
         let at = s.iter().position(pred)?;
         Some((&s[..at], &s[at + 1..]))
     }
 
+    #[unstable(feature = "slice_split_once")]
     pub fn rsplit_once<T, F: FnMut(&T) -> bool>(s: &[T], pred: F) -> Option<(&[T], &[T])> {
         let at = s.iter().rposition(pred)?;
         Some((&s[..at], &s[at + 1..]))
@@ -696,10 +698,12 @@ pub mod slice {
         unsafe { ptr::swap_nonoverlapping(s.as_mut_ptr(), other.as_mut_ptr(), s.len()) }
     }
 
+    #[unstable(feature = "slice_partition_dedup")]
     pub fn partition_dedup<T: PartialEq>(s: &mut [T]) -> (&mut [T], &mut [T]) {
         s.partition_dedup_by(|a, b| a == b)
     }
 
+    #[unstable(feature = "slice_partition_dedup")]
     pub fn partition_dedup_by<T, F>(s: &mut [T], mut same_bucket: F) -> (&mut [T], &mut [T])
     where
         F: FnMut(&mut T, &mut T) -> bool,
@@ -715,6 +719,7 @@ pub mod slice {
         s.split_at_mut(kept)
     }
 
+    #[unstable(feature = "slice_partition_dedup")]
     pub fn partition_dedup_by_key<T, K, F>(s: &mut [T], mut key: F) -> (&mut [T], &mut [T])
     where
         F: FnMut(&mut T) -> K,
@@ -930,11 +935,13 @@ pub mod slice {
 
     pub trait Concat<Item: ?Sized> {
         type Output;
+        #[unstable(feature = "slice_concat_trait")]
         fn concat(slice: &Self) -> Self::Output;
     }
 
     pub trait Join<Separator> {
         type Output;
+        #[unstable(feature = "slice_concat_trait")]
         fn join(slice: &Self, sep: Separator) -> Self::Output;
     }
 

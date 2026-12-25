@@ -84,6 +84,14 @@ impl IntKind {
         }
     }
 
+    pub fn named(name: &str) -> Option<Self> {
+        use IntKind::*;
+        let all = [
+            I8, I16, I32, I64, I128, Isize, U8, U16, U32, U64, U128, Usize,
+        ];
+        all.into_iter().find(|kind| kind.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             IntKind::I8 => "i8",

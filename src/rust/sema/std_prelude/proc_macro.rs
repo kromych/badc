@@ -60,6 +60,7 @@ pub mod proc_macro {
         }
 
         /// The literal that the expression stands for after the expansion of its macros.
+        #[unstable(feature = "proc_macro_expand")]
         pub fn expand_expr(&self) -> Result<TokenStream, ExpandError> {
             let mut question = bridge::Writer::new(bridge::EXPAND);
             question.stream(self);
@@ -264,14 +265,17 @@ pub mod proc_macro {
             Span(2)
         }
 
+        #[unstable(feature = "proc_macro_span")]
         pub fn parent(&self) -> Option<Span> {
             bridge::span(bridge::PARENT, *self)
         }
 
+        #[unstable(feature = "proc_macro_span")]
         pub fn source(&self) -> Span {
             bridge::span(bridge::SOURCE, *self).unwrap_or(*self)
         }
 
+        #[unstable(feature = "proc_macro_span")]
         pub fn byte_range(&self) -> Range<usize> {
             let (start, end) = bridge::numbers(bridge::BYTE_RANGE, *self);
             start..end
@@ -301,6 +305,7 @@ pub mod proc_macro {
             bridge::span_text(bridge::LOCAL_FILE, *self).map(PathBuf::from)
         }
 
+        #[unstable(feature = "proc_macro_span")]
         pub fn join(&self, other: Span) -> Option<Span> {
             let mut question = bridge::Writer::new(bridge::JOIN);
             question.number(self.0);
@@ -322,6 +327,7 @@ pub mod proc_macro {
             other.resolved_at(*self)
         }
 
+        #[unstable(feature = "proc_macro_span")]
         pub fn eq(&self, other: &Span) -> bool {
             let mut question = bridge::Writer::new(bridge::SAME_SPAN);
             question.number(self.0);
@@ -771,6 +777,7 @@ pub mod proc_macro {
             self.span = span;
         }
 
+        #[unstable(feature = "proc_macro_span")]
         pub fn subspan<R: RangeBounds<usize>>(&self, range: R) -> Option<Span> {
             let start = match range.start_bound() {
                 Bound::Included(n) => *n,
@@ -970,6 +977,7 @@ pub mod proc_macro {
     }
 
     impl Diagnostic {
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn new<T: Into<String>>(level: Level, message: T) -> Diagnostic {
             Diagnostic {
                 level,
@@ -979,6 +987,7 @@ pub mod proc_macro {
             }
         }
 
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn spanned<S: MultiSpan, T: Into<String>>(
             spans: S,
             level: Level,
@@ -997,34 +1006,42 @@ pub mod proc_macro {
             span_help help Level::Help;
         }
 
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn level(&self) -> Level {
             self.level
         }
 
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn set_level(&mut self, level: Level) {
             self.level = level;
         }
 
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn message(&self) -> &str {
             &self.message
         }
 
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn set_message<T: Into<String>>(&mut self, message: T) {
             self.message = message.into();
         }
 
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn spans(&self) -> &[Span] {
             &self.spans
         }
 
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn set_spans<S: MultiSpan>(&mut self, spans: S) {
             self.spans = spans.into_spans();
         }
 
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn children(&self) -> Children<'_> {
             Children(self.children.iter())
         }
 
+        #[unstable(feature = "proc_macro_diagnostic")]
         pub fn emit(self) {
             let mut question = bridge::Writer::new(bridge::REPORT);
             self.__write(&mut question);

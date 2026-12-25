@@ -59,11 +59,13 @@ pub mod hash {
         }
 
         #[inline]
+        #[unstable(feature = "hasher_prefixfree_extras")]
         fn write_length_prefix(&mut self, len: usize) {
             self.write_usize(len);
         }
 
         #[inline]
+        #[unstable(feature = "hasher_prefixfree_extras")]
         fn write_str(&mut self, s: &str) {
             self.write(s.as_bytes());
             self.write_u8(0xff);

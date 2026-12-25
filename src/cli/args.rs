@@ -235,6 +235,10 @@ pub(crate) struct FrontEnd {
     /// `--extern-dep <owner>:<alias>=<target>`: per-crate extern alias override (empty owner = primary crate).
     #[cfg(feature = "rust")]
     pub(crate) rust_extern_deps: Vec<(String, String, String)>,
+    /// `--extern-deps <crate>:<name>,..`: the names of all other crates that the paths of a crate
+    /// can begin with. Without it they are those of all `--extern` options.
+    #[cfg(feature = "rust")]
+    pub(crate) rust_extern_lists: Vec<(String, Vec<String>)>,
     /// `--crate-name <name>`: primary Rust crate name for `module_path!()`.
     #[cfg(feature = "rust")]
     pub(crate) rust_crate_name: Option<String>,
@@ -2227,6 +2231,17 @@ impl Parser {
             #[cfg(feature = "rust")]
             s if s.starts_with("--extern-dep=") => {
                 push_rust_extern_dep(&mut front.rust_extern_deps, &s["--extern-dep=".len()..])?;
+            }
+            #[cfg(feature = "rust")]
+            "--extern-deps" => {
+                let what = "badc: error: --extern-deps requires <crate>:<name>,..";
+                let spec = operand(iter, what)?;
+                let (owner, names) = spec
+                    .split_once(':')
+                    .ok_or_else(|| ParseError::diag(format!("{what}, got `{spec}`")))?;
+                let names = names.split(',').filter(|name| !name.is_empty());
+                let names = names.map(String::from).collect();
+                front.rust_extern_lists.push((owner.into(), names));
             }
             #[cfg(feature = "rust")]
             "--crate-name" => {

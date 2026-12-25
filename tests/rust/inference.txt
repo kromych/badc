@@ -57,3 +57,67 @@ fn width(s: &str) -> usize { s.chars().rfold((0, true), |(sum, _), c| -> (usize,
 fn main() { println!("{}", width("ab")); }
 -- prints
 195
+== the value of a question mark expression has the expected type
+fn sum(texts: &[&str]) -> Result<i64, std::num::ParseIntError> {
+    let mut total: i64 = 0;
+    for t in texts {
+        let value: i64 = -t.parse()?;
+        total += value;
+    }
+    Ok(total)
+}
+fn first(list: &mut Vec<u8>) -> Option<&u8> {
+    let first: &u8 = list.first_mut()?;
+    Some(first)
+}
+fn slice(a: Option<&[u8; 3]>) -> Option<usize> {
+    let all: &[u8] = a?;
+    Some(all.len())
+}
+fn never(a: Option<std::convert::Infallible>) -> Option<u8> {
+    let _x: u8 = match a? {};
+}
+fn main() {
+    println!("{:?} {:?}", sum(&["1", "20"]), sum(&["x"]).is_err());
+    println!("{:?} {:?} {:?}", first(&mut vec![7, 8]), slice(Some(&[1, 2, 3])), never(None));
+}
+-- prints
+Ok(-21) true
+Some(7) Some(3) None
+== bounds in scope come before those of an associated type
+trait Core {
+    type Item;
+    type Results: AsRef<[Self::Item]> + Default;
+    fn fill(&self) -> Self::Results;
+}
+fn count<R: Core<Item = u32>>(r: &R) -> usize
+where
+    <R as Core>::Results: AsRef<[u32]>,
+{
+    r.fill().as_ref().len()
+}
+fn total<R: Core<Item = u32>>(r: &R) -> u32
+where
+    <R as Core>::Results: AsRef<[u32]>,
+{
+    let results = r.fill();
+    let pair = |all: &[u32], index| {
+        let two = &all[index..=index + 1];
+        two[0] * 10 + two[1]
+    };
+    let len = results.as_ref().len();
+    pair(results.as_ref(), len - 2)
+}
+struct Three;
+impl Core for Three {
+    type Item = u32;
+    type Results = Vec<u32>;
+    fn fill(&self) -> Vec<u32> {
+        vec![1, 2, 3]
+    }
+}
+fn main() {
+    println!("{} {}", count(&Three), total(&Three));
+}
+-- prints
+3 23

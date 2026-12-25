@@ -32,6 +32,7 @@ pub mod iter {
 
         fn next(&mut self) -> Option<Self::Item>;
 
+        #[unstable(feature = "iter_next_chunk")]
         fn next_chunk<const N: usize>(
             &mut self,
         ) -> Result<[Self::Item; N], array::IntoIter<Self::Item, N>>
@@ -59,6 +60,7 @@ pub mod iter {
             self.fold(None, |_, x| Some(x))
         }
 
+        #[unstable(feature = "iter_advance_by")]
         fn advance_by(&mut self, n: usize) -> Result<(), NonZero<usize>> {
             let mut left = n;
             while left > 0 && self.next().is_some() {
@@ -95,6 +97,7 @@ pub mod iter {
             Zip::new(self, other.into_iter())
         }
 
+        #[unstable(feature = "iter_intersperse")]
         fn intersperse(self, separator: Self::Item) -> Intersperse<Self>
         where
             Self: Sized,
@@ -103,6 +106,7 @@ pub mod iter {
             Intersperse::new(self, separator)
         }
 
+        #[unstable(feature = "iter_intersperse")]
         fn intersperse_with<G>(self, separator: G) -> IntersperseWith<Self, G>
         where
             Self: Sized,
@@ -220,6 +224,7 @@ pub mod iter {
             Flatten::new(self)
         }
 
+        #[unstable(feature = "iter_map_windows")]
         fn map_windows<F, R, const N: usize>(self, f: F) -> MapWindows<Self, F, N>
         where
             Self: Sized,
@@ -257,6 +262,7 @@ pub mod iter {
             FromIterator::from_iter(self)
         }
 
+        #[unstable(feature = "iterator_try_collect")]
         fn try_collect<B>(&mut self) -> Wrap<Self::Item, B>
         where
             Self: Sized,
@@ -266,6 +272,7 @@ pub mod iter {
             try_process(self, |i| i.collect())
         }
 
+        #[unstable(feature = "iter_collect_into")]
         fn collect_into<E: Extend<Self::Item>>(self, collection: &mut E) -> &mut E
         where
             Self: Sized,
@@ -289,6 +296,7 @@ pub mod iter {
             (left, right)
         }
 
+        #[unstable(feature = "iter_partition_in_place")]
         fn partition_in_place<'a, T: 'a, P>(mut self, mut predicate: P) -> usize
         where
             Self: Sized + DoubleEndedIterator<Item = &'a mut T>,
@@ -313,6 +321,7 @@ pub mod iter {
             count
         }
 
+        #[unstable(feature = "iter_is_partitioned")]
         fn is_partitioned<P>(mut self, mut predicate: P) -> bool
         where
             Self: Sized,
@@ -364,6 +373,7 @@ pub mod iter {
             Some(self.fold(first, f))
         }
 
+        #[unstable(feature = "iterator_try_reduce")]
         fn try_reduce<R>(
             &mut self,
             f: impl FnMut(Self::Item, Self::Item) -> R,
@@ -433,6 +443,7 @@ pub mod iter {
             None
         }
 
+        #[unstable(feature = "try_find")]
         fn try_find<R>(
             &mut self,
             mut f: impl FnMut(&Self::Item) -> R,
@@ -579,6 +590,7 @@ pub mod iter {
         }
 
         #[track_caller]
+        #[unstable(feature = "iter_array_chunks")]
         fn array_chunks<const N: usize>(self) -> ArrayChunks<Self, N>
         where
             Self: Sized,
@@ -611,6 +623,7 @@ pub mod iter {
             self.cmp_by(other, |x, y| x.cmp(&y))
         }
 
+        #[unstable(feature = "iter_order_by")]
         fn cmp_by<I, F>(self, other: I, mut cmp: F) -> Ordering
         where
             Self: Sized,
@@ -635,6 +648,7 @@ pub mod iter {
             self.partial_cmp_by(other, |x, y| x.partial_cmp(&y))
         }
 
+        #[unstable(feature = "iter_order_by")]
         fn partial_cmp_by<I, F>(self, other: I, mut partial_cmp: F) -> Option<Ordering>
         where
             Self: Sized,
@@ -660,6 +674,7 @@ pub mod iter {
             self.eq_by(other, |x, y| x == y)
         }
 
+        #[unstable(feature = "iter_order_by")]
         fn eq_by<I, F>(self, other: I, mut eq: F) -> bool
         where
             Self: Sized,
@@ -794,6 +809,7 @@ pub mod iter {
     pub trait DoubleEndedIterator: Iterator {
         fn next_back(&mut self) -> Option<Self::Item>;
 
+        #[unstable(feature = "iter_next_chunk")]
         fn next_chunk_back<const N: usize>(
             &mut self,
         ) -> Result<[Self::Item; N], array::IntoIter<Self::Item, N>>
@@ -803,6 +819,7 @@ pub mod iter {
             array::fill_back(self, N)
         }
 
+        #[unstable(feature = "iter_advance_by")]
         fn advance_back_by(&mut self, n: usize) -> Result<(), NonZero<usize>> {
             let mut left = n;
             while left > 0 && self.next_back().is_some() {
@@ -874,6 +891,7 @@ pub mod iter {
             assert_eq!(upper, Some(lower));
             lower
         }
+        #[unstable(feature = "exact_size_is_empty")]
         fn is_empty(&self) -> bool {
             self.len() == 0
         }
@@ -917,12 +935,15 @@ pub mod iter {
 
     pub trait Extend<A> {
         fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T);
+        #[unstable(feature = "extend_one")]
         fn extend_one(&mut self, item: A) {
             self.extend(Some(item));
         }
+        #[unstable(feature = "extend_one")]
         fn extend_reserve(&mut self, additional: usize) {
             let _ = additional;
         }
+        #[unstable(feature = "extend_one_unchecked")]
         unsafe fn extend_one_unchecked(&mut self, item: A)
         where
             Self: Sized,
@@ -1670,6 +1691,7 @@ mod __iter_adapters {
         pub(crate) const fn new(iter: I) -> Self {
             Rev { iter }
         }
+        #[unstable(feature = "rev_into_inner")]
         pub fn into_inner(self) -> I {
             self.iter
         }
@@ -1727,6 +1749,7 @@ mod __iter_adapters {
         pub(crate) const fn new(iter: I) -> Self {
             Enumerate { iter, count: 0 }
         }
+        #[unstable(feature = "next_index")]
         pub fn next_index(&self) -> usize {
             self.count
         }
@@ -2895,6 +2918,7 @@ mod __iter_adapters {
             assert!(N != 0, "chunk size must be non-zero");
             ArrayChunks { iter, remainder: None }
         }
+        #[unstable(feature = "iter_array_chunks")]
         pub fn into_remainder(mut self) -> array::IntoIter<I::Item, N> {
             while self.remainder.is_none() {
                 self.next();

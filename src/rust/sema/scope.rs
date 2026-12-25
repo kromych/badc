@@ -329,6 +329,9 @@ impl Sema {
         for f in fields {
             reach = self.narrower(reach, self.reach_of(m, f.vis));
         }
+        if self.non_exhaustive.contains(&id) {
+            reach = self.narrower(reach, self.reach_of(m, Vis::PubCrate));
+        }
         self.declare_name(m, name, ValueName::Ctor(id, 0), reach);
     }
 
@@ -458,7 +461,7 @@ impl Sema {
             import: id,
         };
         match import.kind {
-            ImportKind::Glob => match self.imported::<TypeName>(path, into, seen) {
+            ImportKind::Glob => match self.find::<TypeName>(path, into, seen) {
                 Some((TypeName::Module(m), _)) if m != into => {
                     seen.add(m, &self.modules[m].names);
                     let types = self.copy_names::<TypeName>(m, into, own(import.reach));
@@ -478,7 +481,7 @@ impl Sema {
                 }
                 _ => false,
             },
-            ImportKind::Unnamed => match self.imported::<TypeName>(path, into, seen) {
+            ImportKind::Unnamed => match self.find::<TypeName>(path, into, seen) {
                 Some((TypeName::Trait(t), reach)) => {
                     let binding = own(self.narrower(import.reach, reach)).with(t);
                     self.add_unnamed(into, binding)
@@ -494,8 +497,7 @@ impl Sema {
     }
 
     fn import_name<T: Space>(&mut self, name: Symbol, import: &mut Import) -> bool {
-        let Some((to, reach)) = self.imported::<T>(&import.path, import.into, &mut import.seen)
-        else {
+        let Some((to, reach)) = self.find::<T>(&import.path, import.into, &mut import.seen) else {
             return false;
         };
         let reach = self.narrower(import.reach, reach);
@@ -576,31 +578,6 @@ impl Sema {
         variants.map(|v| self.tys.symbol(&v.name)).collect()
     }
 
-    /// What the path of an import means. Its first name can be one of the module, of a crate, or
-    /// of the root of the own crate, where paths started before the edition of 2018.
-    fn imported<T: Space>(
-        &self,
-        path: &[String],
-        into: usize,
-        seen: &mut Seen,
-    ) -> Option<(T, Reach)> {
-        if let Some(found) = self.find::<T>(path, into, seen) {
-            return Some(found);
-        }
-        let first = path.first()?;
-        if matches!(first.as_str(), "" | "crate" | "self" | "super") {
-            return None;
-        }
-        if path.len() > 1 && self.crate_named(first, into).is_some() {
-            let mut absolute = vec![String::new()];
-            absolute.extend_from_slice(path);
-            if let Some(found) = self.find::<T>(&absolute, into, seen) {
-                return Some(found);
-            }
-        }
-        self.find::<T>(path, self.modules[into].crate_root, seen)
-    }
-
     /// What `name` means in the module `m`, seen from the module `from`.
     fn in_module<T: Space>(&self, m: usize, name: &str, from: usize, seen: &mut Seen) -> Lookup<T> {
         let names = &self.modules[m].names;
@@ -678,13 +655,11 @@ impl Sema {
         let name = names::written(name);
         let owner = match owner {
             [] => return self.lexical(name, from, seen),
-            [root] if root.is_empty() => {
-                // Before the edition of 2018 the path starts at the root of the crate.
+            [root] if root.is_empty() => return everywhere(T::external(self, name, from)?),
+            [root] if root == names::ROOT => {
                 let root = self.modules[from].crate_root;
-                return match T::external(self, name, from) {
-                    Some(t) => everywhere(t),
-                    None => self.in_module(root, name, from, seen),
-                };
+                let found = self.in_module(root, name, from, seen);
+                return found.or_else(|| everywhere(T::external(self, name, from)?));
             }
             owner => match self.lookup::<TypeName>(owner, from, seen)? {
                 Ok((t, _)) => t,
@@ -705,10 +680,15 @@ impl Sema {
     /// The module that a path of `crate`, `self`, and `super` means.
     fn module_path(&self, path: &[String], from: usize) -> Option<usize> {
         let mut m = match path.first()?.as_str() {
-            "crate" => self.modules[from].crate_root,
+            "crate" | names::ROOT => self.modules[from].crate_root,
             "self" => self.module_of(from),
             "super" => self.module_of(self.modules[self.module_of(from)].parent?),
-            _ => return None,
+            first => {
+                let key = names::crate_key(first)?;
+                let library = matches!(key, "std" | "core" | "alloc").then_some(self.core_mod_id);
+                let found = self.extern_crates.get(key).copied();
+                found.or(library.flatten())?
+            }
         };
         for name in &path[1..] {
             match name.as_str() {

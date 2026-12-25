@@ -519,6 +519,7 @@ impl<'a> BodyChecker<'a> {
                                 span,
                             })),
                             span,
+                            unstable: None,
                         },
                         subst: None,
                         enclosing_generics: Vec::new(),

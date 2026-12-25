@@ -18,7 +18,7 @@ use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::span::Span;
+use crate::rust::span::{Edition, Span};
 
 /// The address of a node of the syntax tree, which the results are recorded by.
 pub(crate) type Key = usize;
@@ -445,8 +445,14 @@ impl Checker<'_> {
 
     fn finish(mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
         self.solve()?;
-        let never = self.sema.tys.never;
-        self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
+        let krate = self.cx.krate.as_ref();
+        let diverging = match krate.map_or(Edition::default(), |krate| krate.edition) {
+            Edition::E2024 => self.sema.tys.never,
+            _ => self.sema.tys.unit,
+        };
+        self.cx
+            .infer
+            .apply_defaults(&mut self.cx.sema.tys, diverging);
         self.solve()?;
         self.check_casts()?;
         self.solve()?;

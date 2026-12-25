@@ -787,11 +787,15 @@ pim/fail opaque2.mod
 pim/fail opasfail.mod
 pim/fail opcpfail.mod
 pim/fail procmod.mod
+pim/fail rotate.mod
+pim/fail rotate2.mod
 pim/fail setbec.mod
 pim/fail setsnulf.mod
 pim/fail settype.mod
 pim/fail setunknown.mod
 pim/fail setunknown2.mod
+pim/fail shift.mod
+pim/fail shift2.mod
 pim/fail subrange7.mod
 pim/fail unary.mod
 pim/fail undeclared.mod

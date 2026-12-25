@@ -711,7 +711,10 @@ Composite and user-defined types:
   power-of-two width 1/2/4/8 bytes for `PACKEDSET`); wider ranges use an
   aggregate array of 64-bit words. `MIN`/`MAX` on set types return the base
   type's bounds, and `SYSTEM.ROTATE`/`SYSTEM.SHIFT` support both scalar and
-  wide multi-word sets (at runtime and in `CONST` expressions).
+  wide multi-word sets (at runtime and in `CONST` expressions). In the GNU
+  dialects a constant count whose magnitude exceeds the set's element count
+  draws `-Wrange-exception`. A shift by exactly that count in either direction
+  is valid.
 - **Complex types**: ISO `COMPLEX` and `LONGCOMPLEX` and gm2's
   `SHORTCOMPLEX` (`f32` pair) support 2-argument `CMPLX(re, im)`, 3-argument
   `CMPLX(T, re, im)`, `RE`, `IM`, `ABS`, unary `+`/`-`, binary

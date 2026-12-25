@@ -1044,9 +1044,27 @@ impl Sema {
                     s.span,
                     "SYSTEM.ROTATE/SHIFT expects a SET operand",
                 );
-                64
+                return err(self.types.ty_bitset);
             }
         };
+        // GNU Modula-2 accepts both boundary counts. The relevant width
+        // counts set elements, excluding any padding in the storage.
+        if self.dialect.gm2()
+            && let TypedExprKind::Int(n) = shift.kind
+            && shift.ty != self.types.ty_error
+            && n.unsigned_abs() > u128::from(bits)
+        {
+            let name = if b == Builtin::SysRotate {
+                "ROTATE"
+            } else {
+                "SHIFT"
+            };
+            self.warn(
+                ErrorKind::RangeException,
+                shift.span,
+                format!("SYSTEM.{name} count {n} is outside the set's range -{bits}..{bits}"),
+            );
+        }
         TypedExpr {
             kind: TypedExprKind::SetShift {
                 set: Box::new(s),

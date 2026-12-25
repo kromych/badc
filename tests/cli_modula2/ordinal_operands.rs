@@ -87,3 +87,43 @@ fn ordinal_values_as_whole_numbers_in_each_dialect() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn gm2_set_shift_counts_warn_beyond_the_set_width() {
+    let dir = TempDir::new("set-shift-range");
+    let src = dir.write(
+        "Shifts.mod",
+        "MODULE Shifts;
+         FROM SYSTEM IMPORT SHIFT, ROTATE;
+         CONST tooFar = 2 + 2;
+         TYPE T = SET OF [5..7];
+         VAR s: T; n: INTEGER;
+         BEGIN
+           s := SHIFT(s, 3); s := ROTATE(s, -3); s := SHIFT(s, n);
+           s := SHIFT(s, tooFar); s := SHIFT(s, -4);
+           s := ROTATE(s, tooFar); s := ROTATE(s, -4)
+         END Shifts.",
+    );
+    for dialect in DIALECTS {
+        let run = |flags: &[&str]| {
+            Command::new(badc_bin())
+                .arg(format!("--m2-dialect={dialect}"))
+                .arg("-fsyntax-only")
+                .args(flags)
+                .arg(&src)
+                .output()
+                .expect("run badc")
+        };
+        let out = run(&[]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{dialect} {err}");
+        let gm2 = dialect.starts_with("gm2-");
+        assert_eq!(
+            err.matches("[-Wrange-exception]").count(),
+            if gm2 { 4 } else { 0 },
+            "{dialect} {err}"
+        );
+        assert_eq!(run(&["-Werror"]).status.success(), !gm2);
+        assert!(run(&["-Werror", "-Wno-range-exception"]).status.success());
+    }
+}

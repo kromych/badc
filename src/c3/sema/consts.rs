@@ -687,12 +687,7 @@ impl Analyzer {
             .map(|(_, n)| n)
             .filter(|&n| n > 0)
             .or_else(|| const_seq_len(val));
-        let Some(n) = n else { return decl };
-        match self.types.get(decl).kind {
-            TypeKind::Array { elem, len: 0 } => self.types.make_array(elem, n),
-            TypeKind::Vector { elem, len: 0 } => self.types.make_vector(elem, n),
-            _ => decl,
-        }
+        self.type_with_seq_len(decl, n, None)
     }
 
     /// The declared or inferred type of a constant; None after an error.

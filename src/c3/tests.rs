@@ -7848,3 +7848,22 @@ fn constset_reads_diagnose_the_value_once_in_declaration_order() {
         );
     }
 }
+
+#[test]
+fn declarations_cannot_infer_an_element_type_from_an_untyped_list() {
+    let msg = "The type of an untyped list cannot be inferred, you can try adding an explicit type to solve this.";
+    for init in ["{ 1, 31 }", "{}", "make()"] {
+        for decl in [
+            format!("const L = {init};"),
+            format!("fn void f() {{ const L = {init}; }}"),
+        ] {
+            let src = format!("macro make() => {{1, 31}}; {decl}");
+            let errors = analyze(&src).expect_err(&src);
+            assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+            assert_eq!(errors[0].message, msg, "{src}");
+            let span = errors[0].span;
+            assert_eq!(&src[span.start as usize..span.end as usize], init);
+        }
+    }
+    analyze("macro make() => {1, 31}; const int[*] L = make(); const T = (int[*]){1, 31}; fn void f() { const int[*] K = {1, 31}; var $values = {1, 31}; }").expect("typed arrays and compile-time lists");
+}

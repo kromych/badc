@@ -136,8 +136,7 @@ impl Analyzer {
         let err_before = self.errors.len();
         let checked = self.check_expr(init_expr, gty);
         let checked = self.const_slice_init(checked, init_expr, gty);
-        let gty = gty.map(|t| self.inferred_init_type(t, &checked, init_expr, span));
-        let ty = gty.unwrap_or(checked.ty);
+        let ty = self.inferred_init_type(gty, &checked, init_expr, span);
         let coerced = if rule.own == Some(checked.ty) {
             TypedExpr {
                 kind: TypedExprKind::Cast {
@@ -299,20 +298,28 @@ impl Analyzer {
         init: &crate::c3::ast::Expr,
     ) -> TypedExpr {
         let checked = self.check_expr(init, Some(decl));
-        let ty = self.inferred_init_type(decl, &checked, init, init.span);
+        let ty = self.inferred_init_type(Some(decl), &checked, init, init.span);
         self.coerce_vector_operand(checked, ty)
     }
 
-    /// The declared type `decl` of an initializer, with the length of the
-    /// checked initializer `checked` of `init` when `decl` has an inferred
-    /// length; `decl` after an error.
-    pub(crate) fn inferred_init_type(
+    /// An explicit type can infer its length from a checked list. Without
+    /// one, a list has no element type, even when returned by a macro.
+    fn inferred_init_type(
         &mut self,
-        decl: TypeId,
+        decl: Option<TypeId>,
         checked: &TypedExpr,
         init: &crate::c3::ast::Expr,
         at: Span,
     ) -> TypeId {
+        let Some(decl) = decl else {
+            if checked.ty == TypeId::CT_UNTYPED_LIST {
+                self.err(
+                    init.span,
+                    "The type of an untyped list cannot be inferred, you can try adding an explicit type to solve this.",
+                );
+            }
+            return checked.ty;
+        };
         let ty = self.inferred_len_type(decl, checked, at);
         let seq = self.types.unwrap_optional(ty);
         let elem = (self.types.array_info(seq)).or_else(|| self.types.vector_info(seq));
@@ -344,17 +351,34 @@ impl Analyzer {
         checked: &TypedExpr,
         at: Span,
     ) -> TypeId {
+        if !self.is_inferred_len(decl) {
+            return decl;
+        }
+        let length = self.checked_seq_len(checked).map(|(_, n)| n);
+        self.type_with_seq_len(decl, length, Some(at))
+    }
+
+    /// Apply a sequence length to an array or vector, preserving optionality.
+    /// Provisional constant evaluation defers diagnostics to the checked pass.
+    pub(super) fn type_with_seq_len(
+        &mut self,
+        decl: TypeId,
+        length: Option<u64>,
+        at: Option<Span>,
+    ) -> TypeId {
         let seq = self.types.unwrap_optional(decl);
         let (elem, is_vec) = match self.types.get(seq).kind {
             TypeKind::Array { elem, len: 0 } => (elem, false),
             TypeKind::Vector { elem, len: 0 } => (elem, true),
             _ => return decl,
         };
-        let ty = match self.checked_seq_len(checked).map(|(_, n)| n) {
+        let ty = match length {
             Some(n) if n > 0 && is_vec => self.types.make_vector(elem, n),
             Some(n) if n > 0 => self.types.make_array(elem, n),
             _ => {
-                self.check_inferred_seq_len(0, is_vec, at);
+                if let Some(at) = at {
+                    self.check_inferred_seq_len(0, is_vec, at);
+                }
                 return decl;
             }
         };
@@ -1726,41 +1750,26 @@ impl Analyzer {
             }
             (Some(t), None) => (t, None),
             (None, Some(init_e)) => {
-                if matches!(init_e.kind, crate::c3::ast::ExprKind::InitList(_)) {
+                let checked = self.check_expr(init_e, None);
+                let ty = self.inferred_init_type(None, &checked, init_e, init_e.span);
+                if matches!(
+                    &checked.kind,
+                    TypedExprKind::Rethrow(sub) if matches!(sub.kind, TypedExprKind::OptionalErr(_))
+                ) {
                     self.err(
                         init_e.span,
-                        "The type of an untyped list cannot be inferred.",
+                        "No type can be inferred from the optional result.",
                     );
-                    (TypeId::INT, None)
-                } else {
-                    let checked = self.check_expr(init_e, None);
-                    if matches!(
-                        &checked.kind,
-                        TypedExprKind::Rethrow(sub) if matches!(sub.kind, TypedExprKind::OptionalErr(_))
-                    ) {
-                        self.err(
-                            init_e.span,
-                            "No type can be inferred from the optional result.",
-                        );
-                    } else if checked.ty == TypeId::CT_UNTYPED_LIST
-                        && matches!(&checked.kind, TypedExprKind::Const(ConstVal::List(items))
-                            if items.iter().any(|v| matches!(v, ConstVal::Member { .. })))
-                    {
-                        self.err(
-                            init_e.span,
-                            "The type of an untyped list cannot be inferred, you can try adding an explicit type to solve this.",
-                        );
-                    } else if checked.ty.is_ct_only()
-                        || matches!(checked.kind, TypedExprKind::Const(ConstVal::Member { .. }))
-                    {
-                        self.err(
-                            init_e.span,
-                            "Cannot declare a runtime variable of a compile time type.",
-                        );
-                    }
-                    let t = checked.ty;
-                    (t, Some(checked))
+                } else if ty != TypeId::CT_UNTYPED_LIST
+                    && (ty.is_ct_only()
+                        || matches!(checked.kind, TypedExprKind::Const(ConstVal::Member { .. })))
+                {
+                    self.err(
+                        init_e.span,
+                        "Cannot declare a runtime variable of a compile time type.",
+                    );
                 }
+                (ty, Some(checked))
             }
             (None, None) => {
                 self.err(vd.span, "`var` declaration requires an initializer");
@@ -1877,7 +1886,7 @@ impl Analyzer {
             (Some(t), None) => (t, GlobalInit::Zero, None),
             (None, Some(init_e)) => {
                 let checked = self.check_expr(init_e, None);
-                let t = checked.ty;
+                let t = self.inferred_init_type(None, &checked, init_e, init_e.span);
                 if self.errors.len() == err_before {
                     self.validate_static_initializer(
                         &checked,

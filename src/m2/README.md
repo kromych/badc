@@ -508,6 +508,9 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
   limits (`expoMin`, `expoMax`), the largest finite value (`large`) and
   the least positive normal value (`small`). The status constants match
   GCC 14.2, including one mode bit and `IEC559` for 32- and 64-bit formats.
+- `FLOATS(x)` and `FLOATL(x)` convert an ordinal or real operand to
+  `SHORTREAL` and `LONGREAL`, respectively. The same target precision
+  applies in constant expressions and at run time.
 - Under `gm2-iso`, the relations `<`, `<=`, `>`, `>=` of two `ADDRESS`
   values, unsigned, and their difference `a - b`, an `ADDRESS`; the other
   `ADDRESS` arithmetic stays rejected, as in GNU Modula-2's ISO mode.
@@ -976,9 +979,11 @@ places `b` at byte 2 and gives `R` size 3. To share this record with
 code compiled by gm2, name the inner tag (`CASE inner: BOOLEAN OF`) in
 both builds. Both then place `b` at byte 2 and give `R` size 3.
 
-The smoke run used the default opaque type rules. Seven programs that
-pass one opaque type for another and two that call `DISPOSE` on an imported
-opaque pointer require `-fextended-opaque`.
+The smoke's object checks compile all 75 implementation modules in
+`gm2-libs-iso` under `--m2-dialect=gm2-iso -fextended-opaque` and all 44 in
+`gm2-libs` under `--m2-dialect=gm2-pim`. The ISO library uses extended opaque
+types to pass one opaque type for another and to call `DISPOSE` on imported
+opaque pointers.
 
 These GNU Modula-2 and ACK extensions are not implemented; each line counts
 the smoke's files whose first diagnostic is the construct:
@@ -987,7 +992,6 @@ the smoke's files whose first diagnostic is the construct:
   `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
 - An implementation module run as the program: 8.
 - ACK's `D` suffix on whole-number and real literals: 6.
-- The conversion functions `FLOATS` and `FLOATL`: 2.
 - A `VAR WORD` parameter given a variable smaller than a word: 2.
 - A set base range of more than 65,536 elements: 2.
 - `CASE T OF`, an untagged variant without `:`, under `gm2-iso`: 2.
@@ -1004,11 +1008,6 @@ constructs listed under [Dialects](#dialects): an `EXPORT` list in a
 procedure marks (14), and a PIM module body's `FINALLY` (2).
 
 ## Limitations and Unimplemented Features
-
-- **GNU Modula-2 extensions**: of gm2's own implementation modules, 73 of
-  the 75 in `gm2-libs-iso` compile under `gm2-iso -fextended-opaque`, and
-  all 44 in `gm2-libs` under `gm2-pim`. The extensions listed under
-  [Other Modula-2 Sources](#other-modula-2-sources) stop the others.
 
 - **Cooperative `IOTRANSFER` and `LISTEN`**: `IOTRANSFER` performs a cooperative
   transfer and `LISTEN` inspects/yields cooperatively; hardware interrupt

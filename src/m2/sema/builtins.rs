@@ -44,7 +44,9 @@ impl Sema {
             }
             Builtin::High => self.check_builtin_high(call),
             Builtin::Trunc | Builtin::Int => self.check_builtin_trunc_int(call),
-            Builtin::Float | Builtin::LFloat => self.check_builtin_float(call),
+            Builtin::Float | Builtin::LFloat | Builtin::FloatS | Builtin::FloatL => {
+                self.check_builtin_float(call)
+            }
             Builtin::Val => self.check_builtin_val(call),
             Builtin::Len => self.check_builtin_len(call),
             Builtin::Length => self.check_builtin_length(call),
@@ -573,13 +575,18 @@ impl Sema {
         } = call;
         let err = |ty: M2TypeId| BuiltinCall::fail(ty, span, line);
         if args.len() != 1 {
-            self.error(ErrorKind::Semantic, span, "FLOAT/LFLOAT expects 1 argument");
+            self.error(
+                ErrorKind::Semantic,
+                span,
+                format!("{} expects 1 argument", b.name()),
+            );
             return err(self.types.ty_real);
         }
-        let to = if b == Builtin::Float {
-            self.types.ty_real
-        } else {
-            self.types.ty_longreal
+        let to = match b {
+            Builtin::Float => self.types.ty_real,
+            Builtin::FloatS => self.types.ty_shortreal,
+            Builtin::LFloat | Builtin::FloatL => self.types.ty_longreal,
+            _ => unreachable!(),
         };
         let e = self.check_operand(unit, b, 0, args[0], None);
         let from = e.ty;

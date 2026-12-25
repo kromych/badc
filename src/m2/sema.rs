@@ -50,6 +50,8 @@ enum Builtin {
     Dispose,
     Excl,
     Float,
+    FloatS,
+    FloatL,
     Halt,
     High,
     Im,
@@ -129,6 +131,7 @@ impl Builtin {
             (Builtin::Cap, 0) => Operand::Char,
             (Builtin::Chr | Builtin::Odd, 0) => Operand::Whole,
             (Builtin::Float | Builtin::LFloat, 0) => Operand::Number,
+            (Builtin::FloatS | Builtin::FloatL, 0) => Operand::Scalar,
             (Builtin::Int, 0) => Operand::Scalar,
             (Builtin::Trunc, 0) => Operand::Real,
             (Builtin::Ord, 0) => Operand::OrdinalOrSet,
@@ -147,6 +150,8 @@ impl Builtin {
             Builtin::Cmplx => "CMPLX",
             Builtin::Dec => "DEC",
             Builtin::Float => "FLOAT",
+            Builtin::FloatS => "FLOATS",
+            Builtin::FloatL => "FLOATL",
             Builtin::Im => "IM",
             Builtin::Inc => "INC",
             Builtin::Int => "INT",
@@ -599,6 +604,10 @@ impl Sema {
             ("VAL", Builtin::Val),
         ] {
             universe.insert(String::from(name), Sym::Builtin(b));
+        }
+        if dialect.gm2() {
+            universe.insert(String::from("FLOATS"), Sym::Builtin(Builtin::FloatS));
+            universe.insert(String::from("FLOATL"), Sym::Builtin(Builtin::FloatL));
         }
 
         Self {

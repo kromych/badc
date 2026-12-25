@@ -9,6 +9,38 @@ use std::process::Command;
 const GNU: [Dialect; 2] = [Dialect::Gm2Pim, Dialect::Gm2Iso];
 
 #[test]
+fn gm2_floats_and_floatl_choose_the_declared_precision() {
+    let src = "MODULE Convert;
+        CONST small = FLOATS(16777217); large = FLOATL(16777217);
+        VAR n: INTEGER; s: SHORTREAL; l: LONGREAL;
+        BEGIN
+          n := 16777217; s := FLOATS(n); l := FLOATL(n);
+          IF (s # small) OR (s # 16777216.0) THEN HALT(1) END;
+          IF (l # large) OR (l # 16777217.0) THEN HALT(2) END;
+          IF (FLOATS(TRUE) # 1.0) OR (FLOATL(s) # 16777216.0) THEN HALT(3) END
+        END Convert.";
+    for dialect in GNU {
+        for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
+            let opts = CompileOptions::for_target(target).with_dialect(dialect);
+            let proc = compile_with_options(src, opts).unwrap();
+            assert_eq!(Vm::new(proc).run().unwrap(), 0, "{dialect:?} {target:?}");
+        }
+    }
+    for dialect in [Dialect::Iso, Dialect::Pim] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let errs = compile_with_options(src, opts).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("undeclared identifier 'FLOATS'"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("undeclared identifier 'FLOATL'"))
+        );
+    }
+}
+
+#[test]
 fn the_longreal_format_belongs_to_the_dialect_and_target() {
     let src = "MODULE Layout; IMPORT SYSTEM; BEGIN
         IF (SIZE(SYSTEM.REAL64) # 8) OR (SIZE(SYSTEM.COMPLEX64) # 16) OR (SIZE(REAL) # 8) THEN HALT(1) END;

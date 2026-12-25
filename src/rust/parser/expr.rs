@@ -116,7 +116,7 @@ impl<'a> Parser<'a> {
             if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
                 attrs.get_or_insert(at);
                 self.cursor.skip(1);
-                self.skip_delimited_group();
+                self.cursor.skip_group();
                 continue;
             }
             let next = &self.peek(1).kind;
@@ -134,7 +134,7 @@ impl<'a> Parser<'a> {
                 attrs = None;
             }
             match self.cur().kind.is_open_delim() {
-                Some(_) => self.skip_delimited_group(),
+                Some(_) => self.cursor.skip_group(),
                 None => self.cursor.skip(1),
             }
         }
@@ -442,7 +442,7 @@ impl<'a> Parser<'a> {
     fn parse_pratt(&mut self, min_prec: u8, allow_struct: bool) -> Result<Expr, RustError> {
         // `let <pat> = <expr>` expression (valid in `if`/`while` let-chains and match guards).
         if self.at_kw(Kw::Let) {
-            let start = self.bump().span;
+            let start = self.advance();
             let (pat, bound) = self.parse_binding_pat()?;
             self.expect(&TokenKind::Eq)?;
             let scrutinee = self.parse_pratt(5, allow_struct)?;
@@ -470,7 +470,7 @@ impl<'a> Parser<'a> {
     fn parse_range_to(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
         let mut span = self.cur().span;
         let inclusive = self.at(&TokenKind::DotDotEq);
-        self.bump();
+        self.advance();
         let has_end = self.can_start_expr() && (allow_struct || !self.at(&TokenKind::LBrace));
         let end = match has_end {
             true => Some(Box::new(self.parse_pratt(3, allow_struct)?)),
@@ -496,7 +496,7 @@ impl<'a> Parser<'a> {
         loop {
             // `expr as Type` (precedence 12).
             if self.at_kw(Kw::As) && 12 >= min_prec {
-                self.bump();
+                self.advance();
                 let ty = self.parse_type_no_bare_plus()?;
                 let span = lhs.span.merge(ty.span);
                 lhs = Expr {
@@ -513,7 +513,7 @@ impl<'a> Parser<'a> {
             if min_prec <= 1
                 && let Some(assign_op) = self.peek_assign_op()
             {
-                self.bump();
+                self.advance();
                 let rhs = self.parse_pratt(1, allow_struct)?;
                 let span = lhs.span.merge(rhs.span);
                 lhs = match assign_op {
@@ -539,7 +539,7 @@ impl<'a> Parser<'a> {
             // Range `start..end`, `start..=end`, `start..` (precedence 2).
             if min_prec <= 2 && (self.at(&TokenKind::DotDot) || self.at(&TokenKind::DotDotEq)) {
                 let inclusive = self.at(&TokenKind::DotDotEq);
-                let op_span = self.bump().span;
+                let op_span = self.advance();
                 let (end_expr, end_span) =
                     if self.can_start_expr() && (allow_struct || !self.at(&TokenKind::LBrace)) {
                         let e = self.parse_pratt(3, allow_struct)?;
@@ -566,7 +566,7 @@ impl<'a> Parser<'a> {
             if prec < min_prec {
                 break;
             }
-            self.bump();
+            self.advance();
             let rhs = self.parse_pratt(prec + 1, allow_struct)?;
             let span = lhs.span.merge(rhs.span);
             lhs = Expr {
@@ -640,7 +640,7 @@ impl<'a> Parser<'a> {
                 self.parse_borrow_op()
             }
             _ => {
-                self.bump();
+                self.advance();
                 op
             }
         };
@@ -664,9 +664,9 @@ impl<'a> Parser<'a> {
         if !is_raw {
             return UnaryOp::AddrOf;
         }
-        self.bump();
+        self.advance();
         let is_mut = self.at_kw(Kw::Mut);
-        self.bump();
+        self.advance();
         match is_mut {
             true => UnaryOp::RawAddrOfMut,
             false => UnaryOp::RawAddrOfConst,
@@ -720,7 +720,7 @@ impl<'a> Parser<'a> {
                     ..
                 } = self.cur().kind
                 {
-                    let sp = self.bump().span;
+                    let sp = self.advance();
                     let span = base.span.merge(sp);
                     base = Expr {
                         kind: ExprKind::Field {
@@ -783,7 +783,7 @@ impl<'a> Parser<'a> {
             depth += 1;
         }
         if depth > 0 && self.peek(depth).kind == TokenKind::Pound {
-            self.bump();
+            self.advance();
             let elem = self.parse_elem_expr()?;
             self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
             return Ok(elem);
@@ -863,9 +863,9 @@ impl<'a> Parser<'a> {
             && (self.peek(1).kind == TokenKind::LBrace
                 || matches!(&self.peek(1).kind, TokenKind::Ident(b) if b == "bikeshed"))
         {
-            self.bump();
+            self.advance();
             let ty = if matches!(&self.cur().kind, TokenKind::Ident(b) if b == "bikeshed") {
-                self.bump();
+                self.advance();
                 Some(Box::new(self.parse_type()?))
             } else {
                 None
@@ -882,8 +882,8 @@ impl<'a> Parser<'a> {
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "do")
             && matches!(&self.peek(1).kind, TokenKind::Ident(y) if y == "yeet")
         {
-            self.bump();
-            let mut span = start.merge(self.bump().span);
+            self.advance();
+            let mut span = start.merge(self.advance());
             let has_value = !matches!(
                 self.cur().kind,
                 TokenKind::Semi
@@ -912,7 +912,7 @@ impl<'a> Parser<'a> {
                 || (self.peek(1).kind == TokenKind::Kw(Kw::Move)
                     && self.peek(2).kind == TokenKind::LBrace))
         {
-            self.bump();
+            self.advance();
             let _is_move = self.eat_kw(Kw::Move);
             let buf_name = alloc::format!("$gen_buf_{}", start.start);
             let prev_gen = self.gen_buf_name.replace(buf_name.clone());
@@ -936,7 +936,7 @@ impl<'a> Parser<'a> {
                     | TokenKind::Bang
             )
         {
-            self.bump();
+            self.advance();
             let val = if matches!(
                 self.cur().kind,
                 TokenKind::Semi | TokenKind::RBrace | TokenKind::Comma | TokenKind::RParen
@@ -974,7 +974,7 @@ impl<'a> Parser<'a> {
                 || (self.peek(1).kind == TokenKind::Kw(Kw::Move)
                     && self.peek(2).kind == TokenKind::LBrace))
         {
-            self.bump();
+            self.advance();
             let is_move = self.eat_kw(Kw::Move);
             let blk = self.parse_block()?;
             let sp = start.merge(blk.span);
@@ -993,7 +993,7 @@ impl<'a> Parser<'a> {
                 || (self.peek(1).kind == TokenKind::Kw(Kw::Move)
                     && matches!(self.peek(2).kind, TokenKind::Or | TokenKind::OrOr)))
         {
-            self.bump();
+            self.advance();
             let is_move = self.eat_kw(Kw::Move);
             let mut cl = self.parse_closure_expr(start, is_move, allow_struct)?;
             if let ExprKind::Closure {
@@ -1050,7 +1050,7 @@ impl<'a> Parser<'a> {
 
         match self.cur().kind.clone() {
             TokenKind::IntLit { value, suffix, .. } => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::IntLit {
                         value: IntLitVal::new(value),
@@ -1060,14 +1060,14 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::FloatLit { value, suffix, raw } => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::FloatLit(Box::new(FloatLitExpr { value, suffix, raw })),
                     span: start,
                 })
             }
             TokenKind::UnknownSuffixedLit(raw) => {
-                self.bump();
+                self.advance();
                 Err(RustError::new(
                     Phase::Parse,
                     start,
@@ -1075,58 +1075,58 @@ impl<'a> Parser<'a> {
                 ))
             }
             TokenKind::Kw(Kw::True) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::BoolLit(true),
                     span: start,
                 })
             }
             TokenKind::Kw(Kw::False) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::BoolLit(false),
                     span: start,
                 })
             }
             TokenKind::CharLit(c) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::CharLit(c),
                     span: start,
                 })
             }
             TokenKind::ByteLit(b) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::ByteLit(b),
                     span: start,
                 })
             }
             TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::StrLit(s),
                     span: start,
                 })
             }
             TokenKind::ByteStrLit(b) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::ByteStrLit(b),
                     span: start,
                 })
             }
             TokenKind::CStrLit(b) => {
-                self.bump();
+                self.advance();
                 Ok(Expr {
                     kind: ExprKind::CStrLit(b),
                     span: start,
                 })
             }
             TokenKind::LParen => {
-                self.bump();
+                self.advance();
                 if self.at(&TokenKind::RParen) {
-                    let end = self.bump().span;
+                    let end = self.advance();
                     return Ok(Expr {
                         kind: ExprKind::Tuple(Vec::new()),
                         span: start.merge(end),
@@ -1154,7 +1154,7 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::LBracket => {
-                self.bump();
+                self.advance();
                 let mut elems = Vec::new();
                 if !self.at(&TokenKind::RBracket) {
                     let first = self.parse_elem_expr()?;
@@ -1199,7 +1199,7 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Kw(Kw::Const) if self.peek(1).kind == TokenKind::LBrace => {
-                self.bump();
+                self.advance();
                 let blk = self.parse_block()?;
                 let sp = start.merge(blk.span);
                 Ok(Expr {
@@ -1208,7 +1208,7 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Kw(Kw::Unsafe) => {
-                self.bump();
+                self.advance();
                 let blk = self.parse_block()?;
                 let sp = start.merge(blk.span);
                 Ok(Expr {
@@ -1223,7 +1223,7 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Kw::If) => self.parse_if_expr(),
             TokenKind::Kw(Kw::Match) => self.parse_match_expr(),
             TokenKind::Kw(Kw::Loop) => {
-                self.bump();
+                self.advance();
                 let body = self.parse_block()?;
                 let sp = start.merge(body.span);
                 Ok(Expr {
@@ -1237,7 +1237,7 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Kw::While) => self.parse_while_expr(None, start),
             TokenKind::Kw(Kw::For) => self.parse_for_expr(None, start),
             TokenKind::Kw(Kw::Break) => {
-                self.bump();
+                self.advance();
                 let label = self.eat_label();
                 let (value, end) =
                     if self.can_start_expr() && (allow_struct || !self.at(&TokenKind::LBrace)) {
@@ -1253,7 +1253,7 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Kw(Kw::Continue) => {
-                self.bump();
+                self.advance();
                 let label = self.eat_label();
                 Ok(Expr {
                     kind: ExprKind::Continue { label },
@@ -1261,7 +1261,7 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Kw(Kw::Return) => {
-                self.bump();
+                self.advance();
                 let (value, end) = if self.can_start_expr() {
                     let e = self.parse_expr_with(allow_struct)?;
                     let sp = e.span;
@@ -1278,7 +1278,7 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Kw::Move)
                 if matches!(self.peek(1).kind, TokenKind::Or | TokenKind::OrOr) =>
             {
-                self.bump();
+                self.advance();
                 self.parse_closure_expr(start, true, allow_struct)
             }
             _ if self.is_path_start() => self.parse_path_or_struct_or_macro(allow_struct),
@@ -1314,7 +1314,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::Colon)?;
         let kind = match self.cur().kind {
             TokenKind::Kw(Kw::Loop) => {
-                self.bump();
+                self.advance();
                 let body = Box::new(self.parse_block()?);
                 let label = Some(label);
                 ExprKind::Loop { label, body }
@@ -1588,7 +1588,7 @@ impl<'a> Parser<'a> {
         args: PathArgs,
         pspan: Span,
     ) -> Result<Expr, RustError> {
-        self.bump(); // `{`
+        self.advance(); // `{`
         let mut fields = Vec::new();
         let mut base = None;
         let mut has_rest = false;
@@ -1613,7 +1613,7 @@ impl<'a> Parser<'a> {
             } = &self.cur().kind
             {
                 let v = *value;
-                let sp = self.bump().span;
+                let sp = self.advance();
                 (format!("{v}"), sp)
             } else {
                 self.expect_ident()?

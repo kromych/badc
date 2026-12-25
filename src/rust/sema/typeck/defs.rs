@@ -221,6 +221,14 @@ pub(crate) enum Head {
     Dyn(Option<TraitId>),
 }
 
+/// The items of one name in inherent impls, as indices of the impl and the item.
+#[derive(Debug, Default)]
+pub struct NamedItems {
+    /// Those whose types are not looked at yet.
+    unread: Vec<(usize, u32)>,
+    by_head: HashMap<Head, Vec<(usize, u32)>>,
+}
+
 #[derive(Default)]
 pub(crate) struct DefTable {
     defs: Vec<Def>,
@@ -238,7 +246,7 @@ pub(crate) struct DefTable {
     by_trait: HashMap<TraitId, (Vec<usize>, HashMap<Head, Vec<usize>>)>,
     by_trait_len: usize,
     /// The inherent impls with a function or constant of this name.
-    by_item: HashMap<String, Vec<(usize, u32)>>,
+    by_item: HashMap<String, NamedItems>,
     by_item_len: usize,
     pub(crate) from_ids: HashMap<TypeId, Ty>,
     pub(crate) to_ids: HashMap<Ty, TypeId>,
@@ -1102,8 +1110,9 @@ impl Sema {
         out
     }
 
-    /// The generic inherent impls that declare `name`, with the index of the item.
-    pub(crate) fn inherent_items(&mut self, name: &str) -> Vec<(usize, u32)> {
+    /// The inherent impls for types with the head `head` that declare `name`, with the index of
+    /// the item.
+    pub(crate) fn inherent_items(&mut self, head: Head, name: &str) -> Vec<(usize, u32)> {
         for idx in self.defs.by_item_len..self.generic_impls.len() {
             let block = Rc::clone(&self.generic_impls[idx].block);
             for (i, it) in block.items.iter().enumerate() {
@@ -1112,12 +1121,35 @@ impl Sema {
                     ItemKind::Const(c) => &c.name,
                     _ => continue,
                 };
-                let list = self.defs.by_item.entry(name.clone()).or_default();
-                list.push((idx, i as u32));
+                let named = self.defs.by_item.entry(name.clone()).or_default();
+                named.unread.push((idx, i as u32));
             }
         }
         self.defs.by_item_len = self.generic_impls.len();
-        self.defs.by_item.get(name).cloned().unwrap_or_default()
+        let Some(named) = self.defs.by_item.get(name) else {
+            return Vec::new();
+        };
+        if !named.unread.is_empty() {
+            // An impl whose header is being read now, or is wrong, stays among them.
+            let (mut read, mut unread) = (Vec::new(), Vec::new());
+            for item in named.unread.clone() {
+                match self.inherent_impl(item.0) {
+                    Ok(imp) => read.extend(self.head_of(imp.self_ty).map(|head| (head, item))),
+                    Err(_) => unread.push(item),
+                }
+            }
+            let named = self.defs.by_item.entry(name.into()).or_default();
+            named.unread = unread;
+            for (head, item) in read {
+                let items = named.by_head.entry(head).or_default();
+                if let Err(at) = items.binary_search(&item) {
+                    items.insert(at, item);
+                }
+            }
+        }
+        let named = self.defs.by_item.get(name);
+        let items = named.and_then(|named| named.by_head.get(&head));
+        items.cloned().unwrap_or_default()
     }
 
     /// The type of the alias `gid` in its parameters.

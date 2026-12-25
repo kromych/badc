@@ -327,10 +327,18 @@ impl<'a> Parser<'a> {
         self.cur().kind == TokenKind::Eof
     }
 
+    /// The current token, past which it moves.
     pub(crate) fn bump(&mut self) -> Token {
         let tok = self.cur().clone();
-        self.cursor.skip(1);
+        self.advance();
         tok
+    }
+
+    /// Moves past the current token and returns its span.
+    pub(crate) fn advance(&mut self) -> Span {
+        let span = self.cur().span;
+        self.cursor.skip(1);
+        span
     }
 
     /// Whether the current token begins with the character `kind`: `>>` begins with `>`.
@@ -359,7 +367,7 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn eat(&mut self, kind: &TokenKind) -> bool {
         if self.at(kind) {
-            self.bump();
+            self.advance();
             true
         } else {
             false
@@ -368,7 +376,7 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn eat_kw(&mut self, kw: Kw) -> bool {
         if self.at_kw(kw) {
-            self.bump();
+            self.advance();
             true
         } else {
             false
@@ -377,7 +385,7 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn expect(&mut self, kind: &TokenKind) -> Result<Span, RustError> {
         if self.at(kind) {
-            Ok(self.bump().span)
+            Ok(self.advance())
         } else {
             Err(RustError::new(
                 Phase::Parse,
@@ -393,7 +401,7 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn expect_kw(&mut self, kw: Kw) -> Result<Span, RustError> {
         if self.at_kw(kw) {
-            Ok(self.bump().span)
+            Ok(self.advance())
         } else {
             Err(RustError::new(
                 Phase::Parse,
@@ -411,7 +419,7 @@ impl<'a> Parser<'a> {
         match &self.cur().kind {
             TokenKind::Ident(s) => {
                 let name = s.clone();
-                let sp = self.bump().span;
+                let sp = self.advance();
                 Ok((name, sp))
             }
             _ => Err(RustError::new(
@@ -429,12 +437,12 @@ impl<'a> Parser<'a> {
         match &self.cur().kind {
             TokenKind::Ident(s) => {
                 let name = s.clone();
-                let sp = self.bump().span;
+                let sp = self.advance();
                 Ok((name, sp))
             }
             TokenKind::Kw(k) if k.is_path_root() => {
                 let name = String::from(k.as_str());
-                let sp = self.bump().span;
+                let sp = self.advance();
                 Ok((name, sp))
             }
             _ => Err(RustError::new(
@@ -457,7 +465,8 @@ impl<'a> Parser<'a> {
         if !self.at_kw(Kw::DollarCrate) {
             return None;
         }
-        let context = self.bump().context;
+        let context = self.cur().context;
+        self.advance();
         let contexts = self.env.contexts.borrow();
         Some(match contexts.crate_of(context) {
             Some(name) if self.env.crate_name != Some(name) => alloc::vec![names::crate_root(name)],
@@ -493,7 +502,7 @@ impl<'a> Parser<'a> {
             segs.push(self.expect_path_seg()?.0);
         }
         while self.at(&TokenKind::ColonColon) && is_segment(&self.peek(1).kind) {
-            self.bump();
+            self.advance();
             let (seg, sp) = self.expect_path_seg()?;
             segs.push(seg);
             end = sp;
@@ -535,7 +544,7 @@ impl<'a> Parser<'a> {
                 ),
             ));
         };
-        self.bump();
+        self.advance();
         let mut depth = 1usize;
         let mut inner = Vec::new();
         while !self.at_eof() {
@@ -624,7 +633,7 @@ impl<'a> Parser<'a> {
         let _ = self.expect_path_seg()?;
         loop {
             if self.at(&TokenKind::LParen) {
-                self.bump();
+                self.advance();
                 while !self.at(&TokenKind::RParen) && !self.at_eof() {
                     let _ = self.parse_type()?;
                     if !self.eat(&TokenKind::Comma) {
@@ -640,7 +649,7 @@ impl<'a> Parser<'a> {
             if self.at_generic_args() {
                 let _ = self.parse_type_generic_args()?;
                 if self.at(&TokenKind::ColonColon) && is_segment(&self.peek(1).kind) {
-                    self.bump();
+                    self.advance();
                     let _ = self.expect_path_seg()?;
                     continue;
                 }
@@ -651,11 +660,11 @@ impl<'a> Parser<'a> {
                     self.peek(1).kind,
                     TokenKind::Lt | TokenKind::Shl | TokenKind::LParen
                 ) {
-                    self.bump();
+                    self.advance();
                     continue;
                 }
                 if is_segment(&self.peek(1).kind) {
-                    self.bump();
+                    self.advance();
                     let _ = self.expect_path_seg()?;
                     continue;
                 }

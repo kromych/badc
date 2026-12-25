@@ -108,8 +108,8 @@ impl Parser<'_> {
 
         // Support Edition 2024 `#[unsafe(no_mangle)]` / `#[unsafe(export_name = "...")]`.
         if self.at_kw(Kw::Unsafe) && self.peek(1).kind == TokenKind::LParen {
-            self.bump();
-            self.bump();
+            self.advance();
+            self.advance();
             let (path, args) = self.parse_attr_body()?;
             self.expect(&TokenKind::RParen)?;
             let end = self.expect(&TokenKind::RBracket)?;
@@ -132,22 +132,22 @@ impl Parser<'_> {
     fn parse_attr_body(&mut self) -> Result<(Vec<String>, AttrArgs), RustError> {
         let mut frag_depth = 0usize;
         while matches!(self.cur().kind, TokenKind::FragOpen(_)) {
-            self.bump();
+            self.advance();
             frag_depth += 1;
         }
         let (path, _) = self.parse_simple_path()?;
         while frag_depth > 0 && matches!(self.cur().kind, TokenKind::FragClose(_)) {
-            self.bump();
+            self.advance();
             frag_depth -= 1;
         }
         let args = if self.eat(&TokenKind::Eq) {
             match self.cur().kind.clone() {
                 TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
-                    self.bump();
+                    self.advance();
                     AttrArgs::EqStr(s)
                 }
                 TokenKind::IntLit { value, .. } => {
-                    self.bump();
+                    self.advance();
                     AttrArgs::EqInt(value as i64)
                 }
                 TokenKind::Ident(_) | TokenKind::ColonColon
@@ -155,18 +155,18 @@ impl Parser<'_> {
                 {
                     let _ = self.eat(&TokenKind::ColonColon);
                     if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
-                        self.bump();
+                        self.advance();
                     }
                     while self.at(&TokenKind::ColonColon) {
-                        self.bump();
+                        self.advance();
                         if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
-                            self.bump();
+                            self.advance();
                         } else {
                             break;
                         }
                     }
                     if self.eat(&TokenKind::Bang) {
-                        self.skip_delimited_group();
+                        self.cursor.skip_group();
                     }
                     AttrArgs::Empty
                 }
@@ -188,7 +188,7 @@ impl Parser<'_> {
                     .is_some_and(|name| is_derive(name) || name == "on_unimplemented"),
             };
             if is_list {
-                self.bump();
+                self.advance();
                 let mut items = Vec::new();
                 while !self.at(&TokenKind::RParen) && !self.at_eof() {
                     items.push(self.parse_attr_meta()?);
@@ -242,35 +242,15 @@ impl Parser<'_> {
         self.peek(off).kind == TokenKind::Bang
     }
 
-    pub(super) fn skip_delimited_group(&mut self) {
-        let open = self.cur().kind.clone();
-        let close = match open {
-            TokenKind::LParen => TokenKind::RParen,
-            TokenKind::LBracket => TokenKind::RBracket,
-            TokenKind::LBrace => TokenKind::RBrace,
-            _ => return,
-        };
-        self.bump();
-        let mut depth = 1usize;
-        while !self.at(&TokenKind::Eof) && depth > 0 {
-            if self.cur().kind == open {
-                depth += 1;
-            } else if self.cur().kind == close {
-                depth -= 1;
-            }
-            self.bump();
-        }
-    }
-
     pub(crate) fn parse_attr_meta(&mut self) -> Result<AttrMeta, RustError> {
         let mut frag_depth = 0usize;
         while matches!(self.cur().kind, TokenKind::FragOpen(_)) {
-            self.bump();
+            self.advance();
             frag_depth += 1;
         }
         let res = self.parse_attr_meta_inner()?;
         while frag_depth > 0 && matches!(self.cur().kind, TokenKind::FragClose(_)) {
-            self.bump();
+            self.advance();
             frag_depth -= 1;
         }
         Ok(res)
@@ -278,12 +258,12 @@ impl Parser<'_> {
 
     fn parse_attr_meta_inner(&mut self) -> Result<AttrMeta, RustError> {
         if let TokenKind::IntLit { value, .. } = self.cur().kind {
-            self.bump();
+            self.advance();
             return Ok(AttrMeta::Int(value as i64));
         }
         let full_name = match self.cur().kind {
             TokenKind::Kw(kw @ (Kw::True | Kw::False | Kw::Unsafe)) => {
-                self.bump();
+                self.advance();
                 String::from(kw.as_str())
             }
             _ => self.parse_simple_path()?.0.join("::"),
@@ -291,27 +271,27 @@ impl Parser<'_> {
         if self.eat(&TokenKind::Eq) {
             let val = match self.cur().kind.clone() {
                 TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
-                    self.bump();
+                    self.advance();
                     s
                 }
                 TokenKind::IntLit { value, .. } => {
-                    self.bump();
+                    self.advance();
                     format!("{value}")
                 }
                 TokenKind::Ident(s) if !self.at_attr_macro_call() => {
-                    self.bump();
+                    self.advance();
                     let mut out = s;
                     while self.at(&TokenKind::ColonColon) {
-                        self.bump();
+                        self.advance();
                         out.push_str("::");
                         match &self.cur().kind {
                             TokenKind::Ident(seg) => {
                                 out.push_str(seg);
-                                self.bump();
+                                self.advance();
                             }
                             TokenKind::Kw(k) => {
                                 out.push_str(k.as_str());
-                                self.bump();
+                                self.advance();
                             }
                             _ => break,
                         }
@@ -323,23 +303,23 @@ impl Parser<'_> {
                 {
                     let _ = self.eat(&TokenKind::ColonColon);
                     if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
-                        self.bump();
+                        self.advance();
                     }
                     while self.at(&TokenKind::ColonColon) {
-                        self.bump();
+                        self.advance();
                         if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
-                            self.bump();
+                            self.advance();
                         } else {
                             break;
                         }
                     }
                     if self.eat(&TokenKind::Bang) {
-                        self.skip_delimited_group();
+                        self.cursor.skip_group();
                     }
                     String::new()
                 }
                 TokenKind::Kw(k) => {
-                    self.bump();
+                    self.advance();
                     String::from(k.as_str())
                 }
                 _ => {
@@ -360,7 +340,7 @@ impl Parser<'_> {
         if self.at(&TokenKind::LParen) {
             let leaf = full_name.rsplit("::").next().unwrap_or(&full_name);
             if has_meta_list(leaf) || is_part_with_list(leaf) {
-                self.bump();
+                self.advance();
                 let mut items = Vec::new();
                 while !self.at(&TokenKind::RParen) && !self.at_eof() {
                     items.push(self.parse_attr_meta()?);
@@ -401,7 +381,7 @@ impl Parser<'_> {
                 TokenKind::Kw(Kw::Crate | Kw::Super | Kw::SelfLower | Kw::In)
             )
         {
-            self.bump();
+            self.advance();
             let vis = if self.eat_kw(Kw::Crate) {
                 Vis::PubCrate
             } else if self.eat_kw(Kw::Super) {

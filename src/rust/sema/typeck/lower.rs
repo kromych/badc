@@ -296,7 +296,8 @@ impl<'a> Lower<'a> {
                     let ty = self.const_param_ty(p, &scope)?;
                     let scope = scope(self.sema)?;
                     let c = Lower::new(self.sema, &scope).konst(e, ty)?;
-                    self.sema.tys.subst_args(&[Arg::Const(c)], &args)[0]
+                    let c: Args = self.sema.tys.subst_args(&[Arg::Const(c)], &args);
+                    c[0]
                 }
                 (GenericParam::Type(_), _) => Arg::Ty(self.hole()?),
                 (GenericParam::Const(_), None) => Arg::Const(self.const_hole()?),
@@ -526,7 +527,7 @@ impl<'a> Lower<'a> {
         for sup in self.sema.supers_with(tr.trait_id, name)?.iter() {
             let sup = TraitRef {
                 trait_id: sup.trait_id,
-                args: self.sema.tys.subst_args(&sup.args, &tr.args).into(),
+                args: self.sema.tys.subst_args(&sup.args, &tr.args),
             };
             if !found.contains(&sup) {
                 found.push(sup);

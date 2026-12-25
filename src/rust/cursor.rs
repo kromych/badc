@@ -105,8 +105,8 @@ impl<'a> Cursor<'a> {
         is_first
     }
 
-    /// Moves past a group in delimiters and returns its contents, if one starts here.
-    pub fn eat_group(&mut self, delim: Delim) -> Option<&[Token]> {
+    /// The index of the token that ends the group in `delim` which starts here.
+    fn close_of_group(&self, delim: Delim) -> Option<usize> {
         let open = self.mark.index;
         let mut depth = 0usize;
         let ends = |token: &Token| {
@@ -117,13 +117,26 @@ impl<'a> Cursor<'a> {
             }
             depth == 0
         };
-        let close = open + self.tokens.get(open..)?.iter().position(ends)?;
-        if close == open {
-            return None;
-        }
+        let length = self.tokens.get(open..)?.iter().position(ends)?;
+        (length > 0).then_some(open + length)
+    }
+
+    /// Moves past a group in delimiters and returns its contents, if one starts here.
+    pub fn eat_group(&mut self, delim: Delim) -> Option<&[Token]> {
+        let (open, close) = (self.mark.index, self.close_of_group(delim)?);
         let index = close + 1;
         self.reset(Mark { index, taken: 0 });
         Some(&self.tokens[open + 1..close])
+    }
+
+    /// Moves past a group in delimiters, if one starts here. One that does not end goes on to
+    /// the end of the tokens.
+    pub fn skip_group(&mut self) {
+        if let Some(delim) = self.cur().kind.is_open_delim() {
+            let close = self.close_of_group(delim);
+            let index = close.map_or(self.tokens.len(), |close| close + 1);
+            self.reset(Mark { index, taken: 0 });
+        }
     }
 
     pub fn mark(&self) -> Mark {

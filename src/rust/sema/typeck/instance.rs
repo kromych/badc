@@ -71,7 +71,7 @@ pub(crate) struct Instances {
 #[derive(Default)]
 struct OwnType {
     found: bool,
-    memo: HashMap<Ty, Ty>,
+    memo: Memo,
 }
 
 impl Folder for OwnType {
@@ -85,7 +85,7 @@ impl Folder for OwnType {
             _ => return None,
         };
         let of_self = matches!(args[0], Arg::Ty(t) if matches!(table.kind(t), TyKind::Param(0, _)));
-        table.fold_args(&args[usize::from(of_self)..], self);
+        let _: Args = table.fold_args(&args[usize::from(of_self)..], self);
         Some(ty)
     }
 
@@ -93,7 +93,7 @@ impl Folder for OwnType {
         HAS_PARAM
     }
 
-    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
+    fn memo(&mut self) -> &mut Memo {
         &mut self.memo
     }
 }
@@ -120,7 +120,7 @@ impl Sema {
     }
 
     pub(crate) fn instance_args(&mut self, list: &[Arg], args: &[Arg]) -> Res<Args> {
-        let list = self.tys.subst_args(list, args);
+        let list: Args = self.tys.subst_args(list, args);
         self.concrete_args(&list)
     }
 

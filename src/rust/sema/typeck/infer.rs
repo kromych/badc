@@ -48,7 +48,7 @@ pub(crate) struct Snapshot {
 
 struct Resolve<'a> {
     infer: &'a Infer,
-    memo: HashMap<Ty, Ty>,
+    memo: Memo,
 }
 
 impl Folder for Resolve<'_> {
@@ -69,7 +69,7 @@ impl Folder for Resolve<'_> {
         HAS_VAR
     }
 
-    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
+    fn memo(&mut self) -> &mut Memo {
         &mut self.memo
     }
 }
@@ -82,7 +82,7 @@ struct Canonical<'a> {
     infer: &'a Infer,
     types: Vec<u32>,
     consts: Vec<u32>,
-    memo: HashMap<Ty, Ty>,
+    memo: Memo,
 }
 
 impl Folder for Canonical<'_> {
@@ -111,7 +111,7 @@ impl Folder for Canonical<'_> {
         HAS_VAR
     }
 
-    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
+    fn memo(&mut self) -> &mut Memo {
         &mut self.memo
     }
 }
@@ -172,7 +172,7 @@ impl Infer {
             infer: self,
             types: Vec::new(),
             consts: Vec::new(),
-            memo: HashMap::default(),
+            memo: Memo::default(),
         };
         tys.fold_args(args, &mut f)
     }
@@ -267,17 +267,17 @@ impl Infer {
 
     /// `ty` with every variable replaced that has a type.
     pub fn resolve(&self, tys: &mut TyTable, ty: Ty) -> Ty {
-        let memo = HashMap::default();
+        let memo = Memo::default();
         tys.fold(ty, &mut Resolve { infer: self, memo })
     }
 
     pub fn resolve_args(&self, tys: &mut TyTable, args: &[Arg]) -> Vec<Arg> {
-        let memo = HashMap::default();
+        let memo = Memo::default();
         tys.fold_args(args, &mut Resolve { infer: self, memo })
     }
 
     pub fn resolve_pred(&self, tys: &mut TyTable, p: &Pred) -> Pred {
-        let memo = HashMap::default();
+        let memo = Memo::default();
         p.fold(tys, &mut Resolve { infer: self, memo })
     }
 

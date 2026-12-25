@@ -683,7 +683,7 @@ impl<'a> Cx<'a> {
         let info = self.sema.trait_impl(idx).ok()?;
         let args = self.fresh_args(&info.generics);
         let header = info.trait_ref.as_ref()?;
-        let header = self.sema.tys.subst_args(&header.args, &args);
+        let header: Args = self.sema.tys.subst_args(&header.args, &args);
         let header = self.normalize_args(&header);
         let fits = self.infer.unify_args(&mut self.sema.tys, &header, &tr.args);
         (fits && self.sized_args(&info.generics, &args)).then_some(args)
@@ -1546,37 +1546,44 @@ impl<'a> Cx<'a> {
 
 /// Replaces the types and constants of which a type consists.
 pub(super) struct Replace {
-    pub types: HashMap<Ty, Ty>,
-    pub consts: HashMap<Const, Const>,
+    pub types: Vec<(Ty, Ty)>,
+    pub consts: Vec<(Const, Const)>,
+    memo: Memo,
 }
 
 impl Replace {
     /// Each part of `kind`, as its own replacement.
     pub fn parts_of(kind: &TyKind) -> Self {
         let mut out = Self {
-            types: HashMap::default(),
-            consts: HashMap::default(),
+            types: Vec::new(),
+            consts: Vec::new(),
+            memo: Memo::default(),
         };
         all_parts(kind, &mut |part| match part {
-            Arg::Ty(t) => _ = out.types.insert(t, t),
-            Arg::Const(c) => _ = out.consts.insert(c, c),
+            Arg::Ty(t) if out.types.iter().all(|(from, _)| *from != t) => out.types.push((t, t)),
+            Arg::Const(c) if out.consts.iter().all(|(from, _)| *from != c) => {
+                out.consts.push((c, c));
+            }
+            _ => {}
         });
         out
     }
 }
 
 impl Folder for Replace {
-    fn ty(&mut self, _: &mut TyTable, _: Ty) -> Option<Ty> {
-        None
+    fn ty(&mut self, _: &mut TyTable, ty: Ty) -> Option<Ty> {
+        let found = self.types.iter().find(|(from, _)| *from == ty);
+        found.map(|(_, to)| *to)
     }
     fn konst(&mut self, c: Const) -> Const {
-        self.consts.get(&c).copied().unwrap_or(c)
+        let found = self.consts.iter().find(|(from, _)| *from == c);
+        found.map_or(c, |(_, to)| *to)
     }
     fn flags(&self) -> u8 {
         u8::MAX
     }
-    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
-        &mut self.types
+    fn memo(&mut self) -> &mut Memo {
+        &mut self.memo
     }
 }
 

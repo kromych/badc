@@ -72,6 +72,17 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
 
 ## Builtin coverage
 
+`$$DATE` and `$$TIME` describe one UTC instant for the whole invocation.
+Set `SOURCE_DATE_EPOCH` to a Unix timestamp to reproduce it. For example,
+`951827696` gives `2000-02-29` and `12:34:56`. Library callers can use
+`CompileOptions::with_translation_time`. The compiler reports
+`$$COMPILER_OPT_LEVEL` as 0 at `-O0` and 2 at `-O`. Its backend uses no
+LLVM, so `$$LLVM_VERSION` is 0.
+
+`$$BUILD_HASH` identifies the compiler's own Git commit when available.
+`$$BUILD_DATE` uses the compiler build's `SOURCE_DATE_EPOCH`, then the
+commit timestamp, falling back to `1970-01-01` for an undated source archive.
+
 The core prelude makes `@in` available without an import. It tests membership
 at compile time. For example, `@in(3, 1, 3, 5)` is true and `@in(3)` is false.
 The needle and every candidate must be constant.

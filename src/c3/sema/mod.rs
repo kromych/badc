@@ -310,6 +310,11 @@ pub struct SemaConfig {
     /// The levels the `-W` options give the cataloged warnings.
     pub diag: crate::diag::Config,
     pub runtime_checks: bool,
+    /// Select the optimized value of `$$COMPILER_OPT_LEVEL`.
+    pub optimize: bool,
+    /// UTC seconds since the Unix epoch for `$$DATE` and `$$TIME`.
+    /// Absent an override, read the host clock once during analysis.
+    pub translation_time: Option<i64>,
     pub compiler_rt_module: Option<String>,
 }
 
@@ -326,6 +331,8 @@ impl Default for SemaConfig {
             object_units: 0..0,
             diag: crate::diag::Config::default(),
             runtime_checks: true,
+            optimize: false,
+            translation_time: None,
             compiler_rt_module: None,
         }
     }
@@ -525,6 +532,8 @@ pub(crate) struct Analyzer {
     pub(crate) stdlib_units: Vec<bool>,
     pub(crate) interface_units: Vec<bool>,
     pub(crate) runtime_checks: bool,
+    optimize: bool,
+    translation_time: i64,
     pub(crate) in_addr_of_deref: bool,
     pub(crate) cur_mod: String,
     pub(crate) cur_unit_idx: usize,
@@ -873,6 +882,10 @@ impl Analyzer {
             stdlib_units: Vec::new(),
             interface_units: Vec::new(),
             runtime_checks: cfg.runtime_checks,
+            optimize: cfg.optimize,
+            translation_time: cfg
+                .translation_time
+                .unwrap_or_else(crate::translation_time::default_translation_time),
             in_addr_of_deref: false,
             cur_mod: String::new(),
             cur_unit_idx: 0,

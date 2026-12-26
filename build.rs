@@ -62,6 +62,17 @@ fn emit_native_backends() {
 
 fn main() {
     emit_native_backends();
+    // C3's $$BUILD_DATE describes the compiler, independently of the
+    // translation time of a user's program. Keep source builds reproducible.
+    if env::var_os("CARGO_FEATURE_C3").is_some() {
+        println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+        let epoch = env::var("SOURCE_DATE_EPOCH")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| git(&["log", "-1", "--format=%ct"]).and_then(|s| s.parse().ok()))
+            .unwrap_or(0);
+        println!("cargo:rustc-env=BADC_BUILD_EPOCH={epoch}");
+    }
     emit_binding_to_header_index();
     emit_elf_symbol_versions();
     emit_c_library_tables();

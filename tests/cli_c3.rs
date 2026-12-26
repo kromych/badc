@@ -174,6 +174,41 @@ fn c3_interface_diagnostics_belong_to_the_declaring_file() {
 }
 
 #[test]
+fn c3_build_constants_follow_the_driver() {
+    let dir = TempDir::new("badc-cli-c3-build-constants");
+    let src = dir.join("probe.c3");
+    std::fs::write(
+        &src,
+        r#"
+        module probe;
+        import std::io;
+        fn int main() {
+            io::printfn("%s %s %d %d", $$DATE, $$TIME, $$COMPILER_OPT_LEVEL, $$LLVM_VERSION);
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+    for (opt, epoch, expected) in [
+        ("-O0", "0", "1970-01-01 00:00:00 0 0"),
+        ("-O", "951827696", "2000-02-29 12:34:56 2 0"),
+    ] {
+        let out = badc()
+            .env("SOURCE_DATE_EPOCH", epoch)
+            .args([opt, "--interp"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+}
+
+#[test]
 fn c3_native_exe_o0_and_opt() {
     let dir = TempDir::new("badc-cli-c3-native");
     let src = dir.join("prog.c3");

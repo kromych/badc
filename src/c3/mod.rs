@@ -44,6 +44,11 @@ pub use stdlib::{
 pub struct CompileOptions {
     pub target: Target,
     pub runtime_checks: bool,
+    /// Select the optimized value of `$$COMPILER_OPT_LEVEL`.
+    pub optimize: bool,
+    /// UTC seconds since the Unix epoch for `$$DATE` and `$$TIME`.
+    /// Absent an override, read the host clock once during analysis.
+    pub translation_time: Option<i64>,
     pub include_stdlib: bool,
     pub test_mode: bool,
     /// For separate object emission, the explicit inputs precede imports.
@@ -68,6 +73,8 @@ impl Default for CompileOptions {
         Self {
             target: Target::host(),
             runtime_checks: true,
+            optimize: false,
+            translation_time: None,
             include_stdlib: true,
             test_mode: false,
             object_group: None,
@@ -88,6 +95,16 @@ impl Default for CompileOptions {
 impl CompileOptions {
     pub fn with_target(mut self, target: Target) -> Self {
         self.target = target;
+        self
+    }
+
+    pub fn with_optimize(mut self, optimize: bool) -> Self {
+        self.optimize = optimize;
+        self
+    }
+
+    pub fn with_translation_time(mut self, seconds: Option<i64>) -> Self {
+        self.translation_time = seconds;
         self
     }
 
@@ -294,6 +311,8 @@ pub fn check_units_with_warnings(
                     .object_group
                     .map_or(0, |group| group.count.min(units.len())),
         runtime_checks: opts.runtime_checks,
+        optimize: opts.optimize,
+        translation_time: opts.translation_time,
         compiler_rt_module: opts.compiler_rt_module.clone(),
         diag: opts.diag.clone(),
     };

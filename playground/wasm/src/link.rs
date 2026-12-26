@@ -273,7 +273,11 @@ fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<P
     m2::compile_parsed_modules(&defs, &impls, mains.first(), opts).map_err(report)
 }
 
-fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+fn compile_c3(
+    unit: &ProjectFile,
+    target: Target,
+    copts: &CompileOptions,
+) -> Result<Program, C5Error> {
     use badc::c3::{self, LineMap, SourceUnit};
     let maps: Vec<LineMap> = (unit.group.iter()).map(|(_, s)| LineMap::new(s)).collect();
     let diag = |e: &c3::C3Error, fallback: usize| {
@@ -345,6 +349,8 @@ fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
         .with_target(target)
         .with_stdlib(true)
         .with_runtime_checks(unit.frontend.c3_checks)
+        .with_optimize(copts.optimize)
+        .with_translation_time(copts.translation_time)
         .with_debug_sources(debug_sources)
         .with_debug_texts(debug_texts);
     c3::compile_units(&units, &opts)
@@ -769,7 +775,7 @@ fn compile_source(
         }
         UnitKind::Modula2 => compile_modula2(file, target, hosted),
         UnitKind::Hare => hare::compile(file, target, &copts.diag),
-        UnitKind::C3 => compile_c3(file, target),
+        UnitKind::C3 => compile_c3(file, target, &copts),
         UnitKind::Zig => compile_zig(file, target, &base_copts.files),
         UnitKind::Fortran => compile_fortran(file, target, &copts),
         UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(

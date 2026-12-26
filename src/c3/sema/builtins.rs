@@ -80,9 +80,11 @@ impl Analyzer {
                 return Some(ConstVal::Int((self.target.ptr_width_bytes() * 8) as i128));
             }
             "MAX_VECTOR_SIZE" => return Some(ConstVal::Int(512)),
-            "COMPILER_OPT_LEVEL" => return Some(ConstVal::Int(0)),
+            // C3's optimized presets all select OPTIMIZATION_MORE (2).
+            "COMPILER_OPT_LEVEL" => return Some(ConstVal::Int(if self.optimize { 2 } else { 0 })),
             "MEMORY_ENVIRONMENT" => return Some(ConstVal::Int(0)),
-            "LLVM_VERSION" => return Some(ConstVal::Int(19)),
+            // Like c3c without LLVM, badc uses a different backend.
+            "LLVM_VERSION" => return Some(ConstVal::Int(0)),
             "LANGUAGE_DEV_VERSION" => return Some(ConstVal::Int(8)),
             "JMP_BUF_SIZE" => return Some(ConstVal::Int(64)),
             "LINE" => {
@@ -128,9 +130,27 @@ impl Analyzer {
                 return Some(ConstVal::String(m.as_bytes().to_vec()));
             }
             "FUNC" => return Some(ConstVal::String(self.cur_fn_name.as_bytes().to_vec())),
-            "TIME" => return Some(ConstVal::String(b"00:00:00".to_vec())),
-            "DATE" | "BUILD_DATE" => return Some(ConstVal::String(b"2026-01-01".to_vec())),
-            "BUILD_HASH" => return Some(ConstVal::String(b"badc".to_vec())),
+            "TIME" => {
+                return Some(ConstVal::String(
+                    crate::translation_time::time_of_day(self.translation_time).into_bytes(),
+                ));
+            }
+            "DATE" => {
+                return Some(ConstVal::String(
+                    crate::translation_time::iso_date(self.translation_time).into_bytes(),
+                ));
+            }
+            "BUILD_DATE" => {
+                let epoch = env!("BADC_BUILD_EPOCH").parse().unwrap_or(0);
+                return Some(ConstVal::String(
+                    crate::translation_time::iso_date(epoch).into_bytes(),
+                ));
+            }
+            "BUILD_HASH" => {
+                return Some(ConstVal::String(
+                    env!("BADC_GIT_COMMIT").as_bytes().to_vec(),
+                ));
+            }
             "PROJECT_VERSION" => return Some(ConstVal::String(b"0.8.7".to_vec())),
             "PROJECT_PATH" => return Some(ConstVal::String(Vec::new())),
             "rnd" => {

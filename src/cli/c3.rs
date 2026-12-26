@@ -745,6 +745,8 @@ fn check_c3_sources(
     let mut opts = CompileOptions::default()
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.c3_no_checks)
+        .with_optimize(cli.front.optimize)
+        .with_translation_time(cli.front.translation_time)
         .with_stdlib(use_bundled_stdlib)
         .with_test_mode(cli.front.c3_test)
         .with_debug_sources(debug_sources)

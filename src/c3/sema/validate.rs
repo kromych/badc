@@ -1003,15 +1003,11 @@ impl Analyzer {
         if ext_only || !self.attrs_enabled(&al.attrs) {
             return;
         }
-        let is_fn_type_alias = matches!(
-            al.target,
-            AliasTarget::Type(ref te)
-                | AliasTarget::CondType {
-                    then_ty: ref te,
-                    ..
-                }
-                if matches!(te.kind, TypeExprKind::FnPtr { .. })
-        );
+        let is_fn_type_alias = self
+            .modules
+            .get(mname)
+            .and_then(|module| module.types.get(&al.name))
+            .is_some_and(|&tid| matches!(self.types.get(tid).kind, TypeKind::FnPtr { .. }));
         for a in &al.attrs {
             let valid = matches!(
                 a.name.as_str(),
@@ -1063,36 +1059,12 @@ impl Analyzer {
         let is_type_name = is_type_ident_name(&al.name);
         let is_const_name = !al.name.starts_with('@') && is_valid_const_name(&al.name);
         match &al.target {
-            AliasTarget::Type(te) | AliasTarget::CondType { then_ty: te, .. } => {
+            AliasTarget::Type(_) | AliasTarget::CondType { .. } => {
                 if !is_type_name {
                     self.err(
                         al.span,
                         "To alias a type, the alias name must start with an uppercase letter and contain at least one lowercase letter.",
                     );
-                }
-                if matches!(
-                    te.kind,
-                    TypeExprKind::InferredArray(_) | TypeExprKind::InferredVector(_)
-                ) {
-                    self.err(te.span, "Inferred array/vector types cannot be aliased.");
-                }
-                if is_weak
-                    && let TypeExprKind::Named { path, generic_args } = &te.kind
-                    && generic_args.is_empty()
-                {
-                    let target_pair = if path.len() == 1 {
-                        self.lookup_type_in_scope_with_mod(&path[0])
-                            .map(|(tm, _)| (tm, path[0].clone()))
-                    } else {
-                        let p = path[..path.len() - 1].join("::");
-                        let leaf = path.last().unwrap().clone();
-                        self.lookup_type_qualified_with_mod(&p, &leaf)
-                            .map(|(tm, _)| (tm, leaf))
-                    };
-                    if let Some(tp) = target_pair {
-                        self.weak_type_aliases
-                            .insert((String::from(mname), al.name.clone()), tp);
-                    }
                 }
             }
             AliasTarget::ConstType(_) => {} // Checked when resolving the alias.
@@ -1236,13 +1208,7 @@ impl Analyzer {
         (mod_name, type_name)
     }
 
-    pub(crate) fn record_weak_type_alias_early(&mut self, mname: &str, al: &AliasDecl) {
-        if !has_attr(&al.attrs, "weak") {
-            return;
-        }
-        let (AliasTarget::Type(te) | AliasTarget::CondType { then_ty: te, .. }) = &al.target else {
-            return;
-        };
+    pub(super) fn record_weak_type_alias(&mut self, name: &str, te: &TypeExpr) {
         if let TypeExprKind::Named { path, generic_args } = &te.kind
             && generic_args.is_empty()
         {
@@ -1257,7 +1223,7 @@ impl Analyzer {
             };
             if let Some(tp) = target_pair {
                 self.weak_type_aliases
-                    .insert((String::from(mname), al.name.clone()), tp);
+                    .insert((self.cur_mod.clone(), String::from(name)), tp);
             }
         }
     }

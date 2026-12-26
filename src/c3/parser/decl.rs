@@ -1372,6 +1372,24 @@ impl Parser {
         }
     }
 
+    fn parse_alias_type_or_condition(&mut self) -> AliasTarget {
+        let cond = self.parse_log_or();
+        let lazy = self.eat(&TokenKind::CtTernary);
+        if lazy || self.eat(&TokenKind::Question) {
+            let then_ty = self.parse_type();
+            self.expect(&TokenKind::Colon, "`:`");
+            let else_ty = self.parse_type();
+            AliasTarget::CondType {
+                cond,
+                lazy,
+                then_ty,
+                else_ty,
+            }
+        } else {
+            AliasTarget::ConstType(cond)
+        }
+    }
+
     fn parse_alias_decl(&mut self, doc_contracts: Option<Box<DocContractSpec>>) -> AliasDecl {
         let start = self.expect(&TokenKind::Alias, "`alias`");
         let is_at = matches!(
@@ -1405,26 +1423,8 @@ impl Parser {
             }
             let (path, _) = self.parse_module_path(true);
             AliasTarget::Module(path)
-        } else if is_type_alias {
-            if *self.peek_kind() == TokenKind::Fn || self.starts_type() {
-                AliasTarget::Type(self.parse_type())
-            } else {
-                let cond = self.parse_log_or();
-                if self.eat(&TokenKind::Question) || self.eat(&TokenKind::CtTernary) {
-                    let then_ty = self.parse_type();
-                    self.expect(&TokenKind::Colon, "`:`");
-                    let else_ty = self.parse_type();
-                    AliasTarget::CondType {
-                        cond,
-                        then_ty,
-                        else_ty,
-                    }
-                } else {
-                    AliasTarget::ConstType(cond)
-                }
-            }
         } else if *self.peek_kind() == TokenKind::Fn || self.starts_type() {
-            // Non-TypeIdent alias pointing at a type (`alias hello1 = int;`, `alias HELLO1 = Foo;`)
+            // A type may start an expression, e.g. Record::size == 4 ? int : long.
             let saved = self.pos;
             let saved_errs = self.errors.len();
             let te = self.parse_type();
@@ -1438,8 +1438,14 @@ impl Parser {
             } else {
                 self.pos = saved;
                 self.errors.truncate(saved_errs);
-                AliasTarget::Expr(self.parse_expr())
+                if is_type_alias {
+                    self.parse_alias_type_or_condition()
+                } else {
+                    AliasTarget::Expr(self.parse_expr())
+                }
             }
+        } else if is_type_alias {
+            self.parse_alias_type_or_condition()
         } else {
             let saved = self.pos;
             let saved_errs = self.errors.len();

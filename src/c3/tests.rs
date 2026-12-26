@@ -3977,9 +3977,9 @@ fn conditional_aliases_and_layout_constants_cannot_default_on_failure() {
     let errs = analyze("bool flag; alias Pick = flag ? int : long; Pick x;").unwrap_err();
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(errs[0].message.contains("constant condition"), "{errs:?}");
-    analyze("alias Pick = LATER ? int : Never; const LATER = true; Pick x;")
+    analyze("alias Pick = LATER ??? int : Never; const LATER = true; Pick x;")
         .expect("a forward reference selects only its resolved branch");
-    analyze("alias Pick = false ? Never : long; Pick x;")
+    analyze("alias Pick = false ??? Never : long; Pick x;")
         .expect("a constant false condition selects the second branch");
     let errs = analyze("const N = Rec::size / (Rec::size - 4); struct Rec { int i; }")
         .expect_err("a failed check after layout must not retain a provisional value");
@@ -3987,6 +3987,42 @@ fn conditional_aliases_and_layout_constants_cannot_default_on_failure() {
         errs.iter().any(|e| e.message.contains("division by zero")),
         "{errs:?}"
     );
+}
+
+#[test]
+fn conditional_type_aliases_check_both_branches_except_for_triple_question() {
+    analyze(
+        "alias Word = Record::size == 4 ? int : long; \
+             struct Record { int x; } $assert Word::size == 4;",
+    )
+    .expect("type property condition");
+    analyze("alias Word = false ??? int[*] : short; $assert Word::size == 2;")
+        .expect("lazy condition leaves the inferred type unchecked");
+    analyze("alias Word = true ??? short : Word; $assert Word::size == 2;")
+        .expect("unselected recursive name");
+    let reexport = "module first; import lib; alias Word @weak = TARGET; \
+                    module second; import lib; alias Word @weak = lib::Word; \
+                    module lib; alias Word = short; module app; import first, second; \
+                    $assert Word::size == 2;";
+    analyze(&reexport.replace("TARGET", "lib::Word")).expect("same weak re-export");
+    let errs = analyze(&reexport.replace("TARGET", "true ??? lib::Word : int")).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.message.contains("defined in both")),
+        "{errs:?}"
+    );
+    for (src, msg) in [
+        ("alias Word = true ? short : Never;", "Never"),
+        ("alias Word = false ? Missing : short;", "Missing"),
+        ("alias Word = true ? int : short[*];", "Inferred"),
+        ("alias Word = false ??? int : short[*];", "Inferred"),
+        ("alias Word = true ? short : Word;", "Recursive definition"),
+    ] {
+        let errs = analyze(src).expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(msg)),
+            "{src}: {errs:?}"
+        );
+    }
 }
 
 #[test]

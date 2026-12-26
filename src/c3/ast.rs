@@ -342,6 +342,8 @@ pub enum AliasTarget {
     },
     CondType {
         cond: Expr,
+        /// `???` checks only the selected type. `?` checks both.
+        lazy: bool,
         then_ty: TypeExpr,
         else_ty: TypeExpr,
     },

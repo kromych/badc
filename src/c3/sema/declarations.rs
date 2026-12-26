@@ -609,7 +609,7 @@ impl Analyzer {
                         self.record_vis(mname, &fname, &f.attrs, &sec.attrs);
                     }
                 }
-                TopDecl::Alias(al) => {
+                TopDecl::Alias(mut al) => {
                     self.record_vis(mname, &al.name, &al.attrs, &sec.attrs);
                     self.all_aliases.push((
                         String::from(mname),
@@ -618,6 +618,13 @@ impl Analyzer {
                         sec.attrs.clone(),
                     ));
                     if !matches!(al.target, crate::c3::ast::AliasTarget::Module(_)) {
+                        // Record weak aliases when the actual target is
+                        // selected, including a section-wide @weak.
+                        if !has_attr(&al.attrs, "weak")
+                            && let Some(weak) = sec.attrs.iter().find(|a| a.name == "weak")
+                        {
+                            al.attrs.push(weak.clone());
+                        }
                         self.pending_aliases
                             .push((String::from(mname), self.cur_unit_idx, al));
                     }

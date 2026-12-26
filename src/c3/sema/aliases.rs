@@ -5,8 +5,8 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 
-use super::{Analyzer, const_is_truthy, consts::GenericEnv, has_attr};
-use crate::c3::ast::{AliasDecl, AliasTarget};
+use super::{Analyzer, consts::GenericEnv, has_attr};
+use crate::c3::ast::{AliasDecl, AliasTarget, TypeExpr, TypeExprKind};
 use crate::c3::span::Span;
 use crate::c3::types::{ConstVal, TypeId};
 
@@ -122,9 +122,7 @@ impl Analyzer {
             if !this.attrs_enabled(&decl.attrs) {
                 return None;
             }
-            let target = this.alias_target(&decl);
-            this.record_weak_type_alias_early(&module, &decl);
-            Some(target)
+            Some(this.alias_target(&decl))
         });
         if matches!(self.type_aliases[id], AliasState::Done) {
             return; // The recursive use has already diagnosed this alias.
@@ -140,50 +138,65 @@ impl Analyzer {
         }
     }
 
+    fn check_aliased_type(&mut self, ty: &TypeExpr) -> TypeId {
+        if matches!(
+            ty.kind,
+            TypeExprKind::InferredArray(_) | TypeExprKind::InferredVector(_)
+        ) {
+            self.err(ty.span, "Inferred array/vector types cannot be aliased.");
+        }
+        self.resolve_type(ty)
+    }
+
     fn alias_target(&mut self, decl: &AliasDecl) -> TypeId {
-        let mark = self.errors.len();
-        match &decl.target {
-            AliasTarget::Type(te) => self.resolve_type(te),
+        let chosen = match &decl.target {
+            AliasTarget::Type(te) => te,
             AliasTarget::CondType {
                 cond,
+                lazy,
                 then_ty,
                 else_ty,
             } => {
-                if let Some(value) = self.eval_const_expr(cond) {
-                    return self.resolve_type(if const_is_truthy(&value) {
-                        then_ty
-                    } else {
-                        else_ty
-                    });
+                let take_then = self.with_unevaluated_expr(|this| {
+                    this.ct_condition(cond, "A type alias requires a constant condition.")
+                });
+                let Some(take_then) = take_then else {
+                    return TypeId::INT;
+                };
+                let (selected, other) = if take_then {
+                    (then_ty, else_ty)
+                } else {
+                    (else_ty, then_ty)
+                };
+                if !lazy {
+                    self.check_aliased_type(other);
                 }
-                if self.errors.len() == mark {
-                    let msg = match Self::expr_display_name(cond) {
-                        Some(name) => {
-                            format!("'{name}' is not a constant condition for a type alias.")
-                        }
-                        None => String::from("A type alias requires a constant condition."),
-                    };
-                    self.err(cond.span, msg);
-                }
-                TypeId::INT
+                selected
             }
             AliasTarget::ConstType(expr) => {
-                if let Some(ConstVal::Typeid(raw)) = self.eval_const_expr(expr)
+                let refusal = "A type alias requires a type or a constant typeid.";
+                let result = self.with_unevaluated_expr(|this| this.ct_value(expr, None, refusal));
+                let Some((_, value)) = result else {
+                    return TypeId::INT;
+                };
+                if let ConstVal::Typeid(raw) = value
                     && let Some(ty) = self.find_type_by_stable_id(raw)
                 {
                     return ty;
                 }
-                if self.errors.len() == mark {
-                    self.err(
-                        decl.span,
-                        "A type alias requires a type or a constant typeid.",
-                    );
-                }
-                TypeId::INT
+                self.err(decl.span, refusal);
+                return TypeId::INT;
             }
             AliasTarget::Path { .. } | AliasTarget::Expr(_) | AliasTarget::Module(_) => {
                 unreachable!("only type aliases are registered here")
             }
+        };
+        let ty = self.check_aliased_type(chosen);
+        // Only a direct alias re-exports the same declaration for
+        // ambiguity checks. A conditional expression defines a new one.
+        if matches!(decl.target, AliasTarget::Type(_)) && has_attr(&decl.attrs, "weak") {
+            self.record_weak_type_alias(&decl.name, chosen);
         }
+        ty
     }
 }

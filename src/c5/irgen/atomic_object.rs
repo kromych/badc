@@ -97,14 +97,20 @@ impl<'a> Walker<'a> {
     /// representation for bytes that exist in _Atomic(T) but not in T.
     pub(super) fn init_atomic_storage(&self, b: &mut SsaBuilder, slot: i64, ty: i64) {
         if self.quals.is_atomic_object_ty(ty) {
-            let at = b.local_addr(slot);
-            self.clear_atomic_extra(b, at, ty);
+            self.clear_atomic_extra(b, ty, |b| b.local_addr(slot));
         }
     }
 
-    fn clear_atomic_extra(&self, b: &mut SsaBuilder, at: ValueId, ty: i64) {
+    /// Materialize a local address only if the layout has extra bytes to clear.
+    fn clear_atomic_extra(
+        &self,
+        b: &mut SsaBuilder,
+        ty: i64,
+        address: impl FnOnce(&mut SsaBuilder) -> ValueId,
+    ) {
         match self.atomic_object_layout(ty).access {
             AtomicAccess::LockWord(lock_off) => {
+                let at = address(b);
                 let lock = b.binop_imm(BinOp::Add, at, lock_off as i64);
                 let zero = b.imm(0);
                 b.store(lock, zero, StoreKind::I32);
@@ -112,6 +118,7 @@ impl<'a> Walker<'a> {
             AtomicAccess::Inline(width) => {
                 let (size, _) = self.value_size_align(storage_ty(ty));
                 if size < width as usize {
+                    let at = address(b);
                     let padding = b.binop_imm(BinOp::Add, at, size as i64);
                     b.mzero(padding, width as i64 - size as i64, 1);
                 }
@@ -141,7 +148,7 @@ impl<'a> Walker<'a> {
             }
             b.store(addr, value, kind);
         }
-        self.clear_atomic_extra(b, addr, ty);
+        self.clear_atomic_extra(b, ty, |_| addr);
         Ok(b.imm(0))
     }
 

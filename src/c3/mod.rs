@@ -198,6 +198,60 @@ pub fn compile_units_with_warnings(
     units: &[SourceUnit],
     opts: &CompileOptions,
 ) -> (Result<Program, Vec<C3Error>>, Vec<crate::diag::Diagnostic>) {
+    let (checked, warnings) = check_units_with_warnings(units, opts);
+    (checked.map(CheckedUnits::into_program), warnings)
+}
+
+/// Immutable semantic results, shared by the workers emitting separate objects.
+pub struct CheckedUnits {
+    typed: hir::TypedProgram,
+    target: Target,
+    facts: sema::LoweringFacts,
+    options: LowerOptions,
+    object_units: core::ops::Range<usize>,
+}
+
+impl CheckedUnits {
+    /// Lower all definitions into a single program.
+    pub fn into_program(self) -> Program {
+        irgen::lower_with_facts(
+            &self.typed,
+            self.target,
+            self.options,
+            Some(&self.facts),
+            0..0,
+        )
+    }
+
+    /// Lower just the indexed explicit input in an object group. Imported
+    /// units and the bundled standard library do not count toward the index.
+    pub fn lower_object(&self, index: usize) -> Option<Program> {
+        let primary = self.object_units.clone().nth(index)?;
+        let mut options = self.options.clone();
+        options.primary_source_idx = primary;
+        options.object_group = Some(ObjectGroup {
+            index,
+            count: self.object_units.len(),
+        });
+        Some(irgen::lower_with_facts(
+            &self.typed,
+            self.target,
+            options,
+            Some(&self.facts),
+            self.object_units.clone(),
+        ))
+    }
+}
+
+/// Analyze the inputs once before lowering individual objects. Set
+/// [`CompileOptions::object_group`] to identify the explicit inputs.
+pub fn check_units_with_warnings(
+    units: &[SourceUnit],
+    opts: &CompileOptions,
+) -> (
+    Result<CheckedUnits, Vec<C3Error>>,
+    Vec<crate::diag::Diagnostic>,
+) {
     let mut all_units = Vec::with_capacity(units.len());
     let mut debug_sources = Vec::new();
     let mut unit_sources = Vec::new();
@@ -243,24 +297,23 @@ pub fn compile_units_with_warnings(
         compiler_rt_module: opts.compiler_rt_module.clone(),
         diag: opts.diag.clone(),
     };
-    let mut frames = sema::FrameRestrictions::default();
+    let mut facts = sema::LoweringFacts::default();
     let (typed, warnings) =
-        sema::analyze_for_lowering(&all_units, opts.target, &sema_cfg, &mut frames);
-    let program = typed.map(|typed| {
-        irgen::lower_with_frames(
-            &typed,
-            opts.target,
-            LowerOptions {
-                runtime_checks: opts.runtime_checks,
-                test_mode: opts.test_mode,
-                object_group: opts.object_group,
-                debug_sources,
-                primary_source_idx: primary_idx,
-            },
-            Some(&frames),
-        )
+        sema::analyze_for_lowering(&all_units, opts.target, &sema_cfg, &mut facts);
+    let checked = typed.map(|typed| CheckedUnits {
+        typed,
+        target: opts.target,
+        facts,
+        options: LowerOptions {
+            runtime_checks: opts.runtime_checks,
+            test_mode: opts.test_mode,
+            object_group: opts.object_group,
+            debug_sources,
+            primary_source_idx: primary_idx,
+        },
+        object_units: sema_cfg.object_units,
     });
-    (program, warnings)
+    (checked, warnings)
 }
 
 #[cfg(test)]

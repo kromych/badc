@@ -1747,7 +1747,7 @@ fn unreferenced_compiler_made_globals_are_not_emitted() {
     let src = "struct Abc { int a; int b; }\nconst Abc X = { 2, (int)(iptr)Z };\n\
                const Z = &X.b;\nfn int main() => X.a;\n";
     let typed = analyze(src).expect("analysis");
-    let reach = crate::c3::irgen::dce::ReachableSet::compute(&typed, false);
+    let reach = crate::c3::irgen::dce::ReachableSet::compute(&typed, false, 0, 0..0);
     let live: Vec<&str> = typed
         .globals
         .iter()

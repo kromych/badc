@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use badc::c3::ast::{FeatDefDecl, TopDecl};
 use badc::c3::{
-    C3Error, CompileOptions, LineMap, SourceUnit, collect_unit_embeds, collect_unit_imports,
-    compile_units_with_warnings, is_stdlib_module, parse,
+    C3Error, CompileOptions, LineMap, SourceUnit, check_units_with_warnings, collect_unit_embeds,
+    collect_unit_imports, is_stdlib_module, parse,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -573,24 +573,29 @@ fn compile_c3_sources(
     stdin: &StdinSource,
     discovered_external_only: bool,
 ) -> badc::Program {
-    compile_c3_sources_with_siblings(
+    check_c3_sources(
         cli,
         c3_sources,
-        &[],
+        if discovered_external_only && c3_sources.len() == 1 {
+            c3_sources
+        } else {
+            &[]
+        },
         extra_search_dirs,
         stdin,
         discovered_external_only,
     )
+    .into_program()
 }
 
-fn compile_c3_sources_with_siblings(
+fn check_c3_sources(
     cli: &Cli,
     c3_sources: &[String],
     sibling_sources: &[String],
     extra_search_dirs: &[PathBuf],
     stdin: &StdinSource,
     discovered_external_only: bool,
-) -> badc::Program {
+) -> badc::c3::CheckedUnits {
     let mut loaded: Vec<LoadedUnit> = Vec::new();
     let mut loaded_paths: BTreeSet<PathBuf> = BTreeSet::new();
     let mut defined_mods: BTreeSet<String> = BTreeSet::new();
@@ -802,7 +807,7 @@ fn compile_c3_sources_with_siblings(
         }
     }
 
-    let (program, warnings) = compile_units_with_warnings(&units, &opts);
+    let (program, warnings) = check_units_with_warnings(&units, &opts);
     let promoted = eprint_diagnostics(&warnings).is_err();
     match program {
         Ok(_) if promoted => std::process::exit(1),
@@ -914,27 +919,46 @@ fn c3_reloc_options(cli: &Cli, pic_link: bool) -> NativeOptions {
     opts
 }
 
+fn try_emit_c3_reloc_bytes(
+    target: badc::Target,
+    program: badc::Program,
+    mut opts: NativeOptions,
+) -> Result<(Vec<u8>, String), badc::C5Error> {
+    let want_listing = opts.listing;
+    opts.output_kind = OutputKind::Relocatable;
+    let emitted = badc::emit_native_reporting(program, target, opts, None)?;
+    let bytes = if want_listing {
+        emitted.listing.into_bytes()
+    } else {
+        emitted.image
+    };
+    Ok((bytes, emitted.ssa_dump))
+}
+
 fn emit_c3_reloc_bytes(
     cli: &Cli,
     program: badc::Program,
-    mut opts: NativeOptions,
+    opts: NativeOptions,
 ) -> (Vec<u8>, String) {
-    let want_listing = opts.listing;
-    opts.output_kind = OutputKind::Relocatable;
-    match badc::emit_native_reporting(program, cli.target, opts, None) {
-        Ok(emitted) => {
-            let bytes = if want_listing {
-                emitted.listing.into_bytes()
-            } else {
-                emitted.image
-            };
-            (bytes, emitted.ssa_dump)
-        }
-        Err(e) => {
-            super::diag::eprint_error("badc: ", &e);
-            std::process::exit(1);
-        }
+    try_emit_c3_reloc_bytes(cli.target, program, opts).unwrap_or_else(|e| {
+        super::diag::eprint_error("badc: ", &e);
+        std::process::exit(1);
+    })
+}
+
+// Different source directories can resolve the same import or $embed
+// differently. Preserve their per-input search paths in that case.
+fn can_share_c3_analysis(cli: &Cli, sources: &[String], extra_dirs: &[PathBuf]) -> bool {
+    if sources.len() < 2 {
+        return false;
     }
+    let dirs = collect_search_dirs(cli, &sources[..1], extra_dirs);
+    let mut paths = BTreeSet::new();
+    sources.iter().all(|src| {
+        let path = std::fs::canonicalize(src).unwrap_or_else(|_| PathBuf::from(src));
+        paths.insert(path)
+            && collect_search_dirs(cli, core::slice::from_ref(src), extra_dirs) == dirs
+    })
 }
 
 fn compile_c3_objects(
@@ -978,23 +1002,73 @@ fn compile_c3_objects(
         return;
     }
 
+    let output_path = |src: &str| {
+        let path = Path::new(src).with_extension(extension);
+        path.file_name().map(PathBuf::from).unwrap_or(path)
+    };
+    if can_share_c3_analysis(cli, c3_sources, extra_search_dirs) {
+        let checked = check_c3_sources(cli, c3_sources, c3_sources, extra_search_dirs, stdin, true);
+        // A .c3 and a .c3i input can map to the same output. Preserve the
+        // last write in argument order when that happens.
+        let outputs: Vec<_> = c3_sources.iter().map(|src| output_path(src)).collect();
+        let mut seen = BTreeSet::new();
+        let workers = if outputs
+            .iter()
+            .all(|p| seen.insert(p.as_os_str().to_ascii_lowercase()))
+        {
+            super::compile::worker_count(cli.jobs, outputs.len())
+        } else {
+            1
+        };
+        let tty = super::diag::color_diagnostics();
+        super::compile::compile_units(&outputs, workers, |index, out| {
+            let mut log = super::diag::TuLog::default();
+            let program = checked.lower_object(index).expect("explicit C3 input");
+            let (bytes, dump) = match try_emit_c3_reloc_bytes(cli.target, program, opts.clone()) {
+                Ok(emitted) => emitted,
+                Err(e) => {
+                    log.error(tty, "badc: ", &e);
+                    return (log, Err(()));
+                }
+            };
+            if !dump.is_empty() {
+                log.raw(dump.strip_suffix('\n').unwrap_or(&dump).to_owned());
+            }
+            if let Err(e) = badc::write_output_file(out, &bytes, false) {
+                log.diag(
+                    tty,
+                    format!("badc: error: failed to write {}: {e}", out.display()),
+                );
+                return (log, Err(()));
+            }
+            if !cli.quiet {
+                log.diag(
+                    tty,
+                    format!(
+                        "info: wrote file {} for target {}",
+                        out.display(),
+                        cli.target.id_str()
+                    ),
+                );
+            }
+            (log, Ok(()))
+        });
+        return;
+    }
+
     for src in c3_sources {
-        let program = compile_c3_sources_with_siblings(
+        let program = check_c3_sources(
             cli,
             core::slice::from_ref(src),
             c3_sources,
             extra_search_dirs,
             stdin,
             true,
-        );
+        )
+        .into_program();
         let (bytes, dump) = emit_c3_reloc_bytes(cli, program, opts.clone());
         eprint!("{dump}");
-        let out = Path::new(src)
-            .with_extension(extension)
-            .file_name()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(src).with_extension(extension));
-        write_output(&out, &bytes, cli.target, cli.quiet, false);
+        write_output(&output_path(src), &bytes, cli.target, cli.quiet, false);
     }
 }
 

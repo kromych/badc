@@ -355,22 +355,24 @@ pub fn analyze_units_with_warnings(
     Result<TypedProgram, Vec<C3Error>>,
     Vec<crate::diag::Diagnostic>,
 ) {
-    analyze_for_lowering(units, target, cfg, &mut FrameRestrictions::default())
+    analyze_for_lowering(units, target, cfg, &mut LoweringFacts::default())
 }
 
-/// Information lost when volatile operations become ordinary HIR
-/// dereferences. Keep it alongside the HIR until the SSA builders start.
+/// Information needed by SSA lowering beyond the public single-program
+/// HIR. Volatile operations have become ordinary dereferences, and separate
+/// objects can each have their own main function.
 #[derive(Default)]
-pub(super) struct FrameRestrictions {
+pub(super) struct LoweringFacts {
     pub fixed_fns: BTreeSet<FnId>,
     pub fixed_initializer: bool,
+    pub object_entries: BTreeMap<usize, (FnId, EntryKind)>,
 }
 
 pub(super) fn analyze_for_lowering(
     units: &[SourceUnit],
     target: Target,
     cfg: &SemaConfig,
-    frames: &mut FrameRestrictions,
+    facts: &mut LoweringFacts,
 ) -> (
     Result<TypedProgram, Vec<C3Error>>,
     Vec<crate::diag::Diagnostic>,
@@ -380,7 +382,7 @@ pub(super) fn analyze_for_lowering(
     a.restore_const_check_errors();
     let warnings = a.diag.take();
     if a.errors.is_empty() {
-        *frames = core::mem::take(&mut a.frames);
+        *facts = core::mem::take(&mut a.facts);
         (Ok(a.finish()), warnings)
     } else {
         (Err(a.errors), warnings)
@@ -403,7 +405,7 @@ pub(crate) type PendingCtExpand = (
 pub(crate) type FnCallMeta = (String, Vec<Option<String>>, Vec<Option<super::ast::Expr>>);
 
 pub(crate) struct Analyzer {
-    frames: FrameRestrictions,
+    facts: LoweringFacts,
     pub(crate) target: Target,
     pub(crate) types: TypeTable,
     pub(crate) modules: CowBox<BTreeMap<String, ModuleScope>>,
@@ -779,7 +781,7 @@ pub(crate) struct LoopTarget {
 impl Analyzer {
     fn new(target: Target, cfg: &SemaConfig) -> Self {
         let mut a = Self {
-            frames: FrameRestrictions::default(),
+            facts: LoweringFacts::default(),
             target,
             types: TypeTable::new(target),
             modules: CowBox::default(),
@@ -1211,11 +1213,11 @@ impl Analyzer {
 
     fn keep_current_frame(&mut self) {
         if let Some(id) = self.cur_fn_id {
-            self.frames.fixed_fns.insert(id);
+            self.facts.fixed_fns.insert(id);
         }
         // Static local initializers are emitted by the global constructor.
         if self.in_global_init || self.cur_fn_id.is_none() {
-            self.frames.fixed_initializer = true;
+            self.facts.fixed_initializer = true;
         }
     }
 

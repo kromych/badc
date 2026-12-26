@@ -1694,9 +1694,18 @@ impl Analyzer {
                 is_noreturn,
             });
         } else if !skip_benchtest_body {
-            if is_main && self.entry_fn.is_none() {
-                self.entry_fn = Some(fid);
-                self.entry_kind = classify_entry_kind(&self.types, ret, &params);
+            if is_main {
+                let kind = classify_entry_kind(&self.types, ret, &params);
+                if self.entry_fn.is_none() {
+                    self.entry_fn = Some(fid);
+                    self.entry_kind = kind;
+                }
+                if self.object_units.contains(&self.cur_unit_idx) {
+                    self.facts
+                        .object_entries
+                        .entry(self.cur_unit_idx)
+                        .or_insert((fid, kind));
+                }
             }
             self.pending_fn_bodies
                 .push((String::from(mname), self.cur_unit_idx, fid, f));

@@ -1102,6 +1102,123 @@ fn c3_inner_aggregate_layout_matches_c() {
 }
 
 #[test]
+fn c3_separate_objects_share_analysis_and_match_individual_compilations() {
+    let dir = TempDir::new("badc-c3-objects");
+    let sources = [
+        (
+            "base",
+            "module base; int value = 9; fn int add(int n) => value + n;",
+        ),
+        (
+            "other",
+            "module other; import std::io; fn void show() { static int n = 4; io::printfn(\"%d\", ++n); }",
+        ),
+        (
+            "app",
+            "module app; import base; fn int main() => base::add(24) + base::value;",
+        ),
+    ];
+    for (name, src) in sources {
+        std::fs::write(dir.join(format!("{name}.c3")), src).unwrap();
+    }
+    for (name, _) in sources {
+        let build = badc()
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "-O",
+                "--verify-ssa",
+                &format!("{name}.c3"),
+                "-o",
+                &format!("{name}-single.o"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+    }
+    for jobs in ["-j1", "-j2"] {
+        let output = badc()
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "-O",
+                "--verify-ssa",
+                jobs,
+                "-DNOPE",
+                "base.c3",
+                "other.c3",
+                "app.c3",
+            ])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{err}");
+        assert_eq!(
+            err.matches("an unknown feature 'NOPE' was defined").count(),
+            1,
+            "{err}"
+        );
+        for (name, _) in sources {
+            let object = std::fs::read(dir.join(format!("{name}.o"))).unwrap();
+            let expected = std::fs::read(dir.join(format!("{name}-single.o"))).unwrap();
+            assert!(object == expected, "{name}.o differs for {jobs}");
+        }
+    }
+    let program = exe_path(&dir, "app");
+    let link = badc()
+        .current_dir(&dir)
+        .args(["base.o", "other.o", "app.o", "-o"])
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    assert_eq!(Command::new(program).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn c3_separate_objects_keep_independent_entry_points_and_debug_files() {
+    let dir = TempDir::new("badc-c3-entries");
+    std::fs::write(
+        dir.join("first.c3"),
+        "module first; import std::io; fn int main() { io::printfn(\"first\"); return 7; }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("second.c3"),
+        "module second; fn int main(int argc, char** argv) => argc;",
+    )
+    .unwrap();
+    let compile = |files: &[&str]| {
+        let output = badc()
+            .current_dir(&dir)
+            .args(["--target=linux-x64", "-c", "-g"])
+            .args(files)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    compile(&["first.c3", "second.c3"]);
+    for name in ["first", "second"] {
+        let path = dir.join(format!("{name}.o"));
+        let batch = std::fs::read(&path).unwrap();
+        compile(&[&format!("{name}.c3")]);
+        assert!(batch == std::fs::read(path).unwrap(), "{name}.o differs");
+    }
+}
+
+#[test]
 fn c3_separate_test_objects_link_and_report_one_combined_result() {
     let dir = TempDir::new("badc-c3-split-tests");
     std::fs::write(dir.join("ta.c3"), "module ta; fn void t1() @test {}\n").unwrap();

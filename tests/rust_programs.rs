@@ -4,6 +4,8 @@
 //! line, the column, and the start of the message of the first error, or `*` for any place.
 //! `-- errors` lists all lines with errors, each with one of its errors; the column and the
 //! message can be `*`.
+//! `-- prints unlike rustc` and `-- errors unlike rustc` are for programs for which the
+//! reference compiler has another result, against the Reference or against soundness.
 //! `-- tests` and arguments stand before the output of the program that runs the tests of the
 //! source, one at a time, without the times and the numbers of threads.
 //! Other crates can come before the program: `-- crate name`, or `-- macros name` for one of
@@ -45,9 +47,12 @@ struct Case {
     crates: Vec<Crate>,
     program: String,
     expected: Expected,
+    /// The reference compiler has another result.
+    differs: bool,
 }
 
 const LATEST: &str = "2024";
+const UNLIKE: &str = "unlike rustc";
 
 /// A name without the edition at its end, and the edition.
 fn split_edition(name: &str) -> (&str, Option<&str>) {
@@ -67,6 +72,7 @@ fn case(text: &str) -> Case {
     let (mut crates, mut program) = (Vec::new(), first.map(|text| format!("{text}\n")));
     let (_, edition) = split_edition(name);
     let mut expected = None;
+    let mut differs = false;
     for part in rest.split("\n-- ") {
         let (kind, text) = part.split_once('\n').unwrap_or((part, ""));
         match kind.split_once(' ').unwrap_or((kind, "")) {
@@ -80,11 +86,15 @@ fn case(text: &str) -> Case {
                 });
             }
             ("program", _) => program = Some(format!("{text}\n")),
-            ("prints", _) => expected = Some(Expected::Prints(text.trim_end().to_string())),
+            ("prints", unlike) => {
+                expected = Some(Expected::Prints(text.trim_end().to_string()));
+                differs = unlike == UNLIKE;
+            }
             ("error", _) => expected = Some(Expected::Error(text.trim_end().to_string())),
-            ("errors", _) => {
+            ("errors", unlike) => {
                 let lines = text.trim_end().lines().map(String::from);
                 expected = Some(Expected::Errors(lines.collect()));
+                differs = unlike == UNLIKE;
             }
             ("tests", args) => {
                 expected = Some(Expected::Tests(
@@ -100,6 +110,7 @@ fn case(text: &str) -> Case {
         crates,
         program: program.expect("a program"),
         expected: expected.expect("an expectation"),
+        differs,
     }
 }
 
@@ -302,6 +313,9 @@ impl Drop for Turn {
 
 /// What is wrong with the case, if anything is.
 fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
+    if case.differs && reference().is_some() {
+        return Ok(());
+    }
     let _turn = Turn::take();
     let dir = dir.join(format!("case{number}"));
     std::fs::create_dir(&dir).unwrap();
@@ -418,4 +432,4 @@ fn every_file_is_a_topic() {
 }
 
 topics!(assembly auto_traits borrows bounds closures constants crates declarations drops expressions function_types generics impls imports inference layouts library lifetimes
-    limits macros moves names opaque_types panics patterns testing threads tokens trait_objects unsafety unwinding variadic well_formed);
+    limits macros moves names opaque_types panics patterns testing threads tokens trait_objects unlike_rustc unsafety unwinding variadic well_formed);

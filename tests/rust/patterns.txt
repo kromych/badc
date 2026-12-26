@@ -180,3 +180,47 @@ fn main() {
 3 d1 d2 d3 x | if let
 3 d1 d2 d3 x | match
 3 d1 d2 d3 | let else
+== the rest of a slice by reference
+struct D(u32); impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn mk(n: u32) -> [D; 3] { [D(n), D(n + 1), D(n + 2)] }
+fn main() {
+    let [_, ref rest @ ..] = mk(1);
+    println!("rest {}", rest.len());
+    let [_, ref mut more @ ..] = mk(10);
+    more[0].0 = 77;
+    println!("more {}", more[0].0);
+    let mut v = vec![1, 2, 3];
+    if let [first, ref mut others @ ..] = v[..] { others[0] = first + 100; }
+    println!("{v:?}");
+    let mut b = Box::new([1, 2, 3]);
+    let [_, ref mut tail @ ..] = *b;
+    tail[1] = 9;
+    println!("{b:?}");
+    match mk(20) { [ref a, ref z @ ..] => println!("{} {}", a.0, z.len()) }
+}
+-- prints
+rest 2
+more 77
+[1, 101, 3]
+[1, 2, 9]
+20 2
+drop 20
+drop 21
+drop 22
+drop 10
+drop 77
+drop 12
+drop 1
+drop 2
+drop 3
+== the rest of a slice by mutable reference needs a place that can change
+fn a() { let v = vec![1, 2, 3]; if let [first, ref mut others @ ..] = v[..] { others[0] = 1; } }
+fn b() { let b = Box::new([1, 2, 3]); let [_, ref mut tail @ ..] = *b; tail[1] = 9; }
+fn c() { let b = [1, 2, 3]; let [_, ref mut tail @ ..] = b; tail[1] = 9; }
+fn d(b: &[u32; 3]) { let [_, ref mut tail @ ..] = *b; tail[1] = 9; }
+fn main() {}
+-- errors
+1:* cannot borrow `v` as mutable, as it is not declared as mutable
+2:* *
+3:* *
+4:* *

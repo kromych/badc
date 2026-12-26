@@ -253,6 +253,12 @@ impl Lives {
         (self.cause.point, self.level)
     }
 
+    /// `lives` with those that have turned out to be others replaced. Only then do the lifetimes
+    /// of binders in a type show that they are.
+    pub fn settled(&self, lives: &[Life]) -> Vec<Life> {
+        lives.iter().map(|&l| self.known(l)).collect()
+    }
+
     /// The next lifetimes are inside of one more binder, up to [`Self::leave`].
     pub fn enter(&mut self) {
         self.level += 1;

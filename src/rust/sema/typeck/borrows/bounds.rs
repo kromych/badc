@@ -199,8 +199,12 @@ impl Borrows<'_, '_> {
         }
     }
 
-    /// Whether the bound, which holds, holds for all lifetimes in its types.
+    /// Whether the bound, which holds, holds for all lifetimes in its types. That says nothing of
+    /// types that bind lifetimes themselves, which are not lifetimes like the others.
     pub(super) fn is_free(&mut self, pred: &Pred) -> bool {
+        if !self.shape_of(pred).binders.is_empty() {
+            return false;
+        }
         let is_closed = !pred.has(&self.cx.sema.tys, HAS_PARAM);
         let known = match is_closed {
             true => self.cx.sema.defs.free_bounds.get(pred),
@@ -314,6 +318,10 @@ impl Borrows<'_, '_> {
 
     /// Demands what makes the bound hold.
     pub(super) fn prove(&mut self, goal: &Known) {
+        let goal = &Known {
+            pred: goal.pred.clone(),
+            lives: self.lives.settled(&goal.lives),
+        };
         let depth = self.open_goals.len() as u32;
         if self.open_goals.contains(goal) || self.cx.is_too_deep(&goal.pred, depth) {
             return;
@@ -337,8 +345,8 @@ impl Borrows<'_, '_> {
         let shape = self.shape_of(&goal.pred);
         let outer = (self.aliases.len(), self.premises.len());
         // Without a binder, the proof is one for the lifetimes around it.
-        let has_binder = goal.lives.iter().any(|l| l.is_bound());
         let mut lives = goal.lives.clone();
+        let has_binder = lives.iter().any(|l| l.is_bound());
         if has_binder {
             self.lives.enter();
             lives = self.lives.release(&shape, &lives, 0, Lives::any);

@@ -244,10 +244,14 @@ impl Builder<'_, '_> {
         let mutable = pats.iter().any(|p| binds_mut(p, through == Some(true)));
         if let Some(to) = to.filter(|_| self.is_on()) {
             // The value is taken, and the pattern takes the one of the written type apart.
+            let is_promoted = !self.out.is_place(e) && self.is_promoted(e, mutable);
             let value = self.consume(e)?;
             self.pass(value, to, e.span);
             let value = self.made(to);
-            return Ok(self.kept(value, e));
+            return Ok(match is_promoted {
+                true => self.new_slot(value, Until::EndOfProgram, e.span),
+                false => self.kept(value, e),
+            });
         }
         self.named_place(e, mutable)
     }

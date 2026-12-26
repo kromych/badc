@@ -1,6 +1,6 @@
 //! Patterns, and the places that they take apart.
 
-use super::super::typeck::capture::{binds_mut, positions};
+use super::super::typeck::capture::{binds_mut, binds_ref, positions};
 use super::super::value::ConstVal;
 use super::place::{Outer, as_value};
 use super::*;
@@ -63,7 +63,10 @@ impl Lowerer<'_> {
         let is_reborrow = self.types.reborrows.contains_key(&expr_key(e));
         if from != to || is_reborrow || !self.is_place(e) {
             let value = as_value(self.expr_to(e, to)?);
-            let place = self.extended_value(e, value);
+            let mut place = self.extended_value(e, value);
+            if pats.iter().any(|p| binds_ref(p)) {
+                place = self.lasting(place, pats.iter().any(|p| binds_mut(p, false)));
+            }
             return Ok(Scrutinee { place, parts: None });
         }
         let (mut ty, mut through) = (from, None);
@@ -74,7 +77,10 @@ impl Lowerer<'_> {
         let mutable = pats.iter().any(|p| binds_mut(p, through == Some(true)));
         let at = match self.place(e, mutable)? {
             Place::Hir(e) => {
-                let place = self.sized_place(e, mutable);
+                let mut place = self.sized_place(e, mutable);
+                if pats.iter().any(|p| binds_ref(p)) {
+                    place = self.lasting(place, mutable);
+                }
                 return Ok(Scrutinee { place, parts: None });
             }
             Place::Outer(o) => o,

@@ -426,10 +426,12 @@ impl Uses<'_, '_> {
 /// Whether `pat` borrows mutably from a value, which it reaches through mutable references if
 /// `through_mut` is set.
 pub(crate) fn binds_mut(pat: &Pat, through_mut: bool) -> bool {
-    pat.any(&mut |p| match &p.kind {
-        PatKind::Ident { is_mut, by_ref, .. } => *by_ref && *is_mut || through_mut,
-        _ => false,
-    })
+    pat.binds(&mut |is_mut, by_ref| by_ref && is_mut || through_mut)
+}
+
+/// Whether `pat` has a variable with `ref`.
+pub(crate) fn binds_ref(pat: &Pat) -> bool {
+    pat.binds(&mut |_, by_ref| by_ref)
 }
 
 /// The fields that the patterns of a tuple or tuple struct with `len` fields match.

@@ -885,6 +885,7 @@ impl Sema {
         let pid = self.alloc_proc(TypedProc {
             id: ProcId(0),
             name: symbol,
+            source_name: Some(pd.heading.name.name.clone()),
             params,
             return_type: sig.return_type,
             locals: Vec::new(),

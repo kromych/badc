@@ -926,13 +926,13 @@ END Main.
         let Stop::Paused(Breakpoint, 11, stack) = go(&mut dbg, Continue) else {
             panic!("the producer's breakpoint");
         };
-        assert_eq!(stack[0], "Main__Producer");
+        assert_eq!(stack[0], "Producer");
         let frames = dbg.stack_frames();
         assert!(frames[1..].iter().all(|f| !f.is_user), "{frames:?}");
         let Stop::Paused(Breakpoint, 20, main) = go(&mut dbg, Continue) else {
             panic!("the body's breakpoint");
         };
-        assert!(!main.iter().any(|f| f == "Main__Producer"), "{main:?}");
+        assert!(!main.iter().any(|f| f == "Producer"), "{main:?}");
         dbg.set_breakpoints(&[]);
         // A switch away and back is stepped over as a call is.
         assert!(matches!(go(&mut dbg, StepOver), Stop::Paused(Step, 21, ref s) if *s == main));

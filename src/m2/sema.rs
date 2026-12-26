@@ -1405,6 +1405,7 @@ impl Sema {
             let main_id = self.alloc_proc(TypedProc {
                 id: ProcId(0),
                 name: String::from("main"),
+                source_name: None,
                 params: Vec::new(),
                 return_type: Some(self.types.ty_integer),
                 locals: Vec::new(),
@@ -1474,6 +1475,7 @@ impl Sema {
         let pid = self.alloc_proc(TypedProc {
             id: ProcId(0),
             name,
+            source_name: None,
             params: Vec::new(),
             return_type: None,
             locals: Vec::new(),

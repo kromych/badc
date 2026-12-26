@@ -897,7 +897,7 @@ export fn main() void = {\n\
     assert_eq!(find_var(&n.children, "f64").value, "9.5");
     assert_eq!(ty("un"), "u");
     assert_eq!(ty("f"), "int (*)(...)");
-    assert!(val("f").starts_with("&add"), "{}", val("f"));
+    assert_eq!(val("f"), "&add");
     assert_eq!(ty("s"), "[]int");
     assert_eq!(
         find_var(&find_var(&vars.locals, "s").children, "length").value,
@@ -910,7 +910,7 @@ export fn main() void = {\n\
     assert_eq!((ty("e"), val("e")), ("sel".into(), "TWO (2)".into()));
     let g_fn = find_var(&vars.globals, "g_fn");
     assert_eq!(g_fn.type_name, "int (*)(...)");
-    assert!(g_fn.value.starts_with("&add"), "{}", g_fn.value);
+    assert_eq!(g_fn.value, "&add");
     let g_tls = find_var(&vars.globals, "g_tls");
     assert_eq!(
         (g_tls.type_name.as_str(), g_tls.value.as_str()),
@@ -924,6 +924,24 @@ fn stop_at_in(dbg: &mut VmDebugger<CaptureHost>, file: &str, line: u32) {
     assert!(res[0].verified, "breakpoint at {file}:{line}: {res:?}");
     let stop = dbg.resume(StepMode::Continue, 100_000).unwrap();
     assert!(matches!(stop, DebugStop::Paused { .. }), "{stop:?}");
+}
+
+#[test]
+fn function_labels_do_not_replace_source_names_in_the_debugger() {
+    let mut dbg = debug_c(
+        "static int add(int) __asm__(\"local.add.1\");\n\
+         static int add(int n) {\n\
+             return n + 1;\n\
+         }\n\
+         int (*op)(int) = add;\n\
+         int main(void) { return op(4); }\n",
+    );
+    stop_at_in(&mut dbg, "main.c", 3);
+    assert_eq!(dbg.stack_frames()[0].function, "add");
+    assert_eq!(
+        find_var(&dbg.frame_variables(0).globals, "op").value,
+        "&add"
+    );
 }
 
 #[cfg(feature = "modula2")]
@@ -987,6 +1005,9 @@ END Main.\n";
 fn modula2_captured_variables_show_in_their_procedures_frame() {
     let mut dbg = debug_m2(M2_VALUES);
     stop_at_in(&mut dbg, "Main.mod", 37);
+    let frames = dbg.stack_frames();
+    assert_eq!(frames[0].function, "Inner");
+    assert_eq!(frames[1].function, "Outer");
     let outer = dbg.frame_variables(1);
     assert_eq!(find_var(&outer.locals, "c").value, "65 ('A')");
     assert_eq!(find_var(&outer.locals, "flag").value, "true");
@@ -1015,7 +1036,7 @@ fn modula2_values_show_their_declared_types() {
         ("Color", "Blue (2)")
     );
     assert_eq!(g("Main.gOp").type_name, "int (*)(...)");
-    assert_eq!(g("Main.gOp").value, "&Main__Add");
+    assert_eq!(g("Main.gOp").value, "&Add");
     assert_eq!(
         g("Main.gBig").value,
         format!("[{}, {}]", 1u64 << 1, 1u64 << (70 - 64))
@@ -1105,7 +1126,7 @@ fn int main() {\n\
         find_var(&vars.globals, "main::g_op"),
     ] {
         let shown = (op.type_name.as_str(), op.value.as_str());
-        assert_eq!(shown, ("int (*)(...)", "&__c3_main_add"), "{op:?}");
+        assert_eq!(shown, ("int (*)(...)", "&add"), "{op:?}");
     }
 }
 

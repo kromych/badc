@@ -148,6 +148,10 @@ impl<'a> DataBuilder<'a> {
                 let Some(&(ent_pc, body_loc)) = defined_set.get(&sym.id) else {
                     continue;
                 };
+                let name = sym.ident.unparse();
+                if name != sym.link_name {
+                    self.program.debug_names.insert(sym.link_name.clone(), name);
+                }
                 let mut c5s = C5Symbol {
                     name: sym.link_name.clone(),
                     class: SymbolClass::Fun as i64,

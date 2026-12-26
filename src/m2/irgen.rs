@@ -1383,7 +1383,12 @@ impl<'a> ModuleIrGen<'a> {
             dllmain_pc: None,
             source_files: self.files.table,
             dwarf_language: crate::badc_codegen::program::DW_LANG_C99,
-            debug_names: alloc::collections::BTreeMap::new(),
+            debug_names: (self.typed.procs.iter())
+                .filter_map(|p| {
+                    let name = p.source_name.as_ref()?;
+                    (p.defined && name != &p.name).then(|| (p.name.clone(), name.clone()))
+                })
+                .collect(),
             source_path: self.files.path,
             variables: self.variables,
             structs: self.dwarf.structs,

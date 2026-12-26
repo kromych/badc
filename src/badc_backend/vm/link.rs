@@ -833,10 +833,25 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                         typedef: v.decl_spelling.typedef,
                     });
             }
+            // C keeps the identifier on the symbol for asm labels and private
+            // inline bodies. Other frontends record it in the unit's debug map.
+            for s in &u.program.symbols {
+                if s.class == SymbolClass::Fun as i64
+                    && s.defined_here
+                    && !s.name.is_empty()
+                    && s.def_link_name() != s.name
+                {
+                    u.program
+                        .debug_names
+                        .entry(s.def_link_name().into())
+                        .or_insert_with(|| s.name.clone());
+                }
+            }
             for f in &funcs {
                 let locals = vars_by_pc.remove(&(f.ent_pc as u64)).unwrap_or_default();
                 dbg.funcs.push(super::debug::DebugFuncInfo {
                     unit_idx: k,
+                    source_name: u.program.debug_names.remove(&f.name),
                     is_user: u.is_user,
                     locals,
                 });

@@ -53,8 +53,18 @@ pub(super) struct DebugUnit {
 #[derive(Debug, Clone)]
 pub(super) struct DebugFuncInfo {
     pub(super) unit_idx: usize,
+    pub(super) source_name: Option<String>,
     pub(super) is_user: bool,
     pub(super) locals: Vec<DebugLocal>,
+}
+
+impl VmDebugInfo {
+    fn function_name<'a>(&'a self, idx: usize, func: &'a FunctionSsa) -> &'a str {
+        self.funcs
+            .get(idx)
+            .and_then(|d| d.source_name.as_deref())
+            .unwrap_or(&func.name)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1159,10 +1169,11 @@ impl<H: Host> VmDebugger<H> {
         };
         let is_user = self.debug.funcs.get(cf.func_idx).is_some_and(|d| d.is_user)
             && loc.is_some_and(|(fidx, _)| self.is_user_file_idx(fidx));
-        let name = if func.name.is_empty() {
+        let name = self.debug.function_name(cf.func_idx, func);
+        let name = if name.is_empty() {
             format!("fn_{}", func.ent_pc)
         } else {
-            func.name.clone()
+            name.to_string()
         };
         StackFrameInfo {
             id: cf.data.id,
@@ -1732,9 +1743,10 @@ impl<H: Host> VmDebugger<H> {
         let target_pc = ssa::decode_code_addr(self.target, raw);
         if let (Some(pc), Ok(funcs)) = (target_pc, self.ssa_funcs.as_ref())
             && let Some(&idx) = self.ent_pc_to_idx.get(&pc)
-            && !funcs[idx].name.is_empty()
+            && let name = self.debug.function_name(idx, &funcs[idx])
+            && !name.is_empty()
         {
-            return format!("&{}", funcs[idx].name);
+            return format!("&{name}");
         }
         format!("0x{:x}", raw as u64)
     }

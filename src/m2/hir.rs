@@ -100,7 +100,10 @@ pub struct LocalVar {
 #[derive(Debug, Clone)]
 pub struct TypedProc {
     pub id: ProcId,
+    /// Link symbol, including module and enclosing procedure names.
     pub name: String,
+    /// The identifier in the heading, absent for compiler-generated bodies.
+    pub source_name: Option<String>,
     pub params: Vec<ParamVar>,
     pub return_type: Option<M2TypeId>,
     /// The result is written `: [T]`; see `ProcSig::optional_result`.

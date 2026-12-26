@@ -7,6 +7,7 @@ macro_rules! __shared_pointer {
         use crate::boxed::Box;
         use crate::clone::CloneToUninit;
         use crate::fmt;
+        use crate::marker::PhantomData;
         use crate::mem::{self, MaybeUninit};
         use crate::vec::Vec;
 
@@ -22,7 +23,8 @@ macro_rules! __shared_pointer {
         #[rustc_layout_scalar_valid_range_start(1)]
         #[badc_allocator_parameter]
         pub struct $Rc<T: ?Sized> {
-            $ptr: *mut $Inner<T>,
+            $ptr: *const $Inner<T>,
+            owns: PhantomData<T>,
         }
 
         /// `Weak::new` has no allocation; its address is `usize::MAX`.
@@ -30,7 +32,7 @@ macro_rules! __shared_pointer {
         #[rustc_layout_scalar_valid_range_start(1)]
         #[badc_allocator_parameter]
         pub struct Weak<T: ?Sized> {
-            $ptr: *mut $Inner<T>,
+            $ptr: *const $Inner<T>,
         }
 
         impl<T: ?Sized, U: ?Sized> crate::ops::CoerceUnsized<$Rc<U>> for $Rc<T>
@@ -74,7 +76,7 @@ macro_rules! __shared_pointer {
         impl<T> $Rc<T> {
             pub fn new(value: T) -> $Rc<T> {
                 let inner = $Inner { strong: $Count::new(1), weak: $Count::new(1), value };
-                $Rc { $ptr: Box::into_raw(Box::new(inner)) }
+                $Rc { $ptr: Box::into_raw(Box::new(inner)), owns: PhantomData }
             }
             pub fn new_cyclic<F: FnOnce(&Weak<T>) -> T>(data_fn: F) -> $Rc<T> {
                 unsafe {
@@ -86,7 +88,7 @@ macro_rules! __shared_pointer {
                     (*ptr).strong.set(1);
                     // The strong pointer takes over the count that `weak` held.
                     mem::forget(weak);
-                    $Rc { $ptr: ptr }
+                    $Rc { $ptr: ptr, owns: PhantomData }
                 }
             }
             pub fn new_uninit() -> $Rc<MaybeUninit<T>> {
@@ -140,7 +142,7 @@ macro_rules! __shared_pointer {
                     let ptr = __allocate(layout, value);
                     let dst = &raw mut (*ptr).value as *mut u8;
                     crate::ptr::copy_nonoverlapping(value as *const u8, dst, layout.size());
-                    $Rc { $ptr: ptr }
+                    $Rc { $ptr: ptr, owns: PhantomData }
                 }
             }
             fn is_unique(this: &$Rc<T>) -> bool {
@@ -154,10 +156,10 @@ macro_rules! __shared_pointer {
                 unique
             }
             pub fn get_mut(this: &mut $Rc<T>) -> Option<&mut T> {
-                if $Rc::is_unique(this) { unsafe { Some(&mut (*this.$ptr).value) } } else { None }
+                if $Rc::is_unique(this) { unsafe { Some(&mut (*this.$ptr.cast_mut()).value) } } else { None }
             }
             pub unsafe fn get_mut_unchecked(this: &mut $Rc<T>) -> &mut T {
-                unsafe { &mut (*this.$ptr).value }
+                unsafe { &mut (*this.$ptr.cast_mut()).value }
             }
             pub fn as_ptr(this: &$Rc<T>) -> *const T {
                 unsafe { &raw const (*this.$ptr).value }
@@ -168,7 +170,7 @@ macro_rules! __shared_pointer {
                 ptr
             }
             pub unsafe fn from_raw(ptr: *const T) -> $Rc<T> {
-                unsafe { $Rc { $ptr: __inner_of(ptr) } }
+                unsafe { $Rc { $ptr: __inner_of(ptr), owns: PhantomData } }
             }
             pub unsafe fn increment_strong_count(ptr: *const T) {
                 unsafe { (*__inner_of(ptr)).strong.increment() }
@@ -200,7 +202,7 @@ macro_rules! __shared_pointer {
                     let weak = Weak { $ptr: ptr };
                     value.clone_to_uninit(&raw mut (*ptr).value as *mut u8);
                     mem::forget(weak);
-                    $Rc { $ptr: ptr }
+                    $Rc { $ptr: ptr, owns: PhantomData }
                 }
             }
             pub fn make_mut(this: &mut $Rc<T>) -> &mut T {
@@ -216,7 +218,7 @@ macro_rules! __shared_pointer {
                     } else {
                         (*ptr).strong.set(1);
                     }
-                    &mut (*this.$ptr).value
+                    &mut (*this.$ptr.cast_mut()).value
                 }
             }
         }
@@ -231,7 +233,7 @@ macro_rules! __shared_pointer {
             pub fn new_uninit_slice(len: usize) -> $Rc<[MaybeUninit<T>]> {
                 let Ok(layout) = Layout::array::<T>(len) else { panic!("capacity overflow") };
                 let like = crate::ptr::slice_from_raw_parts(crate::ptr::null::<MaybeUninit<T>>(), len);
-                unsafe { $Rc { $ptr: __allocate(layout, like) } }
+                unsafe { $Rc { $ptr: __allocate(layout, like), owns: PhantomData } }
             }
             pub fn new_zeroed_slice(len: usize) -> $Rc<[MaybeUninit<T>]> {
                 let mut slice = $Rc::<[T]>::new_uninit_slice(len);
@@ -263,7 +265,7 @@ macro_rules! __shared_pointer {
             #[inline]
             fn clone(&self) -> $Rc<T> {
                 unsafe { (*self.$ptr).strong.increment() };
-                $Rc { $ptr: self.$ptr }
+                $Rc { $ptr: self.$ptr, owns: PhantomData }
             }
         }
         unsafe impl<T: ?Sized> crate::ops::DerefPure for $Rc<T> {}
@@ -274,13 +276,13 @@ macro_rules! __shared_pointer {
                 unsafe { &(*self.$ptr).value }
             }
         }
-        impl<T: ?Sized> Drop for $Rc<T> {
+        unsafe impl<#[may_dangle] T: ?Sized> Drop for $Rc<T> {
             #[inline]
             fn drop(&mut self) {
                 unsafe {
                     if (*self.$ptr).strong.decrement() {
                         let _weak = Weak { $ptr: self.$ptr };
-                        crate::ptr::drop_in_place(&raw mut (*self.$ptr).value);
+                        crate::ptr::drop_in_place(&raw mut (*self.$ptr.cast_mut()).value);
                     }
                 }
             }
@@ -420,7 +422,7 @@ macro_rules! __shared_pointer {
                 if self.is_dangling() || !unsafe { (*self.$ptr).strong.increment_if_nonzero() } {
                     return None;
                 }
-                Some($Rc { $ptr: self.$ptr })
+                Some($Rc { $ptr: self.$ptr, owns: PhantomData })
             }
             pub fn strong_count(&self) -> usize {
                 if self.is_dangling() { 0 } else { unsafe { (*self.$ptr).strong.get() } }
@@ -471,7 +473,7 @@ macro_rules! __shared_pointer {
                 Weak { $ptr: self.$ptr }
             }
         }
-        impl<T: ?Sized> Drop for Weak<T> {
+        unsafe impl<#[may_dangle] T: ?Sized> Drop for Weak<T> {
             #[inline]
             fn drop(&mut self) {
                 unsafe {

@@ -577,7 +577,8 @@ impl Checker<'_> {
             return self.err("type annotations needed for the arguments of a function");
         }
         super::exhaustive::check(&mut self.cx, &out, decl)?;
-        let mut flow = super::flow::build(&mut self.cx, &out, decl)?;
+        let borrows = super::borrows::Borrows::without_lifetimes(&mut self.cx, &out, decl);
+        let (mut flow, _) = super::flow::build(borrows, &out, decl)?;
         let mut unsafe_operations = core::mem::take(&mut flow.unsafe_operations).into_iter();
         if let Some(first) = unsafe_operations.next() {
             return Err(first);
@@ -602,6 +603,31 @@ impl Checker<'_> {
         }
         self.cx.pending = core::mem::take(&mut self.cx.waiting);
         self.solve()?;
+        if self.cx.sema.config.checks_borrows {
+            // TODO: remove the mode that only shows the errors.
+            let is_shown = std::env::var_os("BADC_RUST_BORROWS").is_some_and(|v| v == "show");
+            let cx = &mut self.cx;
+            let mut check = std::panic::AssertUnwindSafe(|| super::borrows::check(cx, &out, decl));
+            let errors = match is_shown {
+                true => std::panic::catch_unwind(check).unwrap_or_else(|_| {
+                    std::eprintln!(
+                        "borrows: PANIC in {:?}",
+                        decl.def.map(|d| self.cx.sema.path_of(d))
+                    );
+                    Ok(Vec::new())
+                })?,
+                false => check.0()?,
+            };
+            for e in errors {
+                if !is_shown {
+                    return Err(e);
+                }
+                let sources = &self.cx.sema.sources;
+                let place = sources.place(e.span).unwrap_or_default();
+                let line = sources.line(e.span).unwrap_or_default();
+                std::eprintln!("borrows: BODY {} ({place}) | {}", e.message, line.trim());
+            }
+        }
         Ok(out)
     }
 

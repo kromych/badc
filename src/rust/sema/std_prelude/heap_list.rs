@@ -747,7 +747,7 @@ pub mod __linked_list {
         }
     }
 
-    impl<T> Drop for LinkedList<T> {
+    unsafe impl<#[may_dangle] T> Drop for LinkedList<T> {
         fn drop(&mut self) {
             /// Drops the rest if a destructor panics.
             struct Rest<'a, T>(&'a mut LinkedList<T>);

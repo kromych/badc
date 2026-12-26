@@ -1,0 +1,893 @@
+//! Which loans are still needed where, and what conflicts with them.
+//!
+//! A loan is needed as long as a value that can hold a reference made from it can still be used.
+//! Such a value has a lifetime that the lifetime of the reference flows into. Most loans end
+//! before anything could conflict with them, which the accesses to the variable tell quickly.
+
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use core::ops::Range;
+
+use crate::hash::HashMap;
+
+use super::super::capture::taken;
+use super::super::flow::{Access, Event, Flow, Place, Root, Typed};
+use super::Borrows;
+use super::closures::{Demand, End};
+use super::graph::{Graph, Links, Marks, Points};
+use super::lives::{Life, Origin, Slot};
+use super::loans::{Effect, Held, LoanId, Reach};
+
+/// What happens to a variable at a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Happens {
+    /// Its value is used.
+    Use,
+    /// The same, and the value leaves it.
+    Move,
+    /// Its value is dropped, and another one follows.
+    Drop,
+    /// It begins, or it gets a value.
+    Set { gives: bool },
+    /// Its value is dropped, and it ends.
+    End,
+}
+
+/// A variable or a temporary with what happens to it, in the order of the points.
+#[derive(Default)]
+struct Variable {
+    happens: Vec<(u32, Happens)>,
+    /// Where its value can still be used, and where it can still be dropped.
+    used: Option<Rc<Points>>,
+    dropped: Option<Rc<Points>>,
+    /// Where it can have a value.
+    filled: Option<Rc<Points>>,
+    /// Its scope and its number there, if it ends in the body.
+    order: Option<(u32, u32)>,
+}
+
+/// What has a lifetime in its type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Holder {
+    /// The variable with this number while it can be used.
+    Used(u32),
+    /// The variable with this number while it can be dropped.
+    Dropped(u32),
+    Held(u32),
+}
+
+/// An access that a loan does not allow.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Conflict {
+    pub loan: LoanId,
+    /// The point of the access.
+    pub point: u32,
+    /// What is lent ends after the point, by a panic.
+    pub is_after: bool,
+}
+
+/// The check of one body.
+pub(super) struct Solver<'f> {
+    pub flow: &'f Flow,
+    pub graph: Graph,
+    variables: Vec<Variable>,
+    numbers: HashMap<Root, u32>,
+    held: Vec<Held>,
+    held_at: Vec<Option<Rc<Points>>>,
+    /// The points of the body after which a panic is possible.
+    panics: Vec<u32>,
+    /// The first of the lifetimes of the body in the table. Those before the first one of all
+    /// bodies are universal.
+    own: Range<u32>,
+    universal: u32,
+    /// From each lifetime to those that it has to outlive, and the number of the flow.
+    pub longer: Links,
+    flows: Vec<u32>,
+    /// Who has each lifetime.
+    holders: Vec<(u32, Holder)>,
+    marks: Marks,
+    after: Marks,
+    lives: Marks,
+}
+
+impl Solver<'_> {
+    pub fn held(&self) -> &[Held] {
+        &self.held
+    }
+
+    /// The number of the lifetimes that the body can have.
+    pub fn count(&self) -> usize {
+        (self.own.end - self.own.start + self.universal) as usize
+    }
+
+    /// The number of a lifetime among those that the body can have.
+    pub fn number(&self, life: Life) -> u32 {
+        let at = life.index() as u32;
+        match at < self.universal {
+            true => at,
+            false => at - self.own.start + self.universal,
+        }
+    }
+
+    pub fn life(&self, number: u32) -> Life {
+        Life::at(match number < self.universal {
+            true => number,
+            false => number - self.universal + self.own.start,
+        } as usize)
+    }
+
+    /// The lifetimes that `life` flows into, itself included.
+    pub fn reached(&mut self, life: Life) -> Vec<u32> {
+        self.lives.clear();
+        let first = self.number(life);
+        self.lives.mark(first);
+        let mut out = alloc::vec![first];
+        let mut next = 0;
+        while let Some(&at) = out.get(next) {
+            next += 1;
+            for &to in self.longer.of(at) {
+                if self.lives.mark(to) {
+                    out.push(to);
+                }
+            }
+        }
+        out
+    }
+
+    /// The lifetimes that `life` flows into directly, each with the number of the flow.
+    pub fn flows_from(&self, life: u32) -> Vec<(u32, u32)> {
+        let edges = self.longer.edges_of(life);
+        edges
+            .map(|e| (self.longer.target(e), self.flows[e]))
+            .collect()
+    }
+
+    /// The flows on a shortest way on which `from` flows into `to`, by their numbers.
+    pub fn way(&mut self, from: Life, to: Life) -> Vec<u32> {
+        let (from, to) = (self.number(from), self.number(to));
+        self.lives.clear();
+        self.lives.mark(from);
+        // Each lifetime with the one before it on the way, by its place here, and the flow.
+        let mut open: Vec<(u32, usize, u32)> = alloc::vec![(from, 0, 0)];
+        let mut next = 0;
+        while let Some(&(at, ..)) = open.get(next) {
+            if at == to {
+                break;
+            }
+            for edge in self.longer.edges_of(at) {
+                let target = self.longer.target(edge);
+                if self.lives.mark(target) {
+                    open.push((target, next, self.flows[edge]));
+                }
+            }
+            next += 1;
+        }
+        let mut way = Vec::new();
+        while next != 0
+            && let Some(&(_, before, flow)) = open.get(next)
+        {
+            way.push(flow);
+            next = before;
+        }
+        way.reverse();
+        way
+    }
+
+    /// The points from which one of `sources` can be reached without passing one that `stops`.
+    /// The value is there when such a point begins.
+    fn before(&mut self, sources: &[u32], stops: &[(u32, Happens)], is_drop: bool) -> Points {
+        self.marks.clear();
+        let mut out = Vec::new();
+        for &p in sources {
+            if self.marks.mark(p) {
+                out.push(p);
+            }
+        }
+        let stops_at = |p: u32| {
+            let i = stops.partition_point(|s| s.0 < p);
+            let mut here = stops[i..].iter().take_while(|s| s.0 == p);
+            here.any(|s| match s.1 {
+                Happens::Set { .. } | Happens::End => true,
+                Happens::Move => is_drop,
+                Happens::Use | Happens::Drop => false,
+            })
+        };
+        let mut next = 0;
+        while let Some(&p) = out.get(next) {
+            next += 1;
+            for &q in self.graph.prev.of(p) {
+                if !stops_at(q) && self.marks.mark(q) {
+                    out.push(q);
+                }
+            }
+        }
+        Points::new(out)
+    }
+
+    fn used(&mut self, variable: u32) -> Rc<Points> {
+        let v = &mut self.variables[variable as usize];
+        if let Some(known) = &v.used {
+            return Rc::clone(known);
+        }
+        let happens = core::mem::take(&mut v.happens);
+        let uses = happens.iter();
+        let uses = uses.filter(|h| matches!(h.1, Happens::Use | Happens::Move));
+        let sources: Vec<u32> = uses.map(|h| h.0).collect();
+        let points = Rc::new(self.before(&sources, &happens, false));
+        let v = &mut self.variables[variable as usize];
+        v.happens = happens;
+        v.used = Some(Rc::clone(&points));
+        points
+    }
+
+    /// The points at which the variable can have a value.
+    fn filled(&mut self, variable: u32) -> Rc<Points> {
+        let v = &mut self.variables[variable as usize];
+        if let Some(known) = &v.filled {
+            return Rc::clone(known);
+        }
+        let happens = core::mem::take(&mut v.happens);
+        self.marks.clear();
+        let mut out = Vec::new();
+        let mut open: Vec<u32> = Vec::new();
+        let sets = happens.iter();
+        let sets = sets.filter(|h| matches!(h.1, Happens::Set { gives: true }));
+        open.extend(sets.map(|h| h.0));
+        while let Some(p) = open.pop() {
+            for &q in self.graph.next.of(p) {
+                if !self.marks.mark(q) {
+                    continue;
+                }
+                out.push(q);
+                let i = happens.partition_point(|h| h.0 < q);
+                let mut here = happens[i..].iter().take_while(|h| h.0 == q);
+                if !here.any(|h| h.1 != Happens::Use) {
+                    open.push(q);
+                }
+            }
+        }
+        let points = Rc::new(Points::new(out));
+        let v = &mut self.variables[variable as usize];
+        v.happens = happens;
+        v.filled = Some(Rc::clone(&points));
+        points
+    }
+
+    /// Whether the variable can have a value after what happens at `p`.
+    pub fn is_filled_after(&mut self, variable: u32, p: u32) -> bool {
+        let mut is_filled = self.filled(variable).contains(p);
+        let happens = &self.variables[variable as usize].happens;
+        let first = happens.partition_point(|h| h.0 < p);
+        for (_, what) in happens[first..].iter().take_while(|h| h.0 == p) {
+            is_filled = match what {
+                Happens::Set { gives } => *gives,
+                Happens::Move | Happens::Drop | Happens::End => false,
+                Happens::Use => is_filled,
+            };
+        }
+        is_filled
+    }
+
+    fn dropped(&mut self, variable: u32) -> Rc<Points> {
+        let v = &mut self.variables[variable as usize];
+        if let Some(known) = &v.dropped {
+            return Rc::clone(known);
+        }
+        let is_own = v.order.is_some();
+        let filled = self.filled(variable);
+        let panics = core::mem::take(&mut self.panics);
+        let mut sources: Vec<u32> = Vec::new();
+        if is_own {
+            // A panic drops it.
+            let after = panics.iter().copied();
+            sources.extend(after.filter(|&p| self.is_filled_after(variable, p)));
+        }
+        self.panics = panics;
+        let v = &mut self.variables[variable as usize];
+        let happens = core::mem::take(&mut v.happens);
+        let drops = happens.iter();
+        let drops = drops.filter(|h| matches!(h.1, Happens::Drop | Happens::End));
+        sources.extend(drops.map(|h| h.0).filter(|&p| filled.contains(p)));
+        let points = self.before(&sources, &happens, true);
+        let points = Rc::new(points.both(&filled));
+        let v = &mut self.variables[variable as usize];
+        v.happens = happens;
+        v.dropped = Some(Rc::clone(&points));
+        points
+    }
+
+    /// Where a value waits: on the ways from where it was made to where it is used, which pass
+    /// neither of the two again.
+    fn waits(&mut self, i: u32) -> Rc<Points> {
+        if let Some(known) = &self.held_at[i as usize] {
+            return Rc::clone(known);
+        }
+        let Held { from, to, .. } = self.held[i as usize];
+        let (from, to) = (
+            from.0 - self.graph.start,
+            to.map(|p| p.0 - self.graph.start),
+        );
+        let mut out = to.to_vec();
+        out.dedup();
+        if out != [from + 1] || self.graph.prev.of(from + 1) != [from] {
+            self.after.clear();
+            self.after.mark(from);
+            let mut open = alloc::vec![from];
+            while let Some(p) = open.pop() {
+                for &q in self.graph.next.of(p) {
+                    if self.after.mark(q) && !to.contains(&q) {
+                        open.push(q);
+                    }
+                }
+            }
+            self.marks.clear();
+            self.marks.mark(from);
+            to.iter().for_each(|&p| {
+                self.marks.mark(p);
+            });
+            let mut next = 0;
+            while let Some(&p) = out.get(next) {
+                next += 1;
+                for &q in self.graph.prev.of(p) {
+                    if self.after.has(q) && self.marks.mark(q) {
+                        out.push(q);
+                    }
+                }
+            }
+        }
+        let points = Rc::new(Points::new(out));
+        self.held_at[i as usize] = Some(Rc::clone(&points));
+        points
+    }
+
+    pub fn points_of(&mut self, holder: Holder) -> Rc<Points> {
+        match holder {
+            Holder::Used(v) => self.used(v),
+            Holder::Dropped(v) => self.dropped(v),
+            Holder::Held(i) => self.waits(i),
+        }
+    }
+
+    /// Whether the destructor of the variable can use what has the lifetime `life`.
+    pub fn is_dropped_with(&self, variable: u32, life: u32) -> bool {
+        let holder = (life, Holder::Dropped(variable));
+        self.holders.binary_search(&holder).is_ok()
+    }
+
+    /// The variable with this number.
+    fn flow_root(&self, variable: u32) -> Option<Place> {
+        let (at, _) = *self.variables[variable as usize].happens.first()?;
+        match &self.flow.nodes[(at + self.graph.start) as usize].event {
+            Event::Use(place, _) | Event::End(place) | Event::Drop(place) => {
+                Some(Place::new(place.root, place.of))
+            }
+            _ => None,
+        }
+    }
+
+    /// Those who have one of `lives`.
+    pub fn holders_of(&self, lives: &[u32]) -> Vec<Holder> {
+        let mut out = Vec::new();
+        for &life in lives {
+            let first = self.holders.partition_point(|h| h.0 < life);
+            let own = self.holders[first..].iter().take_while(|h| h.0 == life);
+            out.extend(own.map(|h| h.1));
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+impl Borrows<'_, '_> {
+    fn new_solver<'f>(&mut self, flow: &'f Flow, points: &Range<u32>) -> Solver<'f> {
+        let edges = flow.edges[self.first_edge()..].iter();
+        let graph = Graph::new(points, edges.map(|(a, b)| (a.0, b.0)));
+        let len = graph.len as usize;
+        let own = self.first_life()..self.lives.origins.len() as u32;
+        let universal = self.universal;
+        let mut solver = Solver {
+            flow,
+            graph,
+            variables: Vec::new(),
+            numbers: HashMap::default(),
+            held: core::mem::take(&mut self.held),
+            held_at: Vec::new(),
+            panics: Vec::new(),
+            longer: Links::default(),
+            flows: Vec::new(),
+            holders: Vec::new(),
+            marks: Marks::new(len),
+            after: Marks::new(len),
+            lives: Marks::new((own.end - own.start + universal) as usize),
+            own,
+            universal,
+        };
+        solver.held_at.resize(solver.held.len(), None);
+        self.settle();
+        self.choose(&solver);
+        self.raise(&solver);
+        self.choose(&solver);
+        let flows: Vec<(u32, u32)> = self
+            .lives
+            .flows
+            .iter()
+            .map(|f| (solver.number(f.longer), solver.number(f.shorter)))
+            .collect();
+        let count = solver.count();
+        solver.longer = Links::new(count, flows.iter().copied());
+        // In the order in which `Links` has them.
+        let mut order: Vec<u32> = (0..flows.len() as u32).collect();
+        order.sort_by_key(|&i| flows[i as usize].0);
+        solver.flows = order;
+        self.find_variables(&mut solver, points);
+        let is_own = |p: u32| !self.checked.iter().any(|r| r.contains(&p));
+        let first = flow.panics.partition_point(|p| p.0 < points.start);
+        let panics = flow.panics[first..].iter().map(|p| p.0);
+        let panics = panics
+            .take_while(|&p| p < points.end)
+            .filter(|&p| is_own(p));
+        solver.panics = panics.map(|p| p - points.start).collect();
+        solver
+    }
+
+    /// The flows between the lifetimes that undecided ones have turned out to be.
+    fn settle(&mut self) {
+        let mut flows = core::mem::take(&mut self.lives.flows);
+        flows.retain_mut(|f| {
+            f.longer = self.lives.known(f.longer);
+            f.shorter = self.lives.known(f.shorter);
+            !f.longer.is_bound() && !f.shorter.is_bound() && f.longer != f.shorter
+        });
+        self.lives.flows = flows;
+    }
+
+    /// A lifetime of a binder stands for all, also for `'static`. What is outside of the binder
+    /// and has to outlive it has to be `'static`, or to outlive what the types of the binder show
+    /// to be longer.
+    fn raise(&mut self, solver: &Solver<'_>) {
+        let own = solver.own.clone();
+        let is_any = |s: &Self, at: u32| match s.lives.origins[at as usize] {
+            Origin::Any(level) => Some(level),
+            _ => None,
+        };
+        let all: Vec<(u32, u32)> = own.filter_map(|at| Some((at, is_any(self, at)?))).collect();
+        if all.is_empty() {
+            return;
+        }
+        let count = solver.count();
+        let flows = self.lives.flows.iter();
+        let flows = flows.map(|f| (solver.number(f.shorter), solver.number(f.longer)));
+        let flows: Vec<(u32, u32)> = flows.collect();
+        let mut order: Vec<u32> = (0..flows.len() as u32).collect();
+        order.sort_by_key(|&i| flows[i as usize].0);
+        let back = Links::new(count, flows.iter().copied());
+        // What is known to outlive a lifetime of a binder.
+        let mut above: HashMap<Life, Vec<Life>> = HashMap::default();
+        for (&longer, shorter) in &self.outlived {
+            for &any in shorter {
+                above.entry(any).or_default().push(longer);
+            }
+        }
+        let mut marks = Marks::new(count);
+        for (at, level) in all {
+            marks.clear();
+            let any = Life::at(at as usize);
+            let mut above = above.remove(&any).unwrap_or_default();
+            above.sort_unstable();
+            above.push(Life::STATIC);
+            let first = solver.number(any);
+            marks.mark(first);
+            let mut open = alloc::vec![first];
+            while let Some(n) = open.pop() {
+                for edge in back.edges_of(n) {
+                    let longer = back.target(edge);
+                    if !marks.mark(longer) {
+                        continue;
+                    }
+                    let life = solver.life(longer);
+                    let is_outside = match self.lives.origins[life.index()] {
+                        Origin::Open(of) => of < level,
+                        Origin::Any(_) => false,
+                        _ => true,
+                    };
+                    match is_outside {
+                        true if self.is_known(life, any) => {}
+                        true => {
+                            self.lives.cause = self.lives.flows[order[edge] as usize].cause;
+                            let reasons = above.iter().map(|&least| alloc::vec![(life, least)]);
+                            self.lives.one_of(reasons.collect());
+                        }
+                        false => open.push(longer),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Finds what happens to each variable, and who has which lifetime.
+    fn find_variables(&mut self, solver: &mut Solver<'_>, points: &Range<u32>) {
+        let mut types: Vec<Typed> = Vec::new();
+        let mut p = points.start;
+        while p < points.end {
+            // The bodies of closures have been checked.
+            if let Some(inner) = self.checked.iter().find(|r| r.contains(&p)) {
+                p = inner.end;
+                continue;
+            }
+            let at = p - points.start;
+            p += 1;
+            let (place, happens) = match &solver.flow.nodes[at as usize + points.start as usize]
+                .event
+            {
+                Event::Use(place, access) => {
+                    let is_whole = place.steps.is_empty();
+                    let happens = match access {
+                        Access::Init | Access::Assign if is_whole => Happens::Set { gives: true },
+                        Access::Take | Access::Move
+                            if is_whole
+                                && taken(self.cx, Access::Take, place.ty()) == Access::Move =>
+                        {
+                            Happens::Move
+                        }
+                        _ => Happens::Use,
+                    };
+                    (place, happens)
+                }
+                Event::End(place) => (place, Happens::End),
+                Event::Drop(place) => {
+                    let is_whole = place.steps.is_empty();
+                    let happens = if is_whole {
+                        Happens::Drop
+                    } else {
+                        Happens::Use
+                    };
+                    (place, happens)
+                }
+                Event::Activate(loan) => {
+                    let place = &self.loans[loan.0 as usize].place;
+                    let number = solver.numbers.get(&place.root);
+                    if let Some(&n) = number {
+                        solver.variables[n as usize]
+                            .happens
+                            .push((at, Happens::Use));
+                    }
+                    continue;
+                }
+                Event::Declare(id) => {
+                    let place = Place::new(Root::Local(*id), self.cx.sema.tys.unit);
+                    let n = variable(solver, &mut types, &place, self);
+                    let happens = Happens::Set { gives: false };
+                    solver.variables[n as usize].happens.push((at, happens));
+                    continue;
+                }
+                _ => continue,
+            };
+            if matches!(place.root, Root::Local(_) | Root::Slot(_)) {
+                let n = variable(solver, &mut types, place, self);
+                solver.variables[n as usize].happens.push((at, happens));
+            }
+        }
+        for (root, &n) in &solver.numbers {
+            solver.variables[n as usize].order = self.order.get(root).copied();
+        }
+        for (n, of) in types.iter().enumerate() {
+            if of.lives.is_empty() {
+                continue;
+            }
+            let dropped = self.positions_of_drop(of.ty);
+            for (life, i) in self.needs_of(*of) {
+                let life = self.lives.known(life);
+                if life.is_bound() {
+                    continue;
+                }
+                let number = solver.number(life);
+                solver.holders.push((number, Holder::Used(n as u32)));
+                if dropped.as_ref().is_some_and(|d| d.positions[i]) {
+                    solver.holders.push((number, Holder::Dropped(n as u32)));
+                }
+            }
+        }
+        for (i, held) in solver.held.iter().enumerate() {
+            for life in self.lives_of(held.lives) {
+                let life = self.lives.known(*life);
+                if !life.is_bound() {
+                    let number = solver.number(life);
+                    solver.holders.push((number, Holder::Held(i as u32)));
+                }
+            }
+        }
+        solver.holders.sort_unstable();
+        solver.holders.dedup();
+    }
+
+    /// Checks the body with these points, and all that belongs to it. The result is what it
+    /// demands of the lifetimes of the closure that it is the body of.
+    pub(super) fn solve(&mut self, flow: &Flow, points: Range<u32>) -> Vec<Demand> {
+        let mut solver = self.new_solver(flow, &points);
+        self.dump(&solver);
+        let demands = self.check_universal(&mut solver);
+        let mut conflicts = Vec::new();
+        for i in 0..self.loans.len() {
+            self.check_loan(&mut solver, i, &mut conflicts);
+        }
+        self.report(&mut solver, conflicts);
+        demands
+    }
+
+    /// Finds the accesses that conflict with the loan `i` while it is needed.
+    fn check_loan(&mut self, solver: &mut Solver<'_>, i: usize, out: &mut Vec<Conflict>) {
+        let (root, at, life) = {
+            let loan = &self.loans[i];
+            (loan.place.root, loan.at.0, loan.life)
+        };
+        let Some(&variable) = solver.numbers.get(&root) else {
+            return;
+        };
+        let mut found: Vec<u32> = Vec::new();
+        for k in 0..solver.variables[variable as usize].happens.len() {
+            // The point of the borrow itself counts as well: a loop can lead there again.
+            let (p, _) = solver.variables[variable as usize].happens[k];
+            if self.conflicts_at(solver, p, i) {
+                found.push(p);
+            }
+        }
+        let ends = self.ends_with_variable(solver, variable, i);
+        if found.is_empty() && !ends {
+            return;
+        }
+        let life = self.lives.known(life);
+        let reached = solver.reached(life);
+        let is_universal = reached.iter().any(|&l| self.is_universal(solver.life(l)));
+        let holders = match is_universal {
+            true => Vec::new(),
+            false => solver.holders_of(&reached),
+        };
+        let later: Vec<u32> = match ends {
+            true => self.dropped_later(solver, variable, &holders),
+            false => Vec::new(),
+        };
+        if found.is_empty() && !(ends && is_universal) && later.is_empty() {
+            return;
+        }
+        let points = holders.into_iter().map(|h| solver.points_of(h));
+        let points: Vec<Rc<Points>> = points.filter(|p| !p.is_empty()).collect();
+        let is_needed = |p: u32| is_universal || points.iter().any(|r| r.contains(p));
+        found.retain(|&p| is_needed(p));
+        // The points up to which the loan is needed all the way.
+        let start = at - solver.graph.start;
+        solver.marks.clear();
+        let mut open = alloc::vec![start];
+        while let Some(p) = open.pop() {
+            if p != start && self.is_ended_at(solver, p, i) {
+                continue;
+            }
+            for k in solver.graph.next.edges_of(p) {
+                let q = solver.graph.next.target(k);
+                if is_needed(q) && solver.marks.mark(q) {
+                    open.push(q);
+                }
+            }
+        }
+        found.retain(|&p| solver.marks.has(p));
+        let mut lost: Vec<u32> = Vec::new();
+        if found.is_empty() && ends && (is_universal || !later.is_empty()) {
+            let is_there = |s: &Self, p: u32| {
+                p == start || solver.marks.has(p) && !s.is_ended_at(solver, p, i)
+            };
+            let panics = solver.panics.iter().copied();
+            lost = panics.filter(|&p| is_there(self, p)).collect();
+            if !is_universal {
+                lost.retain(|&p| {
+                    solver.is_filled_after(variable, p)
+                        && later.iter().any(|&v| solver.is_filled_after(v, p))
+                });
+            }
+        }
+        if found.is_empty() && lost.is_empty() {
+            return;
+        }
+        self.keep_needed(solver, i, &reached, (&mut found, &mut lost), &later);
+        let conflict = |p: u32, is_after: bool| Conflict {
+            loan: LoanId(i as u32),
+            point: p + solver.graph.start,
+            is_after,
+        };
+        out.extend(found.into_iter().map(|p| conflict(p, false)));
+        out.extend(lost.first().map(|&p| conflict(p, true)));
+    }
+
+    /// Whether the loan `i` is of memory that ends with the variable that it is a part of.
+    fn ends_with_variable(&mut self, solver: &Solver<'_>, variable: u32, i: usize) -> bool {
+        if solver.variables[variable as usize].order.is_none() {
+            return false;
+        }
+        let of = &self.loans[i].place;
+        let whole = Place::new(of.root, of.of);
+        self.is_lost_with(&whole, i)
+    }
+
+    /// Whether the loan `i` is of something that is gone when the value in `place` is dropped and
+    /// its memory ends.
+    fn is_lost_with(&mut self, place: &Place, i: usize) -> bool {
+        let reach = match self.is_dropped(place.ty()) {
+            true => Reach::Owned,
+            false => Reach::Shallow,
+        };
+        self.conflicts(place, (Effect::Write, reach), i, true)
+    }
+
+    /// The variables among `holders` whose destructors run after that of `variable` when a panic
+    /// leaves the body.
+    fn dropped_later(
+        &mut self,
+        solver: &Solver<'_>,
+        variable: u32,
+        holders: &[Holder],
+    ) -> Vec<u32> {
+        let of = |v: u32| solver.variables[v as usize].order;
+        let is_later = |v: u32| of(v).is_some_and(|o| Some(o) < of(variable));
+        let later = holders.iter().filter_map(|h| match *h {
+            Holder::Dropped(v) => is_later(v).then_some(v),
+            _ => None,
+        });
+        let later: Vec<u32> = later.collect();
+        // The memory of a variable without a destructor is still there then.
+        let own = solver.flow_root(variable);
+        match later.is_empty() || !own.is_some_and(|of| self.is_dropped(self.type_of(&of).ty)) {
+            true => Vec::new(),
+            false => later,
+        }
+    }
+
+    /// Whether what happens at the point `p` of the body conflicts with the loan `i`.
+    fn conflicts_at(&mut self, solver: &Solver<'_>, p: u32, i: usize) -> bool {
+        let at = p + solver.graph.start;
+        let is_exclusive = self.loans[i].is_exclusive(at);
+        let node = &solver.flow.nodes[at as usize];
+        let (place, access) = match &node.event {
+            Event::Use(_, Access::Init) => return false,
+            Event::Use(place, access) => (place, taken(self.cx, *access, place.ty())),
+            Event::End(place) => {
+                let place = place.clone();
+                return self.is_lost_with(&place, i);
+            }
+            Event::Drop(place) => {
+                let (place, how) = (place.clone(), (Effect::Write, Reach::Owned));
+                return self.conflicts(&place, how, i, is_exclusive);
+            }
+            Event::Activate(loan) => {
+                if loan.0 as usize == i {
+                    return false;
+                }
+                let place = self.loans[loan.0 as usize].place.clone();
+                return self.conflicts(&place, (Effect::Write, Reach::Deep), i, is_exclusive);
+            }
+            _ => return false,
+        };
+        let how = match access {
+            Access::Read | Access::Borrow => (Effect::Read, Reach::Deep),
+            Access::Inspect => (Effect::Read, Reach::Shallow),
+            Access::BorrowMut | Access::Move | Access::Take => (Effect::Write, Reach::Deep),
+            Access::Assign | Access::Init => (Effect::Write, Reach::Shallow),
+        };
+        self.conflicts(place, how, i, is_exclusive)
+    }
+
+    /// Whether the loan `i` has nothing to do any longer with its place after the point `p`.
+    pub(super) fn is_ended_at(&self, solver: &Solver<'_>, p: u32, i: usize) -> bool {
+        match &solver.flow.nodes[(p + solver.graph.start) as usize].event {
+            Event::Use(place, access) => self.is_ended_by(place, *access, i),
+            Event::Declare(id) => self.loans[i].place.root == Root::Local(*id),
+            Event::End(place) => place.steps.is_empty() && place.root == self.loans[i].place.root,
+            _ => false,
+        }
+    }
+
+    /// Whether what holds for the lifetime holds outside of the body.
+    pub(super) fn is_universal(&self, life: Life) -> bool {
+        matches!(
+            self.lives.origins[life.index()],
+            Origin::Static
+                | Origin::Param(_)
+                | Origin::OfType(_)
+                | Origin::Slot(_)
+                | Origin::Hidden(_)
+        )
+    }
+
+    /// Checks that the lifetimes of the declaration outlive those that they have to, and finds
+    /// what a closure demands.
+    fn check_universal(&mut self, solver: &mut Solver<'_>) -> Vec<Demand> {
+        let mut demands = Vec::new();
+        let own = solver.own.clone();
+        let first = 0..solver.universal;
+        for at in first.chain(own) {
+            let life = Life::at(at as usize);
+            let origin = self.lives.origins[at as usize];
+            let is_any = matches!(origin, Origin::Any(_));
+            if at == 0 || !is_any && !self.is_universal(life) {
+                continue;
+            }
+            for n in solver.reached(life) {
+                let other = solver.life(n);
+                if let Origin::Any(level) = origin {
+                    let is_outside = match self.lives.origins[other.index()] {
+                        Origin::Open(of) => of < level,
+                        _ => other != life,
+                    };
+                    if is_outside && !self.is_known(life, other) {
+                        self.not_general(solver, life, other);
+                    }
+                    continue;
+                }
+                if other == life || !self.is_universal(other) {
+                    continue;
+                }
+                let end = |s: &Self, l: Life| match s.lives.origins[l.index()] {
+                    Origin::Slot(slot) => End::Of(slot),
+                    _ => End::Outer(l),
+                };
+                let (a, b) = (end(self, life), end(self, other));
+                match (a, b) {
+                    (End::Outer(a), End::Outer(b)) => {
+                        if !self.is_known(a, b) {
+                            self.too_short(solver, a, b);
+                        }
+                    }
+                    (_, End::Of(Slot::Call | Slot::Own)) => {}
+                    _ if self.is_known(life, other) => {}
+                    (longer, shorter) => {
+                        let span = self.blamed(solver, life, other);
+                        if self.stays_inside(longer) {
+                            let id = self.inside.as_ref().map(|i| i.id);
+                            id.into_iter().for_each(|id| self.escapes_body(id, span));
+                            continue;
+                        }
+                        demands.push(Demand {
+                            longer,
+                            shorter,
+                            span,
+                        });
+                    }
+                }
+            }
+        }
+        demands.sort_unstable();
+        demands.dedup();
+        demands
+    }
+
+    /// Whether the declarations tell that `longer` outlives `shorter`.
+    pub(super) fn is_known(&self, longer: Life, shorter: Life) -> bool {
+        let mut open = alloc::vec![longer];
+        let mut seen: Vec<Life> = Vec::new();
+        while let Some(at) = open.pop() {
+            if at == shorter || at == Life::STATIC {
+                return true;
+            }
+            if !seen.contains(&at) {
+                seen.push(at);
+                open.extend(self.outlived.get(&at).into_iter().flatten());
+            }
+        }
+        false
+    }
+}
+
+/// The number of the variable that `place` is a part of.
+fn variable(
+    solver: &mut Solver<'_>,
+    types: &mut Vec<Typed>,
+    place: &Place,
+    borrows: &Borrows<'_, '_>,
+) -> u32 {
+    if let Some(&n) = solver.numbers.get(&place.root) {
+        return n;
+    }
+    let n = solver.variables.len() as u32;
+    solver.variables.push(Variable::default());
+    types.push(borrows.type_of(place));
+    solver.numbers.insert(place.root, n);
+    n
+}

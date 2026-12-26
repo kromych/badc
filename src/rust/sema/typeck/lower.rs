@@ -76,22 +76,24 @@ impl Sema {
         }
     }
 
-    /// The name of the type of a closure or a coroutine: what it is, and where.
-    pub(crate) fn unnamed_name(&self, id: u32) -> String {
-        let Unnamed { kind, span } = self.defs.unnamed[id as usize];
-        let what = match kind {
-            UnnamedKind::AsyncFn(Some(def)) => {
-                return alloc::format!(
-                    "{{async fn body of {}()}}",
-                    self.item_name(self.def(def)).0
-                );
-            }
-            UnnamedKind::AsyncFn(None) => "async fn body",
+    /// What makes the closure or coroutine `id`.
+    pub(crate) fn kind_of_unnamed(&self, id: u32) -> &'static str {
+        match self.defs.unnamed[id as usize].kind {
+            UnnamedKind::AsyncFn(_) => "async fn body",
             UnnamedKind::Closure => "closure",
             UnnamedKind::AsyncClosure => "async closure",
             UnnamedKind::AsyncBlock => "async block",
             UnnamedKind::AsyncBody => "async closure body",
-        };
+        }
+    }
+
+    /// The name of the type of a closure or a coroutine: what it is, and where.
+    pub(crate) fn unnamed_name(&self, id: u32) -> String {
+        let Unnamed { kind, span } = self.defs.unnamed[id as usize];
+        if let UnnamedKind::AsyncFn(Some(def)) = kind {
+            return alloc::format!("{{async fn body of {}()}}", self.item_name(self.def(def)).0);
+        }
+        let what = self.kind_of_unnamed(id);
         let place = self.sources.place(span).unwrap_or_default();
         let name = place.rsplit(['/', '\\']).next().unwrap_or_default();
         alloc::format!("{{{what}@{name}}}")
@@ -340,16 +342,16 @@ impl<'a> Lower<'a> {
         let args = self.scope.generics.identity(&mut self.sema.tys);
         let kind = TyKind::Opaque(def, index as u32, args.into());
         let ty = self.sema.tys.mk(kind);
-        let (own, outer) = self.begin_opaque(bounds);
+        let inside = self.begin_opaque(bounds);
         self.captures(bounds, span);
         let mut out = Vec::new();
         let is_sized = self.sema.is_sized_by_default(bounds, self.scope.mod_id);
         if is_sized {
-            self.sized((ty, &own), &mut out);
+            self.sized((ty, &inside.own), &mut out);
         }
-        self.bounds((ty, &own), bounds, &mut out)?;
+        self.bounds((ty, &inside.own), bounds, &mut out)?;
         self.opaques[index] = out.into();
-        self.end_opaque(index, &own, outer);
+        self.end_opaque(index, inside, span);
         Ok(ty)
     }
 
@@ -543,7 +545,7 @@ impl<'a> Lower<'a> {
                 }
                 (GenericParam::Type(p), _) if let Some(te) = &p.default => {
                     let scope = scope(self.sema)?;
-                    let ty = self.default(te, &scope, declared, (&lifetimes, &lts))?;
+                    let ty = self.default(te, &scope, declared, (&args, &lifetimes, &lts))?;
                     Arg::Ty(self.sema.tys.subst(ty, &args))
                 }
                 (GenericParam::Const(p), None) if let Some(e) = &p.default => {

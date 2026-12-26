@@ -42,7 +42,7 @@ pub mod any {
         }
     }
 
-    pub trait Any {
+    pub trait Any: 'static {
         fn type_id(&self) -> TypeId;
     }
 

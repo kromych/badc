@@ -55,6 +55,7 @@ pub(crate) struct Lang {
     pub freeze: Option<TraitId>,
     pub sync: Option<TraitId>,
     pub phantom_data: Option<AdtId>,
+    pub manually_drop: Option<AdtId>,
     pub unsafe_cell: Option<AdtId>,
     pub maybe_uninit: Option<AdtId>,
     /// The type of the values of a scalar in a range, with the range as arguments.
@@ -220,6 +221,7 @@ impl Lang {
             freeze: get("marker", "Freeze"),
             sync: get("marker", "Sync"),
             phantom_data: sema.core_adt("marker", "PhantomData"),
+            manually_drop: sema.core_adt("mem", "ManuallyDrop"),
             unsafe_cell: sema.core_adt("cell", "UnsafeCell"),
             maybe_uninit: sema.core_adt("mem", "MaybeUninit"),
             ranged: sema.core_adt("$pattern", "Ranged"),

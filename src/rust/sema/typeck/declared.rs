@@ -13,6 +13,7 @@ use super::super::{Sema, TraitId};
 use super::defs::*;
 use super::lifetimes::*;
 use super::lower::{Given, Lower};
+use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -25,11 +26,18 @@ pub(crate) struct DefLifetimes {
     /// First those of what encloses the item.
     pub params: Vec<LtParam>,
     pub parent: usize,
+    /// Whether each call of the function has its own lifetime for the parameter. The others
+    /// belong to the function item (Reference, `type.fn-item.unique`): those that a bound names,
+    /// and those that no argument tells.
+    pub is_late: Vec<bool>,
     pub inputs: Vec<LtTy>,
     /// The result of a function, or the type of anything else.
     pub output: LtTy,
     pub demands: Demands,
     pub opaques: Vec<OpaqueLifetimes>,
+    /// Those of `Self` in an impl, and of the trait that is declared or that the impl is for.
+    self_lts: Rc<[Lt]>,
+    trait_lts: Rc<[Lt]>,
     pub errors: Vec<RustError>,
 }
 
@@ -99,6 +107,44 @@ impl Lower<'_> {
             return Err(self.sema.type_error(&what, ty));
         }
         Ok(LtTy { ty, lts })
+    }
+}
+
+impl Cx<'_> {
+    /// The type that the body of an item with the lifetimes `of` writes as `te`, with the
+    /// errors in its lifetimes. Those that it leaves out are open.
+    pub(super) fn written_lifetimes(
+        &mut self,
+        scope: &Rc<Scope>,
+        of: Option<&DefLifetimes>,
+        te: &TypeExpr,
+    ) -> Res<(LtTy, Vec<RustError>)> {
+        let mut notes = Notes::new(Elided::Open);
+        if let Some(of) = of {
+            notes.params.clone_from(&of.params);
+            notes.self_lts = Rc::clone(&of.self_lts);
+            notes.trait_lts = Rc::clone(&of.trait_lts);
+        }
+        let mut lower = Lower::new(self.sema, scope);
+        lower.holes = Some(&mut self.infer);
+        lower.notes = Some(Box::new(notes));
+        let written = lower.with_lifetimes(te)?;
+        let errors = lower.notes.map_or_else(Vec::new, |n| n.errors);
+        Ok((written, errors))
+    }
+
+    /// The same for a lifetime.
+    pub(super) fn written_lifetime(
+        &mut self,
+        of: Option<&DefLifetimes>,
+        l: &Lifetime,
+    ) -> (Lt, Vec<RustError>) {
+        let mut notes = Notes::new(Elided::Open);
+        if let Some(of) = of {
+            notes.params.clone_from(&of.params);
+        }
+        let lt = notes.read(l, &mut self.sema.tys);
+        (lt, notes.errors)
     }
 }
 
@@ -183,12 +229,15 @@ impl Sema {
         self.declared_preds(&info.scope, &mut notes, parents)?;
         let notes = *notes.ok_or_else(no_item)?;
         Ok(DefLifetimes {
+            is_late: alloc::vec![false; notes.params.len()],
             params: notes.params,
             parent: notes.parent,
             inputs: Vec::new(),
             output,
             demands: notes.demands,
             opaques: notes.opaques,
+            self_lts: notes.self_lts,
+            trait_lts: notes.trait_lts,
             errors: notes.errors,
         })
     }
@@ -202,6 +251,7 @@ impl Sema {
         notes.declare(&decl.generics.lifetimes, &mut self.tys);
         Ok(DefLifetimes {
             parent: 0,
+            is_late: alloc::vec![false; notes.params.len()],
             inputs: of.fields[variant as usize].clone(),
             output: LtTy {
                 ty: self.tys.adt(adt, args),
@@ -210,6 +260,8 @@ impl Sema {
             params: notes.params,
             demands: of.demands.clone(),
             opaques: Vec::new(),
+            self_lts: Rc::new([]),
+            trait_lts: Rc::new([]),
             errors: Vec::new(),
         })
     }
@@ -282,13 +334,24 @@ impl Sema {
         };
         lower.end_signature(outer);
         let notes = *lower.notes.ok_or_else(no_item)?;
+        let all = 0..notes.params.len();
+        let is_late = all.map(|i| {
+            let lt = Lt::Param(i as u32);
+            let is_in = |t: &LtTy| t.lts.contains(&lt);
+            i >= notes.parent
+                && !notes.demands.names(lt)
+                && (inputs.iter().any(is_in) || !is_in(&output))
+        });
         Ok(DefLifetimes {
+            is_late: is_late.collect(),
             params: notes.params,
             parent: notes.parent,
             inputs,
             output,
             demands: notes.demands,
             opaques: notes.opaques,
+            self_lts: notes.self_lts,
+            trait_lts: notes.trait_lts,
             errors: notes.errors,
         })
     }
@@ -378,6 +441,10 @@ impl Sema {
         let mut lower = Lower::new(self, &info.scope);
         lower.notes = Some(Box::new(notes));
         let self_ty = lower.with_lifetimes(&block.target)?;
+        if let Some(n) = &mut lower.notes {
+            // The arguments of the trait can name it.
+            n.self_lts = Rc::clone(&self_ty.lts);
+        }
         let mut of_trait: Rc<[Lt]> = Rc::new([]);
         if let (Some(tr), Some((path, args))) = (&info.trait_ref, &block.trait_path) {
             let last = path.len().saturating_sub(1);
@@ -389,7 +456,6 @@ impl Sema {
         }
         let mut notes = lower.notes;
         if let Some(n) = &mut notes {
-            n.self_lts = Rc::clone(&self_ty.lts);
             n.trait_lts = Rc::clone(&of_trait);
         }
         self.declared_preds(&info.scope, &mut notes, 0)?;
@@ -499,6 +565,37 @@ impl Sema {
             }))
         };
         self.query(|s| &mut s.defs.lifetimes.assocs, (tid, name), cycle, make)
+    }
+
+    /// The type that the trait gives its associated type `name` if an impl does not, in the
+    /// parameters of the trait and those of the type.
+    pub(super) fn assoc_default(&mut self, tid: TraitId, name: Symbol) -> Res<Option<LtTy>> {
+        let decl = Rc::clone(&self.traits[tid.0 as usize].decl);
+        let text = String::from(self.tys.name(name));
+        let item = decl.items.iter().find_map(|item| match item {
+            TraitItem::Type {
+                name: n,
+                generics,
+                default,
+                ..
+            } if *n == text => Some((generics, default.as_ref()?)),
+            _ => None,
+        });
+        let Some((generics, default)) = item else {
+            return Ok(None);
+        };
+        let scope = Rc::clone(&self.trait_info(tid)?.scope);
+        let decls = BoundDecls {
+            mod_id: scope.mod_id,
+            generics: generics.clone(),
+            where_clause: WhereClause::default(),
+        };
+        let scope = self.extend_scope(&scope, decls, true)?;
+        let mut notes = self.trait_notes(&decl);
+        notes.declare(&generics.lifetimes, &mut self.tys);
+        let mut lower = Lower::new(self, &scope);
+        lower.notes = Some(notes);
+        lower.with_lifetimes(default).map(Some)
     }
 
     /// The lifetimes that every type with an impl of the trait outlives, in the parameters of

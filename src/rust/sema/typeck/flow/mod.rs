@@ -1,0 +1,255 @@
+//! The flow of control through a body: the uses of its places, in the order in which they happen.
+//! It tells what closures capture and whether moves, first values, and writes are in order. A
+//! second pass, which knows the captures, also follows the lifetimes in the types of values.
+
+mod build;
+mod calls;
+mod control;
+mod describe;
+mod exprs;
+mod pats;
+mod places;
+mod scopes;
+mod values;
+
+use alloc::vec::Vec;
+
+use super::super::GlobalId;
+use super::body::{Key, LocalId};
+use super::borrows::LoanId;
+use super::ty::Ty;
+use crate::rust::diag::RustError;
+use crate::rust::span::Span;
+
+pub(super) use build::{Builder, build};
+
+/// The lifetimes in a type, as a part of a list that the check of borrows has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(super) struct List {
+    pub at: u32,
+    pub len: u32,
+}
+
+impl List {
+    /// The `len` lifetimes from the index `at` on.
+    pub fn part(self, at: usize, len: usize) -> Self {
+        debug_assert!(at + len <= self.len as usize);
+        Self {
+            at: self.at + at as u32,
+            len: len as u32,
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+/// A type, in the second pass with the lifetimes of its positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Typed {
+    pub ty: Ty,
+    pub lives: List,
+}
+
+impl From<Ty> for Typed {
+    fn from(ty: Ty) -> Self {
+        let lives = List::default();
+        Self { ty, lives }
+    }
+}
+
+/// A value that an expression has made and that nothing has used yet.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Operand {
+    pub of: Typed,
+    /// The last point before it exists.
+    pub made: Point,
+    /// For a mutable borrow that waits for a call, the point at which it was made and its loan.
+    pub reserved: Option<(Point, Option<LoanId>)>,
+}
+
+/// What a place is a part of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Root {
+    Local(LocalId),
+    Static(GlobalId),
+    /// A value that an expression has made.
+    Temp,
+    /// The same with a place of its own, which lasts for a scope. Only the second pass has them.
+    Slot(u32),
+    /// The reference that a method of a smart pointer or of a collection has returned at this
+    /// point.
+    Returned(Overloaded, Point),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Overloaded {
+    /// `Deref::deref` for this type.
+    Deref(Ty),
+    /// `Index::index` for this type.
+    Index(Ty),
+}
+
+/// From a place to a part of it, or to what it points to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Step {
+    Deref,
+    Field(u32),
+    /// A field of a union, whose fields share their memory.
+    Overlap(u32),
+    /// The fields of this variant of an enum.
+    Variant(u32),
+    /// The element at this position, which a pattern names.
+    Element(u64),
+    /// The element at this position from the end of a slice, which has at least `least` elements.
+    /// The last one has the position 1.
+    FromEnd {
+        at: u32,
+        least: u32,
+    },
+    /// The elements of a slice after the first `from` ones and before the last `to_end` ones.
+    Rest {
+        from: u32,
+        to_end: u32,
+    },
+    /// An element at a position that is not known.
+    Index,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Place {
+    pub root: Root,
+    /// The type of the root.
+    pub of: Typed,
+    /// The steps, each with the type that it reaches.
+    pub steps: Vec<(Step, Typed)>,
+}
+
+impl Place {
+    pub fn new(root: Root, of: impl Into<Typed>) -> Self {
+        let (of, steps) = (of.into(), Vec::new());
+        Self { root, of, steps }
+    }
+
+    pub fn typed(&self) -> Typed {
+        self.steps.last().map_or(self.of, |s| s.1)
+    }
+
+    pub fn ty(&self) -> Ty {
+        self.typed().ty
+    }
+
+    /// The type before the step `i`.
+    pub fn before(&self, i: usize) -> Ty {
+        self.typed_before(i).ty
+    }
+
+    pub fn typed_before(&self, i: usize) -> Typed {
+        i.checked_sub(1).map_or(self.of, |i| self.steps[i].1)
+    }
+
+    fn step(mut self, step: Step, to: impl Into<Typed>) -> Self {
+        self.steps.push((step, to.into()));
+        self
+    }
+
+    /// Whether it is a whole value that nothing has a place for.
+    fn is_value(&self) -> bool {
+        matches!(self.root, Root::Temp | Root::Slot(_)) && self.steps.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    /// The value is copied or compared.
+    Read,
+    /// The variant of an enum, or the length of a slice is read, or a value is compared.
+    Inspect,
+    Borrow,
+    BorrowMut,
+    /// The value is copied, or it moves if its type is not `Copy`. For a closure of the body
+    /// that is known after the analysis of what it captures.
+    Take,
+    Move,
+    /// The value is replaced.
+    Assign,
+    /// A new variable gets its value.
+    Init,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum Event {
+    None,
+    /// A new variable has no value yet.
+    Declare(LocalId),
+    Use(Place, Access),
+    /// The closure or coroutine takes what it captures.
+    Capture(u32),
+    /// A closure of the body is called.
+    Call(ClosureCall),
+    /// The value in the place is dropped, and another one follows. Only the second pass has this.
+    Drop(Place),
+    /// The variable or temporary ends, and its value is dropped. Only the second pass has this.
+    End(Place),
+    /// A call takes the mutable reference that it has reserved. Only the second pass has this.
+    Activate(LoanId),
+}
+
+/// The call of a closure of the body. What that captures tells how it is accessed.
+#[derive(Debug, Clone)]
+pub(super) struct ClosureCall {
+    pub callee: Key,
+    pub place: Place,
+    /// Whether the call takes the closure even if that implements a more general trait than
+    /// `FnOnce`: its context demands no other one, and nothing uses the closure later.
+    pub is_last: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Point(pub u32);
+
+#[derive(Debug, Clone)]
+pub(super) struct Node {
+    pub event: Event,
+    pub span: Span,
+}
+
+/// The body of a closure or coroutine. Its points follow one another.
+#[derive(Debug)]
+pub(super) struct Region {
+    pub id: u32,
+    pub is_move: bool,
+    /// Since edition 2021 it captures the parts of variables that it uses. Before that, it
+    /// captures each variable that it names in its entirety.
+    pub is_precise: bool,
+    /// The variables that it owns whether it uses them or not: the parameters of the function
+    /// or closure whose body it is.
+    pub owned: core::ops::Range<u32>,
+    pub points: core::ops::Range<u32>,
+}
+
+/// The points of a body. The first one starts it.
+#[derive(Debug, Default)]
+pub(super) struct Flow {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<(Point, Point)>,
+    /// The inner ones come before those around them.
+    pub regions: Vec<Region>,
+    /// The points after which a panic is possible before the next event. A `loop` counts as well:
+    /// what the body borrows for longer has to be there however the loop is left.
+    pub panics: Vec<Point>,
+    /// The unsafe operations that are neither in an unsafe function nor in an unsafe block.
+    pub unsafe_operations: Vec<RustError>,
+}
+
+impl Flow {
+    /// The points that directly follow each point.
+    pub fn next(&self) -> Vec<Vec<u32>> {
+        let mut next = alloc::vec![Vec::new(); self.nodes.len()];
+        for (from, to) in &self.edges {
+            next[from.0 as usize].push(to.0);
+        }
+        next
+    }
+}

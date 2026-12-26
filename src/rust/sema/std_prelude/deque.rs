@@ -556,7 +556,7 @@ pub mod __deque {
         }
     }
 
-    impl<T> crate::ops::Drop for VecDeque<T> {
+    unsafe impl<#[may_dangle] T> crate::ops::Drop for VecDeque<T> {
         fn drop(&mut self) {
             unsafe { drop_slices(self.parts(0..self.len)) };
         }

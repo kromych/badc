@@ -89,12 +89,14 @@ pub(crate) struct Shape {
 impl Shape {
     /// The lifetimes `lts` of the type after its parameters are replaced by arguments: the
     /// lifetime parameters by `lifetimes`, and the others by types with the lifetimes `args`.
-    /// `other` gives those that are no parameters.
+    /// `depths` tells for each position of the argument with this index in how many binders of
+    /// the argument itself it is, and `other` gives the lifetimes that are no parameters.
     pub fn fill<L: Nested, A: AsRef<[L]>>(
         &self,
         lts: &[Lt],
         lifetimes: &[L],
         args: &[A],
+        mut depths: impl FnMut(u32) -> Vec<u32>,
         mut other: impl FnMut(Lt) -> L,
     ) -> Vec<L> {
         debug_assert_eq!(self.positions.len(), lts.len());
@@ -103,7 +105,11 @@ impl Shape {
         let mut arguments = |out: &mut Vec<L>, at: usize| {
             while let Some(h) = holes.next_if(|h| h.at as usize == at) {
                 let list = args.get(h.param as usize).map_or(&[][..], A::as_ref);
-                out.extend(list.iter().map(|l| l.under(h.place.depth)));
+                if h.place.depth == 0 || list.iter().all(|l| l.binder().is_none()) {
+                    out.extend_from_slice(list);
+                } else {
+                    out.extend(nested(list, &depths(h.param), h.place.depth));
+                }
             }
         };
         for (i, (place, lt)) in self.positions.iter().zip(lts).enumerate() {
@@ -130,13 +136,42 @@ impl Shape {
 
 /// A lifetime that can be one of a binder.
 pub(crate) trait Nested: Copy {
+    /// `'static`
+    const STATIC: Self;
+
     /// The same lifetime inside of `binders` more binders.
     fn under(self, binders: u32) -> Self;
+
+    /// For one of a binder, the number of other binders between it and that.
+    fn binder(self) -> Option<u32>;
+}
+
+/// The lifetimes `lives` of a type inside of `binders` more binders. `depths` tells for each one
+/// in how many binders of the type itself it is. These stay as they are.
+pub(crate) fn nested<'l, L: Nested>(
+    lives: &'l [L],
+    depths: &'l [u32],
+    binders: u32,
+) -> impl Iterator<Item = L> + 'l {
+    let lives = lives.iter().zip(depths);
+    lives.map(move |(l, &own)| match l.binder() {
+        Some(depth) if depth < own => *l,
+        _ => l.under(binders),
+    })
 }
 
 impl Nested for Lt {
+    const STATIC: Self = Lt::Static;
+
     fn under(self, binders: u32) -> Self {
         Lt::under(self, binders)
+    }
+
+    fn binder(self) -> Option<u32> {
+        match self {
+            Lt::Bound { depth, .. } => Some(depth),
+            _ => None,
+        }
     }
 }
 
@@ -288,11 +323,35 @@ impl Parts<'_> {
                 }
             },
             TyKind::Proj(tid, name, args) => self.projection(tid, name, &args),
-            // Each use of a function chooses its lifetimes.
-            TyKind::FnDef(_, args) => self.args(&args, Invariant),
-            TyKind::Opaque(def, _, args) => {
-                let count = self.sema.count_of_lifetimes(def)?;
-                self.lifetimes(count, Invariant);
+            // Each use of a function chooses the other lifetimes.
+            TyKind::FnDef(def, args) => {
+                let of = self.sema.def_lifetimes(def)?;
+                let own = of.is_late.iter().filter(|is_late| !**is_late).count();
+                self.lifetimes(own, Invariant);
+                self.args(&args, Invariant);
+            }
+            TyKind::Opaque(def, i, args) => {
+                match self.need {
+                    Need::Places => {
+                        let count = self.sema.count_of_lifetimes(def)?;
+                        self.lifetimes(count, Invariant);
+                    }
+                    // The type does not depend on lifetimes that it does not capture.
+                    Need::Variance => {
+                        let of = self.sema.def_lifetimes(def)?;
+                        let captures = of.opaques.get(i as usize).and_then(|o| o.captures.clone());
+                        for k in 0..of.params.len() as u32 {
+                            let is_captured = |c: &Rc<[Lt]>| c.contains(&Lt::Param(k));
+                            self.lifetimes(
+                                1,
+                                match captures.as_ref().is_none_or(is_captured) {
+                                    true => Invariant,
+                                    false => Independent,
+                                },
+                            );
+                        }
+                    }
+                }
                 self.args(&args, Invariant);
             }
             // They are like structs whose fields are the captures.
@@ -437,7 +496,7 @@ impl Sema {
     }
 
     /// The types of the fields that hold what a closure or a coroutine captures.
-    fn fields_of_closure(&mut self, id: u32, args: &[Arg]) -> Vec<Ty> {
+    pub(super) fn fields_of_closure(&mut self, id: u32, args: &[Arg]) -> Vec<Ty> {
         let Some(c) = self.defs.closures.get(&id).cloned() else {
             return Vec::new();
         };
@@ -487,7 +546,15 @@ impl Sema {
         let (lifetimes, rest) = lts[own_first.len()..].split_at(decl.generics.lifetimes.len());
         let mut args = alloc::vec![own_first];
         args.extend(self.split_lifetimes(&tr.args[1..], rest)?);
-        Ok(shape.fill(own, lifetimes, &args, |lt| lt))
+        let depths = |i: u32| self.depths_of(tr.args[i as usize]);
+        Ok(shape.fill(own, lifetimes, &args, depths, |lt| lt))
+    }
+
+    /// For each position of a type argument in how many binders of the type it is.
+    pub(super) fn depths_of(&mut self, arg: Arg) -> Vec<u32> {
+        let shape = arg.ty().and_then(|t| self.places(t).ok());
+        let positions = shape.iter().flat_map(|s| &s.positions);
+        positions.map(|p| p.depth).collect()
     }
 
     /// The positions of `ty`, for which the variance is not known.
@@ -565,6 +632,11 @@ impl Sema {
         let lang = self.lang();
         if Some(id) == lang.phantom_data || Some(id) == lang.unsafe_cell {
             out.params = alloc::vec![target(Some(id) == lang.unsafe_cell)];
+            return Ok(out);
+        }
+        // A box owns what its pointer points to.
+        if matches!(id, AdtId::Generic(g) if Some(g) == lang.boxed) {
+            out.params = alloc::vec![target(false); out.params.len()];
             return Ok(out);
         }
         if self.adt_info(id)?.kind == AdtKind::Foreign {

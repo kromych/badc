@@ -7,17 +7,18 @@ use crate::hash::HashMap;
 use super::super::lifetimes::Lt;
 use super::super::positions::{Nested, Shape, Variance};
 use super::super::ty::Ty;
+use super::choose::Choice;
 use crate::rust::span::Span;
 
 /// A lifetime in the type of a value: one of the table, or one that a binder in the type has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(super) struct Life(u32);
+pub(in super::super) struct Life(u32);
 
 impl Life {
     pub const STATIC: Self = Self(0);
     const BOUND: u32 = 1 << 31;
 
-    fn bound(depth: u32, index: u32) -> Self {
+    pub fn bound(depth: u32, index: u32) -> Self {
         assert!(
             depth < 1 << 15 && index < 1 << 16,
             "a binder with too many lifetimes"
@@ -35,10 +36,23 @@ impl Life {
             .then_some(((self.0 & !Self::BOUND) >> 16, self.0 & 0xffff))
     }
 
+    /// Whether it is that of a binder in a type, at a position inside of `depth` binders.
+    pub fn is_bound_within(self, depth: u32) -> bool {
+        self.in_binder().is_some_and(|(of, _)| of < depth)
+    }
+
     /// The index in the table.
     pub fn index(self) -> usize {
         assert!(!self.is_bound(), "a bound lifetime is in no table");
         self.0 as usize
+    }
+
+    pub fn at(index: usize) -> Self {
+        assert!(
+            index < Self::BOUND as usize,
+            "a body with too many lifetimes"
+        );
+        Self(index as u32)
     }
 
     /// The same lifetime outside of the innermost `binders` binders, for one that none of them
@@ -52,19 +66,39 @@ impl Life {
 }
 
 impl Nested for Life {
+    const STATIC: Self = Life::STATIC;
+
     fn under(self, binders: u32) -> Self {
         match self.in_binder() {
             Some((depth, index)) => Self::bound(depth + binders, index),
             None => self,
         }
     }
+
+    fn binder(self) -> Option<u32> {
+        self.in_binder().map(|b| b.0)
+    }
 }
 
 /// A type with its lifetimes, one for each position.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct Live {
+pub(in super::super) struct Live {
     pub ty: Ty,
     pub lives: Vec<Life>,
+}
+
+/// A lifetime in the type of a closure or a coroutine, for which its body holds in general.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum Slot {
+    /// The position with this number in the types of the parameters and of the result.
+    Signature(u32),
+    /// The position with this number in the types of the captures.
+    Capture(u32),
+    /// The borrow of the closure by a call. Something that lives as long can leave a closure
+    /// that is called once.
+    Call,
+    /// The same for what the closure owns. Nothing borrows that for longer than the call.
+    Own,
 }
 
 /// Where a lifetime comes from.
@@ -75,19 +109,49 @@ pub(super) enum Origin {
     Param(u32),
     /// A lifetime that all of those in the type parameter with this index outlive.
     OfType(u32),
+    /// One of the closure whose body it is.
+    Slot(Slot),
+    /// One that all outlive in what the `impl Trait` type with this index stands for.
+    Hidden(u32),
     /// Every lifetime: what holds for this one holds for all. It is made for the binders of this
     /// level, and what is outside of them cannot depend on it.
     Any(u32),
     /// One that the check finds, inside of the binders of this level.
     Open(u32),
+    /// One in a type with binders that nothing has written, such as `fn(&u8)`. The first value
+    /// of the type tells whether a binder has it. If not, it is the slot or an open one.
+    Undecided(Option<Slot>),
+    Is(Life),
+}
+
+/// What makes a value become another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum Why {
+    /// The function or closure returns it.
+    Returned,
+    /// It is a parameter.
+    Given,
+    Other,
 }
 
 /// Why a lifetime has to outlive another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Cause {
-    /// The point of the flow at which the value passes.
-    pub point: u32,
+    /// The point of the flow at which the value passes. None if it holds everywhere.
+    pub point: Option<u32>,
     pub span: Span,
+    pub why: Why,
+}
+
+impl Cause {
+    /// For what the declaration demands.
+    pub fn always(span: Span) -> Self {
+        Self {
+            point: None,
+            span,
+            why: Why::Other,
+        }
+    }
 }
 
 /// `longer` has to outlive `shorter`: what the first one lends out can be behind the second one.
@@ -101,6 +165,7 @@ pub(super) struct Flow {
 pub(super) struct Lives {
     pub origins: Vec<Origin>,
     pub flows: Vec<Flow>,
+    pub choices: Vec<Choice>,
     /// That of the next flows.
     pub cause: Cause,
     level: u32,
@@ -115,26 +180,43 @@ enum Side {
 
 impl Lives {
     pub fn new() -> Self {
-        let (point, span) = (0, Span::DUMMY);
         Self {
             origins: alloc::vec![Origin::Static],
             flows: Vec::new(),
-            cause: Cause { point, span },
+            choices: Vec::new(),
+            cause: Cause::always(Span::DUMMY),
             level: 0,
         }
     }
 
     pub fn add(&mut self, origin: Origin) -> Life {
         self.origins.push(origin);
-        Life(self.origins.len() as u32 - 1)
+        Life::at(self.origins.len() - 1)
     }
 
     pub fn open(&mut self) -> Life {
         self.add(Origin::Open(self.level))
     }
 
-    pub fn open_list(&mut self, count: usize) -> Vec<Life> {
-        (0..count).map(|_| self.open()).collect()
+    /// One lifetime for each position of `shape`, which the check finds.
+    pub fn open_list(&mut self, shape: &Shape) -> Vec<Life> {
+        let positions = shape.positions.iter();
+        positions.map(|p| self.open_at(p.depth, None)).collect()
+    }
+
+    /// The lifetime of a position inside of `depth` binders, or the one of a closure.
+    pub fn open_at(&mut self, depth: u32, slot: Option<Slot>) -> Life {
+        match (depth, slot) {
+            (0, None) => self.open(),
+            (0, Some(slot)) => self.add(Origin::Slot(slot)),
+            _ => self.add(Origin::Undecided(slot)),
+        }
+    }
+
+    /// The point at which demands arise, and the number of the binders around them. What has been
+    /// demanded there does not have to be again.
+    pub fn place(&self) -> (Option<u32>, u32) {
+        (self.cause.point, self.level)
     }
 
     /// The next lifetimes are inside of one more binder, up to [`Self::leave`].
@@ -151,10 +233,77 @@ impl Lives {
         self.add(Origin::Any(self.level))
     }
 
+    /// What `life` has turned out to be.
+    pub fn known(&self, mut life: Life) -> Life {
+        while !life.is_bound()
+            && let Origin::Is(other) = self.origins[life.index()]
+        {
+            life = other;
+        }
+        life
+    }
+
+    fn undecided(&self, life: Life) -> Option<Option<Slot>> {
+        match !life.is_bound() {
+            true => match self.origins[life.index()] {
+                Origin::Undecided(slot) => Some(slot),
+                _ => None,
+            },
+            false => None,
+        }
+    }
+
+    pub fn is_undecided(&self, life: Life) -> bool {
+        self.undecided(life).is_some()
+    }
+
+    /// `life`, which is undecided, is `other`.
+    pub fn decide(&mut self, life: Life, other: Life) {
+        if life != other {
+            self.origins[life.index()] = Origin::Is(other);
+        }
+    }
+
+    /// No binder has the undecided `life`.
+    fn decide_free(&mut self, life: Life, slot: Option<Slot>) {
+        self.origins[life.index()] = match slot {
+            Some(slot) => Origin::Slot(slot),
+            None => Origin::Open(self.level),
+        };
+    }
+
+    /// No binder has the undecided `life`.
+    pub fn decide_open(&mut self, life: Life) {
+        if let Some(slot) = self.undecided(life) {
+            self.decide_free(life, slot);
+        }
+    }
+
+    /// Two types are the same without lifetimes. The binders of one tell those of the other.
+    fn decide_by(&mut self, depth: u32, a: Life, b: Life) -> (Life, Life) {
+        let (a, b) = (self.known(a), self.known(b));
+        let (life, by) = match (self.undecided(a), self.undecided(b)) {
+            (Some(_), Some(_)) => {
+                self.decide(a, b);
+                return (b, b);
+            }
+            (Some(slot), None) => ((a, slot), b),
+            (None, Some(slot)) => ((b, slot), a),
+            (None, None) => return (a, b),
+        };
+        let (life, slot) = life;
+        match by.is_bound_within(depth) {
+            true => self.decide(life, by),
+            false => self.decide_free(life, slot),
+        }
+        (self.known(a), self.known(b))
+    }
+
     /// Notes that `longer` has to outlive `shorter`. Nothing is known of one that a binder around
     /// both types has.
     // TODO: two different ones cannot be equal.
     pub fn outlives(&mut self, longer: Life, shorter: Life) {
+        let (longer, shorter) = (self.known(longer), self.known(shorter));
         let is_bound = longer.is_bound() || shorter.is_bound();
         if longer != shorter && longer != Life::STATIC && !is_bound {
             let cause = self.cause;
@@ -183,10 +332,25 @@ impl Lives {
     /// Demands what follows from the use of a value where one of the same type with other
     /// lifetimes is expected (Reference, `subtyping`). `shape` is that of the type.
     pub fn flow(&mut self, shape: &Shape, from: &[Life], to: &[Life]) {
-        let is_bound = |l: &Life| l.is_bound();
-        if !from.iter().chain(to).any(is_bound) {
+        if shape.binders.is_empty() {
             let lives = from.iter().zip(to);
             for (p, (&a, &b)) in shape.positions.iter().zip(lives) {
+                self.relate(p.variance, a, b);
+            }
+            return;
+        }
+        let mut pairs = Vec::with_capacity(from.len());
+        let mut has_bound = false;
+        for (p, (&a, &b)) in shape.positions.iter().zip(from.iter().zip(to)) {
+            let (a, b) = match p.depth {
+                0 => (a, b),
+                depth => self.decide_by(depth, a, b),
+            };
+            has_bound |= a.is_bound() || b.is_bound();
+            pairs.push((a, b));
+        }
+        if !has_bound {
+            for (p, (a, b)) in shape.positions.iter().zip(pairs) {
                 self.relate(p.variance, a, b);
             }
             return;
@@ -196,9 +360,9 @@ impl Lives {
         let is_equal = |v: Variance| v == Variance::Invariant;
         let has_equal = shape.binders.iter().any(|b| is_equal(b.variance));
         self.enter();
-        self.flow_in_binders(shape, from, to, false);
+        self.flow_in_binders(shape, &pairs, false);
         if has_equal {
-            self.flow_in_binders(shape, from, to, true);
+            self.flow_in_binders(shape, &pairs, true);
         }
         self.leave();
     }
@@ -206,9 +370,9 @@ impl Lives {
     /// The flow of the free lifetimes, and of those of the binders with one side for all
     /// lifetimes and the other one for some. With `is_back`, the sides change in the binders of
     /// types that have to be equal.
-    fn flow_in_binders(&mut self, shape: &Shape, from: &[Life], to: &[Life], is_back: bool) {
+    fn flow_in_binders(&mut self, shape: &Shape, pairs: &[(Life, Life)], is_back: bool) {
         let mut found: HashMap<(Side, u32, u32), Life> = HashMap::default();
-        for (p, (&a, &b)) in shape.positions.iter().zip(from.iter().zip(to)) {
+        for (p, &(a, b)) in shape.positions.iter().zip(pairs) {
             let mut of = |s: &mut Self, l: Life, side: Side| {
                 let (depth, index) = match l.in_binder() {
                     Some((depth, index)) if depth < p.depth => (depth, index),
@@ -239,7 +403,7 @@ impl Lives {
         }
     }
 
-    fn relate(&mut self, variance: Variance, a: Life, b: Life) {
+    pub fn relate(&mut self, variance: Variance, a: Life, b: Life) {
         match variance {
             Variance::Independent => {}
             Variance::Covariant => self.outlives(a, b),
@@ -248,11 +412,20 @@ impl Lives {
         }
     }
 
-    /// The number of the lifetimes of the binder around the types with `lives` that these name.
-    pub fn count_bound(&self, shape: &Shape, lives: &[Life]) -> u32 {
+    /// The lifetime `lt` of a declaration whose parameters are `lifetimes`.
+    pub fn of_parameter(&mut self, lt: Lt, lifetimes: &[Life]) -> Life {
+        match lt {
+            Lt::Param(i) => lifetimes[i as usize],
+            other => self.declared(other),
+        }
+    }
+
+    /// The number of the lifetimes of the binder around the types with `lives` that these name,
+    /// or of the outermost one in them if `inside` is 1.
+    pub fn count_bound(&self, shape: &Shape, lives: &[Life], inside: u32) -> u32 {
         let own = shape.positions.iter().zip(lives);
-        let own = own.filter_map(|(p, l)| match l.in_binder() {
-            Some((depth, index)) if depth == p.depth => Some(index + 1),
+        let own = own.filter_map(|(p, l)| match self.known(*l).in_binder() {
+            Some((depth, index)) if depth + inside == p.depth => Some(index + 1),
             _ => None,
         });
         own.max().unwrap_or(0)
@@ -267,17 +440,18 @@ impl Lives {
         inside: u32,
         mut f: impl FnMut(&mut Self, u32) -> Life,
     ) -> Vec<Life> {
-        let mut known: Vec<Option<Life>> = Vec::new();
+        let mut found: Vec<Option<Life>> = Vec::new();
         let mut out = Vec::with_capacity(lives.len());
         for (p, &l) in shape.positions.iter().zip(lives) {
+            let l = self.known(l);
             out.push(match l.in_binder() {
                 Some((depth, _)) if depth + inside > p.depth => l.outside(1),
                 Some((depth, index)) if depth + inside == p.depth => {
                     let i = index as usize;
-                    if known.len() <= i {
-                        known.resize(i + 1, None);
+                    if found.len() <= i {
+                        found.resize(i + 1, None);
                     }
-                    *known[i].get_or_insert_with(|| f(self, index))
+                    *found[i].get_or_insert_with(|| f(self, index))
                 }
                 _ => l,
             });

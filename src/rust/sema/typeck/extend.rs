@@ -2,12 +2,14 @@
 //! those of the expression around them. In the value of a constant that is to the end of the
 //! program.
 
+use alloc::vec::Vec;
+
 use super::super::Sema;
-use super::body::{BodyTypes, Value, expr_key};
+use super::body::{BodyTypes, Key, Value, expr_key, pat_key};
 use super::defs::{Def, Res};
 use super::select::{Cx, Holds};
 use super::ty::{Arg, Pred, TraitRef};
-use crate::rust::ast::{Block, Expr, ExprKind, UnaryOp};
+use crate::rust::ast::{Block, Expr, ExprKind, LetStmt, Pat, PatKind, StmtKind, UnaryOp};
 use crate::rust::diag::{Phase, RustError};
 
 pub(crate) enum Part<'e> {
@@ -67,6 +69,47 @@ impl BodyTypes {
         }
     }
 
+    /// Calls `f` with the key of each expression whose temporary the declaration `l` extends,
+    /// and with that of each pattern of a `super let` whose variables it extends.
+    pub fn extended_by_let(&self, sema: &Sema, l: &LetStmt, f: &mut dyn FnMut(Key)) {
+        if let Some(init) = &l.init {
+            self.extended_by(sema, init, f);
+            if binds_a_reference(&l.pat) {
+                extended_places(init, f);
+            }
+        }
+    }
+
+    /// The same for the initializer `e` of a `let`.
+    pub fn extended_by(&self, sema: &Sema, e: &Expr, f: &mut dyn FnMut(Key)) {
+        let mut parts = Vec::new();
+        self.extending_parts(sema, e, &mut |p| parts.push(p));
+        for part in parts {
+            match part {
+                Part::Expr(e) => self.extended_by(sema, e, f),
+                Part::Block(b) => self.extended_by_block(sema, b, f),
+            }
+        }
+        if let ExprKind::Unary { op, expr } = &e.kind
+            && op.is_borrow()
+        {
+            extended_places(expr, f);
+        }
+    }
+
+    pub fn extended_by_block(&self, sema: &Sema, b: &Block, f: &mut dyn FnMut(Key)) {
+        if let Some(tail) = &b.tail {
+            self.extended_by(sema, tail, f);
+        }
+        for s in &b.stmts {
+            if let StmtKind::Let(l) = &s.kind
+                && l.is_super
+            {
+                f(pat_key(&l.pat));
+            }
+        }
+    }
+
     /// The expression whose value the place `e` is in, unless that is a variable or a static, or
     /// a pointer leads to the place.
     pub fn temporary<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
@@ -95,6 +138,32 @@ impl BodyTypes {
                 _ => return Some(e),
             };
         }
+    }
+}
+
+/// The expressions whose temporaries are extended because `e` is a place in them.
+fn extended_places(e: &Expr, f: &mut dyn FnMut(Key)) {
+    core::iter::successors(Some(e), |e| extended_with(e)).for_each(|e| f(expr_key(e)));
+}
+
+/// Whether a name in `p` is declared with `ref`.
+fn binds_a_reference(p: &Pat) -> bool {
+    match &p.kind {
+        PatKind::Ident { by_ref, .. } => *by_ref,
+        PatKind::TupleStruct(t) => t.elems.iter().any(binds_a_reference),
+        PatKind::Struct(s) => s.fields.iter().any(|f| binds_a_reference(&f.pat)),
+        PatKind::Tuple { elems: ps, .. } | PatKind::Or(ps) => ps.iter().any(binds_a_reference),
+        PatKind::Slice(s) => {
+            let rest = s.rest.iter().filter_map(|rest| rest.binding.as_ref());
+            rest.into_iter().any(|b| b.by_ref)
+                || s.prefix.iter().chain(&s.suffix).any(binds_a_reference)
+        }
+        PatKind::Ref { .. }
+        | PatKind::Wildcard
+        | PatKind::Lit(_)
+        | PatKind::Range { .. }
+        | PatKind::Path(..)
+        | PatKind::QualifiedPath(_) => false,
     }
 }
 
@@ -171,7 +240,7 @@ impl FinalBorrows<'_, '_> {
     /// Whether the value of `e` can change behind a shared reference. `None` cannot, whatever
     /// the type of its field is. The value of a named constant is not looked at, nor is a
     /// closure, whose captures are not known yet.
-    fn makes_cell(&mut self, e: &Expr) -> bool {
+    pub fn makes_cell(&mut self, e: &Expr) -> bool {
         if matches!(e.kind, ExprKind::Closure { .. }) || !self.has_cell(e) {
             return false;
         }

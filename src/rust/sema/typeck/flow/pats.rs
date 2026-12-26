@@ -1,0 +1,364 @@
+//! What patterns read, borrow, and take of the values that they match.
+
+use alloc::vec::Vec;
+
+use super::super::body::*;
+use super::super::borrows::Owner;
+use super::super::capture::{binds_mut, positions, taken};
+use super::super::defs::{AdtKind, Res};
+use super::super::ty::*;
+use super::scopes::Kind;
+use super::values::{Guard, Until};
+use super::*;
+use crate::rust::ast::*;
+
+/// How the names of a pattern bind what they match.
+struct Named {
+    by_ref: bool,
+    is_mut: bool,
+}
+
+impl Builder<'_, '_> {
+    /// The variables that `pat` declares. The alternatives of a pattern declare the same ones.
+    pub(super) fn variables(&self, pat: &Pat) -> Vec<(LocalId, Span)> {
+        let mut out: Vec<(LocalId, Span)> = Vec::new();
+        pat.any(&mut |p| {
+            if let Some(&id) = self.out.bindings.get(&pat_key(p))
+                && !out.iter().any(|(known, _)| *known == id)
+            {
+                out.push((id, p.span));
+            }
+            false
+        });
+        out
+    }
+
+    /// Gives the variables of `pat` their values, which are parts of `place`. They live as long
+    /// as the innermost block.
+    pub(super) fn bind(&mut self, pat: &Pat, place: &Place, span: Span) -> Res<()> {
+        let until = Until::EndOf(self.scopes.innermost(Kind::Block));
+        self.bind_until(until, pat, place, span)
+    }
+
+    pub(super) fn bind_until(
+        &mut self,
+        until: Until,
+        pat: &Pat,
+        place: &Place,
+        span: Span,
+    ) -> Res<()> {
+        for (id, _) in self.variables(pat) {
+            self.begins(id, until);
+        }
+        self.pat(pat, place.clone(), None, span)?;
+        self.init(pat);
+        self.begun.clear();
+        Ok(())
+    }
+
+    pub(super) fn init(&mut self, pat: &Pat) {
+        for (id, span) in self.variables(pat) {
+            let has_value = |b: &(LocalId, Operand, Span)| b.0 == id;
+            let is_late = matches!(self.guard, Guard::Passed);
+            if self.begun.contains(&id) || is_late && !self.bindings.iter().any(has_value) {
+                continue;
+            }
+            let place = self.local(id);
+            self.used(place, Access::Init, span);
+            self.begun(id);
+        }
+    }
+
+    /// Follows the pointers that `pat` looks through. The mode is that of the references that
+    /// names bind.
+    fn look_through(
+        &mut self,
+        pat: &Pat,
+        mut place: Place,
+        mut mode: Option<bool>,
+        span: Span,
+    ) -> (Place, Option<bool>) {
+        let count = self.out.pointers.get(&pat_key(pat)).map_or(0, |p| p.len());
+        for _ in 0..count {
+            if let TyKind::Ref(m, _) = self.cx.kind(place.ty()) {
+                mode = Some(m && mode.unwrap_or(true));
+                place = self.deref_step(place);
+            } else {
+                let mutable = binds_mut(pat, mode == Some(true));
+                place = self.deref(place, mutable, span);
+            }
+        }
+        (place, mode)
+    }
+
+    /// The parts of `place` that the parts of `pat` match.
+    fn parts<'p>(&mut self, pat: &'p Pat, place: &Place) -> Res<Vec<(&'p Pat, Place)>> {
+        let mut out = Vec::new();
+        match &pat.kind {
+            PatKind::TupleStruct(_) | PatKind::Struct(_) => {
+                let Some(variant) = self.out.variants.get(&pat_key(pat)).copied() else {
+                    return Ok(out);
+                };
+                if !matches!(self.cx.kind(place.ty()), TyKind::Adt(..)) {
+                    return Ok(out);
+                }
+                let info = self.cx.sema.adt_info(variant.adt)?;
+                let fields = &info.variants[variant.index as usize].fields;
+                let mut at: Vec<(usize, &Pat)> = Vec::new();
+                match &pat.kind {
+                    PatKind::TupleStruct(t) => {
+                        at.extend(positions(&t.elems, t.rest_pos, fields.len()));
+                    }
+                    PatKind::Struct(t) => {
+                        for f in &t.fields {
+                            let name = self.cx.sema.tys.symbol(&f.name);
+                            let i = fields.iter().position(|x| x.name == name);
+                            at.extend(i.map(|i| (i, &f.pat)));
+                        }
+                    }
+                    _ => {}
+                }
+                let base = match info.kind {
+                    AdtKind::Enum => {
+                        let of = place.typed();
+                        place.clone().step(Step::Variant(variant.index), of)
+                    }
+                    _ => place.clone(),
+                };
+                for (i, p) in at {
+                    let mut part = self.field_of(&base, variant.index, i, fields[i].ty);
+                    if info.kind == AdtKind::Union {
+                        if !matches!(p.kind, PatKind::Wildcard) {
+                            self.needs_unsafe("access to union field", p.span);
+                        }
+                        if let Some((step, _)) = part.steps.last_mut() {
+                            *step = Step::Overlap(i as u32);
+                        }
+                    }
+                    out.push((p, part));
+                }
+            }
+            PatKind::Tuple { elems, rest_pos } => {
+                let TyKind::Tuple(ts) = self.cx.kind(place.ty()) else {
+                    return Ok(out);
+                };
+                for (i, p) in positions(elems, rest_pos.map(|r| r as usize), ts.len()) {
+                    let to = self.field_type(place.typed(), 0, i as u32, ts[i]);
+                    out.push((p, place.clone().step(Step::Field(i as u32), to)));
+                }
+            }
+            PatKind::Slice(s) => {
+                let (elem, len) = match self.cx.kind(place.ty()) {
+                    TyKind::Slice(t) => (t, None),
+                    TyKind::Array(t, Const::Value(n)) => (t, u64::try_from(n).ok()),
+                    TyKind::Array(t, _) => (t, None),
+                    _ => return Ok(out),
+                };
+                let to = self.element_of(place.typed(), elem);
+                let least = (s.prefix.len() + s.suffix.len()) as u32;
+                let last = s.suffix.len();
+                // The first pass knows no positions in slices: closures capture them whole.
+                let is_on = self.is_on();
+                let from_start = |i: usize| match len {
+                    None if !is_on => Step::Index,
+                    _ => Step::Element(i as u64),
+                };
+                let from_end = |i: usize| match len {
+                    Some(n) => Step::Element((n + i as u64).wrapping_sub(last as u64)),
+                    None if !is_on => Step::Index,
+                    None => Step::FromEnd {
+                        at: (last - i) as u32,
+                        least,
+                    },
+                };
+                let prefix = s.prefix.iter().enumerate();
+                let prefix = prefix.map(|(i, p)| (p, from_start(i)));
+                let suffix = s.suffix.iter().enumerate();
+                for (p, step) in prefix.chain(suffix.map(|(i, p)| (p, from_end(i)))) {
+                    out.push((p, place.clone().step(step, to)));
+                }
+            }
+            PatKind::Ref { inner, .. } => {
+                let place = self.deref_step(place.clone());
+                out.push((inner, place));
+            }
+            PatKind::Ident {
+                subpat: Some(p), ..
+            } => out.push((p, place.clone())),
+            _ => {}
+        }
+        Ok(out)
+    }
+
+    /// The elements that the name for the rest of `pat` binds. If none of them can move, that
+    /// is the whole of `place`.
+    fn rest_of(&mut self, pat: &SlicePat, place: &Place) -> Vec<Place> {
+        let TyKind::Array(elem, Const::Value(len)) = self.cx.kind(place.ty()) else {
+            if !self.is_on() {
+                return alloc::vec![place.clone()];
+            }
+            let rest = Step::Rest {
+                from: pat.prefix.len() as u32,
+                to_end: pat.suffix.len() as u32,
+            };
+            return alloc::vec![place.clone().step(rest, place.typed())];
+        };
+        if !self.is_on() && taken(self.cx, Access::Take, elem) == Access::Read {
+            return alloc::vec![place.clone()];
+        }
+        let to = self.element_of(place.typed(), elem);
+        let end = len as u64 - pat.suffix.len() as u64;
+        let elements = pat.prefix.len() as u64..end;
+        let element = |i| place.clone().step(Step::Element(i), to);
+        elements.map(element).collect()
+    }
+
+    /// The reads that tell whether `place` matches `pat`.
+    pub(super) fn tests(&mut self, pat: &Pat, place: &Place, span: Span) -> Res<()> {
+        let (place, _) = self.look_through(pat, place.clone(), None, span);
+        let key = pat_key(pat);
+        // What reads the place by itself, by the rules for capturing discriminants and lengths.
+        let is_test = match &pat.kind {
+            PatKind::Wildcard | PatKind::Or(_) | PatKind::Tuple { .. } | PatKind::Ref { .. } => {
+                false
+            }
+            PatKind::Ident { .. } => !self.out.bindings.contains_key(&key),
+            PatKind::Lit(_) | PatKind::Range { .. } => true,
+            PatKind::Path(..)
+            | PatKind::QualifiedPath(_)
+            | PatKind::TupleStruct(_)
+            | PatKind::Struct(_) => match self.out.variants.get(&key).copied() {
+                Some(v) => {
+                    let info = self.cx.sema.adt_info(v.adt)?;
+                    info.kind == AdtKind::Enum && (info.variants.len() > 1 || info.is_open)
+                }
+                None => true,
+            },
+            PatKind::Slice(s) => {
+                let is_whole = s.prefix.is_empty() && s.suffix.is_empty() && s.rest.is_some();
+                !is_whole && matches!(self.cx.kind(place.ty()), TyKind::Slice(_))
+            }
+        };
+        if is_test {
+            self.used(place.clone(), Access::Inspect, span);
+            if let Some(examined) = &mut self.examined {
+                let is_same = |p: &Place| {
+                    let steps = |p: &Place| p.steps.iter().map(|s| s.0).collect::<Vec<_>>();
+                    p.root == place.root && steps(p) == steps(&place)
+                };
+                if !examined.iter().any(is_same) {
+                    examined.push(place.clone());
+                }
+            }
+        }
+        if let PatKind::Or(alts) = &pat.kind {
+            return alts.iter().try_for_each(|p| self.tests(p, &place, span));
+        }
+        for (p, part) in self.parts(pat, &place)? {
+            self.tests(p, &part, span)?;
+        }
+        Ok(())
+    }
+
+    /// The uses of the parts of `place` that the variables of `pat` get. In a `mode`, names
+    /// bind references.
+    pub(super) fn pat(
+        &mut self,
+        pat: &Pat,
+        place: Place,
+        mode: Option<bool>,
+        span: Span,
+    ) -> Res<()> {
+        let (place, mode) = self.look_through(pat, place, mode, span);
+        let variable = self.out.bindings.get(&pat_key(pat)).copied();
+        let mut inner = mode;
+        self.ascribe(pat, &place);
+        // What the inner pattern of `x @ pattern` copies is read before `x` borrows the whole.
+        let is_last = self.is_on() && matches!(pat.kind, PatKind::Ident { .. });
+        if is_last {
+            self.pat_parts(pat, &place, mode, span)?;
+        }
+        let named = match &pat.kind {
+            PatKind::Ident { is_mut, by_ref, .. } if variable.is_some() => Some(Named {
+                by_ref: *by_ref,
+                is_mut: *is_mut,
+            }),
+            PatKind::Slice(s) => {
+                let binding = s.rest.as_ref().and_then(|rest| rest.binding.as_ref());
+                binding.map(|b| Named {
+                    by_ref: b.by_ref,
+                    is_mut: b.is_mut,
+                })
+            }
+            _ => None,
+        };
+        if let Some(Named { by_ref, is_mut }) = named {
+            let places = match &pat.kind {
+                PatKind::Slice(s) => self.rest_of(s, &place),
+                _ => alloc::vec![place.clone()],
+            };
+            for place in places {
+                let by = match (by_ref, mode) {
+                    (true, _) => Some(is_mut),
+                    (false, mode) => mode.filter(|_| !is_mut),
+                };
+                let value = self.matched(place, by, (pat.span, span));
+                if let (Some(id), Some(value)) = (variable, value) {
+                    self.bound(id, value, pat.span);
+                }
+            }
+        }
+        match &pat.kind {
+            PatKind::Ref { .. } => inner = None,
+            // The variables are the same ones in all alternatives.
+            PatKind::Or(alts) => {
+                let start = self.at;
+                let mut ends = Vec::with_capacity(alts.len());
+                let first = self.begun.len();
+                for p in alts {
+                    self.at = self.after(start);
+                    self.begun.truncate(first);
+                    self.pat(p, place.clone(), mode, span)?;
+                    if self.is_on() {
+                        self.init(p);
+                    }
+                    ends.push(self.at);
+                }
+                self.join(&ends);
+                if self.is_on() {
+                    self.begun.truncate(first);
+                    let own = self.variables(pat);
+                    self.begun.extend(own.iter().map(|v| v.0));
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        match is_last {
+            true => Ok(()),
+            false => self.pat_parts(pat, &place, inner, span),
+        }
+    }
+
+    /// The path of a pattern can write lifetimes of the type of what it matches.
+    fn ascribe(&mut self, pat: &Pat, place: &Place) {
+        let (path, args) = match &pat.kind {
+            PatKind::TupleStruct(t) => (&t.path, t.args.adt_args()),
+            PatKind::Struct(s) => (&s.path, &s.ty_args),
+            PatKind::Path(path, args) => (path, args),
+            _ => return,
+        };
+        let span = pat.span;
+        if self.is_on() && self.out.variants.contains_key(&pat_key(pat)) {
+            self.arise(span);
+            self.relate_adt(Owner { path, args, span }, place.typed(), true);
+        }
+    }
+
+    fn pat_parts(&mut self, pat: &Pat, place: &Place, mode: Option<bool>, span: Span) -> Res<()> {
+        for (p, part) in self.parts(pat, place)? {
+            self.pat(p, part, mode, span)?;
+        }
+        Ok(())
+    }
+}

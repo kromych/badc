@@ -35,6 +35,19 @@ impl<'a> Walker<'a> {
 
     pub(super) fn atomic_object_layout(&self, ty: i64) -> AtomicLayout {
         let (size, align) = self.value_size_align(storage_ty(ty));
+        if !self.quals.is_atomic_object_ty(ty) {
+            // GCC generic forms operate on the original object's bytes.
+            // Rounding up or adding a lock would touch a neighbor.
+            let access = match size {
+                1 | 2 | 4 | 8 | 16 if align >= size => AtomicAccess::Inline(size as u8),
+                _ => AtomicAccess::Library,
+            };
+            return AtomicLayout {
+                size,
+                align,
+                access,
+            };
+        }
         atomic_layout(size, align, self.target, self.freestanding)
     }
 
@@ -80,29 +93,30 @@ impl<'a> Walker<'a> {
         self.walk_expr_lvalue(b, id)
     }
 
-    /// An automatic object's lock word starts clear, as a static one's does.
-    pub(super) fn release_atomic_lock_word(&self, b: &mut SsaBuilder, slot: i64, ty: i64) {
-        if self.lock_word_of(ty).is_some() {
+    /// The lock word starts clear. Inline comparisons also need a stable
+    /// representation for bytes that exist in _Atomic(T) but not in T.
+    pub(super) fn init_atomic_storage(&self, b: &mut SsaBuilder, slot: i64, ty: i64) {
+        if self.quals.is_atomic_object_ty(ty) {
             let at = b.local_addr(slot);
-            self.clear_lock_word(b, at, ty);
+            self.clear_atomic_extra(b, at, ty);
         }
     }
 
-    fn lock_word_of(&self, ty: i64) -> Option<usize> {
-        if !self.quals.is_atomic_object_ty(ty) {
-            return None;
-        }
+    fn clear_atomic_extra(&self, b: &mut SsaBuilder, at: ValueId, ty: i64) {
         match self.atomic_object_layout(ty).access {
-            AtomicAccess::LockWord(lock_off) => Some(lock_off),
-            _ => None,
-        }
-    }
-
-    fn clear_lock_word(&self, b: &mut SsaBuilder, at: ValueId, ty: i64) {
-        if let Some(lock_off) = self.lock_word_of(ty) {
-            let lock = b.binop_imm(BinOp::Add, at, lock_off as i64);
-            let zero = b.imm(0);
-            b.store(lock, zero, StoreKind::I32);
+            AtomicAccess::LockWord(lock_off) => {
+                let lock = b.binop_imm(BinOp::Add, at, lock_off as i64);
+                let zero = b.imm(0);
+                b.store(lock, zero, StoreKind::I32);
+            }
+            AtomicAccess::Inline(width) => {
+                let (size, _) = self.value_size_align(storage_ty(ty));
+                if size < width as usize {
+                    let padding = b.binop_imm(BinOp::Add, at, size as i64);
+                    b.mzero(padding, width as i64 - size as i64, 1);
+                }
+            }
+            AtomicAccess::Library => {}
         }
     }
 
@@ -127,7 +141,7 @@ impl<'a> Walker<'a> {
             }
             b.store(addr, value, kind);
         }
-        self.clear_lock_word(b, addr, ty);
+        self.clear_atomic_extra(b, addr, ty);
         Ok(b.imm(0))
     }
 
@@ -137,7 +151,7 @@ impl<'a> Walker<'a> {
         let fun = self.fun;
         for (&ty, &slot) in fun.param_tys.iter().zip(&fun.param_local_slots) {
             if slot < 0 {
-                self.release_atomic_lock_word(b, slot, ty);
+                self.init_atomic_storage(b, slot, ty);
             }
         }
     }
@@ -234,6 +248,16 @@ impl<'a> Walker<'a> {
         addr: ValueId,
         ty: i64,
     ) -> Result<ValueId, WalkError> {
+        self.atomic_object_load_ordered(b, addr, ty, SEQ_CST)
+    }
+
+    fn atomic_object_load_ordered(
+        &mut self,
+        b: &mut SsaBuilder,
+        addr: ValueId,
+        ty: i64,
+        order: MemOrder,
+    ) -> Result<ValueId, WalkError> {
         let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         let layout = self.atomic_object_layout(ty);
@@ -244,11 +268,11 @@ impl<'a> Walker<'a> {
                 let prior = self.int128_materialize(b, zero);
                 let zero = (b.imm(0), b.imm(0));
                 let desired = self.int128_materialize(b, zero);
-                b.atomic_cas16(addr, prior, desired, SEQ_CST);
+                b.atomic_cas16(addr, prior, desired, order);
                 Ok(self.value_at(b, prior, value_ty))
             }
             AtomicAccess::Inline(width) => {
-                let bits = b.atomic_load(addr, width, SEQ_CST);
+                let bits = b.atomic_load(addr, width, order);
                 if !is_struct_value_ty(value_ty) {
                     return Ok(self.atomic_value_from_bits(b, bits, value_ty));
                 }
@@ -266,7 +290,7 @@ impl<'a> Walker<'a> {
             }
             AtomicAccess::Library => {
                 let at = self.atomic_temp(b, size, align);
-                let args = alloc::vec![b.imm(size as i64), addr, at, b.imm(5)];
+                let args = alloc::vec![b.imm(size as i64), addr, at, b.imm(order.to_c11())];
                 self.atomic_libcall(b, "__atomic_load", args)?;
                 Ok(self.value_at(b, at, value_ty))
             }
@@ -280,27 +304,33 @@ impl<'a> Walker<'a> {
         ty: i64,
         value: ValueId,
     ) -> Result<(), WalkError> {
+        self.atomic_object_store_ordered(b, addr, ty, value, SEQ_CST)
+    }
+
+    fn atomic_object_store_ordered(
+        &mut self,
+        b: &mut SsaBuilder,
+        addr: ValueId,
+        ty: i64,
+        value: ValueId,
+        order: MemOrder,
+    ) -> Result<(), WalkError> {
         let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         let layout = self.atomic_object_layout(ty);
         match layout.access {
             AtomicAccess::Inline(16) => {
                 let src = self.value_in_memory(b, value, value_ty, 16);
-                self.cas16_retry(b, addr, SEQ_CST, |this, b, _| this.int128_load(b, src));
+                let src = self.widened_16(b, src, size, align);
+                self.cas16_retry(b, addr, order, |this, b, _| this.int128_load(b, src));
             }
             AtomicAccess::Inline(width) => {
                 let bits = if !is_struct_value_ty(value_ty) {
                     self.atomic_bits_of(b, value, value_ty)
-                } else if size == width as usize {
-                    b.load(value, LoadKind::int_of_width(width))
                 } else {
-                    let at = self.atomic_temp(b, width as usize, width as usize);
-                    let zero = b.imm(0);
-                    b.store(at, zero, StoreKind::int_of_width(width));
-                    b.mcpy(at, value, size as i64, align as u32);
-                    b.load(at, LoadKind::int_of_width(width))
+                    self.widened_bits(b, value, size, align, width)
                 };
-                b.atomic_store(addr, bits, width, SEQ_CST);
+                b.atomic_store(addr, bits, width, order);
             }
             AtomicAccess::LockWord(lock_off) => {
                 let src = self.value_in_memory(b, value, value_ty, size);
@@ -311,7 +341,7 @@ impl<'a> Walker<'a> {
             }
             AtomicAccess::Library => {
                 let src = self.value_in_memory(b, value, value_ty, size);
-                let args = alloc::vec![b.imm(size as i64), addr, src, b.imm(5)];
+                let args = alloc::vec![b.imm(size as i64), addr, src, b.imm(order.to_c11())];
                 self.atomic_libcall(b, "__atomic_store", args)?;
             }
         }
@@ -400,7 +430,7 @@ impl<'a> Walker<'a> {
         let value_ty = storage_ty(ty);
         match self.atomic_object_layout(ty).access {
             AtomicAccess::Inline(16) => !self.is_int128_value_ty(value_ty),
-            AtomicAccess::Inline(_) => is_struct_value_ty(value_ty),
+            AtomicAccess::Inline(_) => is_struct_value_ty(value_ty) || self.wide_ld(value_ty),
             AtomicAccess::LockWord(_) | AtomicAccess::Library => true,
         }
     }
@@ -412,14 +442,15 @@ impl<'a> Walker<'a> {
         kind: AtomicKind,
         args: &[ExprId],
         ty: i64,
+        order: MemOrder,
     ) -> Result<ValueId, WalkError> {
         let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         let addr = self.walk_expr_rvalue(b, args[0])?;
         match kind {
-            AtomicKind::Load => self.atomic_object_load(b, addr, ty),
+            AtomicKind::Load => self.atomic_object_load_ordered(b, addr, ty, order),
             AtomicKind::LoadInto => {
-                let value = self.atomic_object_load(b, addr, ty)?;
+                let value = self.atomic_object_load_ordered(b, addr, ty, order)?;
                 let ret = self.walk_expr_rvalue(b, args[1])?;
                 if is_struct_value_ty(value_ty) {
                     b.mcpy(ret, value, size as i64, align as u32);
@@ -433,17 +464,34 @@ impl<'a> Walker<'a> {
                 if matches!(kind, AtomicKind::StoreFrom) {
                     value = self.value_at(b, value, value_ty);
                 }
-                self.atomic_object_store(b, addr, ty, value)?;
+                self.atomic_object_store_ordered(b, addr, ty, value, order)?;
                 Ok(b.imm(0))
             }
             AtomicKind::Exchange => {
                 let value = self.walk_expr_rvalue(b, args[1])?;
-                self.atomic_object_exchange(b, addr, ty, value)
+                self.atomic_object_exchange(b, addr, ty, value, order)
             }
             AtomicKind::CompareExchangeStrong => {
                 let expected = self.walk_expr_rvalue(b, args[1])?;
                 let desired = self.walk_expr_rvalue(b, args[2])?;
-                self.atomic_object_compare_exchange(b, addr, ty, expected, desired)
+                self.atomic_object_compare_exchange(b, addr, ty, expected, desired, order)
+            }
+            AtomicKind::FetchNand
+            | AtomicKind::FetchMax
+            | AtomicKind::FetchMin
+            | AtomicKind::NandFetch
+            | AtomicKind::MaxFetch
+            | AtomicKind::MinFetch
+                if self.is_int128_value_ty(value_ty) =>
+            {
+                let value = self.int128_operand(b, args[1])?;
+                let (old, new) =
+                    self.atomic_object_rmw(b, addr, ty, None, &mut |this, b, old| {
+                        let old = this.int128_load(b, old);
+                        let pair = Self::atomic_extreme_or_nand_128(b, kind, value_ty, old, value);
+                        Ok(this.int128_materialize(b, pair))
+                    })?;
+                Ok(if kind.returns_new() { new } else { old })
             }
             AtomicKind::FetchAdd
             | AtomicKind::FetchSub
@@ -471,15 +519,7 @@ impl<'a> Walker<'a> {
                         let pair = this.int128_apply(b, op, a, &operand, value_ty, false)?;
                         Ok(this.int128_materialize(b, pair))
                     })?;
-                let post = matches!(
-                    kind,
-                    AtomicKind::AddFetch
-                        | AtomicKind::SubFetch
-                        | AtomicKind::AndFetch
-                        | AtomicKind::OrFetch
-                        | AtomicKind::XorFetch
-                );
-                Ok(if post { new } else { old })
+                Ok(if kind.returns_new() { new } else { old })
             }
             _ => Err(WalkError::UnsupportedExpr {
                 id: args[0],
@@ -496,6 +536,7 @@ impl<'a> Walker<'a> {
         addr: ValueId,
         ty: i64,
         value: ValueId,
+        order: MemOrder,
     ) -> Result<ValueId, WalkError> {
         let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
@@ -503,14 +544,15 @@ impl<'a> Walker<'a> {
         match layout.access {
             AtomicAccess::Inline(16) => {
                 let src = self.value_in_memory(b, value, value_ty, 16);
+                let src = self.widened_16(b, src, size, align);
                 let (prior, _) =
-                    self.cas16_retry(b, addr, SEQ_CST, |this, b, _| this.int128_load(b, src));
+                    self.cas16_retry(b, addr, order, |this, b, _| this.int128_load(b, src));
                 Ok(self.value_at(b, prior, value_ty))
             }
             AtomicAccess::Inline(width) => {
                 let src = self.value_in_memory(b, value, value_ty, size);
                 let bits = self.widened_bits(b, src, size, align, width);
-                let old = b.atomic_rmw(AtomicRmwOp::Xchg, addr, bits, width, SEQ_CST);
+                let old = b.atomic_rmw(AtomicRmwOp::Xchg, addr, bits, width, order);
                 let at = self.atomic_temp(b, layout.size, layout.align);
                 b.store(at, old, StoreKind::int_of_width(width));
                 Ok(self.value_at(b, at, value_ty))
@@ -528,7 +570,7 @@ impl<'a> Walker<'a> {
             AtomicAccess::Library => {
                 let src = self.value_in_memory(b, value, value_ty, size);
                 let at = self.atomic_temp(b, size, align);
-                let args = alloc::vec![b.imm(size as i64), addr, src, at, b.imm(5)];
+                let args = alloc::vec![b.imm(size as i64), addr, src, at, b.imm(order.to_c11())];
                 self.atomic_libcall(b, "__atomic_exchange", args)?;
                 Ok(self.value_at(b, at, value_ty))
             }
@@ -543,17 +585,31 @@ impl<'a> Walker<'a> {
         ty: i64,
         expected: ValueId,
         desired: ValueId,
+        order: MemOrder,
     ) -> Result<ValueId, WalkError> {
         let value_ty = storage_ty(ty);
         let (size, align) = self.value_size_align(value_ty);
         let layout = self.atomic_object_layout(ty);
         let desired = self.value_in_memory(b, desired, value_ty, size.max(16));
         match layout.access {
-            AtomicAccess::Inline(16) => Ok(b.atomic_cas16(addr, expected, desired, SEQ_CST)),
+            AtomicAccess::Inline(16) => {
+                let want = self.widened_16(b, expected, size, align);
+                let new = self.widened_16(b, desired, size, align);
+                let ok = b.atomic_cas16(addr, want, new, order);
+                if size < 16 {
+                    let (write_back, done) = (b.new_block(), b.new_block());
+                    b.branch_zero(ok, write_back, done);
+                    b.switch_to(write_back);
+                    b.mcpy(expected, want, size as i64, align as u32);
+                    b.jmp(done);
+                    b.switch_to(done);
+                }
+                Ok(ok)
+            }
             AtomicAccess::Inline(width) => {
                 let want = self.widened_bits(b, expected, size, align, width);
                 let new = self.widened_bits(b, desired, size, align, width);
-                let prior = b.atomic_cas(addr, want, new, width, SEQ_CST);
+                let prior = b.atomic_cas(addr, want, new, width, order);
                 let ok = self.cas_matched(b, prior, want, width);
                 let (write_back, done) = (b.new_block(), b.new_block());
                 b.branch_zero(ok, write_back, done);
@@ -582,12 +638,35 @@ impl<'a> Walker<'a> {
                 Ok(b.binop_imm(BinOp::Eq, differ, 0))
             }
             AtomicAccess::Library => {
-                let order = b.imm(5);
-                let args = alloc::vec![b.imm(size as i64), addr, expected, desired, order, order];
+                let failure = match order {
+                    MemOrder::Release => MemOrder::Relaxed,
+                    MemOrder::AcqRel => MemOrder::Acquire,
+                    _ => order,
+                };
+                let args = alloc::vec![
+                    b.imm(size as i64),
+                    addr,
+                    expected,
+                    desired,
+                    b.imm(order.to_c11()),
+                    b.imm(failure.to_c11())
+                ];
                 let ok = self.atomic_libcall(b, "__atomic_compare_exchange", args)?;
                 Ok(b.binop_imm(BinOp::And, ok, 0xff))
             }
         }
+    }
+
+    /// CAS16 reads and can overwrite all 16 bytes of its comparand. Only
+    /// the atomic object has that much space when the value is smaller.
+    fn widened_16(&self, b: &mut SsaBuilder, src: ValueId, size: usize, align: usize) -> ValueId {
+        if size == 16 {
+            return src;
+        }
+        let at = self.atomic_temp(b, 16, 16);
+        b.mzero(at, 16, 16);
+        b.mcpy(at, src, size as i64, align as u32);
+        at
     }
 
     /// The `width` bytes for the `size`-byte value at `src`, zero-padded.

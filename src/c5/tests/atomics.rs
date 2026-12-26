@@ -1469,3 +1469,40 @@ fn generic_load_and_store_of_an_odd_size_call_the_runtime() {
         });
     assert!(err.is_err(), "Windows has no generic atomic runtime");
 }
+
+/// Plain structures that have no lock-free width use the libatomic ABI
+/// for both exchange forms. Do not round a three-byte object up to four.
+#[test]
+fn atomic_generic_exchange_uses_the_exact_object_size() {
+    use crate::badc_codegen::ir::Inst;
+    let src = "struct s3 { char c[3]; } x, y, z;
+        int main(void) { __atomic_exchange(&x, &y, &z, 3);
+            return __atomic_compare_exchange(&x, &z, &y, 0, 5, 5); }";
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
+        let p = Compiler::with_target(src.into(), target)
+            .compile()
+            .expect("compile");
+        let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&p, target, false, true)
+            .expect("ssa");
+        let f = funcs.iter().find(|f| f.name == "main").unwrap();
+        let calls: Vec<_> = f
+            .insts
+            .iter()
+            .filter_map(|inst| {
+                let Inst::Call { call, .. } = inst else {
+                    return None;
+                };
+                let imm = |i: usize| match f.insts[call.args[i] as usize] {
+                    Inst::Imm(n) => Some(n),
+                    _ => None,
+                };
+                Some((call.args.len(), imm(0), imm(4)))
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [(5, Some(3), Some(3)), (6, Some(3), Some(5))],
+            "{target:?}"
+        );
+    }
+}

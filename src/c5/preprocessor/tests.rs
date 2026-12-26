@@ -4803,7 +4803,9 @@ fn has_builtin_reports_every_accepted_builtin() {
 fn every_gcc_atomic_builtin_in_the_table_compiles() {
     use super::builtins;
     let call = |n: &str| -> String {
-        let rmw = ["add", "sub", "and", "or", "xor"];
+        let rmw = [
+            "add", "sub", "and", "or", "xor", "nand", "min", "max", "umin", "umax",
+        ];
         let fetch_first = n
             .strip_prefix("__atomic_fetch_")
             .or(n.strip_prefix("__sync_fetch_and_"));

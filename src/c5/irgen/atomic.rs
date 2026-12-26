@@ -19,12 +19,25 @@ impl<'a> Walker<'a> {
         elem_ty: i64,
         order: MemOrder,
     ) -> Result<ValueId, WalkError> {
+        if kind == AtomicKind::IsLockFree {
+            let size = self.walk_expr_rvalue(b, args[0])?;
+            let below = b.binop_imm(BinOp::Sub, size, 1);
+            let in_range = b.binop_imm(BinOp::Ult, below, 16);
+            let rest = b.binop(BinOp::And, size, below);
+            let single = b.binop_imm(BinOp::Eq, rest, 0);
+            return Ok(b.binop(BinOp::And, in_range, single));
+        }
         if kind == AtomicKind::Init {
             return self.walk_atomic_init(b, args, elem_ty);
         }
-        if self.quals.is_atomic_object_ty(elem_ty) && self.atomic_builtin_takes_object_path(elem_ty)
+        // A generic GCC operation also accepts an ordinary structure. Its
+        // layout is the declared layout, without C11 padding or a lock word.
+        if (self.quals.is_atomic_object_ty(elem_ty)
+            || self.wide_ld(elem_ty)
+            || (is_struct_value_ty(elem_ty) && !self.is_int128_value_ty(elem_ty)))
+            && self.atomic_builtin_takes_object_path(elem_ty)
         {
-            return self.walk_atomic_object_builtin(b, kind, args, elem_ty);
+            return self.walk_atomic_object_builtin(b, kind, args, elem_ty, order);
         }
         let load_kind = load_kind_for(elem_ty, self.target);
         let store_kind = store_kind_for(elem_ty, self.target);
@@ -32,7 +45,7 @@ impl<'a> Walker<'a> {
         // An atomic form acts on a 1/2/4/8-byte scalar object, or on a
         // 16-byte integer through the paired compare-exchange.
         if self.is_int128_value_ty(elem_ty) && segment_of_object_ty(elem_ty).is_none() {
-            return self.walk_atomic16(b, kind, args, order);
+            return self.walk_atomic16(b, kind, args, elem_ty, order);
         }
         // The generic forms on any other size call the runtime's generic
         // functions with the size.
@@ -68,8 +81,48 @@ impl<'a> Walker<'a> {
             });
         }
         let addr = self.walk_expr_rvalue(b, args[0])?;
+        if is_floating_scalar(elem_ty)
+            && matches!(
+                kind,
+                AtomicKind::FetchAdd
+                    | AtomicKind::FetchSub
+                    | AtomicKind::AddFetch
+                    | AtomicKind::SubFetch
+                    | AtomicKind::FetchMin
+                    | AtomicKind::MinFetch
+                    | AtomicKind::FetchMax
+                    | AtomicKind::MaxFetch
+            )
+        {
+            let value = self.walk_expr_rvalue(b, args[1])?;
+            let (old, new) = self.cas_retry(b, addr, width, order, elem_ty, |b, bits| {
+                let old = self.atomic_value_from_bits(b, bits, elem_ty);
+                let op = match kind {
+                    AtomicKind::FetchAdd | AtomicKind::AddFetch => BinOp::Fadd,
+                    AtomicKind::FetchSub | AtomicKind::SubFetch => BinOp::Fsub,
+                    _ => {
+                        // A numeric operand wins over NaN. Compare as floats
+                        // but copy the winning representation bit for bit.
+                        let lt = if matches!(kind, AtomicKind::FetchMin | AtomicKind::MinFetch) {
+                            BinOp::FltQuiet
+                        } else {
+                            BinOp::FgtQuiet
+                        };
+                        let better = self.walk_fp_binop(b, lt, value, old);
+                        let nan = self.walk_fp_binop(b, BinOp::Fne, old, old);
+                        let take = b.binop(BinOp::Or, better, nan);
+                        let other = self.atomic_bits_of(b, value, elem_ty);
+                        return Self::atomic_select(b, take, bits, other);
+                    }
+                };
+                let new = self.walk_fp_binop(b, op, old, value);
+                self.atomic_bits_of(b, new, elem_ty)
+            });
+            let result = if kind.returns_new() { new } else { old };
+            return Ok(self.atomic_value_from_bits(b, result, elem_ty));
+        }
         match kind {
-            AtomicKind::Init => unreachable!("lowered ahead of the match"),
+            AtomicKind::Init | AtomicKind::IsLockFree => unreachable!("lowered ahead of the match"),
             AtomicKind::Load => {
                 let bits = b.atomic_load(addr, width, order);
                 Ok(self.atomic_value_from_bits(b, bits, elem_ty))
@@ -117,36 +170,38 @@ impl<'a> Walker<'a> {
                 // instruction sets only the low `width` bytes; normalize
                 // to the element type's representation (C99 6.3.1.3), the
                 // same sign / zero extension a load of `elem_ty` performs.
-                let old = b.atomic_rmw(op, addr, value, width, order);
-                Ok(self.extend_atomic_result(b, old, elem_ty))
+                let bits = self.atomic_bits_of(b, value, elem_ty);
+                let old = b.atomic_rmw(op, addr, bits, width, order);
+                Ok(self.atomic_value_from_bits(b, old, elem_ty))
             }
-            AtomicKind::FetchNand | AtomicKind::FetchMax | AtomicKind::FetchMin => {
+            AtomicKind::FetchNand
+            | AtomicKind::FetchMax
+            | AtomicKind::FetchMin
+            | AtomicKind::NandFetch
+            | AtomicKind::MaxFetch
+            | AtomicKind::MinFetch => {
                 let value = self.walk_expr_rvalue(b, args[1])?;
+                let value = self.extend_atomic_result(b, value, elem_ty);
                 let signed = !is_unsigned_ty(elem_ty);
-                Ok(
-                    self.cas_retry(b, addr, width, order, elem_ty, |b, old| match kind {
-                        AtomicKind::FetchNand => {
-                            let both = b.binop(BinOp::And, old, value);
-                            b.binop_imm(BinOp::Xor, both, -1)
-                        }
-                        // `old ^ ((old ^ v) & -(take v))`, taking `v` where it
-                        // is the greater (max) or the lesser (min).
-                        _ => {
-                            let (lt, l, r) = match (signed, kind) {
-                                (true, AtomicKind::FetchMax) => (BinOp::Lt, old, value),
-                                (true, _) => (BinOp::Lt, value, old),
-                                (false, AtomicKind::FetchMax) => (BinOp::Ult, old, value),
-                                (false, _) => (BinOp::Ult, value, old),
-                            };
-                            let take = b.binop(lt, l, r);
-                            let zero = b.imm(0);
-                            let mask = b.binop(BinOp::Sub, zero, take);
-                            let diff = b.binop(BinOp::Xor, old, value);
-                            let pick = b.binop(BinOp::And, diff, mask);
-                            b.binop(BinOp::Xor, old, pick)
-                        }
-                    }),
-                )
+                let (prior, new) = self.cas_retry(b, addr, width, order, elem_ty, |b, old| {
+                    if matches!(kind, AtomicKind::FetchNand | AtomicKind::NandFetch) {
+                        let both = b.binop(BinOp::And, old, value);
+                        return b.binop_imm(BinOp::Xor, both, -1);
+                    }
+                    let lt = if signed { BinOp::Lt } else { BinOp::Ult };
+                    let (l, r) = if matches!(kind, AtomicKind::FetchMax | AtomicKind::MaxFetch) {
+                        (old, value)
+                    } else {
+                        (value, old)
+                    };
+                    let take = b.binop(lt, l, r);
+                    Self::atomic_select(b, take, old, value)
+                });
+                Ok(if kind.returns_new() {
+                    self.extend_atomic_result(b, new, elem_ty)
+                } else {
+                    prior
+                })
             }
             AtomicKind::CompareExchangeStrong => {
                 // C11 7.17.7.4: on a match store `desired` and yield 1,
@@ -227,18 +282,24 @@ impl<'a> Walker<'a> {
         b: &mut SsaBuilder,
         kind: AtomicKind,
         args: &[ExprId],
+        elem_ty: i64,
         order: MemOrder,
     ) -> Result<ValueId, WalkError> {
         let addr = self.walk_expr_rvalue(b, args[0])?;
         let zero = |b: &mut SsaBuilder| (b.imm(0), b.imm(0));
         match kind {
-            AtomicKind::Init => unreachable!("lowered by walk_atomic"),
-            // Only MSVC's intrinsics name these, at most 64 bits wide.
-            AtomicKind::FetchNand | AtomicKind::FetchMax | AtomicKind::FetchMin => {
-                Err(WalkError::UnsupportedExpr {
-                    id: args[0],
-                    kind: "a 128-bit nand, max or min exchange",
-                })
+            AtomicKind::Init | AtomicKind::IsLockFree => unreachable!("lowered by walk_atomic"),
+            AtomicKind::FetchNand
+            | AtomicKind::FetchMax
+            | AtomicKind::FetchMin
+            | AtomicKind::NandFetch
+            | AtomicKind::MaxFetch
+            | AtomicKind::MinFetch => {
+                let value = self.int128_operand(b, args[1])?;
+                let (prior, new) = self.cas16_retry(b, addr, order, |_, b, old| {
+                    Self::atomic_extreme_or_nand_128(b, kind, elem_ty, old, value)
+                });
+                Ok(if kind.returns_new() { new } else { prior })
             }
             AtomicKind::Load | AtomicKind::LoadInto => {
                 let prior = if matches!(kind, AtomicKind::Load) {
@@ -296,15 +357,7 @@ impl<'a> Walker<'a> {
                     AtomicKind::FetchOr | AtomicKind::OrFetch => halves(b, BinOp::Or, old, value),
                     _ => halves(b, BinOp::Xor, old, value),
                 });
-                let post = matches!(
-                    kind,
-                    AtomicKind::AddFetch
-                        | AtomicKind::SubFetch
-                        | AtomicKind::AndFetch
-                        | AtomicKind::OrFetch
-                        | AtomicKind::XorFetch
-                );
-                Ok(if post { new } else { prior })
+                Ok(if kind.returns_new() { new } else { prior })
             }
             AtomicKind::CompareExchangeStrong => {
                 let expected = self.walk_expr_rvalue(b, args[1])?;
@@ -325,6 +378,47 @@ impl<'a> Walker<'a> {
                 })
             }
         }
+    }
+
+    /// Select a word without branching inside the compare-exchange loop.
+    fn atomic_select(b: &mut SsaBuilder, take: ValueId, old: ValueId, value: ValueId) -> ValueId {
+        let zero = b.imm(0);
+        let mask = b.binop(BinOp::Sub, zero, take);
+        let diff = b.binop(BinOp::Xor, old, value);
+        let pick = b.binop(BinOp::And, diff, mask);
+        b.binop(BinOp::Xor, old, pick)
+    }
+
+    pub(super) fn atomic_extreme_or_nand_128(
+        b: &mut SsaBuilder,
+        kind: AtomicKind,
+        ty: i64,
+        old: Halves,
+        value: Halves,
+    ) -> Halves {
+        if matches!(kind, AtomicKind::FetchNand | AtomicKind::NandFetch) {
+            let lo = b.binop(BinOp::And, old.0, value.0);
+            let hi = b.binop(BinOp::And, old.1, value.1);
+            return (
+                b.binop_imm(BinOp::Xor, lo, -1),
+                b.binop_imm(BinOp::Xor, hi, -1),
+            );
+        }
+        let lt = if is_unsigned_ty(ty) {
+            BinOp::Ult
+        } else {
+            BinOp::Lt
+        };
+        let (l, r) = if matches!(kind, AtomicKind::FetchMax | AtomicKind::MaxFetch) {
+            (old, value)
+        } else {
+            (value, old)
+        };
+        let take = Self::int128_cmp(b, lt, l, r);
+        (
+            Self::atomic_select(b, take, old.0, value.0),
+            Self::atomic_select(b, take, old.1, value.1),
+        )
     }
 
     /// Exchange the 16-byte object at `addr` for `next(prior)`, retrying
@@ -357,16 +451,16 @@ impl<'a> Walker<'a> {
     /// A read-modify-write as a compare-exchange retry: `next` maps the
     /// object's value, normalized to `elem_ty`, to the value to store, and
     /// the loop repeats while another writer changed the object between the
-    /// read and the exchange. The prior value, normalized.
+    /// read and the exchange. The normalized prior value and the raw stored value.
     fn cas_retry(
-        &mut self,
+        &self,
         b: &mut SsaBuilder,
         addr: ValueId,
         width: u8,
         order: MemOrder,
         elem_ty: i64,
         next: impl Fn(&mut SsaBuilder, ValueId) -> ValueId,
-    ) -> ValueId {
+    ) -> (ValueId, ValueId) {
         let slot = b.alloc_synthetic_local();
         let first = b.load(addr, LoadKind::int_of_width(width));
         let seen_at = b.local_addr(slot);
@@ -384,7 +478,7 @@ impl<'a> Walker<'a> {
         let ok = self.cas_matched(b, prior, raw, width);
         b.branch_zero(ok, retry, done);
         b.switch_to(done);
-        old
+        (old, new)
     }
 
     /// The object a compare-exchange's `expected` operand points to, as a

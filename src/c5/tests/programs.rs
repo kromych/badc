@@ -993,6 +993,156 @@ fn atomic_lock_free_widths() {
 }
 
 #[test]
+fn atomic_nand_and_extrema() {
+    let src = r#"
+int main(void) {
+    unsigned char x = 0x35;
+    int calls = 0;
+    if (__atomic_fetch_nand(&x, 0x0f + calls++, 5) != 0x35 || x != 0xfa || calls != 1) return 1;
+    if (__atomic_nand_fetch(&x, 0x30, 0) != 0xcf || x != 0xcf) return 2;
+    signed char s = 7;
+    if (__sync_fetch_and_nand(&s, 7) != 7 || s != -8) return 3;
+    if (__sync_nand_and_fetch(&s, 127) != -121 || s != -121) return 4;
+    if (__atomic_fetch_max(&s, -7, 3) != -121 || s != -7) return 5;
+    if (__atomic_min_fetch(&s, 4, 2) != -7 || s != -7) return 6;
+    if (__atomic_fetch_min(&x, 0xf0, 4) != 0xcf || x != 0xcf) return 7;
+    if (__atomic_max_fetch(&x, 0xf0, 5) != 0xf0 || x != 0xf0) return 8;
+    unsigned u = 0x80000000u;
+    if (__atomic_fetch_umin(&u, 42, 0) != 0x80000000u || u != 42) return 9;
+    if (__atomic_fetch_umax(&u, ~0u, 2) != 42 || u != ~0u) return 10;
+    __int128 a = (__int128)1 << 96;
+    __int128 y = -a;
+    if (__atomic_fetch_max(&y, a, 5) != -a || y != a) return 11;
+    if (__atomic_min_fetch(&y, -a - 3, 4) != -a - 3 || y != -a - 3) return 12;
+    if (__atomic_nand_fetch(&y, 7, 5) != -6 || y != -6) return 13;
+    unsigned __int128 z = (unsigned __int128)1 << 127;
+    if (__atomic_max_fetch(&z, 1, 5) != (unsigned __int128)1 << 127) return 14;
+    if (__sync_fetch_and_nand(&z, 0) != (unsigned __int128)1 << 127 || z != ~(unsigned __int128)0) return 15;
+    return 0;
+}
+"#;
+    assert_eq!(run_str(src), 0);
+}
+
+#[test]
+fn clang_c11_atomic_operations() {
+    let src = r#"
+int main(void) {
+    _Atomic(int) a;
+    __c11_atomic_init(&a, -3);
+    if (__c11_atomic_load(&a, 2) != -3) return 1;
+    __c11_atomic_store(&a, 6, 3);
+    if (__c11_atomic_exchange(&a, 5, 4) != 6) return 2;
+    int expected = 4;
+    if (__c11_atomic_compare_exchange_strong(&a, &expected, 9, 5, 2) || expected != 5) return 3;
+    if (!__c11_atomic_compare_exchange_weak(&a, &expected, 6, 4, 0)) return 4;
+    if (__c11_atomic_fetch_and(&a, 3, 0) != 6) return 5;
+    if (__c11_atomic_fetch_or(&a, 4, 0) != 2) return 6;
+    if (__c11_atomic_fetch_xor(&a, 7, 0) != 6) return 7;
+    if (__c11_atomic_fetch_nand(&a, 3, 0) != 1) return 8;
+    if (__c11_atomic_fetch_max(&a, 11, 0) != -2) return 9;
+    if (__c11_atomic_fetch_min(&a, 7, 0) != 11) return 10;
+    __c11_atomic_thread_fence(5);
+    __c11_atomic_signal_fence(2);
+    if (!__c11_atomic_is_lock_free(4) || __c11_atomic_is_lock_free(3)) return 11;
+    return __c11_atomic_load(&a, 5) != 7;
+}
+"#;
+    assert_eq!(run_str(src), 0);
+}
+
+#[test]
+fn atomic_exchange_and_compare_exchange_on_a_plain_struct() {
+    let src = r#"
+typedef struct __attribute__((aligned(8))) { unsigned x, y; } P;
+int main(void){
+ P a={1,2}, b={3,4}, prev={0}, expected={0};
+ __atomic_exchange(&a,&b,&prev,5);
+ if (a.x!=3||a.y!=4||prev.x!=1||prev.y!=2) return 1;
+ if (__atomic_compare_exchange(&a,&expected,&prev,0,5,5)) return 2;
+ if (expected.x!=3||expected.y!=4) return 3;
+ if (!__atomic_compare_exchange(&a,&expected,&prev,0,5,5)) return 4;
+ return a.x!=1||a.y!=2;
+}
+"#;
+    assert_eq!(run_str(src), 0);
+}
+
+#[test]
+fn padded_atomic_compare_exchange_preserves_the_expected_values_neighbors() {
+    let src = r#"
+typedef struct { unsigned char x[N]; } V;
+typedef struct { V v; unsigned char guard[16 - N]; } Pair;
+int main(void) {
+    _Atomic(V) obj;
+    Pair first = {{{1}}, {66}}, next = {{{2}}, {55}}, want = {{{3}}, {99}};
+    for (int i = 0; i < sizeof(obj); i++) ((unsigned char *)&obj)[i] = 29;
+    __c11_atomic_init(&obj, first.v);
+    if (__c11_atomic_compare_exchange_strong(&obj, &want.v, next.v, 5, 5)) return 1;
+    if (want.guard[0] != 99 || want.v.x[0] != 1) return 2;
+    if (!__c11_atomic_compare_exchange_strong(&obj, &want.v, next.v, 5, 5)) return 3;
+    __c11_atomic_store(&obj, first.v, 5);
+    if (!__c11_atomic_compare_exchange_strong(&obj, &want.v, next.v, 5, 5)) return 4;
+    V old = __c11_atomic_exchange(&obj, first.v, 5);
+    if (old.x[0] != 2) return 5;
+    if (!__c11_atomic_compare_exchange_strong(&obj, &want.v, next.v, 5, 5)) return 6;
+    return want.guard[0] != 99;
+}
+"#;
+    for n in ["3", "7", "9", "15"] {
+        assert_eq!(
+            super::run_str_for(&src.replace('N', n), crate::Target::MacOSAarch64),
+            0,
+            "size {n}"
+        );
+    }
+}
+
+#[test]
+fn atomic_dynamic_order_and_weak_arguments_are_evaluated_once() {
+    let src = r#"
+int main(void) {
+    int a = 1, b = 2, old = 0, order = 0;
+    __atomic_exchange(&a, &b, &old, order++);
+    if (order != 1 || old != 1 || a != 2) return 1;
+    int weak = 0, success = 5, failure = 0;
+    if (__atomic_compare_exchange(&a, &old, &b, weak++, success--, failure++)) return 2;
+    if (weak != 1 || success != 4 || failure != 1 || old != 2) return 3;
+    if (__atomic_fetch_nand(&a, 2, order++) != 2 || order != 2) return 4;
+    return 0;
+}
+"#;
+    assert_eq!(run_str(src), 0);
+}
+
+#[test]
+fn atomic_values_keep_their_precision_and_evaluate_arguments_once() {
+    let src = r#"
+int main(void) {
+    signed char a = 10;
+    volatile int value = 260;
+    if (__atomic_fetch_max(&a, value, 5) != 10 || a != 10) return 1;
+    a = -3;
+    if (__atomic_fetch_umin(&a, 3, 5) != -3 || a != 3) return 2;
+    _Atomic(float) f = 1.5f;
+    volatile float x = -2.5f;
+    int order = 0;
+    if (__c11_atomic_exchange(&f, x, order++) != 1.5f || order != 1) return 3;
+    if (__c11_atomic_fetch_add(&f, 1.0f, 5) != -2.5f || f != -1.5f) return 4;
+    if (__c11_atomic_fetch_max(&f, x, 5) != -1.5f || f != -1.5f) return 5;
+    if (__c11_atomic_fetch_min(&f, x, 5) != -1.5f || f != -2.5f) return 6;
+    volatile unsigned size = 4;
+    if (!__c11_atomic_is_lock_free(size++) || size != 5) return 7;
+    if (__c11_atomic_is_lock_free(size++)) return 8;
+    _Atomic(int) i = 1;
+    int expected = 1;
+    return sizeof(__c11_atomic_compare_exchange_strong(&i, &expected, 2, 5, 2)) != sizeof(_Bool);
+}
+"#;
+    assert_eq!(run_str(src), 0);
+}
+
+#[test]
 fn atomic_op_fetch() {
     // C11 __atomic_*_fetch builtins (add/sub/and/or/xor) return the updated
     // value, unlike the __atomic_fetch_* family; the older __sync_*_and_fetch

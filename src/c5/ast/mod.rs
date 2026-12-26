@@ -190,6 +190,8 @@ pub(crate) fn mem_transfer_chunks(size: i64, align: u32) -> Vec<(i64, u32)> {
 /// read-modify-write kinds to `Inst::AtomicRmw` / `Inst::AtomicCas`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AtomicKind {
+    /// Whether a run-time size names a lock-free atomic width.
+    IsLockFree,
     /// `atomic_load(p)` -- yield `*p`.
     Load,
     /// `atomic_store(p, v)` -- `*p = v`, no value.
@@ -204,6 +206,7 @@ pub(crate) enum AtomicKind {
     FetchAnd,
     FetchOr,
     FetchXor,
+    /// NAND, maximum and minimum read-modify-write builtins, including
     /// MSVC's `_InterlockedNand` / `_InterlockedMax` / `_InterlockedMin`
     /// families: store `~(*p & v)`, the greater or the lesser of `*p` and
     /// `v` (compared as the object's type is signed or not), and yield the
@@ -224,6 +227,9 @@ pub(crate) enum AtomicKind {
     AndFetch,
     OrFetch,
     XorFetch,
+    NandFetch,
+    MaxFetch,
+    MinFetch,
     /// `__sync_val_compare_and_swap(p, old, new)` -- if `*p == old`
     /// store `new`; yield the prior `*p` in either case. `args` are
     /// `[p, old, new]` (`old`/`new` are by value, not pointers).
@@ -240,6 +246,23 @@ pub(crate) enum AtomicKind {
     /// `atomic_init(p, v)` (C17 7.17.2.2), clang's `__c11_atomic_init`: the
     /// non-atomic store of `v`, an object's lock word cleared. No value.
     Init,
+}
+
+impl AtomicKind {
+    /// Whether an atomic read-modify-write yields the stored value.
+    pub(crate) fn returns_new(self) -> bool {
+        matches!(
+            self,
+            Self::AddFetch
+                | Self::SubFetch
+                | Self::AndFetch
+                | Self::OrFetch
+                | Self::XorFetch
+                | Self::NandFetch
+                | Self::MaxFetch
+                | Self::MinFetch
+        )
+    }
 }
 
 /// Storage-unit width + bit position for a bitfield reference. The

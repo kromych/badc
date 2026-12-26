@@ -413,6 +413,87 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "c3", feature = "fortran", feature = "hare"))]
+    fn check_returns_twice_import(program: &super::Program) {
+        for optimize in [false, true] {
+            let funcs =
+                produce_ssa_funcs(program, Target::LinuxX64, optimize, true).expect("lower");
+            for (name, twice) in [("fork_child", true), ("once", false)] {
+                let f = funcs.iter().find(|f| f.name == name).expect(name);
+                assert_eq!(
+                    f.has_returns_twice_call, twice,
+                    "{name} optimize={optimize}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "c3")]
+    #[test]
+    fn returns_twice_uses_the_c3_link_name() {
+        let program = crate::c3::compile_source_with_options(
+            r#"
+                extern fn int duplicate() @cname("vfork");
+                extern fn int ordinary();
+                fn int fork_child() @export("fork_child") { return duplicate(); }
+                fn int once() @export("once") { return ordinary(); }
+            "#,
+            &crate::c3::CompileOptions {
+                target: Target::LinuxX64,
+                ..Default::default()
+            },
+        )
+        .expect("compile");
+        check_returns_twice_import(&program);
+    }
+
+    #[cfg(feature = "hare")]
+    #[test]
+    fn returns_twice_uses_the_hare_link_name() {
+        let program = crate::hare::compile_source(
+            r#"
+                @symbol("vfork") fn duplicate() int;
+                fn ordinary() int;
+                export fn fork_child() int = duplicate();
+                export fn once() int = ordinary();
+            "#,
+            Target::LinuxX64,
+        )
+        .expect("compile");
+        check_returns_twice_import(&program);
+    }
+
+    #[cfg(feature = "fortran")]
+    #[test]
+    fn returns_twice_uses_the_fortran_binding_label() {
+        let program = crate::fortran::compile_source_with_options(
+            r#"
+                function fork_child() bind(c) result(r)
+                    integer :: r
+                    interface
+                        integer function duplicate() bind(c, name="vfork")
+                        end function
+                    end interface
+                    r = duplicate()
+                end function
+                function once() bind(c) result(r)
+                    integer :: r
+                    interface
+                        integer function ordinary() bind(c)
+                        end function
+                    end interface
+                    r = ordinary()
+                end function
+            "#,
+            &crate::fortran::CompileOptions {
+                target: Target::LinuxX64,
+                ..Default::default()
+            },
+        )
+        .expect("compile");
+        check_returns_twice_import(&program);
+    }
+
     #[cfg(feature = "modula2")]
     #[test]
     fn returns_twice_guards_a_modula2_procedure_parameter() {

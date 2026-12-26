@@ -113,10 +113,9 @@ impl Sema {
                 {
                     return EvalFlow::Err;
                 }
-                if let Some(ie) = vd.init {
-                    self.name_local_container(file, cid, stmt.span, ie, &vd.name);
-                }
-                let val = if let Some(ie) = vd.init {
+                let val = if let Some(ie) = vd.init.filter(|&e| self.is_container_expr(file, e)) {
+                    self.local_container(file, cid, &env, ie, &vd.name)
+                } else if let Some(ie) = vd.init {
                     match self.eval_expr_flow(file, cid, frame, ie, explicit_ty) {
                         EvalFlow::Value(v) => v,
                         other => return other,
@@ -248,9 +247,9 @@ impl Sema {
                 self.heap.write_path(&self.types, slot, &path, new_val);
                 EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
-            StmtKind::Comptime(e) => {
-                self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, *e, None))
-            }
+            StmtKind::Comptime(e) => frame.with_mode(super::EvalMode::COMPTIME, |f| {
+                self.eval_expr_flow(file, cid, f, *e, None)
+            }),
             StmtKind::Expr(e) | StmtKind::NoSuspend(e) => {
                 let flow = self.eval_flow_in(file, cid, frame, *e, &ResultLoc::None, true);
                 self.used_result(file, *e, flow)
@@ -358,7 +357,7 @@ impl Sema {
             return EvalFlow::Err;
         }
         let cv = self.capture_condition(cv, capture);
-        if self.typeof_operand && matches!(cv.val, ComptimeVal::RuntimeValue) {
+        if frame.mode.type_only && matches!(cv.val, ComptimeVal::RuntimeValue) {
             let branches = [(Some(then_expr), capture), (else_expr, else_capture)];
             return self.typeof_branches(file, cid, frame, cv.ty, &branches, rl.ty());
         }
@@ -1061,7 +1060,7 @@ impl Sema {
         cur_cond: TypedComptime,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
-        if cur_cond.val.holds_runtime() && !self.typeof_operand {
+        if cur_cond.val.holds_runtime() && !frame.mode.type_only {
             let span = self.expr_span(file, cond_expr);
             self.err(file, span, "unable to resolve comptime value");
             return EvalFlow::Err;

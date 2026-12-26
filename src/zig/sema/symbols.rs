@@ -93,7 +93,7 @@ impl Sema {
         let span = self.files[file.0 as usize].ast.expr(e).span;
         let ty = self.types.intern_slice(TypeId::U8, true, None);
         let cp = self.checkpoint();
-        let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, e, Some(ty)));
+        let cv = self.eval_comptime_expr(file, cid, env, e, Some(ty));
         let cv = cv.filter(|cv| !cv.val.holds_runtime());
         let Some(bytes) = cv.and_then(|cv| cv.val.as_bytes(&self.heap, &self.types)) else {
             if !self.reported_since(cp) {

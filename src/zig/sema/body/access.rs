@@ -820,7 +820,13 @@ impl<'a> FnAnalyzer<'a> {
                     );
                     return Runtime(self.void_expr(span));
                 }
-                return match self.sema.eval_comptime_index(self.file, span, v, idx) {
+                return match self.sema.eval_comptime_index(
+                    self.file,
+                    span,
+                    v,
+                    idx,
+                    super::EvalMode::COMPTIME,
+                ) {
                     super::super::eval::EvalFlow::Value(value) => Fixed(value),
                     _ => Runtime(self.void_expr(span)),
                 };

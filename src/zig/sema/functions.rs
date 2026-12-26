@@ -193,7 +193,7 @@ impl Sema {
         // `.withStackAlign(.c, 16)` resolves.
         let cc_ty = self.std_builtin_type("CallingConvention");
         let span = self.files[file.0 as usize].ast.expr(e).span;
-        let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, e, cc_ty))?;
+        let cv = self.eval_comptime_expr(file, cid, env, e, cc_ty)?;
         self.resolve_callconv(file, span, &cv)
     }
 
@@ -728,13 +728,11 @@ impl Sema {
         let stop = self.comptime_stop.take();
         let switches = core::mem::take(&mut self.comptime_switches);
         let blocks = core::mem::take(&mut self.comptime_blocks);
-        let hint = self.container_name_hint.take();
         let inferred = self.open_inferred_set(pending.fn_id, pending.ret_ty);
         self.branch_scope(|s| s.analyze_fn_body_in(pending));
         self.close_inferred_set(inferred);
         self.comptime_stop = stop;
         (self.comptime_switches, self.comptime_blocks) = (switches, blocks);
-        self.container_name_hint = hint;
         self.call_stack = outer;
     }
 
@@ -761,30 +759,13 @@ impl Sema {
         (self.eval_steps, self.eval_quota) = (0, DEFAULT_EVAL_QUOTA);
         self.units_begun += 1;
         (self.unit_failed, self.unit) = (Some(false), self.units_begun);
-        let r = self.full_comptime_scope(f);
+        let r = f(self);
         (
             self.eval_steps,
             self.eval_quota,
             self.unit_failed,
             self.unit,
         ) = outer;
-        r
-    }
-
-    /// Run `f` in a comptime scope when `comptime`, else as runtime folding.
-    pub fn comptime_scope<T>(&mut self, comptime: bool, f: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = core::mem::replace(&mut self.folding_runtime, !comptime);
-        let r = f(self);
-        self.folding_runtime = outer;
-        r
-    }
-
-    /// A comptime scope that is evaluated in full even within an `@TypeOf`
-    /// operand: a type, a comptime-known value, a `comptime` expression.
-    pub fn full_comptime_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let typeof_operand = core::mem::take(&mut self.typeof_operand);
-        let r = self.comptime_scope(true, f);
-        self.typeof_operand = typeof_operand;
         r
     }
 

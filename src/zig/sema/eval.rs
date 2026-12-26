@@ -116,7 +116,27 @@ pub(crate) enum DeferItem {
     },
 }
 
+/// How an expression is being evaluated. An operand of `@TypeOf` may
+/// supply a type without a value, independently of `@inComptime()`.
+#[derive(Clone, Copy)]
+pub(super) struct EvalMode {
+    pub(super) folding_runtime: bool,
+    pub(super) type_only: bool,
+}
+
+impl EvalMode {
+    pub(super) const COMPTIME: Self = Self {
+        folding_runtime: false,
+        type_only: false,
+    };
+    pub(super) const FOLD: Self = Self {
+        folding_runtime: true,
+        type_only: false,
+    };
+}
+
 pub(crate) struct EvalFrame {
+    pub(super) mode: EvalMode,
     locals: Vec<BTreeMap<String, LocalSlot>>,
     cleanups: Vec<Vec<DeferItem>>,
     ret_ty: Option<TypeId>,
@@ -133,12 +153,22 @@ impl EvalFrame {
 
     fn from_slots(root: BTreeMap<String, LocalSlot>) -> Self {
         Self {
+            mode: EvalMode::COMPTIME,
             locals: vec![root],
             cleanups: vec![Vec::new()],
             ret_ty: None,
             arg_flow: None,
             type_name: None,
         }
+    }
+
+    /// A nested operand can change mode without changing its bindings or
+    /// affecting the analysis of a declaration it happens to resolve.
+    pub(super) fn with_mode<T>(&mut self, mode: EvalMode, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = core::mem::replace(&mut self.mode, mode);
+        let result = f(self);
+        self.mode = outer;
+        result
     }
 
     fn push_scope(&mut self) {
@@ -220,9 +250,7 @@ impl Sema {
         env: &EvalEnv,
         expr: ExprId,
     ) -> Option<TypeId> {
-        let cv = self.full_comptime_scope(|s| {
-            s.eval_comptime_expr(file, cid, env, expr, Some(TypeId::TYPE))
-        })?;
+        let cv = self.eval_comptime_expr(file, cid, env, expr, Some(TypeId::TYPE))?;
         cv.val.as_type()
     }
 
@@ -256,7 +284,7 @@ impl Sema {
     ) -> Option<ComptimeVal> {
         let span = self.expr_span(file, expr);
         let cp = self.checkpoint();
-        let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, Some(ty)));
+        let cv = self.eval_comptime_expr(file, cid, env, expr, Some(ty));
         let Some(cv) = cv.filter(|cv| !matches!(cv.val, ComptimeVal::RuntimeValue)) else {
             if !self.reported_since(cp) {
                 let notes = vec![(span, String::from(reason))];
@@ -341,8 +369,7 @@ impl Sema {
             self.err(file, span, msg);
             return None;
         }
-        let cv =
-            self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, Some(elem)))?;
+        let cv = self.eval_comptime_expr(file, cid, env, expr, Some(elem))?;
         let cv = self.coerce_comptime(file, span, cv, elem);
         Some(self.types.intern_sentinel(cv.val))
     }
@@ -383,9 +410,7 @@ impl Sema {
         env: &EvalEnv,
         expr: ExprId,
     ) -> Option<usize> {
-        let v = self.full_comptime_scope(|s| {
-            s.eval_comptime_expr(file, cid, env, expr, Some(TypeId::USIZE))
-        })?;
+        let v = self.eval_comptime_expr(file, cid, env, expr, Some(TypeId::USIZE))?;
         if matches!(v.val, ComptimeVal::RuntimeValue) {
             return None;
         }
@@ -434,16 +459,18 @@ impl Sema {
     }
 
     /// The value of `expr`, and whether a `return` it ran produced it.
-    pub(crate) fn eval_comptime_with_slots(
+    pub(super) fn eval_comptime_with_slots(
         &mut self,
         file: FileId,
         cid: ContainerId,
         slots: BTreeMap<String, LocalSlot>,
         expr: ExprId,
         tys: (Option<TypeId>, Option<TypeId>),
+        mode: EvalMode,
     ) -> Option<(TypedComptime, bool)> {
         let (target_ty, ret_ty) = tys;
         let mut frame = EvalFrame::from_slots(slots);
+        frame.mode = mode;
         frame.ret_ty = ret_ty;
         match self.eval_expr_flow(file, cid, &mut frame, expr, target_ty) {
             EvalFlow::Value(v) => Some((v, false)),
@@ -641,7 +668,7 @@ impl Sema {
                 fn_ty
             }
             ExprKind::AnyFrameType(_) => TypeId::USIZE,
-            ExprKind::Container { .. } => self.instantiate_container(file, cid, env, expr_id),
+            ExprKind::Container { .. } => self.instantiate_container(file, cid, env, expr_id, None),
             _ => return None,
         })
     }
@@ -860,9 +887,9 @@ impl Sema {
                     None => EvalFlow::Err,
                 }
             }
-            ExprKind::Comptime(inner) => {
-                self.full_comptime_scope(|s| s.eval_flow_in(file, cid, frame, inner, rl, false))
-            }
+            ExprKind::Comptime(inner) => frame.with_mode(EvalMode::COMPTIME, |f| {
+                self.eval_flow_in(file, cid, f, inner, rl, false)
+            }),
             ExprKind::NoSuspend(inner) => self.eval_flow_in(file, cid, frame, inner, rl, false),
             ExprKind::Try(inner) => {
                 // Only a decl literal callee, `try .f(...)`, sees the result type.
@@ -946,7 +973,7 @@ impl Sema {
                     other => return other,
                 };
                 let ty = base_val.ty;
-                match self.eval_comptime_field_access(file, cid, base_val, &name, span) {
+                match self.eval_field_in(file, base_val, &name, span, frame.mode) {
                     Some(v) => EvalFlow::Value(v),
                     None => {
                         self.report_missing_field(file, name_at, ty, &name);
@@ -990,7 +1017,7 @@ impl Sema {
                 // A run-time index selects an element known only at run time.
                 if matches!(idx_val.val, ComptimeVal::RuntimeValue) {
                     let unknown = TypedComptime::new(base_val.ty, ComptimeVal::RuntimeValue);
-                    return match self.eval_comptime_index(file, span, unknown, 0) {
+                    return match self.eval_comptime_index(file, span, unknown, 0, frame.mode) {
                         EvalFlow::Value(v) => {
                             EvalFlow::Value(TypedComptime::new(v.ty, ComptimeVal::RuntimeValue))
                         }
@@ -1004,7 +1031,7 @@ impl Sema {
                 if !self.check_array_index(file, at, base_val.ty, idx) {
                     return EvalFlow::Err;
                 }
-                self.eval_comptime_index(file, span, base_val, idx)
+                self.eval_comptime_index(file, span, base_val, idx, frame.mode)
             }
             ExprKind::Slice {
                 base,
@@ -1135,15 +1162,15 @@ impl Sema {
             ),
             ExprKind::Return(val_expr) => {
                 let ret_target = frame.ret_ty;
-                if let (Some(e), Some(name)) = (val_expr, frame.type_name.clone()) {
-                    self.name_container(file, e, name);
-                }
-                let v = match val_expr {
-                    Some(e) => match self.eval_expr_flow(file, cid, frame, e, ret_target) {
+                let v = match (val_expr, &frame.type_name) {
+                    (Some(e), Some(name)) if self.is_container_expr(file, e) => {
+                        self.named_container(file, cid, &frame.env(), e, name.clone())
+                    }
+                    (Some(e), _) => match self.eval_expr_flow(file, cid, frame, e, ret_target) {
                         EvalFlow::Value(v) => v,
                         other => return other,
                     },
-                    None => TypedComptime::new(TypeId::VOID, ComptimeVal::Void),
+                    (None, _) => TypedComptime::new(TypeId::VOID, ComptimeVal::Void),
                 };
                 EvalFlow::Return(v)
             }
@@ -1178,7 +1205,7 @@ impl Sema {
                 EvalFlow::Continue { label, value: v }
             }
             // These run only at run time: an `@TypeOf` operand has their type.
-            ExprKind::Asm(asm) if self.typeof_operand => {
+            ExprKind::Asm(asm) if frame.mode.type_only => {
                 let env = frame.env();
                 let out = asm.outputs.iter().find_map(|o| o.ret_ty);
                 let ty = out.map_or(Some(TypeId::VOID), |t| {
@@ -1189,7 +1216,7 @@ impl Sema {
                 };
                 EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::RuntimeValue))
             }
-            ExprKind::Suspend(_) | ExprKind::Resume(_) if self.typeof_operand => {
+            ExprKind::Suspend(_) | ExprKind::Resume(_) if frame.mode.type_only => {
                 EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::RuntimeValue))
             }
             ExprKind::Asm(_) | ExprKind::Suspend(_) | ExprKind::Resume(_) => EvalFlow::Err,
@@ -1238,7 +1265,7 @@ impl Sema {
                 offset: 0,
             };
             let at = TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr));
-            return self.eval_comptime_slice(at, lo_known, hi, sent, None);
+            return self.eval_comptime_slice(at, lo_known, hi, sent, None, frame.mode);
         }
         // A global array is sliced through its address, which is comptime-known.
         if let Some((id, offset, gty, attrs)) =
@@ -1247,7 +1274,7 @@ impl Sema {
         {
             let ptr_ty = self.types.place_ptr(gty, attrs);
             let at = TypedComptime::new(ptr_ty, self.global_addr(id, offset));
-            return self.eval_comptime_slice(at, lo_known, hi, sent, None);
+            return self.eval_comptime_slice(at, lo_known, hi, sent, None, frame.mode);
         }
         let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
             EvalFlow::Value(v) => v,
@@ -1262,7 +1289,7 @@ impl Sema {
         }
         let place = (self.in_runtime_local(file, frame, base))
             .then(|| self.runtime_place_attrs(file, cid, frame, base));
-        self.eval_comptime_slice(base_val, lo_known, hi, sent, place)
+        self.eval_comptime_slice(base_val, lo_known, hi, sent, place, frame.mode)
     }
 
     fn eval_catch(
@@ -1360,7 +1387,7 @@ impl Sema {
             TypeKind::Pointer(p) => p.child,
             _ => base_val.ty,
         };
-        if self.typeof_operand
+        if frame.mode.type_only
             && matches!(self.types.get(base_val.ty), TypeKind::Pointer(p) if matches!(p.size, PtrSize::One | PtrSize::C))
             && !self.comptime_only(child_ty)
         {
@@ -1421,7 +1448,7 @@ impl Sema {
         rl: &ResultLoc,
     ) -> Option<TypedComptime> {
         let v = self.arg_operand(file, cid, frame, expr, rl)?;
-        (self.typeof_operand || !matches!(v.val, ComptimeVal::RuntimeValue)).then_some(v)
+        (frame.mode.type_only || !matches!(v.val, ComptimeVal::RuntimeValue)).then_some(v)
     }
 
     /// An argument whose type may suffice even when the value is runtime.

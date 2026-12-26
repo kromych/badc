@@ -473,12 +473,6 @@ impl<'a> FnAnalyzer<'a> {
                     let at = vd.ty.map_or(span, |e| self.expr_span(e));
                     self.sema.report_comptime_only_var(self.file, t, at);
                 }
-                if let Some(ie) = vd.init {
-                    let (file, cid) = (self.file, self.cid);
-                    self.sema
-                        .name_local_container(file, cid, span, ie, &vd.name);
-                }
-
                 let comptime_init = vd.is_const
                     && vd.init.is_some_and(|ie| {
                         matches!(
@@ -498,9 +492,20 @@ impl<'a> FnAnalyzer<'a> {
                     || (!runtime_branch && explicit_ty.is_some_and(|t| self.sema.comptime_only(t)));
                 let diags = self.sema.reports;
                 self.sema.comptime_stop = None;
-                let live = (vd.init)
-                    .filter(|_| comptime_decl)
-                    .and_then(|ie| self.eval_comptime_live(ie, explicit_ty));
+                let live = match vd.init {
+                    Some(ie)
+                        if (vd.is_const || comptime_decl)
+                            && self.sema.is_container_expr(self.file, ie) =>
+                    {
+                        let env = self.current_comptime_env();
+                        Some(
+                            self.sema
+                                .local_container(self.file, self.cid, &env, ie, &vd.name),
+                        )
+                    }
+                    Some(ie) if comptime_decl => self.eval_comptime_live(ie, explicit_ty),
+                    _ => None,
+                };
                 if let Some(ie) = vd.init
                     && live
                         .as_ref()

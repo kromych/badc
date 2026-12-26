@@ -20,7 +20,7 @@ pub(crate) type SeqElems = (
     Vec<(ComptimeVal, TypeId)>,
     Option<(TypeId, Option<Sentinel>)>,
 );
-use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
+use super::eval::{EvalEnv, EvalFrame, EvalMode, LocalSlot, const_env};
 use super::layout::LayoutReason;
 use super::options::{self, Operand};
 use super::{ContainerData, DeclBinding, EvalSite, Peer, ResultLoc, Sema, collect_decl_map};
@@ -325,7 +325,7 @@ impl Sema {
     ) -> Option<TypedComptime> {
         // The operands of the type-constructing builtins are comptime
         // expressions, as AstGen evaluates them.
-        if !self.folding_runtime
+        if !frame.mode.folding_runtime
             || !matches!(
                 name,
                 "Int"
@@ -341,8 +341,12 @@ impl Sema {
         {
             return self.eval_builtin_value(site, frame, name, args, target_ty);
         }
-        self.comptime_scope(true, |s| {
-            s.eval_builtin_value(site, frame, name, args, target_ty)
+        let mode = EvalMode {
+            folding_runtime: false,
+            ..frame.mode
+        };
+        frame.with_mode(mode, |f| {
+            self.eval_builtin_value(site, f, name, args, target_ty)
         })
     }
 
@@ -388,11 +392,15 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
             }
             "TypeOf" => {
-                let outer = core::mem::replace(&mut self.typeof_operand, true);
-                let vals: Option<Vec<_>> = (args.iter())
-                    .map(|&a| self.arg_operand(file, cid, frame, a, &ResultLoc::None))
-                    .collect();
-                self.typeof_operand = outer;
+                let mode = EvalMode {
+                    type_only: true,
+                    ..frame.mode
+                };
+                let vals: Option<Vec<_>> = frame.with_mode(mode, |f| {
+                    args.iter()
+                        .map(|&a| self.arg_operand(file, cid, f, a, &ResultLoc::None))
+                        .collect()
+                });
                 let mut peers = Vec::new();
                 for (cv, &a) in vals?.into_iter().zip(args) {
                     let ty = match cv.val {
@@ -549,7 +557,7 @@ impl Sema {
                 let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let ty = base.ty;
-                let v = self.eval_comptime_field_access(file, cid, base, fname, span);
+                let v = self.eval_field_in(file, base, fname, span, frame.mode);
                 if v.is_none() {
                     let at = self.expr_span(file, *args.get(1)?);
                     self.report_missing_field(file, at, ty, fname);
@@ -593,7 +601,7 @@ impl Sema {
                 ))
             }
             // As in Zig, comptime code has no return address; folded runtime code has one.
-            "returnAddress" => (!self.folding_runtime)
+            "returnAddress" => (!frame.mode.folding_runtime)
                 .then(|| TypedComptime::new(TypeId::USIZE, ComptimeVal::Int(0))),
             // A run-time instruction has a type under @TypeOf and no comptime value.
             "frameAddress" | "wasmMemorySize" | "wasmMemoryGrow" => {
@@ -615,7 +623,7 @@ impl Sema {
                 } else {
                     TypeId::USIZE
                 };
-                if self.typeof_operand {
+                if frame.mode.type_only {
                     Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue))
                 } else {
                     self.err_comptime_failed(file, span, "unable to evaluate comptime expression");
@@ -624,7 +632,7 @@ impl Sema {
             }
             "inComptime" => Some(TypedComptime::new(
                 TypeId::BOOL,
-                ComptimeVal::Bool(!self.folding_runtime),
+                ComptimeVal::Bool(!frame.mode.folding_runtime),
             )),
             "setEvalBranchQuota" => {
                 if let Some(q) = args
@@ -639,7 +647,7 @@ impl Sema {
             "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" | "export" => {
                 // A speculative argument evaluation must not install a symbol
                 // that checking the same expression will export again.
-                if name == "export" && self.folding_runtime {
+                if name == "export" && frame.mode.folding_runtime {
                     return None;
                 }
                 let opt = match name {
@@ -751,10 +759,10 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "src" => self.eval_comptime_src(file, span),
-            "breakpoint" if self.typeof_operand => {
+            "breakpoint" if frame.mode.type_only => {
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
-            "trap" | "panic" if self.typeof_operand => Some(TypedComptime::new(
+            "trap" | "panic" if frame.mode.type_only => Some(TypedComptime::new(
                 TypeId::NORETURN,
                 ComptimeVal::RuntimeValue,
             )),
@@ -1655,29 +1663,37 @@ impl Sema {
         }
     }
 
-    /// Names the container `expr` creates `name`, if `expr` is a container expression.
-    pub(crate) fn name_container(&mut self, file: FileId, expr: ExprId, name: String) {
-        let ast = &self.files[file.0 as usize].ast;
-        if matches!(ast.expr(expr).kind, ExprKind::Container { .. }) {
-            self.container_name_hint = Some((file, expr, name));
-        }
+    pub(super) fn is_container_expr(&self, file: FileId, expr: ExprId) -> bool {
+        matches!(
+            self.files[file.0 as usize].ast.expr(expr).kind,
+            ExprKind::Container { .. }
+        )
     }
 
-    /// Names the container `expr` creates, if it is a container expression,
-    /// after the local `var` it initializes and what holds `span`.
-    pub(crate) fn name_local_container(
+    /// Only the immediate initializer or returned expression gets a name.
+    /// Nested anonymous containers are named after their enclosing scope.
+    pub(super) fn named_container(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        span: Span,
+        env: &EvalEnv,
+        expr: ExprId,
+        name: String,
+    ) -> TypedComptime {
+        let ty = self.instantiate_container(file, cid, env, expr, Some(name));
+        TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty))
+    }
+
+    pub(super) fn local_container(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
         expr: ExprId,
         var: &str,
-    ) {
-        let ast = &self.files[file.0 as usize].ast;
-        if matches!(ast.expr(expr).kind, ExprKind::Container { .. }) {
-            let scope = self.scope_name(file, cid, span, false);
-            self.container_name_hint = Some((file, expr, format!("{scope}.{var}")));
-        }
+    ) -> TypedComptime {
+        let scope = self.scope_name(file, cid, self.expr_span(file, expr), false);
+        self.named_container(file, cid, env, expr, format!("{scope}.{var}"))
     }
 
     /// `Fn(arg,...)`, the name of a container a call of `name` in `cid` with
@@ -1718,6 +1734,17 @@ impl Sema {
         base: TypedComptime,
         fname: &str,
         span: Span,
+    ) -> Option<TypedComptime> {
+        self.eval_field_in(file, base, fname, span, EvalMode::COMPTIME)
+    }
+
+    pub(super) fn eval_field_in(
+        &mut self,
+        file: FileId,
+        base: TypedComptime,
+        fname: &str,
+        span: Span,
+        mode: EvalMode,
     ) -> Option<TypedComptime> {
         // Dereference pointer to struct/array/container if needed.
         let mut cur_ty = base.ty;
@@ -1789,7 +1816,7 @@ impl Sema {
                 } else if let Some(derefed) = self.read_comptime_ptr(&cur_val, p.child) {
                     cur_ty = p.child;
                     cur_val = derefed;
-                } else if self.typeof_operand {
+                } else if mode.type_only {
                     // A field's type does not require reading the pointer's storage.
                     cur_ty = p.child;
                     cur_val = ComptimeVal::RuntimeValue;
@@ -1798,7 +1825,7 @@ impl Sema {
                 if matches!(self.types.get(cur_ty), TypeKind::Pointer(q) if q.size == PtrSize::Slice)
                 {
                     let slice = TypedComptime::new(cur_ty, cur_val);
-                    return self.eval_comptime_field_access(file, _cid, slice, fname, span);
+                    return self.eval_field_in(file, slice, fname, span, mode);
                 }
             }
         }
@@ -3024,6 +3051,7 @@ impl Sema {
         parent_cid: ContainerId,
         env: &EvalEnv,
         expr_id: ExprId,
+        name: Option<String>,
     ) -> TypeId {
         let ExprKind::Container {
             kind,
@@ -3034,7 +3062,7 @@ impl Sema {
             members,
         } = self.files[file.0 as usize].ast.expr(expr_id).kind.clone()
         else {
-            return TypeId::VOID;
+            unreachable!("only a container expression can instantiate a container");
         };
         // A type captures the values of the scope's bindings it names, so
         // the same expression over the same values is the same type.
@@ -3064,8 +3092,6 @@ impl Sema {
             .collect();
         cap_key.sort();
         let memo_key = (file, parent_cid, expr_id, cap_key);
-        let hint = (self.container_name_hint.take())
-            .and_then(|(f, e, name)| (f == file && e == expr_id).then_some(name));
         if let Some(&existing) = self.container_memo.get(&memo_key) {
             return existing;
         }
@@ -3081,7 +3107,7 @@ impl Sema {
         let decls_by_name = collect_decl_map(&self.files[file.0 as usize].ast, &members);
         // Unnamed by a declaration or a function, a container is named
         // after what holds it.
-        let cname = hint.unwrap_or_else(|| {
+        let cname = name.unwrap_or_else(|| {
             let span = self.files[file.0 as usize].ast.expr(expr_id).span;
             let word = match kind {
                 ContainerKind::Struct => "struct",

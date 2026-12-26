@@ -333,15 +333,14 @@ impl Sema {
                 if constant {
                     // Container-level `const`: evaluate at comptime
                     if let Some(init_expr) = vdecl.init {
-                        let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
-                        self.name_container(file, init_expr, format!("{parent}.{}", vdecl.name));
-                        let cv = self.eval_comptime_with_target(
-                            file,
-                            cid,
-                            &BTreeMap::new(),
-                            init_expr,
-                            explicit_ty,
-                        )?;
+                        let env = BTreeMap::new();
+                        let cv = if self.is_container_expr(file, init_expr) {
+                            let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
+                            let name = format!("{parent}.{}", vdecl.name);
+                            self.named_container(file, cid, &env, init_expr, name)
+                        } else {
+                            self.eval_comptime_with_target(file, cid, &env, init_expr, explicit_ty)?
+                        };
                         let at = self.files[file.0 as usize].ast.expr(init_expr).span;
                         if self.init_holds_runtime(file, at, Some(&cv)) {
                             return None;

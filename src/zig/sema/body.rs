@@ -14,7 +14,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
-use super::eval::{DeferItem, EvalEnv, LocalSlot};
+use super::eval::{DeferItem, EvalEnv, EvalMode, LocalSlot};
 use super::{CallPos, DeclBinding, EvalSite, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
@@ -553,7 +553,14 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Option<(TypedComptime, bool)> {
         let slots = self.current_comptime_slots();
         let tys = (target_ty, Some(self.ret_ty));
-        (self.sema).eval_comptime_with_slots(self.file, self.cid, slots, expr, tys)
+        (self.sema).eval_comptime_with_slots(
+            self.file,
+            self.cid,
+            slots,
+            expr,
+            tys,
+            EvalMode::COMPTIME,
+        )
     }
 
     /// The value of `expr` if comptime-known in this run-time context, silently.
@@ -562,9 +569,9 @@ impl<'a> FnAnalyzer<'a> {
         self.sema.comptime_stop = None;
         let slots = self.current_comptime_slots();
         let (file, cid, tys) = (self.file, self.cid, (None, Some(self.ret_ty)));
-        let res = (self.sema).comptime_scope(false, |s| {
-            s.eval_comptime_with_slots(file, cid, slots, expr, tys)
-        });
+        let res = self
+            .sema
+            .eval_comptime_with_slots(file, cid, slots, expr, tys, EvalMode::FOLD);
         self.keep_speculation(cp, res.and_then(|(v, ret)| (!ret).then_some(v)))
     }
 
@@ -995,9 +1002,14 @@ impl<'a> FnAnalyzer<'a> {
         let env = self.current_comptime_env();
         let cp = self.sema.begin_speculation();
         let (file, cid) = (self.file, self.cid);
-        let res = (self.sema).comptime_scope(false, |s| {
-            s.eval_comptime_with_slots(file, cid, env, expr, (target_ty, None))
-        });
+        let res = self.sema.eval_comptime_with_slots(
+            file,
+            cid,
+            env,
+            expr,
+            (target_ty, None),
+            EvalMode::FOLD,
+        );
         let res = res.and_then(|(v, ret)| (!ret).then_some(v));
         // A speculative evaluation that reports anything, or whose value has a
         // run-time part, leaves the expression to runtime analysis.

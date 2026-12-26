@@ -884,9 +884,9 @@ impl<'a> FnAnalyzer<'a> {
                 let a = self.check_expr(args[1], None);
                 let b = self.check_expr(args[2], None);
                 let cp = self.sema.checkpoint();
-                let mask = self.sema.full_comptime_scope(|s| {
-                    s.eval_comptime_expr(self.file, self.cid, env, args[3], None)
-                });
+                let mask = self
+                    .sema
+                    .eval_comptime_expr(self.file, self.cid, env, args[3], None);
                 if self.sema.reported_since(cp) {
                     return self.void_expr(span);
                 }

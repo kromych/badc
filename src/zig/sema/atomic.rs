@@ -220,7 +220,7 @@ impl Sema {
             _ => Some(operand(3)?),
         };
         self.atomic_orders(site, frame, op, args, false)?;
-        if self.typeof_operand {
+        if frame.mode.type_only {
             return Some(TypedComptime::new(result_ty, ComptimeVal::RuntimeValue));
         }
         if let Some(only) = one_possible_value(&self.types, ty) {

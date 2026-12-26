@@ -166,6 +166,7 @@ impl Sema {
         span: Span,
         mut base: TypedComptime,
         idx: usize,
+        mode: super::EvalMode,
     ) -> EvalFlow {
         if base.val.targets_global() {
             base.val = ComptimeVal::RuntimeValue;
@@ -186,7 +187,7 @@ impl Sema {
                     },
                 };
                 let pointee = TypedComptime::new(p.child, val);
-                return self.eval_comptime_index(file, span, pointee, idx);
+                return self.eval_comptime_index(file, span, pointee, idx, mode);
             }
         }
         let elem_ty = match self.types.get(base.ty) {
@@ -248,7 +249,7 @@ impl Sema {
         }
         // Under @TypeOf an element's type and alignment need no read of
         // the underlying storage. Still check any bounds the type gives.
-        if self.typeof_operand {
+        if mode.type_only {
             let bounds = match self.types.get(base.ty) {
                 TypeKind::Array(a) => Some((a.len, a.sentinel)),
                 TypeKind::Pointer(p) => match p.size {
@@ -297,6 +298,7 @@ impl Sema {
         hi: SliceEnd,
         sentinel: Option<(FileId, Span, TypedComptime)>,
         place: Option<PlaceAttrs>,
+        mode: super::EvalMode,
     ) -> EvalFlow {
         let lo = lo_known.unwrap_or(0);
         let (elem_ty, is_const, type_len) = match self.types.get(base.ty).clone() {
@@ -362,7 +364,7 @@ impl Sema {
             true => ComptimeVal::Ptr(ptr),
             false => ComptimeVal::Slice { ptr, len: new_len },
         };
-        if self.typeof_operand && matches!(base.val, ComptimeVal::Undef) {
+        if mode.type_only && matches!(base.val, ComptimeVal::Undef) {
             return EvalFlow::Value(TypedComptime::new(result_ty, ComptimeVal::RuntimeValue));
         }
         if (open_ptr || to_array && matches!(base.val, ComptimeVal::Int(_)))

@@ -412,12 +412,6 @@ pub struct Sema {
     pub comptime_depth: usize,
     pub eval_steps: usize,
     pub eval_quota: usize,
-    /// Set while runtime analysis folds an expression, which is no comptime
-    /// scope: `@inComptime()` is false there.
-    pub folding_runtime: bool,
-    /// Set while the operand of `@TypeOf` is evaluated, which has no run-time
-    /// effects: a call on a run-time value yields its return type unrun.
-    pub typeof_operand: bool,
     /// The comptime calls and instantiations under way, outermost first.
     call_stack: Vec<CallSite>,
     /// The innermost expression whose comptime evaluation failed, kept
@@ -435,9 +429,6 @@ pub struct Sema {
     /// The compiler-rt routines run-time operands call, by name.
     float_routines: BTreeMap<String, FnId>,
     export_aliases: Vec<crate::zig::hir::HirExportAlias>,
-    /// The name the container expression `(file, expr)` takes when it is
-    /// instantiated next: its declaration's, or its function's with arguments.
-    pub container_name_hint: Option<(FileId, ExprId, String)>,
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
     pub comptime_switches: Vec<ComptimeSwitch>,
@@ -549,8 +540,6 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         comptime_depth: 0,
         eval_steps: 0,
         eval_quota: DEFAULT_EVAL_QUOTA,
-        folding_runtime: false,
-        typeof_operand: false,
         call_stack: Vec::new(),
         comptime_stop: None,
         compile_logs: Vec::new(),
@@ -560,7 +549,6 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         rt_scanned: BTreeSet::new(),
         float_routines: BTreeMap::new(),
         export_aliases: Vec::new(),
-        container_name_hint: None,
         comptime_switches: Vec::new(),
         comptime_blocks: Vec::new(),
         type_info_ty: None,

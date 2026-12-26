@@ -36,6 +36,8 @@ complex/pass var8.mod
 complex/run/pass arith6.mod
 complex/run/pass arith7.mod
 complex/run/pass arith8.mod
+cse/pass testb.mod
+cse/pass testbuiltin.mod
 cse/pass testcse.mod
 cse/pass testcse10.mod
 cse/pass testcse11.mod
@@ -996,6 +998,7 @@ pim/pass longtypes4.mod
 pim/pass longtypes5.mod
 pim/pass longtypes6.mod
 pim/pass loopexit.mod
+pim/pass math.mod
 pim/pass maxlongint.mod
 pim/pass maxreal.mod
 pim/pass maxreal2.mod

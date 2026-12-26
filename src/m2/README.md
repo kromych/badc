@@ -279,6 +279,9 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `LongMath` | `CONST pi`, `exp1`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `arcsin`, `arccos`, `arctan`, `power`, `round` (`LONGREAL`) |
 | `RealMath` | `CONST pi`, `exp1`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `arcsin`, `arccos`, `arctan`, `power`, `round` (`REAL`) |
 | `MathLib0` | PIM `sqrt`, `exp`, `ln`, `sin`, `cos`, `arctan`, `real`, `entier` (`REAL`), plus GNU's `pi`, `exp1` and `tan` |
+| `SMathLib0` | GNU `pi`, `exp1`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `arctan` and `entier` (`SHORTREAL`) |
+| `Builtins`, `cbuiltin` | GNU real-valued math subset of `sin`, `cos`, `sqrt`, `fabs`, `log`, `exp`, `log10` and `atan2` |
+| `libm` | GNU bindings for `sin`, `cos`, `tan`, `sqrt`, `asin`, `acos`, `atan`, `exp`, `log`, `floor`, `ceil`, `atan2` and `pow` |
 | `ComplexMath` | `CONST i`, `one`, `zero`, `abs`, `arg`, `conj`, `power`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `polarToComplex`, `scalarMult` (`COMPLEX`) |
 | `LongComplexMath` | `CONST i`, `one`, `zero`, `abs`, `arg`, `conj`, `power`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `polarToComplex`, `scalarMult` (`LONGCOMPLEX`) |
 | `EXCEPTIONS` | `TYPE ExceptionSource` (opaque), `ExceptionNumber = CARDINAL`, `AllocateSource`, `RAISE`, `CurrentNumber`, `GetMessage`, `IsCurrentSource`, `IsExceptionalExecution` |
@@ -298,6 +301,13 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 hardware `sqrt`/`sqrtf` SSA intrinsics plus pure IEEE-754 double-precision
 range-reduced algorithms in Modula-2, requiring no `libm` dependency and working
 identically under `no_std` `Vm`, host JIT, and all five native targets.
+
+The bundled `Builtins`, `cbuiltin` and `libm` modules call the target's C
+math functions. Unsuffixed names take and return `REAL`. The `f` forms
+use `SHORTREAL` and supply the operations in `SMathLib0`. Only `gm2-pim` and
+`gm2-iso` expose the `l` forms, which require `LONGREAL` to use the target's
+C `long double` format. The bundled `Builtins` omits GNU stack operations
+and nonlocal jumps.
 
 `NEW(p)` and `DISPOSE(p)` are predeclared procedures that desugar to
 `ALLOCATE(p, SIZE(T))` and `DEALLOCATE(p, SIZE(T))`, resolving `ALLOCATE` and
@@ -1012,15 +1022,15 @@ opaque pointers.
 
 ### Remaining smoke results on macOS ARM64
 
-Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,278
+Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,291
 are listed as passing, including all 127 negative tests under `-Werror`.
-The 156 misses and one skipped program break down by first diagnostic or
+The 143 misses and one skipped program break down by first diagnostic or
 run outcome as follows.
 
 | Checks | Reason |
 |---:|---|
 | 80 | Strict dialects reject GNU library extensions. These are ISO definition-module `EXPORT` lists (39), optional parameters (23), `__BUILTIN__` marks (14), PIM `FINALLY` (2), `DISPOSE` on an opaque type in `RTgen` (1) and an opaque string passed as `ADDRESS` in `GetOpt` (1). The GNU library checks above pass. |
-| 57 | The bundled modules lack GNU APIs. These include `Builtins` (17), `M2RTS.Halt`, `HALT` or `ExitOnHalt` (13), `DynamicStrings` (8), `cbuiltin` (3), `Preemptive` (3), `MemStream`, `StringConvert` and `SMathLib0` (2 each), and `Args`, `M2LexBuf`, `RndFile.IOChan`, `Selective`, `ShortStr`, `wrapclock` and `wraptime` (1 each). |
+| 44 | The bundled modules lack GNU APIs. These include `M2RTS.Halt`, `HALT` or `ExitOnHalt` (13), `Builtins` stack operations and nonlocal jumps (9), `DynamicStrings` (8), `Preemptive` (3), `MemStream` and `StringConvert` (2 each), and `Args`, `M2LexBuf`, `RndFile.IOChan`, `Selective`, `ShortStr`, `wrapclock` and `wraptime` (1 each). |
 | 11 | ACK library extensions include `D` suffixes on numeric literals (6), arithmetic on `NIL` in `Unix.def` (4) and `LONG` in `RealInOut` (1). |
 | 6 | Two set ranges exceed 65,536 elements. Two programs pass a smaller variable to `VAR WORD`. In `nested5`, a local module imports a name exported by a later sibling. In `const1`, a constant calls `RealMath.sqrt`. |
 | 2 | The standalone `run/pass` tests `line` and `testparam` contradict their own line number and array bound. GNU's harness does not run them. |

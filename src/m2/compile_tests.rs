@@ -4689,6 +4689,48 @@ fn a_large_variable_is_zero_filled_storage() {
 }
 
 #[test]
+fn gm2_math_imports_keep_the_declared_precision() {
+    let src = r#"MODULE Maths;
+IMPORT Builtins, cbuiltin, libm, SMathLib0;
+VAR s: SHORTREAL; r: REAL; l: LONGREAL;
+BEGIN
+  s := 2.75;
+  IF (SMathLib0.entier(s) # 2) OR (SMathLib0.entier(-s) # -3) THEN HALT(1) END;
+  IF SMathLib0.sqrt(9.0) # 3.0 THEN HALT(2) END;
+  r := Builtins.sin(0.0) + cbuiltin.cos(0.0);
+  IF (r # 1.0) OR (cbuiltin.fabsf(-s) # s) THEN HALT(3) END;
+  l := libm.powl(10.0, 2.0);
+  IF ABS(Builtins.log10l(l) - 2.0) > 0.000001 THEN HALT(4) END;
+  IF (cbuiltin.sinl(0.0) # 0.0) OR (Builtins.fabsl(-l) # l) THEN HALT(5) END;
+  HALT(42)
+END Maths."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+    }
+}
+
+#[test]
+fn bundled_long_double_math_requires_a_gnu_dialect() {
+    let src = "MODULE T; FROM Builtins IMPORT sinl; END T.";
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::for_target(crate::Target::LinuxX64).with_dialect(dialect);
+        let errors = compile_with_options(src, opts).expect_err("LONGREAL uses binary64");
+        assert!(
+            errors.iter().any(|e| e.message.contains("sinl")),
+            "{errors:?}"
+        );
+    }
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    compile_with_options(src, opts.clone().with_stdlib(false)).expect_err("no bundled Builtins");
+    let def = "DEFINITION MODULE Builtins; CONST id = 42; END Builtins.";
+    let main = "MODULE T; IMPORT Builtins; BEGIN HALT(Builtins.id) END T.";
+    run_program(
+        compile_modules(&[def], &[], main, opts).expect("user module"),
+        42,
+    );
+}
+
+#[test]
 fn gm2_runtime_length_observes_nul_and_the_array_bound() {
     let src = r#"MODULE Bounded;
 FROM M2RTS IMPORT Length;

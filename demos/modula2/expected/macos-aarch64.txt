@@ -36,6 +36,8 @@ complex/pass var8.mod
 complex/run/pass arith6.mod
 complex/run/pass arith7.mod
 complex/run/pass arith8.mod
+cse/pass testb.mod
+cse/pass testbuiltin.mod
 cse/pass testcse.mod
 cse/pass testcse10.mod
 cse/pass testcse11.mod
@@ -1022,6 +1024,7 @@ pim/pass longtypes4.mod
 pim/pass longtypes5.mod
 pim/pass longtypes6.mod
 pim/pass loopexit.mod
+pim/pass math.mod
 pim/pass maxlongint.mod
 pim/pass maxreal.mod
 pim/pass maxreal2.mod
@@ -1806,6 +1809,7 @@ pim/run/pass constdef.mod
 pim/run/pass constlitbase.mod
 pim/run/pass conststr.mod
 pim/run/pass conststr2.mod
+pim/run/pass convert1.mod
 pim/run/pass cycles.mod
 pim/run/pass dec.mod
 pim/run/pass enums.mod
@@ -1819,8 +1823,14 @@ pim/run/pass int8.mod
 pim/run/pass line.mod
 pim/run/pass long.mod
 pim/run/pass longfor.mod
+pim/run/pass longint1.mod
+pim/run/pass longint2.mod
+pim/run/pass longint3.mod
 pim/run/pass longint4.mod
 pim/run/pass longint5.mod
+pim/run/pass longint6.mod
+pim/run/pass longint7.mod
+pim/run/pass longint8.mod
 pim/run/pass longtypes10.mod
 pim/run/pass longtypes7.mod
 pim/run/pass longtypes8.mod
@@ -1858,6 +1868,7 @@ pim/run/pass testarray3.mod
 pim/run/pass testarray4.mod
 pim/run/pass testarray5.mod
 pim/run/pass testavail.mod
+pim/run/pass testbuiltins.mod
 pim/run/pass testdiv.mod
 pim/run/pass testforloopzero.mod
 pim/run/pass testforloopzero2.mod
@@ -1868,6 +1879,8 @@ pim/run/pass testfpufunc2.mod
 pim/run/pass testimportconst.mod
 pim/run/pass testlarge.mod
 pim/run/pass testlarge2.mod
+pim/run/pass testmath.mod
+pim/run/pass testmath2.mod
 pim/run/pass testnextproc.mod
 pim/run/pass testparam.mod
 pim/run/pass testreturnstr.mod

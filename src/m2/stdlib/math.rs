@@ -1,3 +1,33 @@
+use alloc::string::String;
+use core::fmt::Write;
+
+/// The real-valued GNU math functions with the same names and signatures
+/// as the target C library. Only GNU dialects give LONGREAL the target's
+/// long double ABI. Strict dialects always use binary64 for LONGREAL.
+pub(super) fn c_math_definition(name: &str, gm2: bool) -> Option<String> {
+    let (unary, binary) = match name {
+        "Builtins" | "cbuiltin" => ("sin cos sqrt fabs log exp log10", "atan2"),
+        "libm" => (
+            "sin cos tan sqrt asin acos atan exp log floor ceil",
+            "atan2 pow",
+        ),
+        _ => return None,
+    };
+    let mut src = alloc::format!("DEFINITION MODULE FOR \"C\" {name};\n");
+    for (suffix, ty) in [("f", "SHORTREAL"), ("", "REAL"), ("l", "LONGREAL")] {
+        if suffix == "l" && !gm2 {
+            continue;
+        }
+        for (functions, args) in [(unary, "x"), (binary, "x, y")] {
+            for function in functions.split_whitespace() {
+                writeln!(src, "PROCEDURE {function}{suffix}({args}: {ty}): {ty};").unwrap();
+            }
+        }
+    }
+    writeln!(src, "END {name}.").unwrap();
+    Some(src)
+}
+
 pub(super) const LONGMATH_DEF: &str = "
 DEFINITION MODULE LongMath;
 
@@ -534,4 +564,54 @@ BEGIN
 END entier;
 
 END MathLib0.
+";
+
+pub(super) const SMATHLIB0_DEF: &str = "
+DEFINITION MODULE SMathLib0;
+
+CONST
+  pi = 3.14159265358979323846;
+  exp1 = 2.71828182845904523536;
+
+PROCEDURE sqrt(x: SHORTREAL): SHORTREAL;
+PROCEDURE exp(x: SHORTREAL): SHORTREAL;
+PROCEDURE ln(x: SHORTREAL): SHORTREAL;
+PROCEDURE sin(x: SHORTREAL): SHORTREAL;
+PROCEDURE cos(x: SHORTREAL): SHORTREAL;
+PROCEDURE tan(x: SHORTREAL): SHORTREAL;
+PROCEDURE arctan(x: SHORTREAL): SHORTREAL;
+PROCEDURE entier(x: SHORTREAL): INTEGER;
+
+END SMathLib0.
+";
+
+pub(super) const SMATHLIB0_IMP: &str = "
+IMPLEMENTATION MODULE SMathLib0;
+IMPORT libm;
+
+PROCEDURE sqrt(x: SHORTREAL): SHORTREAL;
+BEGIN RETURN libm.sqrtf(x) END sqrt;
+
+PROCEDURE exp(x: SHORTREAL): SHORTREAL;
+BEGIN RETURN libm.expf(x) END exp;
+
+PROCEDURE ln(x: SHORTREAL): SHORTREAL;
+BEGIN RETURN libm.logf(x) END ln;
+
+PROCEDURE sin(x: SHORTREAL): SHORTREAL;
+BEGIN RETURN libm.sinf(x) END sin;
+
+PROCEDURE cos(x: SHORTREAL): SHORTREAL;
+BEGIN RETURN libm.cosf(x) END cos;
+
+PROCEDURE tan(x: SHORTREAL): SHORTREAL;
+BEGIN RETURN libm.tanf(x) END tan;
+
+PROCEDURE arctan(x: SHORTREAL): SHORTREAL;
+BEGIN RETURN libm.atanf(x) END arctan;
+
+PROCEDURE entier(x: SHORTREAL): INTEGER;
+BEGIN RETURN VAL(INTEGER, libm.floorf(x)) END entier;
+
+END SMathLib0.
 ";

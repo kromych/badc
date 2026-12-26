@@ -502,7 +502,7 @@ fn bool FmtState.out_unknown(&self, String category, any arg) @private {
 fn bool FmtState.out_collection(&self, any arg, String open, String close) @private {
     typeid inner = arg.type.inner;
     if (inner == void::typeid) inner = char::typeid;
-    long size = inner.size;
+    sz size = inner.size;
     char* data = arg.ptr;
     long alen = arg.type.len;
     if (arg.type.kind == SLICE) {

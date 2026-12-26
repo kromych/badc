@@ -3514,6 +3514,19 @@ fn imports_pull_the_bundled_standard_library_modules() {
     analyze_units(&all, crate::badc_codegen::target::Target::LinuxX64).expect("analyzes with std");
 }
 
+#[test]
+fn io_collection_stride_matches_the_targets_pointer_width() {
+    let src = "import std::io; fn int main() { io::printfn(\"%d\", 42); return 0; }";
+    for target in [Target::Wasm32Wasi, Target::Wasm64Wasi] {
+        let opts = CompileOptions {
+            target,
+            ..Default::default()
+        };
+        compile_source_with_options(src, &opts)
+            .unwrap_or_else(|errs| panic!("{target:?}: {errs:?}"));
+    }
+}
+
 #[cfg(feature = "std")]
 fn run_vm(src: &str) -> i64 {
     let prog = compile_source(src).unwrap_or_else(|errs| {

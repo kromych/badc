@@ -1036,49 +1036,13 @@ impl Analyzer {
                     .unwrap_or(0);
                 self.check_int_lit(n, IntSuffix::None, expected, span)
             }
-            ExprKind::CtVaarg(idx_e) => {
-                if self.macro_va_frames.is_empty() {
-                    self.err(
-                        span,
-                        "'$vaarg' can only be used inside of a macro with untyped varargs.",
-                    );
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    };
-                }
-                let Some(idx_i) = self.eval_const_int(idx_e) else {
-                    self.err(span, "$vaarg index must be a compile-time integer");
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    };
-                };
-                if idx_i < 0 {
-                    self.err(span, format!("$vaarg index `{idx_i}` cannot be negative"));
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    };
-                }
-                let idx = idx_i as usize;
-                self.with_vaarg(idx, |this, arg| this.check_expr(arg, expected))
-                    .unwrap_or_else(|| {
-                        let len = self
-                            .macro_va_frames
-                            .last()
-                            .map_or(0, |frame| frame.args.len());
-                        self.err(span, format!("$vaarg[{idx}] out of bounds (len {len})"));
-                        TypedExpr {
-                            kind: TypedExprKind::Const(ConstVal::Int(0)),
-                            ty: expected.unwrap_or(TypeId::INT),
-                            span,
-                        }
-                    })
-            }
+            ExprKind::CtVaarg(idx_e) => self
+                .with_vaarg(idx_e, span, |this, arg| this.check_expr(arg, expected))
+                .unwrap_or_else(|| TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: expected.unwrap_or(TypeId::INT),
+                    span,
+                }),
             ExprKind::CtVasplat(_) => {
                 self.err(
                     span,

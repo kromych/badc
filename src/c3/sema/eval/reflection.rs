@@ -691,6 +691,20 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_reflect_prop(&mut self, arg: &Expr, prop: &str) -> Option<ConstVal> {
+        if let ExprKind::CtVaarg(index) = &arg.kind {
+            return self
+                .with_vaarg(index, arg.span, |this, source| {
+                    // A type passed as an argument is a typeid value.
+                    // Measure that value, not the type it denotes.
+                    if matches!(prop, "size" | "alignment")
+                        && this.try_resolve_expr_as_type_id(source).is_some()
+                    {
+                        return this.eval_type_prop_const(TypeId::TYPEID, prop);
+                    }
+                    this.eval_reflect_prop(source, prop)
+                })
+                .flatten();
+        }
         // `kind` belongs to types and typeids. A reflected expression does
         // not expose it, even if the underlying value has a known type.
         if prop == "kind" {

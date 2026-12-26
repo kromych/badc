@@ -50,24 +50,42 @@ impl Analyzer {
     /// refers to the caller's locals, compile-time names and outer vaargs.
     pub(crate) fn with_vaarg<R>(
         &mut self,
-        idx: usize,
+        index: &Expr,
+        span: Span,
         f: impl FnOnce(&mut Self, &Expr) -> R,
     ) -> Option<R> {
-        let mut frame = self.macro_va_frames.pop()?;
-        let result = frame.args.get(idx).map(|arg| {
-            self.swap_macro_bindings(&mut frame.caller_ct);
-            let value = self.with_caller_context(
-                frame.caller_mod.clone(),
-                frame.caller_scope_depth,
-                frame.caller_ret_depth,
-                frame.caller_owner_depth,
-                |this| f(this, arg),
+        let Some(len) = self.macro_va_frames.last().map(|frame| frame.args.len()) else {
+            self.err(
+                span,
+                "'$vaarg' can only be used inside of a macro with untyped varargs.",
             );
-            self.swap_macro_bindings(&mut frame.caller_ct);
-            value
-        });
+            return None;
+        };
+        let Some(i) = self.eval_const_int(index) else {
+            self.err(index.span, "$vaarg index must be a compile-time integer");
+            return None;
+        };
+        if i < 0 {
+            self.err(index.span, format!("$vaarg index `{i}` cannot be negative"));
+            return None;
+        }
+        let Some(idx) = usize::try_from(i).ok().filter(|n| *n < len) else {
+            self.err(index.span, format!("$vaarg[{i}] out of bounds (len {len})"));
+            return None;
+        };
+        let mut frame = self.macro_va_frames.pop().expect("checked vaarg frame");
+        let arg = &frame.args[idx];
+        self.swap_macro_bindings(&mut frame.caller_ct);
+        let value = self.with_caller_context(
+            frame.caller_mod.clone(),
+            frame.caller_scope_depth,
+            frame.caller_ret_depth,
+            frame.caller_owner_depth,
+            |this| f(this, arg),
+        );
+        self.swap_macro_bindings(&mut frame.caller_ct);
         self.macro_va_frames.push(frame);
-        result
+        Some(value)
     }
 
     pub(crate) fn with_caller_context<R>(

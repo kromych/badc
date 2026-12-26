@@ -60,6 +60,7 @@ impl Analyzer {
             && cname == "$reflect"
             && args.len() == 1
         {
+            let mark = self.errors.len();
             if let Some(cv) = self.eval_reflect_prop(&args[0].value, name) {
                 if let ConstVal::List(items) = cv {
                     let elem_ty = match name {
@@ -72,10 +73,14 @@ impl Analyzer {
                 }
                 return self.typed_expr_from_const_val(cv, span);
             }
-            self.err(
-                span,
-                format!("There is no property '{name}' available for the reflected expression."),
-            );
+            if self.errors.len() == mark {
+                self.err(
+                    span,
+                    format!(
+                        "There is no property '{name}' available for the reflected expression."
+                    ),
+                );
+            }
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
                 ty: TypeId::INT,

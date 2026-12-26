@@ -29,9 +29,7 @@ impl Analyzer {
         match &expr.kind {
             ExprKind::TypeProp { ty, prop, .. } if prop == "typeid" => self.resolve_type(ty),
             ExprKind::CtVaarg(idx_e) => self
-                .eval_const_int(idx_e)
-                .and_then(|idx| usize::try_from(idx).ok())
-                .and_then(|idx| self.with_vaarg(idx, Self::resolve_type_or_expr_type))
+                .with_vaarg(idx_e, expr.span, Self::resolve_type_or_expr_type)
                 .unwrap_or(TypeId::INT),
             ExprKind::Ident(name) => {
                 if name.starts_with('#')

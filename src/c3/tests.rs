@@ -4486,6 +4486,31 @@ fn init_and_finalizer_priorities_are_checked() {
     }
 }
 
+#[test]
+fn vaarg_values_type_arguments_and_reflection_check_the_same_index() {
+    for body in [
+        "(int)$vaarg[1]",
+        "@size($vaarg[1])",
+        "(int)$reflect($vaarg[1]).size",
+        "(int)$Typeof($vaarg[1])::size",
+    ] {
+        let src = format!(
+            "macro int @size($Type) => (int)$Type::size; \
+                           macro int probe(...) => {body}; fn int main() => probe(1);"
+        );
+        let errs = analyze(&src).expect_err(&src);
+        assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+        assert!(errs[0].message.contains("out of bounds"), "{errs:?}");
+    }
+    let errs = analyze("fn int main() => (int)$reflect($vaarg[0]).size;").unwrap_err();
+    assert!(errs[0].message.contains("inside of a macro"), "{errs:?}");
+    analyze(
+        "macro int probe(...) => (int)$reflect($vaarg[0]).size; \
+             $assert probe((short)1) == 2; $assert probe(short) == typeid::size;",
+    )
+    .expect("reflection on the caller's value");
+}
+
 /// `...$vaarg[range]` splats the arguments in the range, its end included,
 /// into an initializer list, a call, and a macro call.
 #[test]

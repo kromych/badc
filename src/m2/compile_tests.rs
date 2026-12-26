@@ -5856,6 +5856,75 @@ END Main.
     assert_eq!((offset("flag") - c, offset("n") - c), (1, 4));
 }
 
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_describes_declared_procedure_results() {
+    use crate::badc_backend::debug_model::Type;
+    let src = "MODULE Debug;
+        TYPE Pixel = RECORD x: INTEGER END;
+             PPixel = POINTER TO Pixel;
+             Row = ARRAY [1..8] OF INTEGER;
+             Callback = PROCEDURE (): INTEGER;
+        VAR p: Pixel; r: REAL; ptr: PPixel; row: Row; callback: Callback;
+        PROCEDURE Set(); BEGIN p.x := 1 END Set;
+        PROCEDURE Number(): INTEGER; BEGIN RETURN 42 END Number;
+        PROCEDURE Value(): REAL; BEGIN RETURN 2.0 END Value;
+        PROCEDURE Copy(): Pixel; BEGIN RETURN p END Copy;
+        PROCEDURE Ptr(): PPixel; BEGIN RETURN NIL END Ptr;
+        PROCEDURE All(): Row; BEGIN RETURN row END All;
+        PROCEDURE Fn(): Callback; BEGIN RETURN Number END Fn;
+        BEGIN
+          Set(); p.x := Number(); p := Copy(); r := Value();
+          ptr := Ptr(); row := All(); callback := Fn()
+        END Debug.";
+    let target = crate::Target::LinuxX64;
+    let prog = compile_with_options(
+        src,
+        CompileOptions {
+            target,
+            ..Default::default()
+        },
+    )
+    .expect("compile");
+    let info = crate::badc_backend::elf_debug_info(&prog, target);
+    let result = |name| {
+        let f = info.units[0]
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no {name}"));
+        let Type::Function { ret, .. } = info.types[f.ty] else {
+            panic!("{name}")
+        };
+        ret
+    };
+    assert_eq!(result("Debug__Set"), None);
+    let int = result("Debug__Number").expect("INTEGER");
+    assert_eq!(result("main"), Some(int));
+    assert!(matches!(&info.types[int], Type::Base { name, size: 4, .. } if name == "int"));
+    assert!(matches!(&info.types[result("Debug__Value").expect("REAL")],
+        Type::Base { name, size: 8, .. } if name == "double"));
+    let pixel = result("Debug__Copy").expect("Pixel");
+    assert!(matches!(&info.types[pixel], Type::Aggregate { name: Some(n), .. } if n == "Pixel"));
+    assert!(matches!(info.types[result("Debug__Ptr").expect("pointer")],
+        Type::Pointer { pointee: Some(id), .. } if id == pixel));
+    assert!(matches!(&info.types[result("Debug__All").expect("array")],
+        Type::Array { element: Some(id), dims } if *id == int && dims == &[Some(8)]));
+    let Type::Typedef {
+        inner: Some(ptr), ..
+    } = info.types[result("Debug__Fn").expect("callback")]
+    else {
+        panic!("missing procedure type");
+    };
+    let Type::Pointer {
+        pointee: Some(sig), ..
+    } = info.types[ptr]
+    else {
+        panic!("missing procedure pointer");
+    };
+    assert!(matches!(info.types[sig], Type::Function { ret: Some(id), .. } if id == int));
+}
+
 /// A program exercising GNU Modula-2's ASM statement in `x86` or AArch64
 /// form: an output tied to an input by a matching constraint, a named
 /// read-write operand and, with `imm_and_memory`, an immediate and a memory

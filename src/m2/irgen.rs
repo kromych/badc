@@ -707,6 +707,9 @@ impl<'a> ModuleIrGen<'a> {
                 wasm_export_name: (self.target.is_wasm() && p.exported).then(|| p.name.clone()),
                 ..Default::default()
             };
+            (sym.type_, sym.binding.decl_spelling.typedef) =
+                self.dwarf
+                    .result_type(&self.typed.types, p.return_type, &mut self.symbols);
             if self.is_bundled(p.span.unit) {
                 Self::link_once(&mut sym, "text");
             }

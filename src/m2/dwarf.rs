@@ -10,6 +10,7 @@ use crate::badc_backend::debug_info::{
     FnShape, ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag,
 };
 use crate::badc_codegen::program::VariableInfo;
+use crate::badc_codegen::symbol::{Symbol, SymbolClass};
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
 use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
@@ -26,6 +27,7 @@ pub(crate) struct M2DwarfBuilder {
     pub(crate) enums: Vec<EnumDef>,
     type_to_struct_id: BTreeMap<M2TypeId, usize>,
     type_to_enum_id: BTreeMap<M2TypeId, usize>,
+    results: BTreeMap<M2TypeId, (i64, Option<u32>)>,
 }
 
 /// A procedure's storage of a parameter or local: its frame slot and the
@@ -42,6 +44,7 @@ impl M2DwarfBuilder {
             enums: Vec::new(),
             type_to_struct_id: BTreeMap::new(),
             type_to_enum_id: BTreeMap::new(),
+            results: BTreeMap::new(),
         };
         for tid in types.ids() {
             let t = types.get(tid);
@@ -142,6 +145,51 @@ impl M2DwarfBuilder {
 
     fn pointer_to(&self, types: &TypeTable, tid: M2TypeId) -> ObjectType {
         ObjectType::pointer_to(&Shapes { types, b: self }, tid)
+    }
+
+    /// A procedure symbol describes the source result, even when the ABI
+    /// passes a hidden result address. Arrays and procedure values need a
+    /// descriptor to carry the dimensions or signature beyond that one tag.
+    pub(crate) fn result_type(
+        &mut self,
+        types: &TypeTable,
+        result: Option<M2TypeId>,
+        symbols: &mut Vec<Symbol>,
+    ) -> (i64, Option<u32>) {
+        let Some(tid) = result else {
+            return (VOID_TAG, None);
+        };
+        if let Some(&result) = self.results.get(&tid) {
+            return result;
+        }
+        let ty = self.object_type(types, tid);
+        let result = if ty.array_size != 0 {
+            let t = types.get(types.resolve_opaque(tid));
+            let mut array = StructDef::empty(
+                spell(types, tid, 0),
+                t.size as usize,
+                (t.align as usize).clamp(1, 16),
+                false,
+            );
+            array.is_array = true;
+            let mut field = StructField::plain(String::new(), 0, ty.tag);
+            ty.apply_to_field(&mut field);
+            array.fields.push(field);
+            let tag = struct_ty_for(self.structs.len());
+            self.structs.push(array);
+            (tag, None)
+        } else if ty.fn_ptr_indirection > 0 {
+            let mut alias = Symbol::named(spell(types, tid, 0));
+            alias.class = SymbolClass::Typedef as i64;
+            ty.apply_to_symbol(&mut alias);
+            let index = symbols.len() as u32;
+            symbols.push(alias);
+            (ty.tag, Some(index))
+        } else {
+            (ty.tag, None)
+        };
+        self.results.insert(tid, result);
+        result
     }
 
     /// Record the parameters and locals of `proc`, whose storage

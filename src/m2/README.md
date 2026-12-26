@@ -238,7 +238,7 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `InOut` | `CONST EOL = 12C`, `VAR Done: BOOLEAN`, `VAR termCH: CHAR`, `Read`, `ReadString`, `ReadInt`, `ReadCard`, `Write`, `WriteLn`, `WriteString`, `WriteInt`, `WriteCard`, `WriteOct`, `WriteHex` |
 | `Terminal` | PIM console I/O: `Read`, `BusyRead` (non-blocking stub returning `0C` unless `ReadAgain` buffered a character), `ReadAgain`, `Write`, `WriteLn`, `WriteString` |
 | `RealInOut` | `VAR Done: BOOLEAN`, `ReadReal`, `WriteReal`, `WriteFixPt` |
-| `ASCII` | 7-bit ASCII control constants (`nul`..`del`, `cr`, `lf`, `ht`, `tab`, `nl`, `EOL`, `esc`, etc.) |
+| `ASCII` | 7-bit ASCII control constants (`nul`..`del`, `cr`, `lf`, `ht`, `tab`, `nl`, `EOL`, `esc`, etc.) and the GNU alias `eof` for `eot` |
 | `CharClass` | ISO character predicates: `IsNumeric`, `IsLetter`, `IsUpper`, `IsLower`, `IsControl`, `IsWhiteSpace` |
 | `IOConsts` | `TYPE ReadResults = (notKnown, allRight, outOfRange, wrongFormat, endOfLine, endOfInput)` |
 | `IOResult` | `TYPE ReadResults = IOConsts.ReadResults`, `ReadResult(cid: IOChan.ChanId): ReadResults` |
@@ -278,7 +278,7 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `Strings` | `TYPE CompareResults = (less, equal, greater)`, `Length`, `Assign`, `Concat`, `Append`, `Compare`, `Equal`, `Extract`, `Delete`, `Insert`, `FindNext`, `Capitalize` |
 | `LongMath` | `CONST pi`, `exp1`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `arcsin`, `arccos`, `arctan`, `power`, `round` (`LONGREAL`) |
 | `RealMath` | `CONST pi`, `exp1`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `arcsin`, `arccos`, `arctan`, `power`, `round` (`REAL`) |
-| `MathLib0` | PIM `sqrt`, `exp`, `ln`, `sin`, `cos`, `arctan`, `real`, `entier` (`REAL`) |
+| `MathLib0` | PIM `sqrt`, `exp`, `ln`, `sin`, `cos`, `arctan`, `real`, `entier` (`REAL`), plus GNU's `pi`, `exp1` and `tan` |
 | `ComplexMath` | `CONST i`, `one`, `zero`, `abs`, `arg`, `conj`, `power`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `polarToComplex`, `scalarMult` (`COMPLEX`) |
 | `LongComplexMath` | `CONST i`, `one`, `zero`, `abs`, `arg`, `conj`, `power`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `polarToComplex`, `scalarMult` (`LONGCOMPLEX`) |
 | `EXCEPTIONS` | `TYPE ExceptionSource` (opaque), `ExceptionNumber = CARDINAL`, `AllocateSource`, `RAISE`, `CurrentNumber`, `GetMessage`, `IsCurrentSource`, `IsExceptionalExecution` |
@@ -1002,8 +1002,8 @@ opaque pointers.
 These GNU Modula-2 and ACK extensions are not implemented; each line counts
 the smoke's files whose first diagnostic is the construct:
 
-- gm2's additions to bundled modules: `InOut.OpenInput`, `MathLib0.pi`,
-  `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
+- gm2's additions to bundled modules: `InOut.OpenInput`, `RndFile.IOChan`
+  and `Processes.SIGNAL`: 5.
 - An implementation module run as the program: 8.
 - ACK's `D` suffix on whole-number and real literals: 6.
 - A `VAR WORD` parameter given a variable smaller than a word: 2.

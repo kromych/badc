@@ -1655,6 +1655,8 @@ BEGIN
   IF MathLib0.entier(-1.2) # -2 THEN HALT(110) END;
   IF MathLib0.entier(-2.0) # -2 THEN HALT(111) END;
   IF ~NearF(MathLib0.arctan(1.0) * 4.0, 3.1415926, 1.0E-5) THEN HALT(112) END;
+  IF ~NearF(MathLib0.tan(MathLib0.pi / 4.0), 1.0, 1.0E-6) THEN HALT(113) END;
+  IF ~NearF(MathLib0.exp1, MathLib0.exp(1.0), 1.0E-6) THEN HALT(114) END;
   INC(score, 16);
 
   HALT(score)
@@ -1973,7 +1975,8 @@ BEGIN
   IF (cres = LongStr.strAllRight) & (rv > 3.2) & (rv < 3.3) & (lv > 2.4) & (lv < 2.6) THEN
     INC(score, 10)
   END;
-  IF (ORD(ASCII.lf) = 10) & (ORD(ASCII.cr) = 13) & (IOResult.allRight = IOResult.allRight) THEN
+  IF (ORD(ASCII.lf) = 10) & (ORD(ASCII.cr) = 13) & (ASCII.eof = ASCII.eot)
+     & (ORD(ASCII.eof) = 4) & (IOResult.allRight = IOResult.allRight) THEN
     INC(score, 10)
   END;
 

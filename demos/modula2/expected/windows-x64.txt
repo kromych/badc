@@ -52,7 +52,9 @@ cse/pass testcse28.mod
 cse/pass testcse29.mod
 cse/pass testcse3.mod
 cse/pass testcse31.mod
+cse/pass testcse32.mod
 cse/pass testcse33.mod
+cse/pass testcse34.mod
 cse/pass testcse35.mod
 cse/pass testcse36.mod
 cse/pass testcse37.mod
@@ -133,6 +135,7 @@ cse/pass@gm2-libs testcse7.mod
 cse/pass@gm2-libs testcse8.mod
 cse/pass@gm2-libs testsize.mod
 dynamic/pass add.mod
+dynamic/pass prog21.mod
 dynamic/pass testarray.mod
 dynamic/pass testarray2.mod
 dynamic/pass testarray3.mod

@@ -265,6 +265,7 @@ impl Sema {
     pub(crate) fn check_own_bodies(&mut self) -> Vec<RustError> {
         let mut errors = self.check_own_declarations();
         errors.extend(self.check_own_aliases());
+        let mut own = Vec::new();
         for (def, mod_id) in self.all_bodies() {
             if self.modules[mod_id].crate_root != 0 {
                 continue;
@@ -280,6 +281,10 @@ impl Sema {
                 errors.push(e.or_at(self.item_name(def).1));
             }
             errors.append(&mut self.more_errors);
+            own.push(id);
+        }
+        if errors.is_empty() {
+            errors = self.check_recursive_results(&own);
         }
         for e in self.check_type_constants() {
             let is_same = |f: &RustError| (f.span, &f.message) == (e.span, &e.message);
@@ -402,6 +407,7 @@ impl Sema {
         for i in 0..self.trait_impls.len() {
             if of(self, self.trait_impls[i].mod_id) {
                 errors.extend(self.check_trait_header(i));
+                errors.extend(self.check_impl_of_language(i));
                 if checks_lifetimes {
                     errors.extend(self.impl_lifetime_errors(i));
                 }

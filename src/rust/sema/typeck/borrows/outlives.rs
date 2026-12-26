@@ -5,14 +5,25 @@ use alloc::vec::Vec;
 
 use super::super::flow::Typed;
 use super::super::implied::Longest;
-use super::super::lifetimes::{Demands, Longer};
+use super::super::lifetimes::{Demands, Longer, Lt};
 use super::super::positions::{Part, Variance};
-use super::super::select::is_call;
+use super::super::select::is_async_call;
 use super::super::ty::*;
 use super::Borrows;
-use super::bounds::Given;
+use super::bounds::{Fact, Given};
 use super::choose::Reason;
 use super::lives::{Life, Live};
+
+impl Longest<Life> {
+    /// Whether no binder around the type has a lifetime in it.
+    pub(super) fn is_free(&self) -> bool {
+        match self {
+            Longest::Lifetime(l) => !l.is_bound(),
+            Longest::Param(_) => true,
+            Longest::Alias(_, lives) => !lives.iter().any(|l| l.is_bound()),
+        }
+    }
+}
 
 /// A lifetime that an associated type or an `impl Trait` type is declared to outlive.
 struct Declared {
@@ -29,7 +40,7 @@ impl Borrows<'_, '_> {
         }
     }
 
-    fn know_part(&mut self, longer: Longest<Life>, shorter: Life) {
+    pub(super) fn know_part(&mut self, longer: Longest<Life>, shorter: Life) {
         match longer {
             Longest::Lifetime(l) => self.know(l, shorter),
             Longest::Param(p) => self.know(self.types[p as usize], shorter),
@@ -80,12 +91,43 @@ impl Borrows<'_, '_> {
         }
     }
 
-    fn part_outlives(&mut self, longer: Longest<Life>, shorter: Life) {
+    pub(super) fn part_outlives(&mut self, longer: Longest<Life>, shorter: Life) {
         match longer {
             Longest::Lifetime(l) => self.outlives(l, shorter),
             Longest::Param(p) => self.outlives(self.types[p as usize], shorter),
             Longest::Alias(ty, lives) => self.alias_outlives(Live { ty, lives }, shorter),
         }
+    }
+
+    /// All in the type that has to outlive what the type outlives, also that of a binder around it.
+    pub(super) fn parts_that_outlive(&mut self, live: &Live) -> Vec<Longest<Life>> {
+        let mut out = Vec::new();
+        let shape = self.shape(live.ty);
+        let lives: Vec<Lt> = (0..live.lives.len() as u32).map(Lt::Param).collect();
+        let found = self
+            .cx
+            .sema
+            .components(live.ty, &lives, &|_| false, &mut |part| out.push(part));
+        self.ok(found);
+        let of = |lt: &Lt| match lt {
+            Lt::Param(i) => (live.lives[*i as usize], shape.positions[*i as usize].depth),
+            _ => (Life::STATIC, 0),
+        };
+        let parts = out.into_iter().filter_map(|part| {
+            Some(match part {
+                Longest::Lifetime(l) => {
+                    let (life, depth) = of(&l);
+                    let is_own = life.is_bound_within(depth);
+                    Longest::Lifetime((!is_own).then(|| life.outside(depth))?)
+                }
+                Longest::Param(p) => Longest::Param(p),
+                Longest::Alias(ty, lts) if shape.binders.is_empty() => {
+                    Longest::Alias(ty, lts.iter().map(|l| of(l).0).collect())
+                }
+                Longest::Alias(..) => return None,
+            })
+        });
+        parts.collect()
     }
 
     fn components_of(&mut self, live: &Live) -> Vec<Longest<Life>> {
@@ -101,16 +143,28 @@ impl Borrows<'_, '_> {
     }
 
     /// The pairs of which the first one outlives the second one if the type is well-formed.
-    fn relations_of(&mut self, live: &Live) -> Vec<(Longest<Life>, Life)> {
-        let mut out = Vec::new();
-        let found = self.cx.sema.relations(
-            live.ty,
-            &live.lives,
-            &|l: Life| l.is_bound(),
-            &mut |longer, shorter| out.push((longer, shorter)),
-        );
-        self.ok(found);
-        out
+    pub(super) fn relations_of(&mut self, live: &Live) -> Vec<(Longest<Life>, Life)> {
+        let relations = self.cx.sema.relations(live.ty);
+        let Some(relations) = self.ok(relations).filter(|r| !r.is_empty()) else {
+            return Vec::new();
+        };
+        let of = |lt: &Lt| match lt {
+            Lt::Param(i) => live.lives[*i as usize],
+            _ => Life::STATIC,
+        };
+        let is_free = |(longer, shorter): &(Longest<Life>, Life)| {
+            !shorter.is_bound() && longer.is_free() && *longer != Longest::Lifetime(*shorter)
+        };
+        let pairs = relations.iter().map(|r| {
+            let longer = match &r.longer {
+                Longest::Lifetime(l) => Longest::Lifetime(of(l)),
+                Longest::Param(p) => Longest::Param(*p),
+                Longest::Alias(ty, lts) => Longest::Alias(*ty, lts.iter().map(of).collect()),
+            };
+            (longer, of(&r.shorter))
+        });
+        // What a binder in the type has is looked at where something opens the binder.
+        pairs.filter(is_free).collect()
     }
 
     /// An associated type or an `impl Trait` type outlives what its bounds state, or what all
@@ -136,18 +190,28 @@ impl Borrows<'_, '_> {
         self.lives.one_of(Some(live.ty), reasons);
     }
 
+    /// The types of which bounds can say more than their arguments, and those that can contain one.
+    pub(super) const HAS_BOUNDS: u8 = HAS_PROJ | HAS_OPAQUE | HAS_LOCAL;
+
     /// The lifetimes that a value of the type `of` needs, each with the number of its position,
     /// or of one next to it. What a bound states for an associated type or an `impl Trait` type
     /// is enough for such a value, whatever its type depends on.
     pub(super) fn needs_of(&mut self, of: Typed) -> Vec<(Life, usize)> {
         let live = self.live(of);
         let mut out = Vec::with_capacity(live.lives.len());
-        self.add_needs(&live, 0, &mut out);
+        self.add_needs(&live, (0, false), &mut out);
         out
     }
 
-    fn add_needs(&mut self, live: &Live, at: usize, out: &mut Vec<(Life, usize)>) {
-        if !self.cx.sema.tys.has(live.ty, HAS_PROJ | HAS_OPAQUE) {
+    /// `at` is the number of the first position of `live`. If `is_arg`, the type is the argument
+    /// of another one, whose values can have what a call of the closure gives.
+    fn add_needs(
+        &mut self,
+        live: &Live,
+        (at, is_arg): (usize, bool),
+        out: &mut Vec<(Life, usize)>,
+    ) {
+        if !self.cx.sema.tys.has(live.ty, Self::HAS_BOUNDS) {
             out.extend(live.lives.iter().copied().zip(at..));
             return;
         }
@@ -167,30 +231,67 @@ impl Borrows<'_, '_> {
                 out.push((first, at));
                 return;
             }
-            let shape = self.shape(live.ty);
-            let own = shape.positions.iter().zip(&live.lives);
-            let own = own.filter(|(p, _)| p.variance != Variance::Independent);
-            out.extend(own.map(|(_, l)| (*l, at)));
-            return;
         }
         let parts = self.cx.sema.parts(live.ty);
+        // An `impl Trait` type does not depend on the lifetimes that it does not capture.
+        let shape = self.shape(live.ty);
+        let is_used = |i: usize| shape.positions[i].variance != Variance::Independent;
+        let kind = self.cx.kind(live.ty);
+        let is_arg = is_arg
+            || !matches!(
+                kind,
+                TyKind::Ref(..)
+                    | TyKind::Tuple(_)
+                    | TyKind::Array(..)
+                    | TyKind::Closure(..)
+                    | TyKind::Coroutine(..)
+            );
         let mut next = 0;
         for part in self.ok(parts).unwrap_or_default() {
             match part {
                 Part::Lifetimes(count, _) => {
-                    let own = &live.lives[next..next + count];
-                    out.extend(own.iter().copied().zip(at + next..));
+                    let own = (next..next + count).filter(|&i| is_used(i));
+                    out.extend(own.map(|i| (live.lives[i], at + i)));
                     next += count;
                 }
                 Part::Type(ty, _) => {
                     let count = self.count(ty);
-                    let lives = live.lives[next..next + count].to_vec();
-                    self.add_needs(&Live { ty, lives }, at + next, out);
+                    if (next..next + count).any(is_used) {
+                        let lives = live.lives[next..next + count].to_vec();
+                        self.add_needs(&Live { ty, lives }, (at + next, is_arg), out);
+                    }
+                    next += count;
+                }
+                Part::Result(ty) => {
+                    let count = self.count(ty);
+                    if is_arg {
+                        let lives = live.lives[next..next + count].to_vec();
+                        self.add_needs(&Live { ty, lives }, (at + next, true), out);
+                    }
                     next += count;
                 }
                 Part::Binder | Part::EndOfBinder => {}
             }
         }
+    }
+
+    /// The types that the type consists of.
+    pub(super) fn parts_of(&mut self, live: &Live) -> Vec<Live> {
+        let parts = self.cx.sema.parts(live.ty);
+        let (mut out, mut next) = (Vec::new(), 0);
+        for part in self.ok(parts).unwrap_or_default() {
+            match part {
+                Part::Lifetimes(count, _) => next += count,
+                Part::Type(ty, _) | Part::Result(ty) => {
+                    let count = self.count(ty);
+                    let lives = live.lives[next..next + count].to_vec();
+                    out.push(Live { ty, lives });
+                    next += count;
+                }
+                Part::Binder | Part::EndOfBinder => {}
+            }
+        }
+        out
     }
 
     /// The lifetimes that the type outlives by its bounds and by those in scope.
@@ -204,7 +305,7 @@ impl Borrows<'_, '_> {
         let mut out: Vec<Declared> = known.collect();
         let mut own = Vec::new();
         match self.cx.kind(live.ty) {
-            TyKind::Proj(tid, name, args) if !is_call(tid) => {
+            TyKind::Proj(tid, name, args) if !is_async_call(tid) => {
                 let of = self.cx.sema.assoc_lifetimes(tid, name);
                 if let Some(of) = self.ok(of) {
                     let given = self.given_to_projection(tid, &args, &live.lives);
@@ -228,7 +329,7 @@ impl Borrows<'_, '_> {
         let own = own.into_iter();
         out.extend(own.map(|bound| Declared { bound, of: None }));
         // What has a trait outlives what the trait demands.
-        for k in self.known_of(live) {
+        for Fact { bound: k, .. } in self.known_of(live) {
             let Pred::Trait(tr) = &k.pred else {
                 continue;
             };

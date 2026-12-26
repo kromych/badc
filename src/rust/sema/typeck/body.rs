@@ -12,6 +12,7 @@ use super::super::scope::ValueName;
 use super::super::{Sema, TraitId};
 use super::coerce::Join;
 use super::defs::*;
+use super::infer::Hidden;
 use super::lower::Lower;
 use super::select::Cx;
 use super::ty::*;
@@ -425,6 +426,12 @@ impl Checker<'_> {
                     self.require(p, 0);
                 }
             }
+            let generics = Rc::clone(&self.sema.def_info(def)?.generics);
+            self.infer.hidden = Some(Hidden {
+                def,
+                args: generics.identity(&mut self.sema.tys).into(),
+                types: vars.clone(),
+            });
         }
         if let Some(def) = decl.def {
             self.start_defining(def)?;
@@ -508,16 +515,37 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// The first of the function's `impl Trait` types that stands for a type with itself in it.
+    fn endless_opaque(&mut self, types: &[Ty]) -> Option<usize> {
+        let hidden = self.infer.hidden.take()?;
+        let mut of_itself = RevealOpaque::new(hidden.def, types.to_vec());
+        types.iter().position(|&ty| {
+            let ty = self.resolve(ty);
+            self.cx.sema.tys.fold(ty, &mut of_itself) != ty
+        })
+    }
+
     fn finish(mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
         self.solve()?;
         let never = self.sema.tys.never;
         self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
         self.solve()?;
+        // A function whose result comes only from itself does not return.
+        for &ty in &opaques {
+            if self.is_var(ty) {
+                self.equate(ty, never)?;
+            }
+        }
         self.check_casts()?;
         self.check_registers()?;
         self.check_variable_args()?;
         self.solve()?;
         self.check_sized()?;
+        if let (Some(i), Some(def)) = (self.endless_opaque(&opaques), decl.def) {
+            let span = self.sema.span_of_opaque(def, i as u32);
+            let message = String::from("cannot resolve opaque type");
+            return Err(RustError::new(Phase::Sema, span, message));
+        }
         if let Some(o) = self.pending.first().cloned() {
             let goal = self.show_pred(&o.pred);
             let msg = alloc::format!("type annotations needed: cannot satisfy `{goal}`");

@@ -1299,11 +1299,12 @@ impl<'a> Parser<'a> {
             let TypeExprKind::Impl(bounds) = &mut t.kind else {
                 return;
             };
-            let first = match bounds.iter().find(|b| b.is_trait()) {
-                Some(Bound::Trait(b)) => b.path.last().map_or("", String::as_str),
-                Some(Bound::Fn(f)) => f.kind.trait_name(),
-                _ => "",
+            let path = match bounds.iter().find(|b| b.is_trait()) {
+                Some(Bound::Trait(b)) => &b.path[..],
+                Some(Bound::Fn(f)) => &f.path,
+                _ => &[],
             };
+            let first = path.last().map_or("", String::as_str);
             let name = names::unique(&format!("impl {first}"), *counter as u32);
             *counter += 1;
             let bounds = core::mem::take(bounds);
@@ -1665,18 +1666,6 @@ fn block_expr(b: Block) -> Expr {
             block: Box::new(b),
         },
     }
-}
-
-/// The feature in `#[unstable(feature = "name")]`.
-fn unstable_feature(attrs: &[Attr]) -> Option<Rc<str>> {
-    let attr = attrs.iter().find(|a| a.path == ["unstable"])?;
-    let AttrArgs::List(list) = &attr.args else {
-        return None;
-    };
-    list.iter().find_map(|m| match m {
-        AttrMeta::NameValue { key, val } if key == "feature" => Some(val.as_str().into()),
-        _ => None,
-    })
 }
 
 pub(super) fn has_attr(attrs: &[Attr], name: &str) -> bool {

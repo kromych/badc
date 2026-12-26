@@ -18,6 +18,7 @@ use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
+use crate::rust::span::Span;
 
 /// The lifetimes of a function, a constant, a static, an alias, or the associated type of an
 /// impl.
@@ -69,6 +70,21 @@ pub(crate) struct TraitLifetimes {
     /// associated type.
     pub demands: Demands,
     pub errors: Vec<RustError>,
+}
+
+impl ImplLifetimes {
+    /// What the source calls the lifetime `lt` of the declaration.
+    pub fn name_of(&self, lt: Lt, tys: &TyTable) -> String {
+        let param = match lt {
+            Lt::Static => return String::from("'static"),
+            Lt::Param(i) => self.params[i as usize].name,
+            _ => None,
+        };
+        param.map_or_else(
+            || String::from("'_"),
+            |name| alloc::format!("'{}", tys.name(name)),
+        )
+    }
 }
 
 /// An impl of a trait or an inherent impl, by its index.
@@ -543,7 +559,8 @@ impl Sema {
     }
 
     /// What the trait demands of its parameters and in its where clause, or its associated type
-    /// `name` in the same places. First is that `Self` has the trait.
+    /// `name` in the same places. First is that `Self` has the trait. What the where clause says
+    /// of `Self` is one of the supertraits.
     pub(crate) fn trait_clauses(&mut self, tid: TraitId, name: Option<Symbol>) -> Res<Rc<Demands>> {
         let decl = Rc::clone(&self.traits[tid.0 as usize].decl);
         let cycle = |_: &Self| {
@@ -565,7 +582,11 @@ impl Sema {
             };
             let mut notes = Some(notes);
             s.declared_preds(&scope, &mut notes, usize::from(name.is_some()))?;
-            Ok(Rc::new(notes.ok_or_else(no_item)?.demands))
+            let demands = notes.ok_or_else(no_item)?.demands;
+            Ok(Rc::new(match (name, scope.self_ty) {
+                (None, Some(of)) => demands.without(of, &s.tys),
+                _ => demands,
+            }))
         };
         self.query(|s| &mut s.defs.lifetimes.clauses, (tid, name), cycle, make)
     }
@@ -633,7 +654,7 @@ impl Sema {
             lower.begin_bounds(&Binder::new(), false);
             let mut out = Vec::new();
             if is_sized {
-                lower.sized((ty, &own), &mut out);
+                lower.sized((ty, &own), Span::DUMMY, &mut out);
             }
             lower.bounds((ty, &own), bounds, &mut out)?;
             lower.leave_binder();

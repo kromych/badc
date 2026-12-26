@@ -9,12 +9,12 @@ use super::super::super::TraitId;
 use super::super::declared::ImplId;
 use super::super::defs::{Def, DefId};
 use super::super::lifetimes::{Demands, Lt, LtPred};
-use super::super::positions::{Part, nested};
-use super::super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE, Answer, FN_ONCE, Selection, is_call};
+use super::super::positions::{Part, Variance, nested};
+use super::super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE, Answer, Selection, is_async_call};
 use super::super::ty::*;
 use super::Borrows;
-use super::bounds::{Given, Known};
-use super::closures::CalledBy;
+use super::bounds::{Fact, Given, Known, Need};
+use super::closures::{Asks, CalledBy};
 use super::lives::{Life, Live};
 use crate::rust::ast::{Family, ItemKind};
 
@@ -38,7 +38,7 @@ impl Borrows<'_, '_> {
         if live.lives.is_empty() {
             return self.normal_form(live);
         }
-        let key = (self.lives.place(), live);
+        let key = (self.context(), live);
         if let Some(known) = self.done.normal.get(&key) {
             return known.clone();
         }
@@ -71,7 +71,9 @@ impl Borrows<'_, '_> {
             return lives.to_vec();
         }
         match self.cx.kind(from) {
-            TyKind::Opaque(def, i, _) if Some(def) == self.def => return self.hidden_lives(i),
+            TyKind::Opaque(def, i, _) if Some(def) == self.def => {
+                return self.hidden_lives(i, from, lives);
+            }
             TyKind::Proj(..) | TyKind::Opaque(..) => return self.projected(from, lives, to),
             // Nothing has written it.
             TyKind::Var(_) => return self.open_live(to).lives,
@@ -86,7 +88,8 @@ impl Borrows<'_, '_> {
         for (from, to) in from.iter().zip(&to) {
             match (from, to) {
                 (Part::Lifetimes(n, _), _) => out.extend_from_slice(rest.take(*n)),
-                (Part::Type(from, _), Part::Type(to, _)) => {
+                (Part::Type(from, _), Part::Type(to, _))
+                | (Part::Result(from), Part::Result(to)) => {
                     let own = rest.take(self.count(*from));
                     out.extend(self.lives_after(*from, own, *to));
                 }
@@ -96,8 +99,8 @@ impl Borrows<'_, '_> {
         out
     }
 
-    /// The lifetimes of the type `to` for which nothing tells how they follow from `lives`: each
-    /// can be any of them.
+    /// The lifetimes of the type `to` for which nothing tells how they follow from `lives`. Each
+    /// can be any of them, and has to do for all.
     pub(super) fn mixed(&mut self, lives: &[Life], to: Ty) -> Vec<Life> {
         // TODO: remove this.
         if std::env::var_os("BADC_BORROWS_GUESSES").is_some() && self.count(to) > 0 {
@@ -106,10 +109,15 @@ impl Borrows<'_, '_> {
             let of = self.cx.sema.show_ty(to);
             std::eprintln!("borrows: GUESS {of} ({place})");
         }
+        let shape = self.shape(to);
         let out = self.open_live(to).lives;
-        for &shorter in &out {
-            for &longer in lives.iter().filter(|l| !l.is_bound()) {
-                self.lives.outlives(longer, shorter);
+        for (&own, place) in out.iter().zip(&shape.positions) {
+            for &given in lives.iter().filter(|l| !l.is_bound()) {
+                match place.variance {
+                    Variance::Independent => {}
+                    Variance::Covariant => self.lives.outlives(given, own),
+                    _ => self.lives.equal(given, own),
+                }
             }
         }
         out
@@ -118,8 +126,12 @@ impl Borrows<'_, '_> {
     /// The lifetimes of `to`, for which the projection `from` stands.
     fn projected(&mut self, from: Ty, lives: &[Life], to: Ty) -> Vec<Life> {
         let found = match self.cx.kind(from) {
-            TyKind::Proj(tid, _, args) if is_call(tid) => self.called(tid, &args, lives),
-            TyKind::Proj(tid, name, args) => self.associated((tid, name, &args), lives),
+            TyKind::Proj(tid, _, args) if is_async_call(tid) => self.called(tid, &args, lives),
+            TyKind::Proj(tid, name, args) => {
+                let is_call = Some(tid) == self.cx.lang.fn_once();
+                let found = is_call.then(|| self.called(tid, &args, lives)).flatten();
+                found.or_else(|| self.associated((tid, name, &args), lives))
+            }
             TyKind::Opaque(def, i, args) => self.opaque_of_impl(def, i, &args, lives),
             _ => None,
         };
@@ -150,22 +162,22 @@ impl Borrows<'_, '_> {
             lives: rest.take(self.count(ty)).to_vec(),
         };
         let callee = self.normalized(callee);
-        let family = match tid {
-            FN_ONCE => Family::Plain,
-            _ => Family::Async,
+        let family = match is_async_call(tid) {
+            true => Family::Async,
+            false => Family::Plain,
         };
         // The lifetime for which the call borrows the callee is the last one.
         let by = match tid {
             ASYNC_FN_MUT => CalledBy::Borrow(lives.last().copied()),
             _ => CalledBy::Value,
         };
-        let sig = self.signature(&callee, family, None, by)?;
+        let sig = self.signature(&callee, family, Asks::Output, by)?;
         if let Some(TyKind::Tuple(ts)) = args.get(1).and_then(Arg::ty).map(|t| self.cx.kind(t)) {
             for (&t, param) in ts.iter().zip(&sig.params) {
                 let lives = rest.take(self.count(t)).to_vec();
                 let given = self.normalized(Live { ty: t, lives });
                 if given.ty == param.ty {
-                    self.flow(param.ty, &given.lives, &param.lives);
+                    self.equate(param.ty, &given.lives, &param.lives);
                 }
             }
         }
@@ -292,9 +304,9 @@ impl Borrows<'_, '_> {
                 (_, Part::Lifetimes(n, _)) => {
                     rest.take(*n);
                 }
-                (like, Part::Type(ty, _)) => {
+                (like, Part::Type(ty, _) | Part::Result(ty)) => {
                     let lives = rest.take(self.count(*ty)).to_vec();
-                    if let Part::Type(like, _) = like
+                    if let Part::Type(like, _) | Part::Result(like) = like
                         && let Some(found) = self.part_like(opaque, *like, Live { ty: *ty, lives })
                     {
                         return Some(found);
@@ -321,7 +333,7 @@ impl Borrows<'_, '_> {
         let own_ty = self.normalized(own_ty);
         let (normal, own_lives) = self.normalized_args(tid, args, lives);
         for k in self.known_of(&own_ty) {
-            let is_it = |s: &Self, k: &Known, of: &[Arg]| match k.pred {
+            let is_it = |s: &Self, k: &Fact, of: &[Arg]| match k.bound.pred {
                 Pred::Proj(q, _) => matches!(s.cx.kind(q), TyKind::Proj(t, n, a)
                     if (t, n) == (tid, name) && a[..] == *of),
                 _ => false,
@@ -329,7 +341,7 @@ impl Borrows<'_, '_> {
             let known = match is_it(self, &k, &normal) {
                 true => k,
                 false => {
-                    let is_other = matches!(k.pred, Pred::Proj(q, _)
+                    let is_other = matches!(k.bound.pred, Pred::Proj(q, _)
                         if matches!(self.cx.kind(q), TyKind::Proj(t, n, a)
                             if (t, n) == (tid, name)
                                 && self.cx.sema.tys.args_have(&a, HAS_PROJ)));
@@ -339,11 +351,10 @@ impl Borrows<'_, '_> {
                     }
                 }
             };
-            let Pred::Proj(q, ty) = known.pred else {
+            let Pred::Proj(q, ty) = known.bound.pred else {
                 continue;
             };
-            let shape = self.shape_of(&known.pred);
-            let lives = self.lives.release(&shape, &known.lives, 0, |s, _| s.open());
+            let lives = self.use_fact(&known);
             let (of_proj, of_type) = lives.split_at(self.count(q));
             if of_proj.len() == own_lives.len() {
                 self.equate(q, of_proj, &own_lives);
@@ -369,7 +380,7 @@ impl Borrows<'_, '_> {
         let Selection::Impl(idx) = selection? else {
             return match self.cx.kind(own_ty.ty) {
                 TyKind::Coroutine(id, _) if Some(tid) == self.cx.lang.future => {
-                    self.output_of(id, &own_ty)
+                    Some(self.output_of(id, &own_ty))
                 }
                 _ => None,
             };
@@ -415,28 +426,25 @@ impl Borrows<'_, '_> {
 
     /// The bounds that the type itself has: those of the associated type that a projection
     /// names, of an `impl Trait` type, or of the trait of an object.
-    pub(super) fn own_bounds(&mut self, live: &Live) -> Vec<Known> {
+    pub(super) fn own_bounds(&mut self, live: &Live) -> Vec<Fact> {
+        let mut of_owner = Vec::new();
         let known = match self.cx.kind(live.ty) {
             TyKind::Proj(ASYNC_FN_MUT | ASYNC_FN_ONCE, _, args) => {
                 self.bounds_of_future(live, &args).unwrap_or_default()
             }
-            TyKind::Proj(tid, name, args) if !is_call(tid) => {
+            TyKind::Proj(tid, name, args) if !is_async_call(tid) => {
                 let of = self.cx.sema.assoc_lifetimes(tid, name);
                 let Some(of) = self.ok(of) else {
                     return Vec::new();
                 };
                 let given = self.given_to_projection(tid, &args, &live.lives);
-                let mut known = self.instances(&of.demands, &args, &given);
                 // A bound `Trait<Name: ..>` of the type that has this one.
                 if let Some(ty) = args[0].ty() {
                     let lives = live.lives[..self.count(ty)].to_vec();
-                    let of_owner = self.own_bounds(&Live { ty, lives }).into_iter();
-                    known.extend(of_owner.filter(|k| {
-                        let of = k.pred.self_ty(&self.cx.sema.tys);
-                        of == live.ty
-                    }));
+                    of_owner = self.own_bounds(&Live { ty, lives });
+                    of_owner.retain(|k| k.bound.pred.self_ty(&self.cx.sema.tys) == live.ty);
                 }
-                known
+                self.instances(&of.demands, &args, &given)
             }
             TyKind::Opaque(def, i, args) => {
                 let of = self.cx.sema.def_lifetimes(def);
@@ -456,6 +464,16 @@ impl Borrows<'_, '_> {
             }
             _ => return Vec::new(),
         };
+        let known = known.into_iter().map(|k| self.stated(k));
+        let mut known: Vec<Fact> = known.collect();
+        if let TyKind::Dyn(_) = self.cx.kind(live.ty) {
+            // An object has its trait for those lifetimes with which its associated types are
+            // well-formed as well.
+            let needs = known.iter().flat_map(|k| k.needs.iter().cloned());
+            let needs: Rc<[Need]> = needs.collect();
+            known.iter_mut().for_each(|k| k.needs = Rc::clone(&needs));
+        }
+        known.extend(of_owner);
         self.with_supertraits(known)
     }
 
@@ -539,11 +557,12 @@ impl Borrows<'_, '_> {
                     let TyKind::Proj(tid, _, args) = self.cx.kind(q) else {
                         continue;
                     };
-                    let owner = self.with_supertraits(alloc::vec![out[0].clone()]);
-                    let owner = owner.into_iter().find(|k| {
+                    let owner = self.stated(out[0].clone());
+                    let owner = self.with_supertraits(alloc::vec![owner]).into_iter();
+                    let mut owner = owner.map(|k| k.bound).filter(|k| {
                         matches!(&k.pred, Pred::Trait(t) if t.trait_id == tid && t.args == args)
                     });
-                    let Some(owner) = owner else {
+                    let Some(owner) = owner.next() else {
                         continue;
                     };
                     out.push(Known {
@@ -565,10 +584,10 @@ impl Borrows<'_, '_> {
         out
     }
 
-    /// `known` and the bounds of the supertraits.
-    pub(super) fn with_supertraits(&mut self, mut known: Vec<Known>) -> Vec<Known> {
+    /// `known` and the bounds of the supertraits, which hold where those of the traits do.
+    pub(super) fn with_supertraits(&mut self, mut known: Vec<Fact>) -> Vec<Fact> {
         let mut next = 0;
-        while let Some(k) = known.get(next).cloned() {
+        while let Some(Fact { bound: k, needs }) = known.get(next).cloned() {
             next += 1;
             let Pred::Trait(tr) = &k.pred else {
                 continue;
@@ -584,6 +603,11 @@ impl Borrows<'_, '_> {
             let given = self.given_to_projection(tr.trait_id, &tr.args, &outer);
             for p in &supers.demands.preds {
                 let sup = self.super_goal(p, &tr.args, &given, bound);
+                // What the supertrait itself needs, the declaration of the trait has.
+                let sup = Fact {
+                    bound: sup,
+                    needs: Rc::clone(&needs),
+                };
                 if !known.contains(&sup) {
                     known.push(sup);
                 }

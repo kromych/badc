@@ -34,14 +34,15 @@ use super::declared::{DefLifetimes, ImplId};
 use super::defs::{Def, DefId, Res, Scope};
 use super::dropped::Dropped;
 use super::flow::{self, Flow, List, Place, Root, Typed};
+use super::implied::Longest;
 use super::lifetimes::{Demands, Longer};
 use super::select::Cx;
 use super::ty::*;
 use crate::rust::diag::RustError;
 use crate::rust::span::Span;
 
-use bounds::{Given, Known};
-use closures::{Around, Inside, Scheme};
+use bounds::{Fact, Given, Known};
+use closures::{Around, Hint, Inside, Scheme};
 use items::Blame;
 use lives::{Life, Live, Lives, Origin};
 
@@ -50,11 +51,21 @@ pub(super) use loans::{Active, Held, LoanId};
 pub(super) use values::Call;
 pub(super) use written::{Named, Owner};
 
+/// Where demands arise, and what is known there.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Context {
+    /// The point, and the number of the binders around it.
+    place: (Option<u32>, u32),
+    premises: Vec<(Life, Life)>,
+}
+
 /// What has been demanded at the current point. The parts of nested types meet again and again.
 #[derive(Default)]
 struct Done {
-    normal: HashMap<((Option<u32>, u32), Live), Live>,
-    proven: HashSet<((Option<u32>, u32), Known)>,
+    normal: HashMap<(Context, Live), Live>,
+    proven: HashSet<(Context, Known)>,
+    /// The traits for which an impl has been used.
+    headers: HashSet<(Context, Known)>,
 }
 
 /// The check of one body.
@@ -79,8 +90,16 @@ pub(super) struct Borrows<'u, 'a> {
     pub loans: Vec<loans::Loan>,
     /// The values that waited for something.
     pub held: Vec<Held>,
+    /// Whether the type of a value names lifetimes that the value does not need.
+    pub names_more: bool,
     /// The bounds in scope with those of their supertraits.
-    env: Rc<[Known]>,
+    env: Rc<[Fact]>,
+    /// Whether these bounds hold for all lifetimes in their types.
+    free: HashMap<Pred, bool>,
+    /// Whether the bounds in the declarations of what is in these types depend on lifetimes.
+    bounded: HashMap<Ty, bool>,
+    /// What holds within the proof at hand: in each pair the first one outlives the second one.
+    premises: Vec<(Life, Life)>,
     /// For each type parameter the lifetime that all in it outlive.
     types: Vec<Life>,
     /// The declarations tell that each lifetime outlives these.
@@ -104,8 +123,12 @@ pub(super) struct Borrows<'u, 'a> {
     normalizing: Vec<Known>,
     done: Done,
     schemes: HashMap<u32, Rc<Scheme>>,
-    /// What the calls that take closures say about the types of their parameters.
-    hints: HashMap<u32, Vec<Live>>,
+    /// What the check before this one has found, for what uses a closure before it is made.
+    before: HashMap<u32, Rc<Scheme>>,
+    /// The closures and coroutines of which something has used that.
+    early: Vec<u32>,
+    /// What the calls that take closures say about their signatures.
+    hints: HashMap<u32, Hint>,
     /// The bodies around the closure whose body is checked.
     around: Vec<Around>,
     inside: Option<Inside>,
@@ -120,8 +143,26 @@ pub(super) struct Borrows<'u, 'a> {
 
 /// The errors in the use of references in the body of `decl`, whose types are `out`.
 pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Res<Vec<RustError>> {
-    let borrows = Borrows::with_lifetimes(cx, out, decl)?;
-    let (flow, mut borrows) = flow::build(borrows, out, decl)?;
+    let mut before = HashMap::default();
+    let mut turns = 0;
+    let (flow, mut borrows) = loop {
+        let mut borrows = Borrows::with_lifetimes(cx, out, decl)?;
+        borrows.before = before;
+        let (flow, mut borrows) = flow::build(borrows, out, decl)?;
+        let is_new = |id: &u32| borrows.before.get(id) != borrows.schemes.get(id);
+        // Each turn makes one more closure known of a row in which each uses the next one.
+        if turns > out.closures.len() || !borrows.early.iter().any(is_new) {
+            break (flow, borrows);
+        }
+        turns += 1;
+        // TODO: remove this.
+        if std::env::var_os("BADC_BORROWS_GUESSES").is_some() {
+            std::eprintln!("borrows: AGAIN for {:?}", borrows.early);
+        }
+        // The types of closures can be used before the closures are made. What their bodies
+        // demand is known now.
+        before = core::mem::take(&mut borrows.schemes);
+    };
     borrows.check_hidden();
     let points = 0..flow.nodes.len() as u32;
     let _ = borrows.solve(&flow, points);
@@ -150,7 +191,11 @@ impl<'u, 'a> Borrows<'u, 'a> {
             drops: HashMap::default(),
             loans: Vec::new(),
             held: Vec::new(),
+            names_more: false,
             env: Rc::new([]),
+            free: HashMap::default(),
+            bounded: HashMap::default(),
+            premises: Vec::new(),
             types: Vec::new(),
             outlived: HashMap::default(),
             aliases: Vec::new(),
@@ -165,6 +210,8 @@ impl<'u, 'a> Borrows<'u, 'a> {
             normalizing: Vec::new(),
             done: Done::default(),
             schemes: HashMap::default(),
+            before: HashMap::default(),
+            early: Vec::new(),
             hints: HashMap::default(),
             around: Vec::new(),
             inside: None,
@@ -235,8 +282,11 @@ impl<'u, 'a> Borrows<'u, 'a> {
     /// The bounds of a declaration hold for these arguments.
     fn assume_demands(&mut self, demands: &Demands, args: &[Arg], given: &Given) {
         let preds = demands.preds.iter();
-        let known = preds.map(|p| self.as_written(p, args, given));
-        let known: Vec<Known> = known.collect();
+        let known = preds.map(|p| {
+            let written = self.as_written(p, args, given);
+            self.stated(written)
+        });
+        let known: Vec<Fact> = known.collect();
         let known = self.with_supertraits(known);
         self.assume_known(&known);
         self.env = self.env.iter().cloned().chain(known).collect();
@@ -250,9 +300,20 @@ impl<'u, 'a> Borrows<'u, 'a> {
                 }
                 Longer::Type(t) => {
                     let live = self.instance(t, args, given);
-                    self.know_type(&live, shorter);
+                    match shorter.is_bound() {
+                        true => self.know_static(&live),
+                        false => self.know_type(&live, shorter),
+                    }
                 }
             }
+        }
+    }
+
+    /// The type outlives every lifetime, which means that it outlives `'static`.
+    fn know_static(&mut self, live: &Live) {
+        let parts = self.parts_that_outlive(live).into_iter();
+        for part in parts.filter(Longest::is_free) {
+            self.know_part(part, Life::STATIC);
         }
     }
 
@@ -269,8 +330,8 @@ impl<'u, 'a> Borrows<'u, 'a> {
     }
 
     /// What has a trait outlives what the trait demands.
-    fn assume_known(&mut self, known: &[Known]) {
-        for k in known {
+    fn assume_known(&mut self, known: &[Fact]) {
+        for Fact { bound: k, needs } in known {
             let Pred::Trait(tr) = &k.pred else {
                 continue;
             };
@@ -287,7 +348,11 @@ impl<'u, 'a> Borrows<'u, 'a> {
             };
             for lt in outlives.iter() {
                 let shorter = self.lives.of_parameter(*lt, rest);
-                self.know_type(&of, shorter);
+                match shorter.is_bound() {
+                    true if needs.is_empty() => self.know_static(&of),
+                    true => {}
+                    false => self.know_type(&of, shorter),
+                }
             }
         }
     }
@@ -327,6 +392,13 @@ impl<'u, 'a> Borrows<'u, 'a> {
     }
 
     /// The first lifetime that belongs to the body whose points these are.
+    fn context(&self) -> Context {
+        Context {
+            place: self.lives.place(),
+            premises: self.premises.clone(),
+        }
+    }
+
     fn first_life(&self) -> u32 {
         self.inside
             .as_ref()

@@ -1120,3 +1120,76 @@ fn main() {
 }
 -- prints
 0 0 d3 d2 d1 end
+== function traits as supertraits
+use std::ops::FnMut as Step;
+trait Make<T>: FnOnce() -> T {
+    fn twice(self) -> (Self::Output, usize)
+    where
+        Self: Sized,
+        T: AsRef<str>,
+    {
+        let made = self();
+        let len = made.as_ref().len();
+        (made, len)
+    }
+}
+impl<T, F: FnOnce() -> T> Make<T> for F {}
+trait Apply<T>: Fn(T) -> T {
+    fn apply(&self, t: T) -> Self::Output {
+        self(self(t))
+    }
+}
+impl<T, F: Fn(T) -> T> Apply<T> for F {}
+trait Pick: Fn(&str) -> &str {}
+impl<F: Fn(&str) -> &str> Pick for F {}
+fn pick<P: Pick>(p: P, s: &str) -> usize {
+    let found: P::Output = p(s);
+    found.len()
+}
+struct Kept<F: Fn() -> R, R: Copy>(F, F::Output);
+impl<F: Fn() -> R, R: Copy> Kept<F, R> {
+    fn new(f: F) -> Self {
+        let r = f();
+        Kept(f, r)
+    }
+    fn both(&self) -> (F::Output, R) {
+        ((self.0)(), self.1)
+    }
+}
+fn count(mut step: impl Step(u32) -> Option<u32>) -> u32 {
+    let (mut at, mut n) = (0, 0);
+    while let Some(next) = step(at) {
+        at = next;
+        n += 1;
+    }
+    n
+}
+fn dynamic(f: &dyn Step(u8) -> u8) -> usize {
+    std::mem::size_of_val(f)
+}
+fn by_object(p: &dyn Pick) -> String {
+    p("one two").to_string()
+}
+fn main() {
+    println!("{:?}", (|| String::from("four")).twice());
+    println!("{} {}", (|x: u8| x * 3).apply(2), (|s: String| s + "!").apply("a".into()));
+    println!("{}", pick(|s| s.split(' ').next().unwrap(), "first rest"));
+    let cell = std::cell::Cell::new(1);
+    let kept = Kept::new(|| {
+        cell.set(cell.get() * 2);
+        cell.get()
+    });
+    println!("{:?} {:?}", kept.both(), kept.both());
+    println!("{}", count(|x| (x < 10).then_some(x + 3)));
+    let add = 7u8;
+    println!("{}", dynamic(&move |x| x + add));
+    println!("{}", by_object(&|s: &str| s.rsplit(' ').next().unwrap()));
+}
+-- prints
+("four", 4)
+18 a!!
+5
+(4, 2) (8, 2)
+4
+1
+two

@@ -1,16 +1,18 @@
 //! What coercions and casts demand of lifetimes (Reference, `coerce.types`). The type check has
 //! found that they are possible.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::super::defs::Head;
 use super::super::flow::{Overloaded, Typed};
 use super::super::positions::Variance;
+use super::super::select::Holds;
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::Known;
 use super::closures::Reached;
-use super::lives::{Life, Live};
+use super::lives::{Life, Live, Lives};
 use super::normal::Rest;
 use crate::rust::ast::{Family, FnKind};
 
@@ -45,6 +47,9 @@ impl Borrows<'_, '_> {
 
     fn becomes(&mut self, from: &Live, to: &Live) {
         if from.ty == to.ty && !self.has_object_behind(from.ty) {
+            return self.flow(from.ty, &from.lives, &to.lives);
+        }
+        if let Some((from, to)) = self.both_revealed(from, to) {
             return self.flow(from.ty, &from.lives, &to.lives);
         }
         if !self.coerces(from, to) {
@@ -84,11 +89,8 @@ impl Borrows<'_, '_> {
             return;
         }
         self.guesses += 1;
-        for &longer in &from.lives {
-            for &shorter in &to.lives {
-                self.lives.outlives(longer, shorter);
-            }
-        }
+        let lives = self.mixed(&from.lives, to.ty);
+        self.flow(to.ty, &lives, &to.lives);
     }
 
     /// Whether the types are those of a coercion, whose demands are noted.
@@ -195,11 +197,11 @@ impl Borrows<'_, '_> {
                     self.behind(t, &from.lives[..count])
                 }
                 _ => {
-                    let of = self.typed(&from);
-                    let target = self.projected_to(("ops", "Deref", "Target"), &[of]);
-                    if target.ty == from.ty || !self.is_normal(target.ty) {
+                    if self.cx.deref(from.ty).is_none() {
                         return false;
                     }
+                    let of = self.typed(&from);
+                    let target = self.projected_to(("ops", "Deref", "Target"), &[of]);
                     let by = Overloaded::Deref(from.ty);
                     if mutable && !by.has_mutable(self.cx) {
                         let what = by.describe(self.cx, true);
@@ -216,10 +218,6 @@ impl Borrows<'_, '_> {
     fn not_mutable(&mut self, what: &str) {
         let message = alloc::format!("cannot borrow data in {what} as mutable");
         self.error(self.lives.cause.span, message);
-    }
-
-    fn is_normal(&self, ty: Ty) -> bool {
-        !matches!(self.cx.kind(ty), TyKind::Proj(..) | TyKind::Error)
     }
 
     /// Whether `from: Unsize<to>`.
@@ -323,8 +321,7 @@ impl Borrows<'_, '_> {
             let y_lives = b.take(self.count(y));
             // An object behind a pointer can lose a part of its bound.
             if x == y && !self.has_object_behind(x) {
-                let shape = self.shape(x).in_place(*v);
-                self.lives.flow(&shape, x_lives, y_lives);
+                self.flow_at(*v, x, x_lives, y_lives);
             } else {
                 let (x, y) = (self.behind(x, x_lives), self.behind(y, y_lives));
                 part(self, &x, &y);
@@ -338,8 +335,7 @@ impl Borrows<'_, '_> {
     fn becomes_pointer(&mut self, from: &Live, f: &FnPtrTy, to: &Live) {
         if let TyKind::FnPtr(_) = self.cx.kind(from.ty) {
             // They differ in the kind of the call. The positions are the same.
-            let shape = self.shape(to.ty);
-            return self.lives.flow(&shape, &from.lives, &to.lives);
+            return self.flow(to.ty, &from.lives, &to.lives);
         }
         let is_told = self.decide_by_function(from, to);
         self.lives.enter();
@@ -348,7 +344,7 @@ impl Borrows<'_, '_> {
             true => to.lives.clone(),
             false => self.decided_signature(&shape, &to.lives, 0, &f.params),
         };
-        let lives = self.lives.release(&shape, &to_lives, 1, |s, _| s.any());
+        let lives = self.lives.release(&shape, &to_lives, 1, Lives::any);
         let goal = FnPred {
             family: Family::Plain,
             kind: FnKind::Fn,
@@ -403,6 +399,8 @@ impl Borrows<'_, '_> {
             if self.is_object_cast(a, b) {
                 let (a, b) = (self.behind(a, &from.lives), self.behind(b, &to.lives));
                 self.target_becomes(a, &b, m, Crossed::default());
+            } else if a == b && self.can_be_object(a) {
+                self.equate(a, &from.lives, &to.lives);
             }
         } else if from.ty == to.ty {
             self.flow(from.ty, &from.lives, &to.lives);
@@ -410,11 +408,21 @@ impl Borrows<'_, '_> {
             && matches!(self.cx.kind(a), TyKind::Array(t, _) if t == b)
         {
             // A reference to an array becomes a pointer to its first element.
-            let shape = self.shape(b).in_place(behind(m));
-            self.lives.flow(&shape, &from.lives[1..], &to.lives);
+            self.flow_at(behind(m), b, &from.lives[1..], &to.lives);
         } else {
             self.coerces(&from, &to);
         }
+    }
+
+    /// Whether the type, of which only bounds are known, can stand for that of an object. Its
+    /// lifetimes tell which functions the object has.
+    fn can_be_object(&mut self, ty: Ty) -> bool {
+        let sized = self.cx.lang.sized.map(|trait_id| {
+            let args = Rc::new([Arg::Ty(ty)]);
+            Pred::Trait(TraitRef { trait_id, args })
+        });
+        matches!(self.cx.kind(ty), TyKind::Proj(..) | TyKind::Opaque(..))
+            && sized.is_some_and(|p| self.cx.holds(&p, 0) != Holds::Yes)
     }
 
     /// Whether a cast between pointers to these types makes an object or changes one.

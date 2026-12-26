@@ -224,6 +224,7 @@ impl Checker<'_> {
         let def = self.sema.def_id(Def::Ctor(adt, index));
         let preds = self.sema.adt_preds(adt)?;
         self.require_all(&preds, &args);
+        self.check_destructor(def)?;
         Ok(self.fn_value(def, args))
     }
 
@@ -378,6 +379,7 @@ impl Checker<'_> {
         };
         if !self.sema.is_constant(def) {
             self.complete_assoc(def, &args, own)?;
+            self.check_destructor(def)?;
             return Ok(self.fn_value(def, args));
         }
         let args: Args = args.into();

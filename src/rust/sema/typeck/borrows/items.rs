@@ -2,12 +2,15 @@
 //! promise (Reference, `items.impl.trait`), and the types that others rely on are well-formed.
 
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::slice;
 
 use super::super::super::{Sema, TraitId};
 use super::super::body::BodyTypes;
 use super::super::declared::{DefLifetimes, ImplId, ImplLifetimes, TraitLifetimes};
 use super::super::defs::{Def, DefId, Res, Scope};
+use super::super::destructors::Extra;
 use super::super::flow::{Event, Flow, Node};
 use super::super::lifetimes::{Lt, LtPred};
 use super::super::select::Cx;
@@ -21,10 +24,12 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 
 /// The message for a demand that a declaration does not meet.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) enum Blame {
     /// Whatever does not live long enough.
     All(&'static str),
+    /// The same with a text for the one case.
+    One(String),
     /// A lifetime does not. For type parameters and associated types there is a message of its
     /// own.
     Lifetimes(&'static str),
@@ -32,13 +37,13 @@ pub(super) enum Blame {
 
 /// The trait that an impl is for, in the parameters of the impl.
 pub(super) struct Header {
-    args: Args,
-    given: Given,
+    pub args: Args,
+    pub given: Given,
 }
 
 impl Header {
     /// The types among the arguments.
-    fn types(&self) -> impl Iterator<Item = Live> {
+    pub fn types(&self) -> impl Iterator<Item = Live> {
         let types = self.args.iter().zip(&self.given.args);
         types.filter_map(|(arg, lives)| {
             let lives = lives.clone();
@@ -113,7 +118,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
     }
 
     /// The parts of the trait `tr` with the lifetimes `lives`.
-    fn header_of(&mut self, tr: &TraitRef, lives: &[Life]) -> Header {
+    pub(super) fn header_of(&mut self, tr: &TraitRef, lives: &[Life]) -> Header {
         let decl = &self.cx.sema.traits[tr.trait_id.0 as usize].decl;
         let own = decl.generics.lifetimes.len();
         let mut rest = Rest(lives);
@@ -189,13 +194,17 @@ impl<'u, 'a> Borrows<'u, 'a> {
         let Some(clauses) = self.ok(clauses) else {
             return;
         };
-        let (preds, outlives) = clauses.own();
-        let mut lives = header.given.args.iter().flatten();
-        let has_bound = lives.any(|l| l.is_bound());
-        let has_bound = has_bound || header.given.lifetimes.iter().any(|l| l.is_bound());
-        // Bounds on what a binder has are looked at where the bound is used.
-        let preds = if has_bound { &[] } else { preds };
-        self.demand_all((preds, outlives), &header.args, &header.given);
+        let given = &header.given;
+        let mut lives = given.args.iter().flatten().chain(&given.lifetimes);
+        if !lives.any(|l| l.is_bound()) {
+            return self.demand_all(clauses.own(), &header.args, given);
+        }
+        // What is demanded of the lifetimes of a binder is looked at where the bound is used.
+        for (longer, shorter) in self.clauses_for(&clauses, header) {
+            if longer.is_free() && !shorter.is_bound() {
+                self.part_outlives(longer, shorter);
+            }
+        }
     }
 
     /// The arguments of an item of the trait: those of the trait, and the parameters of the item
@@ -237,6 +246,11 @@ impl<'u, 'a> Borrows<'u, 'a> {
         });
         let other = Blame::All("method not compatible with trait");
         self.check_item(span, other, |b| {
+            // The body relies on well-formed types in its own signature.
+            for t in of.inputs.iter().chain([&of.output]) {
+                let written = b.written_instance(t, &impl_args, &of_impl);
+                b.demand_well_formed(&written);
+            }
             for (from, to) in like.inputs.iter().zip(&of.inputs) {
                 let from = b.instance(from, &args, &given);
                 let to = b.instance(to, &impl_args, &of_impl);
@@ -280,6 +294,60 @@ impl Sema {
         let mut b = Borrows::of_item(&mut cx, &out, scope, lifetimes);
         f(&mut b);
         b.errors
+    }
+
+    /// Of what the impl `i` of `Drop` demands, that which the type `id` does not say. `args` are
+    /// those of the type, and `env` are its bounds.
+    pub(in super::super) fn lifetimes_beyond(
+        &mut self,
+        (id, args, env): (AdtId, &Args, &[Pred]),
+        i: usize,
+        demands: &[(Extra<'_>, String)],
+    ) -> Res<Vec<RustError>> {
+        let (info, of) = (self.trait_impl(i)?, self.impl_lifetimes(ImplId::Trait(i))?);
+        let adt = self.adt_lifetimes(id)?;
+        Ok(self.with_item((&info.scope, env), of.params.len(), |b| {
+            let (own_args, own) = (Rc::clone(&b.own_args), b.own.clone());
+            let live = b.instance(&of.self_ty, &own_args, &own);
+            let given = b.given_to_adt(id, args, &live.lives);
+            b.assume_demands(&adt.demands, args, &given);
+            b.assume(&live);
+            for (demand, text) in demands {
+                b.check_item(demand.span(), Blame::One(text.clone()), |b| match demand {
+                    Extra::Bound(p) => b.demand_all((slice::from_ref(p), &[]), &own_args, &own),
+                    Extra::Outlives(o) => b.demand_all((&[], slice::from_ref(o)), &own_args, &own),
+                });
+            }
+        }))
+    }
+
+    /// The fields of the type `id` that are `Copy` for fewer lifetimes than the impl `i` says of
+    /// the type.
+    pub(in super::super) fn copies_beyond(
+        &mut self,
+        (id, args): (AdtId, &Args),
+        i: usize,
+        span: Span,
+    ) -> Res<Vec<RustError>> {
+        let (info, of) = (self.trait_impl(i)?, self.impl_lifetimes(ImplId::Trait(i))?);
+        let adt = self.adt_lifetimes(id)?;
+        let place = (&info.scope, &info.preds[..]);
+        let mut errors = self.with_item(place, of.params.len(), |b| {
+            let (own_args, own) = (Rc::clone(&b.own_args), b.own.clone());
+            b.assume_demands(&of.demands, &own_args, &own);
+            let live = b.instance(&of.self_ty, &own_args, &own);
+            b.assume(&live);
+            let given = b.given_to_adt(id, args, &live.lives);
+            let blame = Blame::All("the trait `Copy` cannot be implemented for this type");
+            b.check_item(span, blame, |b| {
+                for f in adt.fields.iter().flatten() {
+                    let field = b.instance(f, args, &given);
+                    b.demand_copy(&field);
+                }
+            });
+        });
+        errors.truncate(1);
+        Ok(errors)
     }
 
     /// The demands on lifetimes that the trait impl `i` does not meet.
@@ -414,11 +482,25 @@ impl Sema {
         of: &ImplLifetimes,
         value: &DefLifetimes,
     ) -> Vec<RustError> {
-        let is_projection = |p: &&LtPred| matches!(p.pred, Pred::Proj(..));
-        let told = of.demands.preds.iter().filter(is_projection);
-        let told = told.flat_map(|p| p.lts.iter());
-        let told = told.chain(of.self_ty.lts.iter()).chain(of.of_trait.iter());
-        let told: Vec<Lt> = told.copied().collect();
+        let told = of.self_ty.lts.iter().chain(of.of_trait.iter());
+        let mut told: Vec<Lt> = told.copied().collect();
+        // An associated type or the result of a call tells its lifetimes if all that it depends
+        // on are known.
+        let mut open: Vec<(&[Lt], &[Lt])> = Vec::new();
+        for p in &of.demands.preds {
+            let output = match &p.pred {
+                Pred::Proj(_, ty) => *ty,
+                Pred::Fn(f) => f.ret,
+                Pred::Trait(_) => continue,
+            };
+            let count = self.places(output).map_or(0, |s| s.positions.len());
+            open.push(p.lts.split_at(p.lts.len() - count));
+        }
+        let is_known = |told: &[Lt], lt: &Lt| !matches!(lt, Lt::Param(_)) || told.contains(lt);
+        while let Some(i) = (open.iter()).position(|(of, _)| of.iter().all(|l| is_known(&told, l)))
+        {
+            told.extend_from_slice(open.swap_remove(i).1);
+        }
         let declared = block.generics.lifetimes.iter().enumerate();
         let open = declared.filter(|(i, _)| {
             let lt = Lt::Param(*i as u32);

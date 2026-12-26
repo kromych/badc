@@ -197,7 +197,7 @@ impl Sema {
     }
 
     /// The types of the `impl Trait` types in the signature of `def`, in its parameters.
-    fn hidden_types(&mut self, def: DefId) -> Res<Rc<[Ty]>> {
+    pub(super) fn hidden_types(&mut self, def: DefId) -> Res<Rc<[Ty]>> {
         if let Some(h) = self.defs.hidden.get(&def) {
             return Ok(Rc::clone(h));
         }

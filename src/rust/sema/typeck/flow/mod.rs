@@ -186,6 +186,15 @@ pub(super) enum Access {
     Init,
 }
 
+/// How much of the value in a place patterns look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Look {
+    /// The variant of an enum or the length of a slice.
+    Here,
+    /// All of it, to compare it with a constant.
+    All,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum Event {
     None,

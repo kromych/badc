@@ -376,12 +376,15 @@ pub mod ops {
     /// Calls that give futures. The compiler implements the three traits for async closures, and
     /// for functions, closures, and pointers to them whose result is a future.
     pub trait AsyncFnOnce<Args> {
+        #[unstable(feature = "async_fn_traits")]
         type CallOnceFuture: crate::future::Future<Output = Self::Output>;
+        #[unstable(feature = "async_fn_traits")]
         type Output;
         #[unstable(feature = "async_fn_traits")]
         extern "rust-call" fn async_call_once(self, args: Args) -> Self::CallOnceFuture;
     }
     pub trait AsyncFnMut<Args>: AsyncFnOnce<Args> {
+        #[unstable(feature = "async_fn_traits")]
         type CallRefFuture<'a>: crate::future::Future<Output = Self::Output>
         where
             Self: 'a;

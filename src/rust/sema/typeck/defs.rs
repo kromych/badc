@@ -334,6 +334,10 @@ pub(crate) struct DefTable {
     pub(super) shapes: Shapes,
     pub(super) dropped: DropTable,
     pub(super) relations: AdtRelations,
+    /// The same for whole types.
+    pub(super) type_relations: HashMap<Ty, super::implied::Relations>,
+    /// Whether these bounds, which have no parameters, hold for all lifetimes in their types.
+    pub(super) free_bounds: HashMap<Pred, bool>,
     trait_impls: Queries<usize, Rc<ImplInfo>>,
     inherent_impls: Queries<usize, Rc<ImplInfo>>,
     impl_assocs: HashMap<(usize, Symbol), Option<Ty>>,
@@ -898,7 +902,7 @@ impl Sema {
                         if params[*i as usize].is_sized);
                     lower.begin_bounds(&Binder::new(), p.is_implicit);
                     if is_sized {
-                        lower.sized((ty, &[]), &mut out);
+                        lower.sized((ty, &[]), p.span, &mut out);
                     }
                     lower.bounds((ty, &[]), &p.bounds, &mut out)?;
                     lower.leave_binder();
@@ -970,7 +974,8 @@ impl Sema {
     }
 
     /// The supertraits of `tid`, of any depth, that declare the associated type `name`, in the
-    /// parameters of `tid`, with their lifetimes if `is_noted`. Only the bounds that lead to one
+    /// parameters of `tid`, with their lifetimes if `is_noted`. These are in a binder, which has
+    /// those that the bounds bind. Only the bounds that lead to one
     /// are lowered, as the arguments of a supertrait can name the associated types of another.
     pub(super) fn supers_with(
         &mut self,
@@ -1002,14 +1007,7 @@ impl Sema {
         let name = String::from(self.tys.name(name));
         let mut found: Vec<(TraitRef, Vec<Lt>)> = Vec::new();
         for (binder, bound) in decl.self_bounds() {
-            let Bound::Trait(b) = bound else {
-                continue;
-            };
-            let Some(trait_id) = self.resolve_trait_path(&b.path, mod_id) else {
-                continue;
-            };
-            let mut supers = self.collect_supertraits(trait_id).into_iter();
-            if !supers.any(|t| self.declares_assoc_type(t, &name)) {
+            if !self.leads_to(bound, mod_id, &name) {
                 continue;
             }
             let scope = self.trait_scope(&decl, mod_id, Some(tid))?;
@@ -1017,11 +1015,11 @@ impl Sema {
             let mut lower = Lower::new(self, &scope);
             lower.notes = notes;
             lower.enter_binder(binder);
-            lower.bind(&b.binder);
             let self_ty = lower.self_ty(decl.span)?;
-            let args = lower.trait_args(trait_id, (self_ty, &[]), lower.given(b))?;
-            let lts = lower.noted(0);
-            for tr in lower.declaring((&TraitRef { trait_id, args }, &lts), &name)? {
+            let Some((tr, lts)) = lower.trait_of_bound((self_ty, &[]), bound)? else {
+                continue;
+            };
+            for tr in lower.declaring((&tr, &lts), &name)? {
                 if !found.iter().any(|f| f.0 == tr.0) {
                     found.push(tr);
                 }
@@ -1133,6 +1131,11 @@ impl Sema {
         scope.self_ty = Some(self_ty);
         if let (Some(trait_id), Some((_, args))) = (tid, &block.trait_path) {
             let mut lower = Lower::new(self, &Rc::new(scope.clone()));
+            if lower.check_notation(trait_id, block.trait_span).is_err() {
+                let name = &lower.sema.traits[trait_id.0 as usize].decl.name;
+                let message = alloc::format!("manual implementations of `{name}` are experimental");
+                return Err(RustError::new(Phase::Sema, block.trait_span, message));
+            }
             let given = Given::new(args, block.trait_span);
             let args = lower.trait_args(trait_id, (self_ty, &[]), given);
             let args = args.map_err(|e| e.or_at(block.trait_span))?;

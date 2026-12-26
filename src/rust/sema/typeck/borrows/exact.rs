@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::hash::HashMap;
 
 use super::Borrows;
-use super::solve::Solver;
+use super::solve::{Holder, Solver};
 
 /// With more lifetimes than that, the first look decides.
 const MAX_LIFETIMES: usize = 512;
@@ -116,13 +116,19 @@ impl Borrows<'_, '_> {
             }
         }
         rows.close(&mut always);
-        let live = self.live_sets(solver, reached, &rows);
+        let (needed, live) = self.live_sets(solver, reached, &rows);
         let (own, at) = (0, self.loans[loan].at.0 - start);
         let mut states: Vec<Option<State>> = alloc::vec![None; points];
         states[0] = Some(State {
             has: alloc::vec![0; rows.width],
             flows: always.clone(),
         });
+        // The lifetimes of values that are used where they are made.
+        let instants = match self.names_more {
+            true => solver.instants(reached),
+            false => Vec::new(),
+        };
+        let mut is_used = alloc::vec![false; points];
         let mut open = alloc::vec![0u32];
         let mut is_lost: Vec<u32> = Vec::new();
         while let Some(p) = open.pop() {
@@ -140,7 +146,11 @@ impl Borrows<'_, '_> {
                 set(&mut state.has, own);
             }
             rows.spread(&mut state);
-            if p != at && self.is_ended_at(solver, p, loan) {
+            let has_loan = |i: usize| state.has[i / 64] >> (i % 64) & 1 != 0;
+            is_used[p as usize] |= instants.iter().any(|&(q, i)| q == p && has_loan(i));
+            // Behind one of the points in question, something can tell that it is needed there.
+            let is_ended = p != at && !found.contains(&p) && self.is_ended_at(solver, p, loan);
+            if is_ended && self.reserved_over(solver, p, loan).is_none() {
                 state.has.iter_mut().for_each(|w| *w = 0);
             }
             if lost.contains(&p) && !is_lost.contains(&p) {
@@ -184,30 +194,68 @@ impl Borrows<'_, '_> {
                 open.push(q);
             }
         }
-        found.retain(|&p| {
+        // The points at which something needs the loan, and those that lead to one of these while
+        // types go on to name it.
+        let has = |p: u32| {
             let state = states[p as usize].as_ref();
             state.is_some_and(|s| s.has.iter().any(|w| *w != 0))
-        });
+        };
+        let is_needed = |p: u32| {
+            let needed = &needed[rows.row(p as usize)];
+            let state = states[p as usize].as_ref();
+            state.is_some_and(|s| s.has.iter().zip(needed).any(|(a, b)| a & b != 0))
+        };
+        let mut kept = alloc::vec![false; points];
+        let mut open: Vec<u32> = Vec::new();
+        for p in 0..points as u32 {
+            kept[p as usize] = is_needed(p) || is_used[p as usize] && has(p);
+            if kept[p as usize] || is_used[p as usize] {
+                open.push(p);
+            }
+        }
+        while let Some(p) = open.pop() {
+            for k in solver.graph.prev.edges_of(p) {
+                let q = solver.graph.prev.target(k);
+                if has(q) && !core::mem::replace(&mut kept[q as usize], true) {
+                    open.push(q);
+                }
+            }
+        }
+        found.retain(|&p| kept[p as usize]);
         lost.retain(|p| is_lost.contains(p));
     }
 
-    /// For each point which of the lifetimes `reached` something has that can still be used.
-    fn live_sets(&mut self, solver: &mut Solver<'_>, reached: &[u32], rows: &Rows) -> Vec<u64> {
+    /// For each point which of the lifetimes `reached` something needs that can still be used,
+    /// and which of them the type of something names that can.
+    fn live_sets(
+        &mut self,
+        solver: &mut Solver<'_>,
+        reached: &[u32],
+        rows: &Rows,
+    ) -> (Vec<u64>, Vec<u64>) {
         let points = solver.graph.len;
-        let mut out = alloc::vec![0u64; points as usize * rows.width];
+        let mut needed = alloc::vec![0u64; points as usize * rows.width];
+        let mut named: Vec<(usize, Holder)> = Vec::new();
         for (i, &life) in reached.iter().enumerate() {
             if self.is_universal(solver.life(life)) {
                 for p in 0..points as usize {
-                    set(&mut out[rows.row(p)], i);
+                    set(&mut needed[rows.row(p)], i);
                 }
                 continue;
             }
             for holder in solver.holders_of(&[life]) {
                 for p in solver.points_of(holder).iter() {
-                    set(&mut out[rows.row(p as usize)], i);
+                    set(&mut needed[rows.row(p as usize)], i);
                 }
             }
+            named.extend(solver.named_by(life).into_iter().map(|h| (i, h)));
         }
-        out
+        let mut all = needed.clone();
+        for (i, holder) in named {
+            for p in solver.points_of(holder).iter() {
+                set(&mut all[rows.row(p as usize)], i);
+            }
+        }
+        (needed, all)
     }
 }

@@ -22,17 +22,14 @@ use crate::rust::types::IntKind;
 /// The nesting of impl bounds beyond which a goal is taken to be undecided.
 const MAX_DEPTH: u32 = 48;
 
-/// Stands for `FnOnce` in the projection `<F as FnOnce<Args>>::Output`, which has only `F` as
-/// its argument: a type has one signature.
-pub(crate) const FN_ONCE: TraitId = TraitId(u32::MAX);
 /// Stand for the traits in `<F as AsyncFnMut<Args>>::CallRefFuture` and
 /// `<F as AsyncFnOnce<Args>>::CallOnceFuture`.
-pub(crate) const ASYNC_FN_MUT: TraitId = TraitId(u32::MAX - 1);
-pub(crate) const ASYNC_FN_ONCE: TraitId = TraitId(u32::MAX - 2);
+pub(crate) const ASYNC_FN_MUT: TraitId = TraitId(u32::MAX);
+pub(crate) const ASYNC_FN_ONCE: TraitId = TraitId(u32::MAX - 1);
 
-/// Whether projections of the trait say what a call gives.
-pub(super) fn is_call(trait_id: TraitId) -> bool {
-    matches!(trait_id, FN_ONCE | ASYNC_FN_MUT | ASYNC_FN_ONCE)
+/// Whether projections of the trait are the futures that calls give.
+pub(super) fn is_async_call(trait_id: TraitId) -> bool {
+    matches!(trait_id, ASYNC_FN_MUT | ASYNC_FN_ONCE)
 }
 
 /// The traits with rules of their own.
@@ -66,6 +63,8 @@ pub(crate) struct Lang {
     pub dyn_metadata: Option<AdtId>,
     /// `Fn`, `FnMut`, and `FnOnce`.
     callable: [(FnKind, Option<TraitId>); 3],
+    /// Those for async calls.
+    async_callable: [(FnKind, Option<TraitId>); 3],
     /// The traits that hold for every type.
     pub always: Vec<TraitId>,
     pub boxed: Option<GenericTypeId>,
@@ -229,10 +228,31 @@ impl Lang {
             pointee,
             dyn_metadata: sema.core_adt("ptr", "DynMetadata"),
             callable: FnKind::ALL.map(|k| (k, get("ops", k.trait_name()))),
+            async_callable: FnKind::ALL.map(|k| (k, get("ops", Family::Async.trait_name(k)))),
             always: always.into_iter().flatten().collect(),
             boxed: sema.core_box_gid(),
             global: sema.core_adt("alloc", "Global"),
         }
+    }
+}
+
+impl Lang {
+    /// The trait of what can be called once.
+    pub fn fn_once(&self) -> Option<TraitId> {
+        let [.., (_, once)] = self.callable;
+        once
+    }
+
+    /// Which of the function traits `trait_id` is.
+    pub fn fn_trait(&self, trait_id: TraitId) -> Option<(Family, FnKind)> {
+        let families = [
+            (Family::Plain, &self.callable),
+            (Family::Async, &self.async_callable),
+        ];
+        families.into_iter().find_map(|(family, traits)| {
+            let found = traits.iter().find(|(_, id)| *id == Some(trait_id));
+            found.map(|(kind, _)| (family, *kind))
+        })
     }
 }
 
@@ -482,7 +502,7 @@ impl<'a> Cx<'a> {
         }
         let mut out = match self.kind(ty) {
             TyKind::Proj(t, n, args) => {
-                let declared = match is_call(t) {
+                let declared = match is_async_call(t) {
                     true => Default::default(),
                     false => self.sema.assoc_bounds(t, n).unwrap_or_default(),
                 };
@@ -490,10 +510,8 @@ impl<'a> Cx<'a> {
                 let mut out: Vec<Pred> = declared
                     .map(|p| p.subst(&mut self.sema.tys, &args))
                     .collect();
-                if is_call(t) {
+                if is_async_call(t) {
                     out.extend(self.sema.sized_bound(ty));
-                }
-                if t != FN_ONCE && is_call(t) {
                     out.extend(self.future_bounds(ty, &args));
                 }
                 // A bound `Trait<Name: ..>` of the type that has this one.
@@ -670,6 +688,11 @@ impl<'a> Cx<'a> {
                 return answer;
             }
         }
+        if let Some((Family::Plain, kind)) = self.lang.fn_trait(tr.trait_id)
+            && let Some(answer) = self.select_callable(tr, kind, depth)
+        {
+            return answer;
+        }
         if let Some(nested) = self.builtin_impl(tr, self_ty) {
             return match nested {
                 Some(n) => Answer::Yes(Selection::Builtin(n)),
@@ -706,6 +729,40 @@ impl<'a> Cx<'a> {
             _ if literal || self.args_open(&tr.args) => Answer::Maybe,
             [idx, ..] => Answer::Yes(Selection::Impl(idx)),
         }
+    }
+
+    /// The same for a function trait, unless the impls for the type decide it.
+    fn select_callable(
+        &mut self,
+        tr: &TraitRef,
+        kind: FnKind,
+        depth: u32,
+    ) -> Option<Answer<Selection>> {
+        let params = self.kind(tr.args[1].ty()?);
+        let known = match &params {
+            TyKind::Tuple(params) => Some(&params[..]),
+            _ => None,
+        };
+        Some(
+            match self.callable_without_impl(tr.self_ty(), known, depth)? {
+                Answer::Yes(c) if c.kind <= kind => match params {
+                    TyKind::Tuple(params) => {
+                        let pred = FnPred {
+                            family: Family::Plain,
+                            kind,
+                            callee: tr.self_ty(),
+                            params: params.to_vec(),
+                            ret: c.ret,
+                        };
+                        Answer::Yes(Selection::Builtin(alloc::vec![pred.into_pred()]))
+                    }
+                    TyKind::Var(_) => Answer::Maybe,
+                    _ => Answer::No,
+                },
+                Answer::Maybe => Answer::Maybe,
+                _ => Answer::No,
+            },
+        )
     }
 
     /// Whether a bound says that the type is one of function pointers.
@@ -1212,18 +1269,35 @@ impl<'a> Cx<'a> {
 
     /// The signature that the function traits give `ty`. `params` chooses among several bounds.
     pub fn callable(&mut self, ty: Ty, params: Option<&[Ty]>, depth: u32) -> Answer<Callable> {
+        match self.callable_without_impl(ty, params, depth) {
+            Some(answer) => answer,
+            None if matches!(self.kind(ty), TyKind::Adt(..)) => self.callable_impl(ty, depth),
+            None => Answer::No,
+        }
+    }
+
+    /// The same for the types of which the language or a bound tells it.
+    fn callable_without_impl(
+        &mut self,
+        ty: Ty,
+        params: Option<&[Ty]>,
+        depth: u32,
+    ) -> Option<Answer<Callable>> {
         if depth > MAX_DEPTH {
-            return Answer::Maybe;
+            return Some(Answer::Maybe);
         }
         let ty = self.shallow(ty);
-        match self.kind(ty) {
+        Some(match self.kind(ty) {
             TyKind::Var(_) => Answer::Maybe,
             TyKind::Closure(id, args) => match self.closure_callable(id, &args) {
                 Some(c) => Answer::Yes(c),
                 None => Answer::Maybe,
             },
             TyKind::FnDef(..) | TyKind::FnPtr(_) => match self.function(ty) {
-                Some((call, sig)) if call.has_fn_traits() => Answer::Yes(sig),
+                // A call gives a value, so its type has a size.
+                Some((call, sig)) if call.has_fn_traits() && !self.is_unsized(sig.ret) => {
+                    Answer::Yes(sig)
+                }
                 _ => Answer::No,
             },
             TyKind::Ref(mutable, inner) => match self.callable(inner, params, depth + 1) {
@@ -1238,16 +1312,8 @@ impl<'a> Cx<'a> {
                     None => Answer::No,
                 }
             }
-            kind => {
-                if let Some(c) = self.bound_callable(ty, Family::Plain, params, depth) {
-                    return Answer::Yes(c);
-                }
-                match kind {
-                    TyKind::Adt(..) => self.callable_impl(ty, depth),
-                    _ => Answer::No,
-                }
-            }
-        }
+            _ => Answer::Yes(self.bound_callable(ty, Family::Plain, params, depth)?),
+        })
     }
 
     /// The signature that a bound of `ty` gives for the traits of `family`.
@@ -1666,22 +1732,27 @@ impl<'a> Cx<'a> {
         if self.is_var(self_ty) || depth > MAX_DEPTH {
             return Projected::Maybe;
         }
-        if is_call(trait_id) {
-            let result = match trait_id {
-                FN_ONCE => self.callable(self_ty, None, depth + 1).map(|c| c.ret),
-                _ => {
-                    let params = args.get(1).and_then(Arg::ty).map(|t| self.kind(t));
-                    let params = match &params {
-                        Some(TyKind::Tuple(ts)) => Some(&ts[..]),
-                        _ => None,
-                    };
-                    let found = self.async_callable(self_ty, params, depth + 1);
-                    found.map(|c| match trait_id {
-                        ASYNC_FN_MUT => c.lent,
-                        _ => c.owned,
-                    })
-                }
+        let is_async = is_async_call(trait_id);
+        let result = if is_async || Some(trait_id) == self.lang.fn_once() {
+            let params = args.get(1).and_then(Arg::ty).map(|t| self.kind(t));
+            let params = match &params {
+                Some(TyKind::Tuple(ts)) => Some(&ts[..]),
+                _ => None,
             };
+            if is_async {
+                let found = self.async_callable(self_ty, params, depth + 1);
+                Some(found.map(|c| match trait_id {
+                    ASYNC_FN_MUT => c.lent,
+                    _ => c.owned,
+                }))
+            } else {
+                let found = self.callable_without_impl(self_ty, params, depth + 1);
+                found.map(|found| found.map(|c| c.ret))
+            }
+        } else {
+            None
+        };
+        if let Some(result) = result {
             return match result {
                 Answer::Yes(t) if self.shallow(t) == self.shallow(proj) => Projected::Rigid,
                 Answer::Yes(t) => Projected::Ty(t),
@@ -1926,7 +1997,7 @@ impl<'a> Cx<'a> {
                 self.require_all(&preds, args);
             }
             TyKind::Array(t, _) | TyKind::Slice(t) => self.require_sized(*t),
-            TyKind::Proj(trait_id, _, args) if !is_call(*trait_id) => {
+            TyKind::Proj(trait_id, _, args) if !is_async_call(*trait_id) => {
                 let count = self.sema.trait_info(*trait_id)?.generics.params.len();
                 let tr = TraitRef {
                     trait_id: *trait_id,

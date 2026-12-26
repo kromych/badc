@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use super::super::super::resolve::has_attr;
 use super::super::body::*;
 use super::super::borrows::{Borrows, LoanId};
+use super::super::capture::taken;
 use super::super::defs::{Def, DefId, Res};
 use super::super::extend::FinalBorrows;
 use super::super::ty::*;
@@ -49,7 +50,7 @@ pub(in super::super) struct Builder<'u, 'a> {
     /// How long the temporaries live that a `let` extends.
     pub(super) extended: HashMap<Key, Until>,
     /// What the patterns of a `match` with guards have looked at.
-    pub(super) examined: Option<Vec<Place>>,
+    pub(super) examined: Option<Vec<(Place, Look)>>,
     /// What the variables of an arm with a guard bind at this point.
     pub(super) guard: Guard,
     /// The variables of the arms whose guards are evaluated. These only read them.
@@ -59,7 +60,8 @@ pub(in super::super) struct Builder<'u, 'a> {
     /// For a value that several ways give, by the point where they meet, where each of them has
     /// made its own.
     pub(super) meets: HashMap<Point, Vec<Point>>,
-    /// The closures that have a parameter whose type has a binder.
+    /// The closures of which the context can tell something: they have a parameter whose type has
+    /// a binder, or lifetimes in the types of parameters and of the result.
     pub(super) hinted: Vec<u32>,
     /// Whether the variables that begin are parameters.
     pub(super) is_given: bool,
@@ -120,7 +122,14 @@ pub(in super::super) fn build<'u, 'a>(
     b.at = b.point();
     if b.is_on() {
         for (id, info) in &out.closures {
-            if info.params.iter().any(|&t| b.borrows.has_binder(t)) {
+            let mut params = info.params.iter();
+            let has_lives = |b: &mut Borrows<'_, '_>, ty: Ty| b.count_if_on(ty) > 0;
+            // The future that a call of an async closure gives has the parameters.
+            let result = b.borrows.returned_by(*id);
+            if params.clone().any(|&t| b.borrows.has_binder(t))
+                || has_lives(&mut b.borrows, result)
+                    && params.any(|&t| has_lives(&mut b.borrows, t))
+            {
                 b.hinted.push(*id);
             }
         }
@@ -278,6 +287,10 @@ impl Builder<'_, '_> {
     pub(super) fn consumed(&mut self, place: Place, span: Span) -> Operand {
         let of = place.typed();
         self.used(place, Access::Take, span);
+        if self.is_on() && taken(self.cx, Access::Take, of.ty) == Access::Read {
+            self.arise(span);
+            self.borrows.is_copied(of);
+        }
         self.made(of)
     }
 

@@ -38,6 +38,17 @@ impl Builder<'_, '_> {
         Ok(self.made(ty))
     }
 
+    /// The borrow of the operand `e` of a comparison. If a coercion reborrows the operand, that is
+    /// the value to borrow.
+    pub(super) fn compared(&mut self, e: &Expr) -> Res<Operand> {
+        if !self.out.reborrows.contains_key(&expr_key(e)) {
+            return self.borrow(e, false, e.span);
+        }
+        let value = self.consume(e)?;
+        let place = self.kept(value, e);
+        Ok(self.borrowed(place, false, e.span))
+    }
+
     /// The step from a pointer to its target.
     pub(super) fn deref_step(&mut self, place: Place) -> Place {
         let of = place.typed();
@@ -77,22 +88,22 @@ impl Builder<'_, '_> {
             return self.deref_step(place);
         }
         let target = self.target(ty);
-        self.returned_by(place, mutable, Overloaded::Deref(ty), target, None, span)
-    }
-
-    /// The target of the reference that a method returns for `place`, which it borrows, and for
-    /// `index`. The reference is mutable if there is such a method and it is needed.
-    fn returned_by(
-        &mut self,
-        place: Place,
-        mutable: bool,
-        by: Overloaded,
-        target: Ty,
-        index: Option<Operand>,
-        span: Span,
-    ) -> Place {
+        let by = Overloaded::Deref(ty);
         let mutable = mutable && by.has_mutable(self.cx);
         let receiver = self.borrowed(place, mutable, span);
+        self.returned_by(by, receiver, None, (mutable, target), span)
+    }
+
+    /// The target of the reference that a method returns for `receiver`, a reference as well,
+    /// and for `index`.
+    fn returned_by(
+        &mut self,
+        by: Overloaded,
+        receiver: Operand,
+        index: Option<Operand>,
+        (mutable, target): (bool, Ty),
+        span: Span,
+    ) -> Place {
         self.can_panic();
         let of = self.result_of_overloaded(by, receiver, index, (mutable, target), span);
         let to = self.target_of(of, target);
@@ -137,9 +148,9 @@ impl Builder<'_, '_> {
                 let (is_overloaded, derefs) = known.unwrap_or_default();
                 let place = self.place_or_value(base, mutable)?;
                 let place = self.derefs(place, derefs, mutable, base.span);
-                let index = self.consume(index)?;
                 let elem = self.ty(e);
                 if is_overloaded == 0 {
+                    self.consume(index)?;
                     // The index is compared with the length, for which the whole has to be there.
                     // That does not look at the elements, so it is in no one's way.
                     match self.cx.kind(place.ty()) {
@@ -153,8 +164,15 @@ impl Builder<'_, '_> {
                     let to = self.element_of(place.typed(), elem);
                     return Ok(place.step(Step::Index, to));
                 }
+                // `*Index::index(&base, index)`, or the same with `&mut` (Reference,
+                // `expr.array.index.trait`). It borrows before it evaluates the index.
                 let by = Overloaded::Index(place.ty());
-                Ok(self.returned_by(place, mutable, by, elem, Some(index), base.span))
+                let mutable = mutable && by.has_mutable(self.cx);
+                let receiver = self.borrowed(place, mutable, base.span);
+                self.in_flight.push(receiver);
+                let index = self.consume(index)?;
+                self.in_flight.pop();
+                Ok(self.returned_by(by, receiver, Some(index), (mutable, elem), base.span))
             }
             ExprKind::Unary { expr, .. } => {
                 let place = self.place_or_value(expr, mutable)?;

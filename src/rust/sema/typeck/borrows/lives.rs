@@ -181,6 +181,26 @@ pub(super) struct Lives {
     /// That of the next flows.
     pub cause: Cause,
     level: u32,
+    /// How many attempts are open, and the lifetimes that they have decided, with what these
+    /// were before.
+    attempts: u32,
+    decided: Vec<(Life, Origin)>,
+}
+
+/// The lifetimes of a type whose binders have been opened.
+#[derive(Debug, Default)]
+pub(super) struct Opened {
+    pub lives: Vec<Life>,
+    /// For each that a binder has: how many binders are around that one with it, and whether the
+    /// lifetime is one that the check finds and not every one.
+    pub binders: Vec<Option<(u32, bool)>>,
+}
+
+impl Opened {
+    fn push(&mut self, (life, binder): (Life, Option<(u32, bool)>)) {
+        self.lives.push(life);
+        self.binders.push(binder);
+    }
 }
 
 /// Which side of a flow has a lifetime.
@@ -198,6 +218,8 @@ impl Lives {
             choices: Vec::new(),
             cause: Cause::always(Span::DUMMY),
             level: 0,
+            attempts: 0,
+            decided: Vec::new(),
         }
     }
 
@@ -265,23 +287,57 @@ impl Lives {
         }
     }
 
+    /// Whether something has to hold for all lifetimes in the place of `life`.
+    pub fn is_any(&self, life: Life) -> bool {
+        !life.is_bound() && matches!(self.origins[life.index()], Origin::Any(_))
+    }
+
     pub fn is_undecided(&self, life: Life) -> bool {
         self.undecided(life).is_some()
+    }
+
+    /// Begins something whose decisions [`Self::undo`] takes back. The result is for that.
+    pub fn attempt(&mut self) -> usize {
+        self.attempts += 1;
+        self.decided.len()
+    }
+
+    /// Ends it, and keeps the decisions.
+    pub fn keep(&mut self) {
+        self.attempts -= 1;
+        if self.attempts == 0 {
+            self.decided.clear();
+        }
+    }
+
+    pub fn undo(&mut self, mark: usize) {
+        self.attempts -= 1;
+        for (life, origin) in self.decided.drain(mark..).rev() {
+            self.origins[life.index()] = origin;
+        }
+    }
+
+    fn set(&mut self, life: Life, origin: Origin) {
+        let before = core::mem::replace(&mut self.origins[life.index()], origin);
+        if self.attempts > 0 {
+            self.decided.push((life, before));
+        }
     }
 
     /// `life`, which is undecided, is `other`.
     pub fn decide(&mut self, life: Life, other: Life) {
         if life != other {
-            self.origins[life.index()] = Origin::Is(other);
+            self.set(life, Origin::Is(other));
         }
     }
 
     /// No binder has the undecided `life`.
     fn decide_free(&mut self, life: Life, slot: Option<Slot>) {
-        self.origins[life.index()] = match slot {
+        let origin = match slot {
             Some(slot) => Origin::Slot(slot),
             None => Origin::Open(self.level),
         };
+        self.set(life, origin);
     }
 
     /// No binder has the undecided `life`.
@@ -343,14 +399,15 @@ impl Lives {
     }
 
     /// Demands what follows from the use of a value where one of the same type with other
-    /// lifetimes is expected (Reference, `subtyping`). `shape` is that of the type.
-    pub fn flow(&mut self, shape: &Shape, from: &[Life], to: &[Life]) {
+    /// lifetimes is expected (Reference, `subtyping`). `shape` is that of the type. The result
+    /// are the two sides for each way in which binders in the type have been opened.
+    pub fn flow(&mut self, shape: &Shape, from: &[Life], to: &[Life]) -> Vec<[Opened; 2]> {
         if shape.binders.is_empty() {
             let lives = from.iter().zip(to);
             for (p, (&a, &b)) in shape.positions.iter().zip(lives) {
                 self.relate(p.variance, a, b);
             }
-            return;
+            return Vec::new();
         }
         let mut pairs = Vec::with_capacity(from.len());
         let mut has_bound = false;
@@ -366,31 +423,38 @@ impl Lives {
             for (p, (a, b)) in shape.positions.iter().zip(pairs) {
                 self.relate(p.variance, a, b);
             }
-            return;
+            return Vec::new();
         }
         // A type for all lifetimes is a subtype of the one for each (`subtype.higher-ranked`). Of
         // equal types, each is a subtype of the other.
         let is_equal = |v: Variance| v == Variance::Invariant;
         let has_equal = shape.binders.iter().any(|b| is_equal(b.variance));
         self.enter();
-        self.flow_in_binders(shape, &pairs, false);
+        let mut out = alloc::vec![self.flow_in_binders(shape, &pairs, false)];
         if has_equal {
-            self.flow_in_binders(shape, &pairs, true);
+            out.push(self.flow_in_binders(shape, &pairs, true));
         }
         self.leave();
+        out
     }
 
     /// The flow of the free lifetimes, and of those of the binders with one side for all
     /// lifetimes and the other one for some. With `is_back`, the sides change in the binders of
     /// types that have to be equal.
-    fn flow_in_binders(&mut self, shape: &Shape, pairs: &[(Life, Life)], is_back: bool) {
+    fn flow_in_binders(
+        &mut self,
+        shape: &Shape,
+        pairs: &[(Life, Life)],
+        is_back: bool,
+    ) -> [Opened; 2] {
         let mut found: HashMap<(Side, u32, u32), Life> = HashMap::default();
+        let mut opened = [Opened::default(), Opened::default()];
         for (p, &(a, b)) in shape.positions.iter().zip(pairs) {
             let mut of = |s: &mut Self, l: Life, side: Side| {
                 let (depth, index) = match l.in_binder() {
                     Some((depth, index)) if depth < p.depth => (depth, index),
                     // One of a binder around the type is the same on both sides.
-                    _ => return l,
+                    _ => return (l, None),
                 };
                 let mut binder = p.binder.expect("the type has the binder");
                 for _ in 0..depth {
@@ -404,16 +468,21 @@ impl Lives {
                     Variance::Invariant => is_back,
                 };
                 let is_open = is_from_open == (side == Side::From);
-                *found
+                let life = *found
                     .entry((side, binder, index))
                     .or_insert_with(|| match is_open {
                         true => s.open(),
                         false => s.any(),
-                    })
+                    });
+                let level = p.depth - depth;
+                (life, Some((level, is_open)))
             };
             let (a, b) = (of(self, a, Side::From), of(self, b, Side::To));
-            self.relate(p.variance, a, b);
+            self.relate(p.variance, a.0, b.0);
+            opened[0].push(a);
+            opened[1].push(b);
         }
+        opened
     }
 
     pub fn relate(&mut self, variance: Variance, a: Life, b: Life) {
@@ -451,24 +520,49 @@ impl Lives {
         shape: &Shape,
         lives: &[Life],
         inside: u32,
-        mut f: impl FnMut(&mut Self, u32) -> Life,
+        f: impl FnMut(&mut Self) -> Life,
     ) -> Vec<Life> {
-        let mut found: Vec<Option<Life>> = Vec::new();
-        let mut out = Vec::with_capacity(lives.len());
-        for (p, &l) in shape.positions.iter().zip(lives) {
-            let l = self.known(l);
-            out.push(match l.in_binder() {
-                Some((depth, _)) if depth + inside > p.depth => l.outside(1),
-                Some((depth, index)) if depth + inside == p.depth => {
-                    let i = index as usize;
-                    if found.len() <= i {
-                        found.resize(i + 1, None);
-                    }
-                    *found[i].get_or_insert_with(|| f(self, index))
+        self.release_for(&mut Binder::default(), shape, lives, inside, f)
+    }
+
+    /// The same with those that `binder` has already.
+    pub fn release_for(
+        &mut self,
+        binder: &mut Binder,
+        shape: &Shape,
+        lives: &[Life],
+        inside: u32,
+        mut f: impl FnMut(&mut Self) -> Life,
+    ) -> Vec<Life> {
+        let positions = shape.positions.iter().zip(lives);
+        positions
+            .map(|(p, &l)| self.release_one(binder, (l, p.depth), inside, &mut f))
+            .collect()
+    }
+
+    /// The same for one lifetime at a position inside of `at` binders.
+    pub fn release_one(
+        &mut self,
+        binder: &mut Binder,
+        (life, at): (Life, u32),
+        inside: u32,
+        f: &mut impl FnMut(&mut Self) -> Life,
+    ) -> Life {
+        let life = self.known(life);
+        match life.in_binder() {
+            Some((depth, _)) if depth + inside > at => life.outside(1),
+            Some((depth, index)) if depth + inside == at => {
+                let i = index as usize;
+                if binder.0.len() <= i {
+                    binder.0.resize(i + 1, None);
                 }
-                _ => l,
-            });
+                *binder.0[i].get_or_insert_with(|| f(self))
+            }
+            _ => life,
         }
-        out
     }
 }
+
+/// What stands for the lifetimes of a binder, by their indices there.
+#[derive(Debug, Default)]
+pub(super) struct Binder(Vec<Option<Life>>);

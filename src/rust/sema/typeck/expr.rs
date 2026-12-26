@@ -810,6 +810,7 @@ impl Checker<'_> {
         };
         let def = found.def;
         self.check_feature(def)?;
+        self.check_destructor(def)?;
         let args = m.args.iter().map(|a| a.span);
         self.call = Some([m.receiver.span].into_iter().chain(args).collect());
         self.complete_assoc(def, &found.args, &m.ty_args)?;

@@ -45,12 +45,54 @@ impl Borrows<'_, '_> {
         of
     }
 
-    /// The source writes the type.
-    fn is_well_formed(&mut self, of: Typed) {
+    /// The type is one that the source writes, or that of a variable. The parts of a variable can
+    /// get their values one by one.
+    pub(super) fn is_well_formed(&mut self, of: Typed) {
         if self.is_on {
             let (ty, lives) = (of.ty, self.lives_of(of.lives).to_vec());
-            self.demand_well_formed(&super::lives::Live { ty, lives });
+            let live = super::lives::Live { ty, lives };
+            self.demand_well_formed(&live);
+            self.demand_bounds_in(&live);
         }
+    }
+
+    /// Demands the bounds of the structs, enums, and unions in the type.
+    fn demand_bounds_in(&mut self, live: &super::lives::Live) {
+        if live.lives.is_empty() || !self.has_bounds(live.ty) {
+            return;
+        }
+        if let TyKind::Adt(id, args) = self.cx.kind(live.ty) {
+            let of = self.cx.sema.adt_lifetimes(id);
+            if let Some(of) = self.ok(of) {
+                let given = self.given_to_adt(id, &args, &live.lives);
+                self.demand_all((&of.demands.preds, &[]), &args, &given);
+            }
+        }
+        for part in self.parts_of(live) {
+            self.demand_bounds_in(&part);
+        }
+    }
+
+    /// Whether the type has a struct, enum, or union in it whose bounds depend on lifetimes.
+    fn has_bounds(&mut self, ty: Ty) -> bool {
+        if let Some(known) = self.bounded.get(&ty) {
+            return *known;
+        }
+        let mut found = false;
+        if let TyKind::Adt(id, args) = self.cx.kind(ty) {
+            let of = self.cx.sema.adt_lifetimes(id);
+            if let Some(of) = self.ok(of) {
+                found = of.demands.preds.iter().any(|p| {
+                    let pred = p.pred.subst(&mut self.cx.sema.tys, &args);
+                    !self.is_trivial(&pred) && !self.is_free(&pred)
+                });
+            }
+        }
+        let mut parts = Vec::new();
+        super::super::infer::parts(&self.cx.kind(ty), &mut |t| parts.push(t));
+        let found = found || parts.into_iter().any(|t| self.has_bounds(t));
+        self.bounded.insert(ty, found);
+        found
     }
 
     /// The same without that demand. With `in_expr`, the type begins a path in an expression.
@@ -143,7 +185,7 @@ impl Borrows<'_, '_> {
     }
 
     /// Runs `f`, whose demands are about types and not about the values that arrive somewhere.
-    fn everywhere(&mut self, span: Span, f: impl FnOnce(&mut Self)) {
+    pub(super) fn everywhere(&mut self, span: Span, f: impl FnOnce(&mut Self)) {
         let cause = Cause {
             why: Why::Written,
             ..Cause::always(span)
@@ -191,17 +233,33 @@ impl Borrows<'_, '_> {
                 }
                 self.relate_own((def, args), given, own, true);
             }
-            ExprKind::QualifiedPath(q) => {
-                // The type itself can be a path in the expression, `<T as Trait>::Name::f`.
-                let in_expr = q.trait_path.is_none();
-                self.relate_self(kind, args, given, (&q.self_ty, in_expr));
-                if let (Def::Trait(id, _), Some(_)) = (kind, &q.trait_path) {
-                    self.relate_trait(id, args, given, &q.trait_args);
-                }
-                self.relate_own((def, args), given, &q.ty_args, true);
-            }
+            ExprKind::QualifiedPath(q) => self.relate_qualified(q, def, args, given),
             _ => {}
         }
+    }
+
+    fn relate_qualified(&mut self, q: &QualifiedPathExpr, def: DefId, args: &Args, given: &Given) {
+        let kind = self.cx.sema.def(def);
+        // The type itself can be a path in the expression, `<T as Trait>::Name::f`.
+        let in_expr = q.trait_path.is_none();
+        self.relate_self(kind, args, given, (&q.self_ty, in_expr));
+        if let (Def::Trait(id, _), Some(_)) = (kind, &q.trait_path) {
+            self.relate_trait(id, args, given, &q.trait_args);
+        }
+        self.relate_own((def, args), given, &q.ty_args, true);
+    }
+
+    /// The pattern `pat` names the constant `def`.
+    pub(in super::super) fn constant_in(&mut self, pat: &Pat, (def, args): (DefId, &Args)) {
+        let of = self.cx.sema.def_lifetimes(def);
+        let Some(of) = self.ok(of) else {
+            return;
+        };
+        let given = self.open_given(of.params.len(), args);
+        if let PatKind::QualifiedPath(q) = &pat.kind {
+            self.everywhere(pat.span, |s| s.relate_qualified(q, def, args, &given));
+        }
+        self.demand(&of.demands, args, &given);
     }
 
     /// The type `adt` with the arguments of its constructor.
@@ -289,7 +347,8 @@ impl Borrows<'_, '_> {
         let TyKind::Adt(id, args) = self.cx.kind(ty) else {
             return None;
         };
-        if self.count_if_on(ty) == 0 {
+        let has_param = self.cx.sema.tys.has(ty, HAS_PARAM);
+        if !self.is_on || self.count(ty) == 0 && !has_param {
             return None;
         }
         let info = self.cx.sema.adt_info(id);

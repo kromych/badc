@@ -14,7 +14,7 @@ use crate::hash::HashMap;
 use super::super::{Sema, TraitId};
 use super::defs::{AdtKind, Res};
 use super::lifetimes::Lt;
-use super::select::{ASYNC_FN_MUT, is_call};
+use super::select::{ASYNC_FN_MUT, is_async_call};
 use super::ty::*;
 use crate::rust::ast::TraitItem;
 
@@ -206,6 +206,9 @@ pub(crate) enum Part {
     /// This many positions of the type itself.
     Lifetimes(usize, Variance),
     Type(Ty, Variance),
+    /// What a call of the closure gives, or the output of the coroutine. A value of the type
+    /// does not have it.
+    Result(Ty),
     /// The parts up to the end of the binder are in one.
     Binder,
     EndOfBinder,
@@ -233,7 +236,7 @@ impl Parts<'_> {
     /// The arguments of a trait, `Self` first.
     fn trait_ref(&mut self, tid: TraitId, args: &[Arg]) {
         self.args(&args[..1], Variance::Invariant);
-        if !is_call(tid) {
+        if !is_async_call(tid) {
             let lifetimes = self.sema.traits[tid.0 as usize]
                 .decl
                 .generics
@@ -246,7 +249,7 @@ impl Parts<'_> {
 
     /// The arguments of a trait, `Self` first, and those of its associated type `name`.
     fn projection(&mut self, tid: TraitId, name: Symbol, args: &[Arg]) {
-        if is_call(tid) {
+        if is_async_call(tid) {
             self.args(args, Variance::Invariant);
             // The future of a call that borrows the callee has the lifetime of that.
             let own = usize::from(tid == ASYNC_FN_MUT);
@@ -357,11 +360,14 @@ impl Parts<'_> {
                 }
                 self.args(&args, Invariant);
             }
-            // They are like structs whose fields are the captures.
+            // They are like structs whose fields are the captures. The type also tells what a
+            // call or the future gives.
             TyKind::Closure(id, args) | TyKind::Coroutine(id, args) => {
                 for t in self.sema.fields_of_closure(id, &args) {
                     self.out.push(Part::Type(t, Covariant));
                 }
+                let result = self.sema.result_of_closure(id, &args);
+                self.out.push(Part::Result(result));
             }
             TyKind::Dyn(d) => {
                 self.out.push(Part::Binder);
@@ -406,6 +412,10 @@ impl Walk<'_> {
                 }
                 Part::Type(t, v) => {
                     let variance = outer.variance.of(v);
+                    self.ty(t, Position { variance, ..at })?;
+                }
+                Part::Result(t) => {
+                    let variance = outer.variance.of(Variance::Invariant);
                     self.ty(t, Position { variance, ..at })?;
                 }
                 Part::Binder => {
@@ -512,6 +522,17 @@ impl Sema {
             .collect()
     }
 
+    /// The type of what a call of the closure `id` gives, or of the output of the coroutine.
+    pub(super) fn result_of_closure(&mut self, id: u32, args: &Args) -> Ty {
+        let Some(c) = self.defs.closures.get(&id) else {
+            return self.tys.unit;
+        };
+        match (c.futures, c.ret) {
+            (Some(f), _) => self.tys.mk(TyKind::Coroutine(f.lent, Rc::clone(args))),
+            (None, ret) => self.tys.subst(ret, args),
+        }
+    }
+
     /// The parts of `lts` that belong to each of `args`.
     pub(super) fn split_lifetimes<'l>(
         &mut self,
@@ -538,11 +559,7 @@ impl Sema {
         (of, own): (&TraitRef, &[Lt]),
         (tr, lts): (&TraitRef, &[Lt]),
     ) -> Res<Vec<Lt>> {
-        let parts = self.collect_parts(Need::Places, |p| {
-            p.trait_ref(of.trait_id, &of.args);
-            Ok(())
-        })?;
-        let shape = self.walk(&parts, Need::Places)?;
+        let shape = self.places_of(of)?;
         // `Self` comes before the lifetimes.
         let own_first = self.split_lifetimes(&tr.args[..1], lts)?[0];
         let decl = &self.traits[tr.trait_id.0 as usize].decl;
@@ -551,6 +568,15 @@ impl Sema {
         args.extend(self.split_lifetimes(&tr.args[1..], rest)?);
         let depths = |i: u32| self.depths_of(tr.args[i as usize]);
         Ok(shape.fill(own, lifetimes, &args, depths, |lt| lt))
+    }
+
+    /// The positions of a trait, for which the variance is not known.
+    pub(super) fn places_of(&mut self, tr: &TraitRef) -> Res<Shape> {
+        let parts = self.collect_parts(Need::Places, |p| {
+            p.trait_ref(tr.trait_id, &tr.args);
+            Ok(())
+        })?;
+        self.walk(&parts, Need::Places)
     }
 
     /// For each position of a type argument in how many binders of the type it is.

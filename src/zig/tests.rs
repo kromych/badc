@@ -5408,6 +5408,32 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn concatenation_keeps_typed_elements_and_runs_operands_once() {
+    run_zig_both(
+        r#"
+inline fn one(p: *u8) [1]u8 {
+    p.* += 1;
+    return .{ 20 };
+}
+fn first(comptime name: []const u8) u8 {
+    var text: []const u8 = "--" ++ name;
+    _ = &text;
+    return text[2];
+}
+pub fn main() u8 {
+    const a, const b = [_]u16{20} ++ [_]u16{22};
+    const small: u8 = a + b;
+    var hits: u8 = 0;
+    const x, const y = one(&hits) ++ one(&hits);
+    if (x + y + hits != small or small != first("*")) return 0;
+    return small;
+}
+"#,
+        42,
+    );
+}
+
 /// Element types with no peer type are rejected, as zig 0.17.1 reports.
 #[test]
 fn concatenation_of_incompatible_element_types_is_rejected() {

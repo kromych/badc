@@ -231,77 +231,6 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
         out: &mut Vec<HirStmt>,
     ) {
-        let ct_rhs = self.try_eval_comptime(value, None);
-        if let Some(ref cv) = ct_rhs
-            && let Some(cid) = self.sema.types.container_id_of(cv.ty)
-        {
-            self.sema.ensure_container_fields(cid);
-        }
-        let ct_elems: Option<Vec<(ComptimeVal, TypeId)>> =
-            ct_rhs.as_ref().and_then(|cv| match &cv.val {
-                ComptimeVal::Struct(vs) => {
-                    let tys: Vec<TypeId> = match self.sema.types.get(cv.ty) {
-                        TypeKind::Struct(s) => s.fields.iter().map(|f| f.ty).collect(),
-                        _ => Vec::new(),
-                    };
-                    Some(
-                        vs.iter()
-                            .enumerate()
-                            .map(|(i, v)| {
-                                (
-                                    v.clone(),
-                                    tys.get(i).copied().unwrap_or(TypeId::COMPTIME_INT),
-                                )
-                            })
-                            .collect(),
-                    )
-                }
-                ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) => {
-                    let ety = match self.sema.types.get(cv.ty) {
-                        TypeKind::Array(a) => a.child,
-                        TypeKind::Vector(v) => v.child,
-                        _ => TypeId::COMPTIME_INT,
-                    };
-                    Some(vs.iter().map(|v| (v.clone(), ety)).collect())
-                }
-                _ => None,
-            });
-        // Pure comptime-only destructuring (e.g. `const a, const b = comptime_tuple_fn()`).
-        if let Some(ref cv) = ct_rhs
-            && self.sema.comptime_only(cv.ty)
-            && targets
-                .iter()
-                .all(|t| matches!(t, DestructureTarget::VarDecl { .. }))
-            && let Some(ref elems) = ct_elems
-        {
-            for (i, t) in targets.iter().enumerate() {
-                if let DestructureTarget::VarDecl {
-                    name,
-                    ty,
-                    span: tspan,
-                    ..
-                } = t
-                {
-                    if name == "_" {
-                        continue;
-                    }
-                    let env = self.current_comptime_env();
-                    let explicit_ty =
-                        ty.and_then(|e| self.sema.eval_type_expr(self.file, self.cid, &env, e));
-                    let raw = elems
-                        .get(i)
-                        .map(|(v, et)| TypedComptime::new(*et, v.clone()))
-                        .unwrap_or_else(|| TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
-                    let bound = if let Some(et_dst) = explicit_ty {
-                        self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
-                    } else {
-                        raw
-                    };
-                    self.bind_local(name.clone(), LocalEntry::Comptime(bound));
-                }
-            }
-            return;
-        }
         // The elements take their targets' types as result types: a
         // literal's each, another value's as a tuple when all are typed.
         // An assigned target is analyzed first and passes its type to its
@@ -346,6 +275,65 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         };
+        let ct_rhs = self.constant_operand(&rhs);
+        if let Some(ref cv) = ct_rhs
+            && let Some(cid) = self.sema.types.container_id_of(cv.ty)
+        {
+            self.sema.ensure_container_fields(cid);
+        }
+        let ct_elems: Option<Vec<TypedComptime>> = ct_rhs.as_ref().and_then(|cv| {
+            let elem = match (&cv.val, self.sema.types.get(cv.ty)) {
+                (ComptimeVal::Struct(vs), TypeKind::Struct(s)) => {
+                    return Some(
+                        vs.iter()
+                            .zip(&s.fields)
+                            .map(|(v, f)| TypedComptime::new(f.ty, v.clone()))
+                            .collect(),
+                    );
+                }
+                (_, TypeKind::Array(a)) => a.child,
+                (_, TypeKind::Vector(v)) => v.child,
+                _ => return None,
+            };
+            Some(
+                self.sema
+                    .seq_elems(cv)?
+                    .into_iter()
+                    .map(|v| TypedComptime::new(elem, v))
+                    .collect(),
+            )
+        });
+        // Pure comptime-only destructuring (e.g. `const a, const b = comptime_tuple_fn()`).
+        if let Some(ref cv) = ct_rhs
+            && self.sema.comptime_only(cv.ty)
+            && targets
+                .iter()
+                .all(|t| matches!(t, DestructureTarget::VarDecl { .. }))
+            && let Some(ref elems) = ct_elems
+        {
+            for (i, t) in targets.iter().enumerate() {
+                if let DestructureTarget::VarDecl {
+                    name, span: tspan, ..
+                } = t
+                {
+                    if name == "_" {
+                        continue;
+                    }
+                    let explicit_ty = tys[i];
+                    let raw = elems
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
+                    let bound = if let Some(et_dst) = explicit_ty {
+                        self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
+                    } else {
+                        raw
+                    };
+                    self.bind_local(name.clone(), LocalEntry::Comptime(bound));
+                }
+            }
+            return;
+        }
         let rhs_ty = rhs.ty;
         let known: Vec<_> = (0..targets.len())
             .map(|i| self.known_tuple_elem(&rhs, i))
@@ -384,10 +372,7 @@ impl<'a> FnAnalyzer<'a> {
             };
             let elem = field
                 .map(|ci| self.sema.comptime_defaults[ci].clone())
-                .or_else(|| {
-                    let (v, et) = ct_elems.as_ref()?.get(i)?;
-                    Some(TypedComptime::new(*et, v.clone()))
-                })
+                .or_else(|| ct_elems.as_ref()?.get(i).cloned())
                 .or_else(|| known[i].clone());
             let elem = elem.map(|cv| match elem_tys[i] {
                 Some(dst) => self.sema.coerce_comptime(self.file, span, cv, dst),
@@ -949,12 +934,7 @@ impl<'a> FnAnalyzer<'a> {
     /// A destructured branch or `break` operand as a tuple. Coerce each
     /// typed target before joining branches, while a known element of
     /// the selected array, vector or tuple can still be recovered.
-    pub(super) fn destructure_elems(
-        &mut self,
-        value: ExprId,
-        h: HirExpr,
-        tys: &[Option<TypeId>],
-    ) -> HirExpr {
+    pub(super) fn destructure_elems(&mut self, h: HirExpr, tys: &[Option<TypeId>]) -> HirExpr {
         let (span, ty) = (h.span, h.ty);
         let n = tys.len();
         let elem = match self.sema.types.get(ty) {
@@ -981,8 +961,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let fields: Vec<_> = tys.iter().map(|t| t.unwrap_or(elem)).collect();
         let known = if fields.iter().any(|&t| t != elem) {
-            self.try_eval_comptime(value, None)
-                .and_then(|v| self.sema.seq_elems(&v))
+            self.known_operand(&h).and_then(|v| self.sema.seq_elems(&v))
         } else {
             None
         };

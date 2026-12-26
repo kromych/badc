@@ -554,17 +554,6 @@ impl<'a> FnAnalyzer<'a> {
         )
     }
 
-    /// The value of `expr` if comptime-known in this run-time context, silently.
-    fn speculate_comptime(&mut self, expr: ExprId) -> Option<TypedComptime> {
-        let cp = self.sema.begin_speculation();
-        let slots = self.current_comptime_slots();
-        let (file, cid, tys) = (self.file, self.cid, (None, Some(self.ret_ty)));
-        let res = self
-            .sema
-            .eval_comptime_with_slots(file, cid, slots, expr, tys, EvalMode::FOLD);
-        self.keep_speculation(cp, res.ok().and_then(|(v, ret)| (!ret).then_some(v)))
-    }
-
     /// The value of a speculation begun at `cp`, kept when it is fully known,
     /// reported nothing and wrote no comptime variable, which the analysis
     /// that follows does; otherwise none, with the speculation undone.
@@ -590,17 +579,16 @@ impl<'a> FnAnalyzer<'a> {
     /// operand is a pointer.
     fn check_runtime_cat(
         &mut self,
-        operands: &[(ExprId, Option<TypedComptime>)],
+        operands: impl IntoIterator<Item = (ExprId, HirExpr, Option<TypedComptime>)>,
         repeat: u64,
         span: Span,
     ) -> HirExpr {
         let mut stmts = Vec::new();
         let mut places = Vec::new();
-        for (e, known) in operands.iter().cloned() {
+        for (e, h, known) in operands {
             let (ty, place) = match known {
                 Some(cv) => (cv.ty, Err(cv)),
                 None => {
-                    let h = self.check_expr(e, None);
                     let ty = h.ty;
                     let tmp = self.alloc_local(String::from("cat"), ty, false, None, span);
                     stmts.push(HirStmt::InitLocal {
@@ -1447,7 +1435,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => self.check_expr_kind(value, &ResultLoc::None),
         };
-        self.destructure_elems(value, h, tys)
+        self.destructure_elems(h, tys)
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
@@ -2030,7 +2018,12 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                 }
-                self.void_expr(span)
+                let cv = self.sema.fn_template_value(key);
+                HirExpr {
+                    kind: HirExprKind::Comptime(cv.val),
+                    ty: cv.ty,
+                    span,
+                }
             }
         }
     }

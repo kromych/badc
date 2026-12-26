@@ -212,8 +212,39 @@ impl<'a> FnAnalyzer<'a> {
                     offset: 0,
                 })
             }
+            HirExprKind::Void if e.ty == TypeId::VOID => ComptimeVal::Void,
             HirExprKind::Deref(ptr) => self.constant_pointee(ptr, e.ty)?,
             HirExprKind::Global(id) => self.sema.heap.global_const_value(*id)?.clone(),
+            // A string or a folded byte sequence still denotes its own
+            // whole object. Leave projected pointers and relocations alone.
+            HirExprKind::ConstData { bytes, relocs, .. } if relocs.is_empty() => {
+                let TypeKind::Pointer(ptr) = self.sema.types.get(e.ty) else {
+                    return None;
+                };
+                if !ptr.is_const || ptr.is_volatile || ptr.size != PtrSize::One {
+                    return None;
+                }
+                let TypeKind::Array(a) = self.sema.types.get(ptr.child) else {
+                    return None;
+                };
+                let nul_terminated = a.sentinel == Some(Sentinel::ZERO);
+                let bytes = if nul_terminated {
+                    bytes.strip_suffix(&[0])?
+                } else if a.sentinel.is_none() {
+                    bytes
+                } else {
+                    return None;
+                };
+                if a.child != TypeId::U8 || a.len != bytes.len() as u64 {
+                    return None;
+                }
+                ComptimeVal::Ptr(ComptimePtr::Bytes {
+                    bytes: bytes.to_vec(),
+                    offset: 0,
+                    nul_terminated,
+                    within: None,
+                })
+            }
             HirExprKind::EnumLiteral(name) => ComptimeVal::EnumLiteral(name.clone()),
             HirExprKind::Null if matches!(self.sema.types.get(e.ty), TypeKind::Optional(_)) => {
                 ComptimeVal::Optional(None)
@@ -510,6 +541,15 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
         }
+        // Preserve the values of known aggregates. An immediate projection
+        // or a subsequent concatenation may still need their typed elements.
+        if matches!(
+            coerced.val,
+            ComptimeVal::Slice { .. } | ComptimeVal::Union { .. }
+        ) && let Some(h) = self.const_global_expr(&coerced, None, None, span)
+        {
+            return h;
+        }
         let coerced = self.const_ptr_as_global(coerced, span);
         match coerced.val {
             ComptimeVal::Void => HirExpr {
@@ -583,7 +623,11 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     }
                 } else {
-                    self.void_expr(span)
+                    HirExpr {
+                        kind: HirExprKind::Comptime(ComptimeVal::FnTemplate(key)),
+                        ty,
+                        span,
+                    }
                 }
             }
             ComptimeVal::FnConcrete(fid) => HirExpr {

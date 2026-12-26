@@ -30,53 +30,64 @@ impl<'a> FnAnalyzer<'a> {
             op,
             BinaryOp::ArrayCat | BinaryOp::ArrayMul | BinaryOp::ErrorMerge
         ) {
-            let span_of = |s: &Self, e: ExprId| s.sema.files[s.file.0 as usize].ast.expr(e).span;
-            let (lspan, rspan) = (span_of(self, lhs_expr), span_of(self, rhs_expr));
-            let known = if op == BinaryOp::ArrayCat {
-                match (
-                    self.speculate_comptime(lhs_expr),
-                    self.speculate_comptime(rhs_expr),
-                ) {
-                    (Some(l), Some(r)) => Some((l, r)),
-                    (l, r) => {
-                        return self.check_runtime_cat(&[(lhs_expr, l), (rhs_expr, r)], 1, span);
-                    }
-                }
-            } else if op == BinaryOp::ArrayMul && self.speculate_comptime(lhs_expr).is_none() {
-                let n = self.eval_comptime_checked(rhs_expr, Some(TypeId::USIZE), rspan);
-                let Some(n) =
-                    n.and_then(|n| self.sema.checked_usize(self.file, rhs_expr, n)?.as_usize())
+            let (lv, rv) = if op == BinaryOp::ErrorMerge {
+                let Some(a) = self.eval_comptime_checked(lhs_expr, None, self.expr_span(lhs_expr))
                 else {
                     return self.void_expr(span);
                 };
-                return self.check_runtime_cat(&[(lhs_expr, None)], n as u64, span);
-            } else {
-                None
-            };
-            let (Some(lv), Some(rv)) = (match known {
-                Some((l, r)) => (Some(l), Some(r)),
-                None => (
-                    self.eval_comptime_checked(lhs_expr, None, lspan),
-                    self.eval_comptime_checked(
-                        rhs_expr,
-                        (op == BinaryOp::ArrayMul).then_some(TypeId::USIZE),
-                        rspan,
-                    ),
-                ),
-            }) else {
-                return self.void_expr(span);
-            };
-            let rv = if op == BinaryOp::ArrayMul {
-                let Some(n) = self.sema.checked_usize(self.file, rhs_expr, rv) else {
+                let Some(b) = self.eval_comptime_checked(rhs_expr, None, self.expr_span(rhs_expr))
+                else {
                     return self.void_expr(span);
                 };
-                n
+                (a, b)
             } else {
-                rv
+                let lhs = self.check_expr(lhs_expr, None);
+                let left = self
+                    .bound_constant(lhs_expr)
+                    .or_else(|| self.constant_operand(&lhs));
+                if op == BinaryOp::ArrayCat {
+                    let rhs = self.check_expr(rhs_expr, None);
+                    let right = self
+                        .bound_constant(rhs_expr)
+                        .or_else(|| self.constant_operand(&rhs));
+                    match (left, right) {
+                        (Some(l), Some(r)) => (l, r),
+                        (l, r) => {
+                            return self.check_runtime_cat(
+                                [(lhs_expr, lhs, l), (rhs_expr, rhs, r)],
+                                1,
+                                span,
+                            );
+                        }
+                    }
+                } else {
+                    let count = self.eval_comptime_checked(
+                        rhs_expr,
+                        Some(TypeId::USIZE),
+                        self.expr_span(rhs_expr),
+                    );
+                    let Some(n) =
+                        count.and_then(|v| self.sema.checked_usize(self.file, rhs_expr, v))
+                    else {
+                        return self.void_expr(span);
+                    };
+                    let Some(l) = left else {
+                        let Some(count) = n.as_usize() else {
+                            return self.void_expr(span);
+                        };
+                        return self.check_runtime_cat([(lhs_expr, lhs, None)], count as u64, span);
+                    };
+                    (l, n)
+                }
             };
             let diags = self.sema.reports;
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
                 super::super::eval::EvalFlow::Value(cv) => {
+                    // Keep the typed elements available for a subsequent
+                    // concatenation or destructuring, including narrowings.
+                    if let Some(h) = self.const_global_expr(&cv, None, target_ty, span) {
+                        return h;
+                    }
                     self.comptime_to_hir(cv, target_ty, span)
                 }
                 _ => {

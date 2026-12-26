@@ -229,7 +229,10 @@ impl<'a> FnAnalyzer<'a> {
                 } => self.stores_into_comptime_var(operand),
                 _ => false,
             };
-            if !into_comptime_var && let Some(cv) = self.try_eval_comptime(ve, et) {
+            let h = self.check_expr(ve, et);
+            let fty = et.unwrap_or(h.ty);
+            let h = self.coerce_hir(h, fty);
+            if !into_comptime_var && let Some(cv) = self.constant_operand(&h) {
                 let ci = self.sema.comptime_defaults.len();
                 let ty = cv.ty;
                 self.sema.comptime_defaults.push(cv);
@@ -246,9 +249,6 @@ impl<'a> FnAnalyzer<'a> {
                 });
                 continue;
             }
-            let h = self.check_expr(ve, et);
-            let fty = et.unwrap_or(h.ty);
-            let h = self.coerce_hir(h, fty);
             sfields.push(StructFieldInfo {
                 name: fname,
                 ty: fty,

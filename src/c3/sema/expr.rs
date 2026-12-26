@@ -1103,7 +1103,8 @@ impl Analyzer {
                 if let Some(et_raw) = expected {
                     let et = self.types.unwrap_optional(et_raw);
                     let et_base = self.types.unwrap_distinct(et);
-                    if !self.types.is_non_inline_distinct(et)
+                    if (!self.types.is_non_inline_distinct(et)
+                        || self.types.is_constinit_distinct(et))
                         && matches!(
                             self.types.get(et_base).kind,
                             TypeKind::Int { .. } | TypeKind::Float { .. }

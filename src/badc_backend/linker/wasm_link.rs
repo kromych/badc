@@ -50,7 +50,7 @@ const MODULE: &str = "linker::wasm_link";
 const GLOBAL_DATA_END: u32 = 1;
 const GLOBAL_HEAP_BASE: u32 = 2;
 
-/// Configuration for [`crate::link_wasm_objects`] and [`crate::link_wasm_items`].
+/// Configuration for `badc::link_wasm_objects` and [`link_wasm_items`].
 #[derive(Debug, Clone)]
 pub struct WasmLinkOptions {
     pub target: Target,
@@ -99,7 +99,7 @@ impl Default for WasmLinkOptions {
     }
 }
 
-/// One pre-indexed archive member offered to [`crate::link_wasm_items`].
+/// One pre-indexed archive member offered to [`link_wasm_items`].
 #[derive(Debug, Clone)]
 pub struct WasmArchiveMember {
     pub name: String,
@@ -107,7 +107,7 @@ pub struct WasmArchiveMember {
     pub bytes: Vec<u8>,
 }
 
-/// Positional input item for [`crate::link_wasm_items`], mirroring CLI command order.
+/// Positional input item for [`link_wasm_items`], mirroring CLI command order.
 #[derive(Debug, Clone)]
 pub enum WasmLinkItem {
     Object(Box<WasmObject>),

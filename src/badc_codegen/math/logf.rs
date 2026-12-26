@@ -1,5 +1,5 @@
 //! Logarithms of a `float`.
-//! Ported from the libm crate 0.2.16; the notices are in `src/math/LICENSE`.
+//! Ported from the libm crate 0.2.16; the notices are in `src/badc_codegen/math/LICENSE`.
 
 const LN2_HI: f32 = 6.9313812256e-01;
 const LN2_LO: f32 = 9.0580006145e-06;

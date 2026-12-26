@@ -3,7 +3,7 @@
 //! root and fused multiply-add. An infinity or a NaN takes the path of the
 //! libm crate 0.2.16, under the NaN rule of `super`, but rounding to an
 //! integral value quiets a NaN, as ROUNDSD and FRINT do; the notices are in
-//! `src/math/LICENSE`.
+//! `src/badc_codegen/math/LICENSE`.
 
 use super::{first_nan, first_nanf};
 

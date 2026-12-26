@@ -1,5 +1,5 @@
 //! Sine, cosine and tangent of a `float`, and their kernels.
-//! Ported from the libm crate 0.2.16; the notices are in `src/math/LICENSE`.
+//! Ported from the libm crate 0.2.16; the notices are in `src/badc_codegen/math/LICENSE`.
 
 use super::rem_pio2_large;
 use core::f64::consts::FRAC_PI_2;

@@ -1,5 +1,5 @@
 //! The gamma function and its logarithm of a `double`.
-//! Ported from the libm crate 0.2.16; the notices are in `src/math/LICENSE`.
+//! Ported from the libm crate 0.2.16; the notices are in `src/badc_codegen/math/LICENSE`.
 
 use super::{exp, floor, k_cos, k_sin, log, pow};
 

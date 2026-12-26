@@ -1,5 +1,5 @@
 //! Hyperbolic functions of a `double` and their inverses.
-//! Ported from the libm crate 0.2.16; the notices are in `src/math/LICENSE`.
+//! Ported from the libm crate 0.2.16; the notices are in `src/badc_codegen/math/LICENSE`.
 
 use super::{exp, expm1, log, log1p, sqrt};
 

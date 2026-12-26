@@ -1,5 +1,5 @@
 //! The reduction of a large argument modulo pi/2.
-//! Ported from the libm crate 0.2.16; the notices are in `src/math/LICENSE`.
+//! Ported from the libm crate 0.2.16; the notices are in `src/badc_codegen/math/LICENSE`.
 
 use super::{floor, scalbn};
 

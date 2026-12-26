@@ -1,4 +1,4 @@
-src/hash/fx.rs is derived from the rustc-hash 2.1.3 crate, file:
+src/badc_codegen/hash/fx.rs is derived from the rustc-hash 2.1.3 crate, file:
 
     src/lib.rs
 

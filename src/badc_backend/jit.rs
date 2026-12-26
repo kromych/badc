@@ -171,7 +171,7 @@ pub fn run(
 }
 
 /// A program the JIT mapped into this process, as a loader maps a shared
-/// object: [`crate::jit_load`] runs its constructors, and dropping it runs the
+/// object: [`jit_load`] runs its constructors, and dropping it runs the
 /// `atexit` handlers registered on the dropping thread and its destructors,
 /// last registered first, and unmaps it. The addresses it returns are valid
 /// while it lives; an `exit` the program calls ends the process.

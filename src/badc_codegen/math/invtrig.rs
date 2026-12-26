@@ -1,5 +1,5 @@
 //! Arc sine, arc cosine and arc tangent of a `double`.
-//! Ported from the libm crate 0.2.16; the notices are in `src/math/LICENSE`.
+//! Ported from the libm crate 0.2.16; the notices are in `src/badc_codegen/math/LICENSE`.
 
 use super::{fabs, first_nan, get_high_word, get_low_word, sqrt, with_set_low_word};
 

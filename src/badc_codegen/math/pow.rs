@@ -1,5 +1,5 @@
 //! Power, cube root and hypotenuse of `double` arguments.
-//! Ported from the libm crate 0.2.16; the notices are in `src/math/LICENSE`.
+//! Ported from the libm crate 0.2.16; the notices are in `src/badc_codegen/math/LICENSE`.
 
 use super::{
     fabs, first_nan, fma, get_high_word, scalbn, sqrt, with_set_high_word, with_set_low_word,

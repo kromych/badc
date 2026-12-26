@@ -1,5 +1,5 @@
 //! Arc sine, arc cosine and arc tangent of a `float`.
-//! Ported from the libm crate 0.2.16; the notices are in `src/math/LICENSE`.
+//! Ported from the libm crate 0.2.16; the notices are in `src/badc_codegen/math/LICENSE`.
 
 use super::{fabsf, first_nanf, sqrt, sqrtf};
 
